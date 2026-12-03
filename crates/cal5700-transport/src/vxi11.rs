@@ -1,0 +1,765 @@
+use crate::gate::check_gate;
+use crate::journal::BusMonitor;
+use crate::{BusDirection, BusEvent, EndpointConfig, GpibSession, TransportError, WriteGateMode};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+const PORTMAP_PROG: u32 = 100000;
+const PORTMAP_VERS: u32 = 2;
+const PORTMAP_GETPORT: u32 = 3;
+
+const CORE_PROG: u32 = 395183;
+const CORE_VERS: u32 = 1;
+
+const CREATE_LINK: u32 = 10;
+const DEVICE_WRITE: u32 = 11;
+const DEVICE_READ: u32 = 12;
+const DEVICE_READSTB: u32 = 13;
+const DEVICE_CLEAR: u32 = 15;
+const DESTROY_LINK: u32 = 23;
+
+fn xdr_string(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+    let pad = (4 - (data.len() % 4)) % 4;
+    out.resize(out.len() + pad, 0);
+    out
+}
+
+fn read_xdr_string(buf: &[u8], off: usize) -> Result<(&[u8], usize), TransportError> {
+    if off + 4 > buf.len() {
+        return Err(TransportError::Io("XDR string length out of bounds".into()));
+    }
+    let len = u32::from_be_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+    let data_start = off + 4;
+    let data_end = data_start + len;
+    if data_end > buf.len() {
+        return Err(TransportError::Io("XDR string data out of bounds".into()));
+    }
+    let pad = (4 - (len % 4)) % 4;
+    Ok((&buf[data_start..data_end], data_end + pad))
+}
+
+fn send_rpc(
+    stream: &mut TcpStream,
+    xid: u32,
+    prog: u32,
+    vers: u32,
+    proc: u32,
+    args: &[u8],
+) -> Result<Vec<u8>, TransportError> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&xid.to_be_bytes());
+    payload.extend_from_slice(&0u32.to_be_bytes()); // CALL
+    payload.extend_from_slice(&2u32.to_be_bytes()); // RPCVERS
+    payload.extend_from_slice(&prog.to_be_bytes());
+    payload.extend_from_slice(&vers.to_be_bytes());
+    payload.extend_from_slice(&proc.to_be_bytes());
+    payload.extend_from_slice(&0u32.to_be_bytes()); // AUTH_NULL
+    payload.extend_from_slice(&0u32.to_be_bytes());
+    payload.extend_from_slice(&0u32.to_be_bytes()); // AUTH_NULL
+    payload.extend_from_slice(&0u32.to_be_bytes());
+    payload.extend_from_slice(args);
+
+    let header = 0x8000_0000u32 | (payload.len() as u32);
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&header.to_be_bytes());
+    frame.extend_from_slice(&payload);
+
+    stream
+        .write_all(&frame)
+        .map_err(|e| TransportError::Io(e.to_string()))?;
+
+    let mut reply = Vec::new();
+    loop {
+        let mut len_buf = [0u8; 4];
+        stream
+            .read_exact(&mut len_buf)
+            .map_err(|e| TransportError::Io(e.to_string()))?;
+        let len_word = u32::from_be_bytes(len_buf);
+        let last_frag = (len_word & 0x8000_0000) != 0;
+        let frag_len = (len_word & 0x7FFF_FFFF) as usize;
+
+        let mut frag = vec![0u8; frag_len];
+        stream
+            .read_exact(&mut frag)
+            .map_err(|e| TransportError::Io(e.to_string()))?;
+        reply.extend_from_slice(&frag);
+
+        if last_frag {
+            break;
+        }
+    }
+
+    if reply.len() < 24 {
+        return Err(TransportError::Io("RPC reply too short".into()));
+    }
+
+    let rx_xid = u32::from_be_bytes(reply[0..4].try_into().unwrap());
+    if rx_xid != xid {
+        return Err(TransportError::Io("RPC XID mismatch".into()));
+    }
+    let msg_type = u32::from_be_bytes(reply[4..8].try_into().unwrap());
+    if msg_type != 1 {
+        return Err(TransportError::Io("RPC not a reply".into()));
+    }
+    let reply_stat = u32::from_be_bytes(reply[8..12].try_into().unwrap());
+    if reply_stat != 0 {
+        return Err(TransportError::Io("RPC MSG_DENIED".into()));
+    }
+    let accept_stat = u32::from_be_bytes(reply[20..24].try_into().unwrap());
+    if accept_stat != 0 {
+        return Err(TransportError::Io(format!(
+            "RPC accept_stat {}",
+            accept_stat
+        )));
+    }
+
+    Ok(reply[24..].to_vec())
+}
+
+pub struct Vxi11Session {
+    endpoint: EndpointConfig,
+    target_name: String,
+    gate_mode: WriteGateMode,
+    desync_suspected: bool,
+    monitor: BusMonitor,
+    stream: TcpStream,
+    lid: u32,
+    max_recv_size: u32,
+    xid: AtomicU32,
+}
+
+impl Vxi11Session {
+    pub fn new(
+        host: &str,
+        interface: &str,
+        pad: u8,
+        monitor: BusMonitor,
+    ) -> Result<Self, TransportError> {
+        let default_target = format!("VXI11_{}_{}", interface, pad);
+        Self::new_for_target(&default_target, host, interface, pad, monitor)
+    }
+
+    pub fn new_for_target(
+        target_name: &str,
+        host: &str,
+        interface: &str,
+        pad: u8,
+        monitor: BusMonitor,
+    ) -> Result<Self, TransportError> {
+        let (addr, _core_port) = if let Some(idx) = host.find(':') {
+            let port = host[idx + 1..]
+                .parse::<u16>()
+                .map_err(|_| TransportError::Io("Invalid port".into()))?;
+            let mut addrs = format!("{}:{}", &host[..idx], port)
+                .to_socket_addrs()
+                .map_err(|e| TransportError::Io(e.to_string()))?;
+            (
+                addrs
+                    .next()
+                    .ok_or_else(|| TransportError::Io("No addresses".into()))?,
+                port,
+            )
+        } else {
+            let mut pmap_addrs = format!("{}:111", host)
+                .to_socket_addrs()
+                .map_err(|e| TransportError::Io(e.to_string()))?;
+            let pmap_addr = pmap_addrs
+                .next()
+                .ok_or_else(|| TransportError::Io("No addresses for portmapper".into()))?;
+
+            let mut pmap_stream = TcpStream::connect_timeout(&pmap_addr, Duration::from_secs(5))
+                .map_err(|e| TransportError::Io(e.to_string()))?;
+            pmap_stream.set_nodelay(true).unwrap();
+
+            let mut args = Vec::new();
+            args.extend_from_slice(&CORE_PROG.to_be_bytes());
+            args.extend_from_slice(&CORE_VERS.to_be_bytes());
+            args.extend_from_slice(&6u32.to_be_bytes()); // TCP
+            args.extend_from_slice(&0u32.to_be_bytes());
+
+            let reply = send_rpc(
+                &mut pmap_stream,
+                1,
+                PORTMAP_PROG,
+                PORTMAP_VERS,
+                PORTMAP_GETPORT,
+                &args,
+            )?;
+            if reply.len() < 4 {
+                return Err(TransportError::Io("Portmapper reply too short".into()));
+            }
+            let port = u32::from_be_bytes(reply[0..4].try_into().unwrap());
+            if port == 0 {
+                return Err(TransportError::Io("Portmapper returned port 0".into()));
+            }
+            (
+                format!("{}:{}", host, port)
+                    .to_socket_addrs()
+                    .unwrap()
+                    .next()
+                    .unwrap(),
+                port as u16,
+            )
+        };
+
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| TransportError::Io(e.to_string()))?;
+        stream.set_nodelay(true).unwrap();
+
+        let device = format!("{},{}", interface, pad);
+        let mut args = Vec::new();
+        args.extend_from_slice(&1u32.to_be_bytes()); // client_id
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_device = false
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout = 0
+        args.extend_from_slice(&xdr_string(device.as_bytes()));
+
+        let xid = 2;
+        let reply = send_rpc(&mut stream, xid, CORE_PROG, CORE_VERS, CREATE_LINK, &args)?;
+        if reply.len() < 16 {
+            return Err(TransportError::Io("create_link reply too short".into()));
+        }
+        let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if error != 0 {
+            return Err(TransportError::Io(format!("create_link error {}", error)));
+        }
+        let lid = u32::from_be_bytes(reply[4..8].try_into().unwrap());
+        // abort_port = reply[8..12]
+        let max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap());
+
+        let target_name = target_name.to_string();
+        let host_string = if let Some(idx) = host.find(':') {
+            host[..idx].to_string()
+        } else {
+            host.to_string()
+        };
+        let endpoint = EndpointConfig::Vxi11Lan {
+            host: host_string,
+            interface: interface.to_string(),
+            pad,
+        };
+
+        Ok(Self {
+            endpoint,
+            target_name,
+            gate_mode: WriteGateMode::ReadOnly,
+            desync_suspected: false,
+            monitor,
+            stream,
+            lid,
+            max_recv_size,
+            xid: AtomicU32::new(xid + 1),
+        })
+    }
+
+    pub fn connect_with_portmapper_port(
+        host: &str,
+        interface: &str,
+        pad: u8,
+        pmap_port: u16,
+        monitor: BusMonitor,
+    ) -> Result<Self, TransportError> {
+        // Just for tests!
+        let mut pmap_addrs = format!("{}:{}", host, pmap_port)
+            .to_socket_addrs()
+            .map_err(|e| TransportError::Io(e.to_string()))?;
+        let pmap_addr = pmap_addrs
+            .next()
+            .ok_or_else(|| TransportError::Io("No addresses for portmapper".into()))?;
+
+        let mut pmap_stream = TcpStream::connect_timeout(&pmap_addr, Duration::from_secs(5))
+            .map_err(|e| TransportError::Io(e.to_string()))?;
+        pmap_stream.set_nodelay(true).unwrap();
+
+        let mut args = Vec::new();
+        args.extend_from_slice(&CORE_PROG.to_be_bytes());
+        args.extend_from_slice(&CORE_VERS.to_be_bytes());
+        args.extend_from_slice(&6u32.to_be_bytes()); // TCP
+        args.extend_from_slice(&0u32.to_be_bytes());
+
+        let reply = send_rpc(
+            &mut pmap_stream,
+            1,
+            PORTMAP_PROG,
+            PORTMAP_VERS,
+            PORTMAP_GETPORT,
+            &args,
+        )?;
+        if reply.len() < 4 {
+            return Err(TransportError::Io("Portmapper reply too short".into()));
+        }
+        let port = u32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if port == 0 {
+            return Err(TransportError::Io("Portmapper returned port 0".into()));
+        }
+
+        let addr = format!("{}:{}", host, port)
+            .to_socket_addrs()
+            .unwrap()
+            .next()
+            .unwrap();
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| TransportError::Io(e.to_string()))?;
+        stream.set_nodelay(true).unwrap();
+
+        let device = format!("{},{}", interface, pad);
+        let mut args = Vec::new();
+        args.extend_from_slice(&1u32.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes());
+        args.extend_from_slice(&xdr_string(device.as_bytes()));
+
+        let xid = 2;
+        let reply = send_rpc(&mut stream, xid, CORE_PROG, CORE_VERS, CREATE_LINK, &args)?;
+        let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if error != 0 {
+            return Err(TransportError::Io(format!("create_link error {}", error)));
+        }
+        let lid = u32::from_be_bytes(reply[4..8].try_into().unwrap());
+        let max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap());
+
+        let target_name = format!("VXI11_{}_{}", interface, pad);
+        let endpoint = EndpointConfig::Vxi11Lan {
+            host: host.to_string(),
+            interface: interface.to_string(),
+            pad,
+        };
+
+        Ok(Self {
+            endpoint,
+            target_name,
+            gate_mode: WriteGateMode::ReadOnly,
+            desync_suspected: false,
+            monitor,
+            stream,
+            lid,
+            max_recv_size,
+            xid: AtomicU32::new(xid + 1),
+        })
+    }
+
+    fn rpc_call(&mut self, proc: u32, args: &[u8]) -> Result<Vec<u8>, TransportError> {
+        let xid = self.xid.fetch_add(1, Ordering::SeqCst);
+        send_rpc(&mut self.stream, xid, CORE_PROG, CORE_VERS, proc, args)
+    }
+
+    fn emit(&self, dir: BusDirection, payload: &str, elapsed: Duration) {
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: chrono::Utc::now(),
+            backend: "vxi11".into(),
+            target: self.target_name.clone(),
+            direction: dir,
+            payload: payload.to_string(),
+            eoi: true,
+            stb: None,
+            elapsed_us: elapsed.as_micros() as u64,
+        });
+    }
+}
+
+impl Drop for Vxi11Session {
+    fn drop(&mut self) {
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.lid.to_be_bytes());
+        let _ = self.rpc_call(DESTROY_LINK, &args);
+    }
+}
+
+impl GpibSession for Vxi11Session {
+    fn target_name(&self) -> &str {
+        &self.target_name
+    }
+
+    fn endpoint(&self) -> &EndpointConfig {
+        &self.endpoint
+    }
+
+    fn gate_mode(&self) -> WriteGateMode {
+        self.gate_mode
+    }
+
+    fn set_gate_mode(&mut self, mode: WriteGateMode) {
+        self.gate_mode = mode;
+    }
+
+    fn is_desync_suspected(&self) -> bool {
+        self.desync_suspected
+    }
+
+    fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError> {
+        if self.desync_suspected {
+            return Err(TransportError::DesyncSuspected);
+        }
+        if let Err(e) = check_gate(cmd, self.gate_mode) {
+            self.emit(BusDirection::GateRefused, cmd, Duration::ZERO);
+            return Err(e);
+        }
+
+        let start = Instant::now();
+        let mut wire = cmd.to_string();
+        if !wire.is_empty() && !wire.ends_with('\n') {
+            wire.push('\n');
+        }
+        let payload = wire.as_bytes();
+        let mut offset = 0;
+        let timeout_ms = timeout.as_millis() as u32;
+
+        if payload.is_empty() {
+            let mut args = Vec::new();
+            args.extend_from_slice(&self.lid.to_be_bytes());
+            args.extend_from_slice(&timeout_ms.to_be_bytes());
+            args.extend_from_slice(&0u32.to_be_bytes());
+            args.extend_from_slice(&0x08u32.to_be_bytes());
+            args.extend_from_slice(&xdr_string(b""));
+            let reply = self.rpc_call(DEVICE_WRITE, &args)?;
+            if reply.len() < 8 {
+                self.emit(BusDirection::Error, cmd, start.elapsed());
+                return Err(TransportError::Io("device_write reply too short".into()));
+            }
+            let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+            if error != 0 {
+                if error == 15 {
+                    self.desync_suspected = true;
+                    self.emit(BusDirection::Error, cmd, start.elapsed());
+                    return Err(TransportError::Timeout(timeout));
+                }
+                self.emit(BusDirection::Error, cmd, start.elapsed());
+                return Err(TransportError::Io(format!("device_write error {}", error)));
+            }
+        }
+
+        while offset < payload.len() {
+            let chunk_size = std::cmp::min(self.max_recv_size as usize, payload.len() - offset);
+            let is_last = offset + chunk_size == payload.len();
+            let flags = if is_last { 0x08u32 } else { 0 };
+
+            let mut args = Vec::new();
+            args.extend_from_slice(&self.lid.to_be_bytes());
+            args.extend_from_slice(&timeout_ms.to_be_bytes()); // io_timeout
+            args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+            args.extend_from_slice(&flags.to_be_bytes()); // flags
+            args.extend_from_slice(&xdr_string(&payload[offset..offset + chunk_size]));
+
+            let reply = self.rpc_call(DEVICE_WRITE, &args)?;
+            if reply.len() < 8 {
+                self.emit(BusDirection::Error, cmd, start.elapsed());
+                return Err(TransportError::Io("device_write reply too short".into()));
+            }
+            let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+            if error != 0 {
+                if error == 15 {
+                    self.desync_suspected = true;
+                    self.emit(BusDirection::Error, cmd, start.elapsed());
+                    return Err(TransportError::Timeout(timeout));
+                }
+                self.emit(BusDirection::Error, cmd, start.elapsed());
+                return Err(TransportError::Io(format!("device_write error {}", error)));
+            }
+
+            offset += chunk_size;
+        }
+
+        self.emit(BusDirection::Tx, cmd, start.elapsed());
+        Ok(())
+    }
+
+    fn read_bytes_to_eoi(&mut self, timeout: Duration) -> Result<Vec<u8>, TransportError> {
+        if self.desync_suspected {
+            return Err(TransportError::DesyncSuspected);
+        }
+
+        let start = Instant::now();
+        let mut data_out = Vec::new();
+        let timeout_ms = timeout.as_millis() as u32;
+
+        let use_lf_term = self.target_name.to_ascii_uppercase().contains("3458");
+        let (read_flags, term_char) = if use_lf_term {
+            (0x80u32, u32::from(b'\n')) // FLAG_TERMCHRSET + LF
+        } else {
+            (0u32, 0u32)
+        };
+
+        loop {
+            let mut args = Vec::new();
+            args.extend_from_slice(&self.lid.to_be_bytes());
+            args.extend_from_slice(&self.max_recv_size.to_be_bytes()); // request_size
+            args.extend_from_slice(&timeout_ms.to_be_bytes()); // io_timeout
+            args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+            args.extend_from_slice(&read_flags.to_be_bytes()); // flags
+            args.extend_from_slice(&term_char.to_be_bytes()); // term_char
+
+            let reply = self.rpc_call(DEVICE_READ, &args)?;
+            if reply.len() < 8 {
+                self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
+                return Err(TransportError::Io("device_read reply too short".into()));
+            }
+            let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+            if error != 0 {
+                if error == 15 {
+                    self.desync_suspected = true;
+                    self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
+                    return Err(TransportError::Timeout(timeout));
+                }
+                self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
+                return Err(TransportError::Io(format!("device_read error {}", error)));
+            }
+
+            let reason = i32::from_be_bytes(reply[4..8].try_into().unwrap());
+            let (chunk, _) = read_xdr_string(&reply, 8)?;
+            data_out.extend_from_slice(chunk);
+
+            if (reason & 0x04) != 0 || (reason & 0x02) != 0 {
+                break;
+            }
+        }
+
+        let s = String::from_utf8_lossy(&data_out).to_string();
+        self.emit(BusDirection::Rx, &s, start.elapsed());
+        Ok(data_out)
+    }
+
+    fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError> {
+        let bytes = self.read_bytes_to_eoi(timeout)?;
+        let mut s = String::from_utf8_lossy(&bytes).into_owned();
+        while s.ends_with('\r') || s.ends_with('\n') {
+            s.pop();
+        }
+        Ok(s)
+    }
+
+    fn read_stb(&mut self) -> Result<u8, TransportError> {
+        if self.desync_suspected {
+            return Err(TransportError::DesyncSuspected);
+        }
+        let start = Instant::now();
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.lid.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes()); // flags
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+        args.extend_from_slice(&10000u32.to_be_bytes()); // io_timeout
+
+        let reply = self.rpc_call(DEVICE_READSTB, &args)?;
+        if reply.len() < 8 {
+            self.emit(BusDirection::Error, "read_stb", start.elapsed());
+            return Err(TransportError::Io("device_readstb reply too short".into()));
+        }
+        let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if error != 0 {
+            if error == 15 {
+                self.desync_suspected = true;
+                self.emit(BusDirection::Error, "read_stb", start.elapsed());
+                return Err(TransportError::Timeout(Duration::from_millis(10000)));
+            }
+            self.emit(BusDirection::Error, "read_stb", start.elapsed());
+            return Err(TransportError::Io(format!(
+                "device_readstb error {}",
+                error
+            )));
+        }
+
+        let stb = u32::from_be_bytes(reply[4..8].try_into().unwrap()) as u8;
+
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: chrono::Utc::now(),
+            backend: "vxi11".into(),
+            target: self.target_name.clone(),
+            direction: BusDirection::Spoll,
+            payload: format!("STB: {}", stb),
+            eoi: true,
+            stb: Some(stb),
+            elapsed_us: start.elapsed().as_micros() as u64,
+        });
+
+        Ok(stb)
+    }
+
+    fn clear(&mut self) -> Result<(), TransportError> {
+        let start = Instant::now();
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.lid.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes()); // flags
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+        args.extend_from_slice(&10000u32.to_be_bytes()); // io_timeout
+
+        let reply = self.rpc_call(DEVICE_CLEAR, &args)?;
+        if reply.len() < 4 {
+            self.emit(BusDirection::Error, "clear", start.elapsed());
+            return Err(TransportError::Io("device_clear reply too short".into()));
+        }
+        let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if error != 0 {
+            self.emit(BusDirection::Error, "clear", start.elapsed());
+            return Err(TransportError::Io(format!("device_clear error {}", error)));
+        }
+
+        self.desync_suspected = false;
+        self.emit(BusDirection::Clear, "", start.elapsed());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn make_rpc_reply(xid: u32, payload: &[u8]) -> Vec<u8> {
+        let mut reply = Vec::new();
+        reply.extend_from_slice(&xid.to_be_bytes());
+        reply.extend_from_slice(&1u32.to_be_bytes()); // REPLY
+        reply.extend_from_slice(&0u32.to_be_bytes()); // MSG_ACCEPTED
+        reply.extend_from_slice(&0u32.to_be_bytes()); // AUTH_NULL
+        reply.extend_from_slice(&0u32.to_be_bytes());
+        reply.extend_from_slice(&0u32.to_be_bytes()); // SUCCESS
+        reply.extend_from_slice(payload);
+
+        let header = 0x8000_0000u32 | (reply.len() as u32);
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&header.to_be_bytes());
+        frame.extend_from_slice(&reply);
+        frame
+    }
+
+    #[test]
+    fn test_vxi11() {
+        let pmap_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pmap_port = pmap_listener.local_addr().unwrap().port();
+
+        let core_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let core_port = core_listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (mut stream, _) = pmap_listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            stream.read_exact(&mut len_buf).unwrap();
+            let frag_len = u32::from_be_bytes(len_buf) & 0x7FFFFFFF;
+            let mut frag = vec![0u8; frag_len as usize];
+            stream.read_exact(&mut frag).unwrap();
+
+            let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&(core_port as u32).to_be_bytes());
+            let reply = make_rpc_reply(xid, &payload);
+            stream.write_all(&reply).unwrap();
+        });
+
+        thread::spawn(move || {
+            let (mut stream, _) = core_listener.accept().unwrap();
+            let mut destroyed = false;
+
+            while !destroyed {
+                let mut len_buf = [0u8; 4];
+                if stream.read_exact(&mut len_buf).is_err() {
+                    break;
+                }
+                let frag_len = u32::from_be_bytes(len_buf) & 0x7FFFFFFF;
+                let mut frag = vec![0u8; frag_len as usize];
+                stream.read_exact(&mut frag).unwrap();
+
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+
+                let reply_payload = match proc {
+                    CREATE_LINK => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes()); // error
+                        p.extend_from_slice(&42u32.to_be_bytes()); // lid
+                        p.extend_from_slice(&0u32.to_be_bytes()); // abort_port
+                        p.extend_from_slice(&1024u32.to_be_bytes()); // max_recv_size
+                        p
+                    }
+                    DEVICE_WRITE => {
+                        // check flags == 0x08 on single chunk
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes()); // error
+                        p.extend_from_slice(&0u32.to_be_bytes()); // size
+                        p
+                    }
+                    DEVICE_READ => {
+                        // read logic logic needs to track, we will just return chunk 1 (reason 0) then chunk 2 (reason 4 EOI)
+                        static mut READ_COUNT: u32 = 0;
+                        let count = unsafe {
+                            READ_COUNT += 1;
+                            READ_COUNT
+                        };
+                        let mut p = Vec::new();
+                        if count == 1 {
+                            p.extend_from_slice(&0u32.to_be_bytes()); // error
+                            p.extend_from_slice(&0u32.to_be_bytes()); // reason
+                            p.extend_from_slice(&xdr_string(b"CAL_"));
+                        } else if count == 2 {
+                            p.extend_from_slice(&0u32.to_be_bytes()); // error
+                            p.extend_from_slice(&4u32.to_be_bytes()); // reason (EOI)
+                            p.extend_from_slice(&xdr_string(b"CLST?"));
+                        } else {
+                            // simulate timeout
+                            p.extend_from_slice(&15u32.to_be_bytes()); // error timeout
+                            p.extend_from_slice(&0u32.to_be_bytes()); // reason
+                            p.extend_from_slice(&xdr_string(b""));
+                        }
+                        p
+                    }
+                    DEVICE_READSTB => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes()); // error
+                        p.extend_from_slice(&8u32.to_be_bytes()); // stb
+                        p
+                    }
+                    DEVICE_CLEAR => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes()); // error
+                        p
+                    }
+                    DESTROY_LINK => {
+                        destroyed = true;
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes()); // error
+                        p
+                    }
+                    _ => vec![],
+                };
+
+                let reply = make_rpc_reply(xid, &reply_payload);
+                stream.write_all(&reply).unwrap();
+            }
+        });
+
+        let monitor = BusMonitor::new();
+        let mut session =
+            Vxi11Session::connect_with_portmapper_port("127.0.0.1", "gpib0", 9, pmap_port, monitor)
+                .unwrap();
+
+        // Output blocked by gate
+        let res = session.write("OUT 10V", Duration::from_millis(100));
+        assert!(matches!(res, Err(TransportError::GateRefused { .. })));
+
+        // Write allowed
+        session.write("*IDN?", Duration::from_millis(100)).unwrap();
+
+        // Multi-chunk device_read preserving EOI
+        let res = session.read_to_eoi(Duration::from_millis(100)).unwrap();
+        assert_eq!(res, "CAL_CLST?");
+
+        // STB
+        let stb = session.read_stb().unwrap();
+        assert_eq!(stb, 8);
+
+        // Timeout
+        let res = session.read_to_eoi(Duration::from_millis(100));
+        assert!(matches!(res, Err(TransportError::Timeout(_))));
+        assert!(session.is_desync_suspected());
+
+        // Clear resets desync
+        session.clear().unwrap();
+        assert!(!session.is_desync_suspected());
+
+        // Drop sends destroy_link implicitly
+    }
+}

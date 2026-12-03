@@ -1,0 +1,27 @@
+# Rust build and staged release outputs
+/target/
+/dist/
+/*.exe
+
+# Local runtime outputs, bus journals, calibration backups, and PDF reports
+/runs/
+/backups/
+/reports/
+*.cal5700.local.toml
+*.local.json
+
+# Local editor, OS, and assistant state
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.claude/
+.codex/
+.gemini/
+*.swp
+
+# Credential backstops
+*apikey*.txt
+*_apikey.txt
+*_secret.txt
+*.credentials.json

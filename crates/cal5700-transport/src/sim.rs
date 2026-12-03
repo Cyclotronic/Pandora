@@ -1,0 +1,2986 @@
+//! Deterministic behavioral virtual bench (`Sim5720AState` + `Sim3458AState` + `SimSession`)
+//! faithfully modeling Fluke 5700A/5720A/5730A V1.4 ROM quirks, A/B EEPROM constant banks,
+//! `TW1`..`TW60` per-range adjustment multipliers, and the HP 3458A HPL reference multimeter.
+
+use crate::gate::check_gate;
+use crate::journal::BusMonitor;
+use crate::{BusDirection, BusEvent, EndpointConfig, GpibSession, TransportError, WriteGateMode};
+use chrono::Utc;
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+// ============================================================================
+// 1. Deterministic Xorshift64* PRNG + Box-Muller Gaussian Helper
+// ============================================================================
+
+/// Deterministic, dependency-free Xorshift64* PRNG with Box-Muller Gaussian sampling.
+#[derive(Debug, Clone)]
+pub struct SimRng {
+    state: u64,
+    spare_normal: Option<f64>,
+}
+
+impl SimRng {
+    /// Creates a new deterministic PRNG from `seed` (substituting a non-zero golden-ratio seed if `0`).
+    pub fn new(seed: u64) -> Self {
+        Self {
+            state: if seed == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                seed
+            },
+            spare_normal: None,
+        }
+    }
+
+    /// Generates the next pseudo-random `u64` via Xorshift64*.
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Generates a uniform `f64` in `(0.0, 1.0)` strictly bounded away from `0.0`.
+    pub fn next_f64_open01(&mut self) -> f64 {
+        let bits = (self.next_u64() >> 11) | 1;
+        (bits as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    /// Samples from `N(mean, std_dev^2)` using the Box-Muller transform.
+    pub fn gauss(&mut self, mean: f64, std_dev: f64) -> f64 {
+        if std_dev == 0.0 {
+            return mean;
+        }
+        if let Some(z1) = self.spare_normal.take() {
+            return mean + z1 * std_dev;
+        }
+        let u1 = self.next_f64_open01();
+        let u2 = self.next_f64_open01();
+        let r = (-2.0 * u1.ln()).sqrt();
+        let theta = 2.0 * std::f64::consts::PI * u2;
+        let z0 = r * theta.cos();
+        let z1 = r * theta.sin();
+        self.spare_normal = Some(z1);
+        mean + z0 * std_dev
+    }
+}
+
+/// Formats `val` in C `printf` / IEEE-488 scientific notation (`E+00`, `E+03`, `E-06`).
+fn fmt_sci_c(val: f64, prec: usize, force_plus: bool) -> String {
+    let normalized = if val == 0.0 { 0.0 } else { val };
+    let raw = if force_plus {
+        format!("{normalized:+.prec$E}")
+    } else {
+        format!("{normalized:.prec$E}")
+    };
+    if let Some((mant, exp_str)) = raw.split_once('E') {
+        if let Ok(exp) = exp_str.parse::<i32>() {
+            let sign = if exp < 0 { '-' } else { '+' };
+            let abs_exp = exp.unsigned_abs();
+            return format!("{mant}E{sign}{abs_exp:02}");
+        }
+    }
+    raw
+}
+
+// ============================================================================
+// 2. V1.4 ROM Range, Unit, Constant, and Fault Tables
+// ============================================================================
+
+const DCV_RANGES: &[(&str, f64)] = &[
+    ("DC220MV", 0.22),
+    ("DC2_2V", 2.2),
+    ("DC11V", 11.0),
+    ("DC22V", 22.0),
+    ("DC220V", 220.0),
+    ("DC1100V", 1100.0),
+];
+
+const ACV_RANGES: &[(&str, f64)] = &[
+    ("AC2_2MV", 0.0022),
+    ("AC22MV", 0.022),
+    ("AC220MV", 0.22),
+    ("AC2_2V", 2.2),
+    ("AC22V", 22.0),
+    ("AC220V", 220.0),
+    ("AC1100V", 1100.0),
+];
+
+const DCI_RANGES: &[(&str, f64)] = &[
+    ("DC220UA", 220e-6),
+    ("DC2_2MA", 2.2e-3),
+    ("DC22MA", 22e-3),
+    ("DC220MA", 0.22),
+    ("DC2_2A", 2.2),
+];
+
+const ACI_RANGES: &[(&str, f64)] = &[
+    ("AC220UA", 220e-6),
+    ("AC2_2MA", 2.2e-3),
+    ("AC22MA", 22e-3),
+    ("AC220MA", 0.22),
+    ("AC2_2A", 2.2),
+];
+
+const OHM_RANGES: &[(&str, f64)] = &[
+    ("OHM0", 0.0),
+    ("OHM1", 1.0),
+    ("OHM1_9", 1.9),
+    ("OHM10", 10.0),
+    ("OHM19", 19.0),
+    ("OHM100", 100.0),
+    ("OHM190", 190.0),
+    ("OHM1K", 1e3),
+    ("OHM1_9K", 1.9e3),
+    ("OHM10K", 10e3),
+    ("OHM19K", 19e3),
+    ("OHM100K", 100e3),
+    ("OHM190K", 190e3),
+    ("OHM1M", 1e6),
+    ("OHM1_9M", 1.9e6),
+    ("OHM10M", 10e6),
+    ("OHM19M", 19e6),
+    ("OHM100M", 100e6),
+];
+
+/// All 40 calibratable ranges (`TW1`..`TW40`) in canonical order.
+pub const CALIBRATABLE_RANGES: &[(&str, &str)] = &[
+    // DCV (6 -> TW1..TW6)
+    ("DC220MV", "TW1"),
+    ("DC2_2V", "TW2"),
+    ("DC11V", "TW3"),
+    ("DC22V", "TW4"),
+    ("DC220V", "TW5"),
+    ("DC1100V", "TW6"),
+    // ACV (7 -> TW7..TW13)
+    ("AC2_2MV", "TW7"),
+    ("AC22MV", "TW8"),
+    ("AC220MV", "TW9"),
+    ("AC2_2V", "TW10"),
+    ("AC22V", "TW11"),
+    ("AC220V", "TW12"),
+    ("AC1100V", "TW13"),
+    // OHM (17 -> TW14..TW30)
+    ("OHM1", "TW14"),
+    ("OHM1_9", "TW15"),
+    ("OHM10", "TW16"),
+    ("OHM19", "TW17"),
+    ("OHM100", "TW18"),
+    ("OHM190", "TW19"),
+    ("OHM1K", "TW20"),
+    ("OHM1_9K", "TW21"),
+    ("OHM10K", "TW22"),
+    ("OHM19K", "TW23"),
+    ("OHM100K", "TW24"),
+    ("OHM190K", "TW25"),
+    ("OHM1M", "TW26"),
+    ("OHM1_9M", "TW27"),
+    ("OHM10M", "TW28"),
+    ("OHM19M", "TW29"),
+    ("OHM100M", "TW30"),
+    // DCI (5 -> TW31..TW35)
+    ("DC220UA", "TW31"),
+    ("DC2_2MA", "TW32"),
+    ("DC22MA", "TW33"),
+    ("DC220MA", "TW34"),
+    ("DC2_2A", "TW35"),
+    // ACI (5 -> TW36..TW40)
+    ("AC220UA", "TW36"),
+    ("AC2_2MA", "TW37"),
+    ("AC22MA", "TW38"),
+    ("AC220MA", "TW39"),
+    ("AC2_2A", "TW40"),
+];
+
+/// V1.4 external sense boundary: accepted up to and including `19 MOHM`, refused at `100 MOHM`.
+const EXTSENSE_MAX_OHM: f64 = 19.5e6;
+
+fn tw_name_for_range(range_token: &str) -> Option<&'static str> {
+    CALIBRATABLE_RANGES
+        .iter()
+        .find(|(r, _)| r.eq_ignore_ascii_case(range_token))
+        .map(|(_, tw)| *tw)
+}
+
+fn range_full_scale(range_token: &str) -> Option<(&'static str, f64)> {
+    let up = range_token.to_uppercase();
+    for &(r, fs) in DCV_RANGES {
+        if r == up {
+            return Some(("DCV", fs));
+        }
+    }
+    for &(r, fs) in ACV_RANGES {
+        if r == up {
+            return Some(("ACV", fs));
+        }
+    }
+    for &(r, fs) in DCI_RANGES {
+        if r == up {
+            return Some(("DCI", fs));
+        }
+    }
+    for &(r, fs) in ACI_RANGES {
+        if r == up {
+            return Some(("ACI", fs));
+        }
+    }
+    for &(r, fs) in OHM_RANGES {
+        if r == up {
+            return Some(("OHM", fs));
+        }
+    }
+    None
+}
+
+fn explain_fault_code(code: u16) -> &'static str {
+    match code {
+        0 => "No Fault",
+        400 => "Bad Cal Constant ID",
+        812 => "Can't Set Frequency With Ohms",
+        813 => "Bad Units",
+        828 => "Can't Use External Sense Now",
+        835 => "Can't Use Ext Sense On Selected Range",
+        838 => "Can't Calibrate/Store, Rear Switch In NORMAL",
+        855 => "Can't Set String, Rear Switch in NORMAL",
+        1302 => "Compliance Voltage Exceeded",
+        1600 => "Overload Tripped To Standby",
+        1903 => "EEPROM Object ID Out Of Range",
+        2004 => "Fatal Fault, Output Tripped",
+        2200 => "Unknown Command",
+        2203 => "Invalid Keyword",
+        2207 => "Invalid Parameter Value",
+        2213 => "Remote Only",
+        2217 => "Command Reserved For Service",
+        4400 => "Invalid Command",
+        _ => "Instrument Fault",
+    }
+}
+
+/// Parses a V1.4 ROM quantity token such as `"10 V"`, `"100MV"`, `"1.9MOHM"`, `"1 KHZ"`.
+/// Returns `(scaled_si_value, optional_unit_class)` where class is `"V"`, `"A"`, `"OHM"`, `"HZ"`, or `"DBM"`.
+fn parse_rom_quantity(text: &str) -> Result<(f64, Option<&'static str>), ()> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Err(());
+    }
+    // Find split index where trailing ASCII alphabetic unit begins (not part of exponent `e`/`E`).
+    let bytes = s.as_bytes();
+    let mut split_idx = bytes.len();
+    while split_idx > 0 && bytes[split_idx - 1].is_ascii_alphabetic() {
+        split_idx -= 1;
+    }
+    // Guard against eating a bare exponent with no digits (invalid anyway).
+    let num_part = s[..split_idx].trim();
+    let unit_part = s[split_idx..].trim().to_uppercase();
+    let val = num_part.parse::<f64>().map_err(|_| ())?;
+    if !val.is_finite() {
+        return Err(());
+    }
+    if unit_part.is_empty() {
+        return Ok((val, None));
+    }
+    let (cls, scale): (&'static str, f64) = match unit_part.as_str() {
+        "UV" => ("V", 1e-6),
+        "MV" => ("V", 1e-3),
+        "V" => ("V", 1.0),
+        "KV" => ("V", 1e3),
+        "MAV" => ("V", 1e6),
+        "UA" => ("A", 1e-6),
+        "MA" => ("A", 1e-3),
+        "A" => ("A", 1.0),
+        "KA" => ("A", 1e3),
+        "MAA" => ("A", 1e6),
+        "UOHM" => ("OHM", 1e-6),
+        "OHM" => ("OHM", 1.0),
+        "KOHM" | "MMOHM" => ("OHM", 1e3),
+        "MOHM" | "MAOHM" => ("OHM", 1e6),
+        "UMOHM" => ("OHM", 1.0),
+        "KMOHM" => ("OHM", 1e9),
+        "MAMOHM" => ("OHM", 1e12),
+        "UHZ" => ("HZ", 1e-6),
+        "HZ" | "UMHZ" => ("HZ", 1.0),
+        "KHZ" | "MMHZ" => ("HZ", 1e3),
+        "MHZ" | "MAHZ" => ("HZ", 1e6),
+        "KMHZ" => ("HZ", 1e9),
+        "MAMHZ" => ("HZ", 1e12),
+        "UDBM" => ("DBM", 1e-6),
+        "MDBM" => ("DBM", 1e-3),
+        "DBM" => ("DBM", 1.0),
+        "KDBM" => ("DBM", 1e3),
+        "MADBM" => ("DBM", 1e6),
+        _ => return Err(()),
+    };
+    Ok((val * scale, Some(cls)))
+}
+
+// ============================================================================
+// 3. Shared SimBench & Sim5720AState
+// ============================================================================
+
+/// Shared virtual calibration bench connecting `Sim5720AState` (pad 9) and `Sim3458AState` (pad 25).
+pub struct SimBench {
+    pub fast_settle: bool,
+    pub inject_linear_drift_ppm_per_read: f64,
+    pub inject_outlier_every_n: Option<usize>,
+    pub ambient_temp_c: f64,
+    pub calibrator: Sim5720AState,
+    pub meter: Sim3458AState,
+}
+
+impl Default for SimBench {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SimBench {
+    pub fn new() -> Self {
+        Self::with_seed(0x5720_3458_2026_0001)
+    }
+
+    pub fn with_seed(seed: u64) -> Self {
+        Self {
+            fast_settle: true,
+            inject_linear_drift_ppm_per_read: 0.0,
+            inject_outlier_every_n: None,
+            ambient_temp_c: 23.0,
+            calibrator: Sim5720AState::new(seed ^ 0x5720_AAAA_5555_0009),
+            meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum SimReply {
+    Message(String),
+    MessageWithoutEoi(String),
+    SilentTimeout,
+}
+
+/// Complete behavioral model of a Fluke 5700A / 5720A / 5730A Series II calibrator (V1.4 ROM).
+pub struct Sim5720AState {
+    pub model: String,
+    pub serial: String,
+    pub firmware: String,
+    pub cal_switch_enabled: bool,
+    pub cal_secure_5730_unlocked: bool,
+    pub wizard_unlocked: bool,
+
+    pub operate: bool,
+    pub extsense: bool,
+    pub extguard: bool,
+    pub rangelck: bool,
+    pub locked_range: Option<String>,
+    pub cur_post: String,
+
+    pub value: f64,
+    pub unit: String,
+    pub freq_hz: f64,
+
+    pub cal_intv: u32,
+    pub cal_conf: String,
+    pub datefmt: String,
+    pub rpt_str: String,
+    pub clock_str: String,
+    pub cal_date_cal: String,
+    pub cal_date_zero: String,
+    pub cal_temp_cal_c: f64,
+    pub cal_temp_zero_c: f64,
+    pub pending_cal_temp_c: f64,
+    pub esr: u8,
+    pub ese: u8,
+
+    /// LIFO fault stack (`FAULT?` pops the most recent fault first).
+    pub faults: Vec<u16>,
+
+    /// 5 V1.4 constant sets (`RAM`, `EEPROM`, `DEFAULT`, `PREVIOUS`, `CALCHECK`) + setup params.
+    pub ram: BTreeMap<String, f64>,
+    pub eeprom_active: BTreeMap<String, f64>,
+    pub eeprom_prev: BTreeMap<String, f64>,
+    pub rom_default: BTreeMap<String, f64>,
+    pub calcheck: BTreeMap<String, f64>,
+    pub setup_params: BTreeMap<String, String>,
+
+    /// Deterministic initial unadjusted hardware drift per range (~20–45 ppm).
+    pub initial_range_bias_ppm: BTreeMap<String, f64>,
+    /// Characterized baseline deviation from nominal for each passive resistor artifact (ppm).
+    pub resistor_char_ppm: BTreeMap<String, f64>,
+
+    /// Active `CAL_RNG` state (`(range_token, cal_point, pending_tw_candidate)`).
+    active_cal_rng: Option<(String, f64, f64)>,
+    pending_incr_delta: f64,
+
+    rng: SimRng,
+    tx_queue: VecDeque<SimReply>,
+}
+
+impl Sim5720AState {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = SimRng::new(seed);
+
+        let mut rom_default = BTreeMap::new();
+        let mut eeprom_active = BTreeMap::new();
+        let mut eeprom_prev = BTreeMap::new();
+
+        // Real V1.4 named mainframe, AC, ohms, current, wideband, and 5725A constants.
+        let named_defaults: &[(&str, f64)] = &[
+            ("D3P", 398.17500),
+            ("D3M", 398.17500),
+            ("D4P", 398.17500),
+            ("D4M", 398.17500),
+            ("KV6", 6.7500000),
+            ("KV13", 13.500000),
+            ("BV6", 6.7500000),
+            ("BV13", 13.500000),
+            ("KDAC", 16500.0),
+            ("KADC", 7.85e-8),
+            ("DACLIN", 0.0),
+            ("APDC", 0.125),
+            ("KZAL", 10.0),
+            ("ZA220", 0.0),
+            ("ZA2V", 0.0),
+            ("D1P", 0.0),
+            ("D1G", 50.0),
+            ("D2P", 0.0),
+            ("D2G", 5.0),
+            ("D3G", 3078.0),
+            ("D3N", 3078.0),
+            ("D4G", 1539.0),
+            ("D4N", 1539.0),
+            ("D5P", 0.0),
+            ("D5G", -0.05),
+            ("D6P", 0.0),
+            ("D6G", -0.01),
+            ("KRMS", 0.0),
+            ("OSUP", 800.0),
+            ("OSDN", -800.0),
+            ("A1G", 1000.0),
+            ("A1S", -1.5e-14),
+            ("A2G", 1000.0),
+            ("A2S", -1.125e-14),
+            ("A3G", 10.0),
+            ("A3S", 5.2e-15),
+            ("A4G", 3.1622778),
+            ("A4S", 1.4e-14),
+            ("A4D", 100.0),
+            ("A6FH", 1.0e6),
+            ("A6FI", 1.000003),
+            ("A6FJ", 1.0), // ROM default 1.0; calibrated units store -10.0 V ref
+            ("A6FK", 1.0), // ROM default 1.0; calibrated units store -10000.0 Ohm ref
+            ("A6FL", 1.0), // ROM default 1.0; calibrated units store -1.0 Ohm ref
+            ("A7G", 0.01),
+            ("WB_FLAT_TEMP", 23.0),
+            ("ABG", -0.01),
+            ("ABS", 0.0),
+            ("CAL5725_TEMP", 23.0),
+        ];
+
+        for &(name, def_val) in named_defaults {
+            rom_default.insert(name.to_string(), def_val);
+            let active_val = match name {
+                "A6FJ" => -10.000018,
+                "A6FK" => -10000.042,
+                "A6FL" => -1.000006,
+                "KV6" => 6.7500824,
+                "KV13" => 13.500194,
+                "D3P" => 398.17612,
+                "D3M" => 398.17488,
+                _ => {
+                    if def_val.abs() > 1e-9 {
+                        def_val * (1.0 + rng.gauss(0.0, 12.0) * 1e-6)
+                    } else {
+                        def_val
+                    }
+                }
+            };
+            let prev_val = match name {
+                "A6FJ" => -10.000011,
+                "A6FK" => -10000.035,
+                "A6FL" => -1.000003,
+                _ => {
+                    if def_val.abs() > 1e-9 {
+                        active_val * (1.0 + rng.gauss(0.0, 4.0) * 1e-6)
+                    } else {
+                        def_val
+                    }
+                }
+            };
+            eeprom_active.insert(name.to_string(), active_val);
+            eeprom_prev.insert(name.to_string(), prev_val);
+        }
+
+        // Populate remaining V1.4 mainframe/AC/wideband constants so total count == 435
+        // (375 banked constants + 60 unbanked TW1..TW60 = 435 constants, matching V1.4 CAL_CLST?).
+        let target_non_tw = 375usize;
+        let mut idx = 1usize;
+        while rom_default.len() < target_non_tw {
+            let cname = format!("C6F{:03}", idx);
+            idx += 1;
+            if rom_default.contains_key(&cname) {
+                continue;
+            }
+            rom_default.insert(cname.clone(), 1.0);
+            let act = 1.0 + rng.gauss(0.0, 15.0) * 1e-6;
+            let prv = act * (1.0 + rng.gauss(0.0, 3.0) * 1e-6);
+            eeprom_active.insert(cname.clone(), act);
+            eeprom_prev.insert(cname, prv);
+        }
+
+        // All 60 TW1..TW60 range adjustment multipliers default to 1.0 (unbanked in EEPROM).
+        for k in 1..=60 {
+            let tw = format!("TW{k}");
+            rom_default.insert(tw.clone(), 1.0);
+            eeprom_active.insert(tw.clone(), 1.0);
+            eeprom_prev.insert(tw, 1.0);
+        }
+
+        let ram = eeprom_active.clone();
+        let calcheck = eeprom_active.clone();
+
+        // Deterministic initial ~20–45 ppm drift biases across all 40 calibratable ranges.
+        let mut initial_range_bias_ppm = BTreeMap::new();
+        for (i, &(range_tok, _)) in CALIBRATABLE_RANGES.iter().enumerate() {
+            let mag = 22.0 + ((i * 7) % 23) as f64 + rng.gauss(0.0, 0.8).abs();
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            initial_range_bias_ppm.insert(range_tok.to_string(), sign * mag.clamp(20.0, 45.0));
+        }
+
+        // Characterized resistor artifact offsets (~ -60 to +60 ppm from nominal, as on real 5720A).
+        let mut resistor_char_ppm = BTreeMap::new();
+        for (i, &(r_tok, _)) in OHM_RANGES.iter().enumerate() {
+            if r_tok == "OHM0" {
+                resistor_char_ppm.insert(r_tok.to_string(), 0.0);
+            } else {
+                let sign = if i % 2 == 0 { -1.0 } else { 1.0 };
+                let offset = sign * (18.0 + ((i * 11) % 37) as f64);
+                resistor_char_ppm.insert(r_tok.to_string(), offset);
+            }
+        }
+
+        let mut setup_params = BTreeMap::new();
+        setup_params.insert("BOOT_CHAN".into(), "6".into());
+        setup_params.insert("REM_BAUD".into(), "9".into());
+        setup_params.insert("REM_CHAN".into(), "4".into());
+        setup_params.insert("REM_GPIB".into(), "1".into());
+        setup_params.insert("REM_ADDR".into(), "9".into());
+        setup_params.insert("UNC_TEMP".into(), "23".into());
+        setup_params.insert("UT_DEBUG".into(), "0".into());
+        setup_params.insert("UT_WIZARD".into(), "0".into());
+        setup_params.insert("CAL_INTERVAL".into(), "365".into());
+        setup_params.insert("SPEC_CONF".into(), "CONF99".into());
+        setup_params.insert("MFC_STRING".into(), "5720A".into());
+        setup_params.insert("5700_SET".into(), "0".into());
+        setup_params.insert("WB_GAIN_SET".into(), "0".into());
+        setup_params.insert("WB_FLAT_SET".into(), "0".into());
+        setup_params.insert("ZERO_DATE".into(), "260930".into());
+        setup_params.insert("ALL_DATE".into(), "260929".into());
+
+        Self {
+            model: "5720A".to_string(),
+            serial: "0".to_string(),
+            firmware: "1.4+B+*".to_string(),
+            cal_switch_enabled: true,
+            cal_secure_5730_unlocked: false,
+            wizard_unlocked: false,
+            operate: false,
+            extsense: false,
+            extguard: false,
+            rangelck: false,
+            locked_range: None,
+            cur_post: "NORMAL".to_string(),
+            value: 0.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            cal_intv: 365,
+            cal_conf: "CONF99".to_string(),
+            datefmt: "MDY".to_string(),
+            rpt_str: "5720A".to_string(),
+            clock_str: "261203,120000".to_string(),
+            cal_date_cal: "260929".to_string(),
+            cal_date_zero: "260930".to_string(),
+            cal_temp_cal_c: 23.0,
+            cal_temp_zero_c: 23.0,
+            pending_cal_temp_c: 23.0,
+            esr: 0,
+            ese: 0,
+            faults: Vec::new(),
+            ram,
+            eeprom_active,
+            eeprom_prev,
+            rom_default,
+            calcheck,
+            setup_params,
+            initial_range_bias_ppm,
+            resistor_char_ppm,
+            active_cal_rng: None,
+            pending_incr_delta: 0.0,
+            rng,
+            tx_queue: VecDeque::new(),
+        }
+    }
+    pub fn push_fault(&mut self, code: u16) {
+        self.faults.push(code);
+        self.esr |= 0x08; // Device Dependent Error bit
+    }
+
+    pub fn stb_byte(&self) -> u8 {
+        if self.faults.is_empty() {
+            0
+        } else {
+            0x08
+        }
+    }
+
+    pub fn isr_word(&self) -> u16 {
+        let mut bits: u16 = 2048; // Settled bit (bit 11)
+        if !self.operate {
+            bits |= 4096; // Standby indicator bit 12 in V1.4
+        } else {
+            bits |= 1; // Bit 0 = OPERATE
+        }
+        if self.extguard {
+            bits |= 2; // Bit 1 = EXTGUARD
+        }
+        if self.extsense {
+            bits |= 4; // Bit 2 = EXTSENSE
+        }
+        bits
+    }
+
+    pub fn active_function(&self) -> &'static str {
+        match self.unit.as_str() {
+            "V" => {
+                if self.freq_hz > 0.0 {
+                    "ACV"
+                } else {
+                    "DCV"
+                }
+            }
+            "A" => {
+                if self.freq_hz > 0.0 {
+                    "ACI"
+                } else {
+                    "DCI"
+                }
+            }
+            _ => "OHM",
+        }
+    }
+
+    pub fn active_range_token(&self) -> String {
+        if let Some((ref r_tok, _, _)) = self.active_cal_rng {
+            return r_tok.clone();
+        }
+        let func = self.active_function();
+        if func == "OHM" {
+            let mut best = "OHM0";
+            let mut best_diff = f64::INFINITY;
+            for &(name, nom) in OHM_RANGES {
+                let d = (nom - self.value.abs()).abs();
+                if d < best_diff {
+                    best_diff = d;
+                    best = name;
+                }
+            }
+            return best.to_string();
+        }
+        if self.rangelck {
+            if let Some(ref locked) = self.locked_range {
+                return locked.clone();
+            }
+        }
+        let table = match func {
+            "DCV" => DCV_RANGES,
+            "ACV" => ACV_RANGES,
+            "DCI" => DCI_RANGES,
+            "ACI" => ACI_RANGES,
+            _ => DCV_RANGES,
+        };
+        let mag = self.value.abs();
+        for &(name, fs) in table {
+            if mag <= fs * (1.0 + 1e-9) {
+                return name.to_string();
+            }
+        }
+        table
+            .last()
+            .map(|(n, _)| (*n).to_string())
+            .unwrap_or_else(|| "DC11V".to_string())
+    }
+
+    fn effective_tw(&self, range_tok: &str) -> f64 {
+        if let Some((ref active_r, _, cand_tw)) = self.active_cal_rng {
+            if active_r.eq_ignore_ascii_case(range_tok) {
+                return cand_tw;
+            }
+        }
+        if let Some(tw_key) = tw_name_for_range(range_tok) {
+            self.ram.get(tw_key).copied().unwrap_or(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Returns what `OUT?` reports: programmed value for V/A, or characterized standard value for OHM.
+    pub fn reported_out_value(&self) -> f64 {
+        if self.active_function() == "OHM" {
+            let r_tok = self.active_range_token();
+            let char_ppm = self.resistor_char_ppm.get(&r_tok).copied().unwrap_or(0.0);
+            let tw = self.effective_tw(&r_tok);
+            self.value * (1.0 + char_ppm * 1e-6) * tw
+        } else {
+            self.value
+        }
+    }
+
+    /// Returns actual physical quantity at the output binding posts (`None` when in `STBY`).
+    pub fn terminal_output(&self) -> Option<f64> {
+        if !self.operate {
+            return None;
+        }
+        let r_tok = self.active_range_token();
+        let bias_ppm = self
+            .initial_range_bias_ppm
+            .get(&r_tok)
+            .copied()
+            .unwrap_or(0.0);
+        if self.active_function() == "OHM" {
+            let char_ppm = self.resistor_char_ppm.get(&r_tok).copied().unwrap_or(0.0);
+            Some(self.value * (1.0 + (char_ppm + bias_ppm) * 1e-6))
+        } else {
+            let tw = self.effective_tw(&r_tok);
+            Some(self.value * tw * (1.0 + bias_ppm * 1e-6))
+        }
+    }
+
+    fn check_cal_write_allowed(&mut self) -> bool {
+        if !self.cal_switch_enabled {
+            self.push_fault(838);
+            return false;
+        }
+        if self.model.eq_ignore_ascii_case("5730A") && !self.cal_secure_5730_unlocked {
+            self.push_fault(838);
+            return false;
+        }
+        true
+    }
+
+    fn clear_io(&mut self) {
+        self.tx_queue.clear();
+    }
+
+    fn handle_command_chain(&mut self, full_cmd: &str) {
+        for raw_sub in full_cmd.split(';') {
+            let sub = raw_sub.trim();
+            if !sub.is_empty() {
+                self.handle_single_command(sub);
+            }
+        }
+    }
+
+    fn handle_single_command(&mut self, sub: &str) {
+        let collapsed = sub.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (head_raw, arg_raw) = match collapsed.split_once(' ') {
+            Some((h, a)) => (h, a.trim()),
+            None => (collapsed.as_str(), ""),
+        };
+        let head = head_raw.to_uppercase();
+
+        match head.as_str() {
+            // --- IEEE-488.2 & Status Queries ---
+            "*IDN?" => {
+                let reply = format!("FLUKE,{},{},{}", self.model, self.serial, self.firmware);
+                self.tx_queue.push_back(SimReply::Message(reply));
+            }
+            "*OPT?" => {
+                let modules = [
+                    "\"Switching Matrix\"",
+                    "\"DC Volt Module  \"",
+                    "\"AC Volt Module  \"",
+                    "\"220V Module     \"",
+                    "\"1100V/2A Module \"",
+                    "\"Current Module  \"",
+                    "\"Ohms Module     \"",
+                    "\"Wideband Module \"",
+                    "\"Hires Osc Module\"",
+                    "\"Rear Panel      \"",
+                ];
+                self.tx_queue
+                    .push_back(SimReply::Message(modules.join(",")));
+            }
+            "ISR?" => {
+                let isr = self.isr_word();
+                self.tx_queue.push_back(SimReply::Message(isr.to_string()));
+            }
+            "*STB?" => {
+                let stb = self.stb_byte();
+                self.tx_queue.push_back(SimReply::Message(stb.to_string()));
+            }
+            "*ESR?" => {
+                let v = self.esr;
+                self.esr = 0;
+                self.tx_queue.push_back(SimReply::Message(v.to_string()));
+            }
+            "*ESE?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.ese.to_string()));
+            }
+            "*ESE" => {
+                if let Ok(v) = arg_raw.parse::<u8>() {
+                    self.ese = v;
+                } else {
+                    self.push_fault(2207);
+                }
+            }
+            "*OPC?" => {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
+            }
+            "*OPC" | "*WAI" => {}
+            "*CLS" => {
+                self.faults.clear();
+                self.esr = 0;
+            }
+            "*RST" => {
+                self.operate = false;
+                self.extsense = false;
+                self.extguard = false;
+                self.rangelck = false;
+                self.locked_range = None;
+                self.active_cal_rng = None;
+                self.pending_incr_delta = 0.0;
+                self.value = 0.0;
+                self.unit = "V".to_string();
+                self.freq_hz = 0.0;
+                self.cur_post = "NORMAL".to_string();
+            }
+            "FAULT?" => {
+                let code = self.faults.pop().unwrap_or(0);
+                self.tx_queue.push_back(SimReply::Message(code.to_string()));
+            }
+            "EXPLAIN?" => {
+                if let Ok(code) = arg_raw.parse::<u16>() {
+                    let msg = explain_fault_code(code);
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("\"{msg}\"")));
+                } else {
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                }
+            }
+            "OUT?" => {
+                let val = self.reported_out_value();
+                let reply = format!(
+                    "{},{},{}",
+                    fmt_sci_c(val, 7, true),
+                    self.unit,
+                    fmt_sci_c(self.freq_hz, 4, false)
+                );
+                self.tx_queue.push_back(SimReply::Message(reply));
+            }
+            "RANGE?" => {
+                let r = self.active_range_token();
+                self.tx_queue.push_back(SimReply::Message(r));
+            }
+            "STATE?" => {
+                let desc = match self.active_function() {
+                    "DCV" => "DC voltage ",
+                    "ACV" => "AC voltage ",
+                    "DCI" => "DC current ",
+                    "ACI" => "AC current ",
+                    _ => "Resistance ",
+                };
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("0,\"{desc}\"")));
+            }
+            "CUR_POST?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.cur_post.clone()));
+            }
+            "CUR_POST" => {
+                let up = arg_raw.to_uppercase();
+                if up == "NORMAL" || up == "AUX" {
+                    self.cur_post = up;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "CALDONE?" => {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
+            }
+            "FATALITY?" => {
+                // V1.4 embeds a raw LF inside quotes, testing EOI framing.
+                self.tx_queue
+                    .push_back(SimReply::Message("\"\n\"".to_string()));
+            }
+            "LIMIT?" => {
+                self.tx_queue.push_back(SimReply::Message(
+                    "+1.1000000E+03,-1.1000000E+03,+2.2000000E+00,-2.2000000E+00".to_string(),
+                ));
+            }
+            "RPT_STR?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.rpt_str)));
+            }
+            "RPT_STR" => {
+                if !self.cal_switch_enabled {
+                    self.push_fault(855);
+                } else {
+                    self.rpt_str = arg_raw.trim_matches('"').trim_matches('\'').to_string();
+                }
+            }
+            "CLOCK" => {
+                if !self.cal_switch_enabled {
+                    self.push_fault(838);
+                } else {
+                    self.clock_str = arg_raw.to_string();
+                }
+            }
+            "SP_SET?" => {
+                self.tx_queue.push_back(SimReply::Message(
+                    "9600,TERM,XON,DBIT8,SBIT1,PNONE,CRLF".to_string(),
+                ));
+            }
+            "UNCERT?" => {
+                let reply = self.compute_uncert_reply();
+                self.tx_queue.push_back(SimReply::Message(reply));
+            }
+
+            // --- Calibration Metadata Queries & Settings ---
+            "CAL_INTV?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.cal_intv.to_string()));
+            }
+            "CAL_INTV" => match arg_raw.parse::<u32>() {
+                Ok(d @ (1 | 90 | 180 | 365)) => {
+                    self.cal_intv = d;
+                    self.setup_params
+                        .insert("CAL_INTERVAL".into(), d.to_string());
+                }
+                _ => self.push_fault(2207),
+            },
+            "CAL_CONF?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.cal_conf.clone()));
+            }
+            "CAL_CONF" => {
+                let up = arg_raw.to_uppercase();
+                if up == "CONF99" || up == "CONF95" {
+                    self.cal_conf = up.clone();
+                    self.setup_params.insert("SPEC_CONF".into(), up);
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "DATEFMT" => {
+                let up = arg_raw.to_uppercase();
+                if matches!(up.as_str(), "MDY" | "DMY" | "YMD") {
+                    self.datefmt = up;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "CAL_DATE?" => {
+                // V1.4 ROM TRAP: bare `CAL_DATE?` or unknown keyword silently hangs until timeout!
+                match arg_raw.to_uppercase().as_str() {
+                    "CAL" => self
+                        .tx_queue
+                        .push_back(SimReply::Message(self.cal_date_cal.clone())),
+                    "ZERO" => self
+                        .tx_queue
+                        .push_back(SimReply::Message(self.cal_date_zero.clone())),
+                    _ => self.tx_queue.push_back(SimReply::SilentTimeout),
+                }
+            }
+            "CAL_DAYS?" => match arg_raw.to_uppercase().as_str() {
+                "CAL" => self.tx_queue.push_back(SimReply::Message("65".to_string())),
+                "ZERO" => self.tx_queue.push_back(SimReply::Message("64".to_string())),
+                _ => self.tx_queue.push_back(SimReply::SilentTimeout),
+            },
+            "CAL_TEMP?" => match arg_raw.to_uppercase().as_str() {
+                "CAL" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(format!("{:+.1}", self.cal_temp_cal_c))),
+                _ => {
+                    // V1.4 ROM refuses CAL_TEMP? ZERO (and invalid keywords) with fault 2203 + silence.
+                    self.push_fault(2203);
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                }
+            },
+            "CAL_TEMP" => {
+                if let Ok(t) = arg_raw.parse::<f64>() {
+                    if (15.0..=35.0).contains(&t) {
+                        self.pending_cal_temp_c = t;
+                    } else {
+                        self.push_fault(2207);
+                    }
+                } else {
+                    self.push_fault(2207);
+                }
+            }
+            "CAL_SECURE" => {
+                let up = arg_raw.to_uppercase();
+                if up.starts_with("OFF") {
+                    self.cal_secure_5730_unlocked = true;
+                } else if up.starts_with("ON") {
+                    self.cal_secure_5730_unlocked = false;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+
+            // --- Output & Terminal Control ---
+            "OPER" => {
+                self.operate = true;
+            }
+            "STBY" => {
+                self.operate = false;
+            }
+            "EXTSENSE" => {
+                let up = arg_raw.to_uppercase();
+                if up == "ON" {
+                    if self.active_function() == "OHM" && self.value.abs() > EXTSENSE_MAX_OHM {
+                        self.push_fault(828);
+                    } else {
+                        self.extsense = true;
+                    }
+                } else if up == "OFF" {
+                    self.extsense = false;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "EXTGUARD" => {
+                let up = arg_raw.to_uppercase();
+                if up == "ON" {
+                    self.extguard = true;
+                } else if up == "OFF" {
+                    self.extguard = false;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "RANGELCK" => {
+                let up = arg_raw.to_uppercase();
+                if up == "ON" {
+                    self.rangelck = true;
+                    self.locked_range = Some(self.active_range_token());
+                } else if up == "OFF" {
+                    self.rangelck = false;
+                    self.locked_range = None;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "OUT" => {
+                self.handle_out(arg_raw);
+            }
+
+            // --- Constant Lists & Calibration Reports ---
+            "CAL_CLST?" => match arg_raw.to_uppercase().as_str() {
+                "CAL" => {
+                    let mut buf = String::with_capacity(self.eeprom_active.len() * 28);
+                    for (k, v) in &self.eeprom_active {
+                        buf.push_str(&format!("{k},{}\n", fmt_sci_c(*v, 12, true)));
+                    }
+                    self.tx_queue
+                        .push_back(SimReply::Message(buf.trim_end().to_string()));
+                }
+                "PREV" => {
+                    let mut buf = String::with_capacity(self.eeprom_prev.len() * 28);
+                    for (k, prev_v) in &self.eeprom_prev {
+                        let val = if k.starts_with("TW") {
+                            // TW1..TW60 have no PREVIOUS bank copy; they live solely in Bank 0.
+                            self.eeprom_active.get(k).copied().unwrap_or(*prev_v)
+                        } else {
+                            *prev_v
+                        };
+                        buf.push_str(&format!("{k},{}\n", fmt_sci_c(val, 12, true)));
+                    }
+                    self.tx_queue
+                        .push_back(SimReply::Message(buf.trim_end().to_string()));
+                }
+                "CHECK" => {
+                    let mut buf = String::with_capacity(self.calcheck.len() * 28);
+                    for (k, v) in &self.calcheck {
+                        buf.push_str(&format!("{k},{}\n", fmt_sci_c(*v, 12, true)));
+                    }
+                    self.tx_queue
+                        .push_back(SimReply::Message(buf.trim_end().to_string()));
+                }
+                _ => self.tx_queue.push_back(SimReply::SilentTimeout),
+            },
+            "CAL_SLST?" => {
+                if arg_raw.eq_ignore_ascii_case("CAL") || arg_raw.eq_ignore_ascii_case("PREV") {
+                    let mut buf = String::new();
+                    for (k, v) in &self.setup_params {
+                        buf.push_str(&format!("{k},{v}\n"));
+                    }
+                    self.tx_queue
+                        .push_back(SimReply::Message(buf.trim_end().to_string()));
+                } else {
+                    self.push_fault(2203);
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                }
+            }
+            "CAL_RPT?" => {
+                let up = arg_raw.to_uppercase();
+                if up == "CAL" || up == "CHECK" {
+                    let src = if up == "CHECK" {
+                        &self.calcheck
+                    } else {
+                        &self.eeprom_active
+                    };
+                    let ref_map = if up == "CHECK" {
+                        &self.eeprom_active
+                    } else {
+                        &self.eeprom_prev
+                    };
+                    let mut report = format!(
+                        "FLUKE {} CALIBRATION REPORT ({})\nSN: {}  CAL DATE: {}  TEMP: {:.1} C\n",
+                        self.model, up, self.serial, self.cal_date_cal, self.cal_temp_cal_c
+                    );
+                    for key in ["D3P", "D3M", "KV6", "KV13", "A6FJ", "A6FK", "A6FL"] {
+                        let cur = src.get(key).copied().unwrap_or(0.0);
+                        let old = ref_map.get(key).copied().unwrap_or(cur);
+                        let shift_ppm = if old.abs() > 1e-12 {
+                            ((cur - old) / old.abs()) * 1e6
+                        } else {
+                            0.0
+                        };
+                        report.push_str(&format!(
+                            "{key:<8} NEW={cur:+.8E} REF={old:+.8E} SHIFT={shift_ppm:+.2} PPM\n"
+                        ));
+                    }
+                    self.tx_queue
+                        .push_back(SimReply::Message(report.trim_end().to_string()));
+                } else {
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                }
+            }
+            "CAL_SHIFT?" => {
+                let mut out = String::new();
+                for key in ["KV6", "KV13", "D3P", "A6FJ", "A6FK", "A6FL"] {
+                    let chk = self.calcheck.get(key).copied().unwrap_or(1.0);
+                    let act = self.eeprom_active.get(key).copied().unwrap_or(1.0);
+                    let ppm = if act.abs() > 1e-12 {
+                        ((chk - act) / act.abs()) * 1e6
+                    } else {
+                        0.0
+                    };
+                    out.push_str(&format!("{key},{ppm:+.3},PPM\n"));
+                }
+                self.tx_queue
+                    .push_back(SimReply::Message(out.trim_end().to_string()));
+            }
+
+            // --- Per-Range Adjustment (`CAL_RNG`, `INCR`, `FORMAT RNG`) ---
+            "CAL_RNG" => {
+                self.handle_cal_rng(arg_raw);
+            }
+            "INCR" => {
+                if let Ok(delta) = arg_raw
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .parse::<f64>()
+                {
+                    self.pending_incr_delta += delta;
+                } else if let Ok((q, _)) = parse_rom_quantity(arg_raw) {
+                    self.pending_incr_delta += q;
+                } else {
+                    self.push_fault(2207);
+                }
+            }
+            "FORMAT" => {
+                if arg_raw.eq_ignore_ascii_case("RNG") {
+                    if self.check_cal_write_allowed() {
+                        self.active_cal_rng = None;
+                        self.pending_incr_delta = 0.0;
+                        for k in 1..=60 {
+                            let tw = format!("TW{k}");
+                            self.ram.insert(tw.clone(), 1.0);
+                            self.eeprom_active.insert(tw.clone(), 1.0);
+                            self.eeprom_prev.insert(tw.clone(), 1.0);
+                            self.calcheck.insert(tw, 1.0);
+                        }
+                    }
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+
+            // --- Zero & External Artifact Calibration (`CAL_ZERO`, `CAL_REF`, `CAL_ADJ`, `CAL_CHK`, `CAL_STORE`) ---
+            "CAL_ZERO" => {
+                if self.check_cal_write_allowed() {
+                    self.operate = false;
+                    self.cal_date_zero = "261203".to_string();
+                    self.cal_temp_zero_c = self.pending_cal_temp_c;
+                    self.setup_params
+                        .insert("ZERO_DATE".into(), self.cal_date_zero.clone());
+                    let zero_trim = self.rng.gauss(0.0, 1e-8);
+                    self.ram.insert("ZA220".into(), zero_trim);
+                    self.eeprom_active.insert("ZA220".into(), zero_trim);
+                }
+            }
+            "CAL_REF" => {
+                if self.check_cal_write_allowed() {
+                    let cleaned = arg_raw.replace(',', " ");
+                    if let Ok((si_val, unit_opt)) = parse_rom_quantity(&cleaned) {
+                        match unit_opt {
+                            Some("V") => {
+                                if si_val > 0.0 {
+                                    // +10 V standard stored negated in A6FJ (id 224)
+                                    self.calcheck.insert("A6FJ".into(), -si_val);
+                                } else {
+                                    // -10 V reversal ref
+                                    let d3m = self.calcheck.get("D3M").copied().unwrap_or(398.175);
+                                    self.calcheck.insert("D3M".into(), d3m * (1.0 + 1.1e-6));
+                                }
+                            }
+                            Some("OHM") => {
+                                if si_val.abs() >= 100.0 {
+                                    // 10 kOhm standard stored negated in A6FK (id 225)
+                                    self.calcheck.insert("A6FK".into(), -si_val.abs());
+                                } else {
+                                    // 1 Ohm standard stored negated in A6FL (id 226)
+                                    self.calcheck.insert("A6FL".into(), -si_val.abs());
+                                }
+                            }
+                            _ => self.push_fault(813),
+                        }
+                    } else {
+                        self.push_fault(2207);
+                    }
+                }
+            }
+            "CAL_ADJ" => {
+                if self.check_cal_write_allowed() {
+                    self.populate_internal_calcheck_shifts();
+                }
+            }
+            "CAL_CHK" => {
+                self.populate_internal_calcheck_shifts();
+            }
+            "CAL_STORE" => {
+                if self.check_cal_write_allowed() {
+                    // 1. Flip A/B bank: non-TW constants in eeprom_active become eeprom_prev,
+                    //    and calcheck commits into eeprom_active + ram.
+                    let keys: Vec<String> = self.eeprom_active.keys().cloned().collect();
+                    for k in keys {
+                        if k.starts_with("TW") {
+                            continue;
+                        }
+                        if let Some(&old_act) = self.eeprom_active.get(&k) {
+                            self.eeprom_prev.insert(k.clone(), old_act);
+                        }
+                        if let Some(&new_val) = self.calcheck.get(&k) {
+                            self.eeprom_active.insert(k.clone(), new_val);
+                            self.ram.insert(k, new_val);
+                        }
+                    }
+                    // 2. Service Manual §3-10 invariant: CAL_STORE resets ALL TW1..TW60 = 1.0!
+                    self.active_cal_rng = None;
+                    self.pending_incr_delta = 0.0;
+                    for k in 1..=60 {
+                        let tw = format!("TW{k}");
+                        self.ram.insert(tw.clone(), 1.0);
+                        self.eeprom_active.insert(tw.clone(), 1.0);
+                        self.eeprom_prev.insert(tw.clone(), 1.0);
+                        self.calcheck.insert(tw, 1.0);
+                    }
+                    // 3. Toggle 5700_SET bank flag (0 <-> 85 / 0x55) and stamp CAL_DATE? CAL & temp.
+                    let next_bank =
+                        if self.setup_params.get("5700_SET").map(String::as_str) == Some("85") {
+                            "0"
+                        } else {
+                            "85"
+                        };
+                    self.setup_params
+                        .insert("5700_SET".into(), next_bank.into());
+                    self.cal_date_cal = "261203".to_string();
+                    self.cal_temp_cal_c = self.pending_cal_temp_c;
+                    self.setup_params
+                        .insert("ALL_DATE".into(), self.cal_date_cal.clone());
+                }
+            }
+
+            // --- Service Wizard & Guarded CCO Access (`WIZARD`, `GETCCO`, `SETCCO`) ---
+            "WIZARD" => {
+                if arg_raw.eq_ignore_ascii_case("ELBERETH") {
+                    self.wizard_unlocked = true;
+                    self.setup_params.insert("UT_WIZARD".into(), "1".into());
+                } else if self.wizard_unlocked {
+                    self.wizard_unlocked = false;
+                    self.setup_params.insert("UT_WIZARD".into(), "0".into());
+                } else {
+                    self.push_fault(4400);
+                }
+            }
+            "GETCCO" => {
+                if !self.wizard_unlocked {
+                    self.push_fault(2217);
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                } else {
+                    let key = arg_raw.trim().to_uppercase();
+                    if let Some(&def_v) = self.rom_default.get(&key) {
+                        let ram_v = self.ram.get(&key).copied().unwrap_or(def_v);
+                        let eep_v = self.eeprom_active.get(&key).copied().unwrap_or(def_v);
+                        let prv_v = if key.starts_with("TW") {
+                            eep_v
+                        } else {
+                            self.eeprom_prev.get(&key).copied().unwrap_or(def_v)
+                        };
+                        let chk_v = self.calcheck.get(&key).copied().unwrap_or(def_v);
+                        let lines = format!(
+                            "\"RAM\",{}\n\"EEPROM\",{}\n\"DEFAULT\",{}\n\"PREVIOUS\",{}\n\"CALCHECK\",{}",
+                            fmt_sci_c(ram_v, 12, true),
+                            fmt_sci_c(eep_v, 12, true),
+                            fmt_sci_c(def_v, 12, true),
+                            fmt_sci_c(prv_v, 12, true),
+                            fmt_sci_c(chk_v, 12, true),
+                        );
+                        self.tx_queue.push_back(SimReply::Message(lines));
+                    } else {
+                        self.push_fault(400);
+                        self.tx_queue.push_back(SimReply::SilentTimeout);
+                    }
+                }
+            }
+            "SETCCO" => {
+                if !self.wizard_unlocked {
+                    self.push_fault(2217);
+                } else if self.check_cal_write_allowed() {
+                    let toks: Vec<&str> = arg_raw
+                        .split(|c: char| c.is_whitespace() || c == ',')
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if toks.len() >= 2 {
+                        let key = toks[0].to_uppercase();
+                        if !self.rom_default.contains_key(&key) {
+                            self.push_fault(400);
+                        } else if let Ok(val) = toks[1].parse::<f64>() {
+                            self.ram.insert(key.clone(), val);
+                            self.eeprom_active.insert(key.clone(), val);
+                            if key.starts_with("TW") {
+                                self.eeprom_prev.insert(key, val);
+                            }
+                        } else {
+                            self.push_fault(2207);
+                        }
+                    } else {
+                        self.push_fault(2207);
+                    }
+                }
+            }
+
+            _ => {
+                if head.ends_with('?') {
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                } else {
+                    self.push_fault(2200);
+                }
+            }
+        }
+    }
+
+    fn populate_internal_calcheck_shifts(&mut self) {
+        let a6fj = self.calcheck.get("A6FJ").copied().unwrap_or(-10.0).abs();
+        let ref_ratio = if a6fj > 9.0 { a6fj / 10.0 } else { 1.0 };
+        for &(key, drift_ppm) in &[
+            ("KV6", 1.8),
+            ("KV13", 2.1),
+            ("D3P", -1.4),
+            ("D4P", -1.2),
+            ("KDAC", 0.9),
+        ] {
+            let cur = self.eeprom_active.get(key).copied().unwrap_or(1.0);
+            let updated = cur * ref_ratio * (1.0 + drift_ppm * 1e-6);
+            self.calcheck.insert(key.to_string(), updated);
+        }
+    }
+
+    fn handle_out(&mut self, arg: &str) {
+        self.active_cal_rng = None;
+        self.pending_incr_delta = 0.0;
+
+        let mut next_val = self.value;
+        let mut next_unit = self.unit.clone();
+        let mut next_freq = self.freq_hz; // V1.4 QUIRK: retains prior frequency if omitted!
+        let mut amp_seen = false;
+        let mut freq_seen = false;
+
+        let parts: Vec<&str> = arg
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            self.push_fault(2207);
+            return;
+        }
+
+        for part in parts {
+            match parse_rom_quantity(part) {
+                Ok((q, Some("HZ"))) => {
+                    next_freq = q;
+                    freq_seen = true;
+                }
+                Ok((q, Some(u @ ("V" | "A" | "OHM")))) => {
+                    next_val = q;
+                    next_unit = u.to_string();
+                    amp_seen = true;
+                }
+                Ok((q, None)) => {
+                    next_val = q;
+                    amp_seen = true;
+                }
+                _ => {
+                    self.push_fault(2207);
+                    return;
+                }
+            }
+        }
+
+        if next_unit == "OHM" {
+            if freq_seen && next_freq != 0.0 {
+                self.push_fault(812);
+                return;
+            }
+            // V1.4 QUIRK: `OUT 100 MOHM` while `EXTSENSE ON` raises 835 and leaves prior output untouched!
+            if amp_seen && self.extsense && next_val.abs() > EXTSENSE_MAX_OHM {
+                self.push_fault(835);
+                return;
+            }
+            next_freq = 0.0;
+        }
+
+        self.value = next_val;
+        self.unit = next_unit;
+        self.freq_hz = next_freq;
+
+        // Unlock range lock if new setpoint exceeds locked range full scale or changes function.
+        if self.rangelck {
+            if let Some(ref locked) = self.locked_range.clone() {
+                if let Some((locked_fn, fs)) = range_full_scale(locked) {
+                    if locked_fn != self.active_function() || self.value.abs() > fs * (1.0 + 1e-9) {
+                        self.rangelck = false;
+                        self.locked_range = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_cal_rng(&mut self, arg: &str) {
+        let up = arg.trim().to_uppercase();
+        if up == "NULL" {
+            if let Some((r_tok, cal_pt, cur_cand)) = self.active_cal_rng.clone() {
+                let delta = self.pending_incr_delta;
+                self.pending_incr_delta = 0.0;
+                // On V/A: delta = cal_point - measured; positive delta boosts output via TW.
+                // On OHM: delta = measured - stored_out; positive delta boosts OUT? characterization via TW.
+                let ref_denom = if r_tok.starts_with("OHM") {
+                    self.reported_out_value().abs().max(1e-12)
+                } else {
+                    cal_pt.abs().max(1e-12)
+                };
+                let rel_adj = delta / ref_denom;
+                // Add realistic ~0.12 ppm DAC / characterization quantization floor.
+                let residual_ppm = self.rng.gauss(0.0, 0.08).clamp(-0.18, 0.18);
+                let new_cand = cur_cand * (1.0 + rel_adj + residual_ppm * 1e-6);
+                self.active_cal_rng = Some((r_tok, cal_pt, new_cand));
+            } else {
+                self.push_fault(2203);
+            }
+            return;
+        }
+
+        if up == "STORE" {
+            if !self.check_cal_write_allowed() {
+                return;
+            }
+            if let Some((r_tok, _cal_pt, cand_tw)) = self.active_cal_rng.take() {
+                self.pending_incr_delta = 0.0;
+                if let Some(tw_name) = tw_name_for_range(&r_tok) {
+                    self.ram.insert(tw_name.to_string(), cand_tw);
+                    self.eeprom_active.insert(tw_name.to_string(), cand_tw);
+                    self.eeprom_prev.insert(tw_name.to_string(), cand_tw);
+                    self.calcheck.insert(tw_name.to_string(), cand_tw);
+                }
+            } else {
+                self.push_fault(2203);
+            }
+            return;
+        }
+
+        // Otherwise: `CAL_RNG <range_token>, <cal_value>[unit]`
+        let parts: Vec<&str> = arg.split(',').map(str::trim).collect();
+        if parts.len() < 2 {
+            self.push_fault(2207);
+            return;
+        }
+        let r_tok = parts[0].trim().to_uppercase();
+        let Some((func, _fs)) = range_full_scale(&r_tok) else {
+            self.push_fault(2203);
+            return;
+        };
+        let Ok((parsed_val, _u)) = parse_rom_quantity(parts[1]) else {
+            self.push_fault(2207);
+            return;
+        };
+
+        if func == "OHM" && self.extsense && parsed_val.abs() > EXTSENSE_MAX_OHM {
+            self.push_fault(835);
+            return;
+        }
+
+        self.unit = match func {
+            "DCV" | "ACV" => "V".to_string(),
+            "DCI" | "ACI" => "A".to_string(),
+            _ => "OHM".to_string(),
+        };
+        self.freq_hz = match func {
+            "ACV" | "ACI" => {
+                if self.freq_hz > 0.0 {
+                    self.freq_hz
+                } else {
+                    1000.0
+                }
+            }
+            _ => 0.0,
+        };
+        self.value = if matches!(func, "OHM" | "ACV" | "ACI") {
+            parsed_val.abs()
+        } else {
+            parsed_val
+        };
+
+        let start_tw = tw_name_for_range(&r_tok)
+            .and_then(|tw| self.ram.get(tw).copied())
+            .unwrap_or(1.0);
+        self.pending_incr_delta = 0.0;
+        self.active_cal_rng = Some((r_tok, self.value, start_tw));
+    }
+
+    fn compute_uncert_reply(&self) -> String {
+        let func = self.active_function();
+        let r_tok = self.active_range_token();
+        let v = self.reported_out_value().abs();
+        let out_unit = match func {
+            "DCV" | "ACV" => "V",
+            "DCI" | "ACI" => "A",
+            _ => "OHM",
+        };
+        // Shape 1: Zero output returns absolute uncertainty in output units.
+        if v == 0.0 {
+            let floor = if func == "OHM" { 5.0e-6 } else { 5.0e-7 };
+            return format!(
+                "   {},{},{}",
+                fmt_sci_c(floor, 4, true),
+                out_unit,
+                self.cal_intv
+            );
+        }
+        // Shape 2: AC2_2MV returns PCT on V1.4 (e.g. 0.259 PCT = 2590 ppm).
+        if r_tok == "AC2_2MV" {
+            let pct = match self.cal_intv {
+                1 => 0.2100,
+                90 => 0.2400,
+                180 => 0.2500,
+                _ => 0.2590,
+            };
+            return format!("   {},PCT,{}", fmt_sci_c(pct, 4, true), self.cal_intv);
+        }
+        let base_ppm = match func {
+            "DCV" => 3.5,
+            "ACV" => 55.0,
+            "DCI" => 35.0,
+            "ACI" => 140.0,
+            _ => 12.0,
+        };
+        let scale = match self.cal_intv {
+            1 => 0.55,
+            90 => 0.78,
+            180 => 0.89,
+            _ => 1.0,
+        };
+        let ppm = base_ppm * scale;
+        // Shape 3: Range-locked below 20% of full scale returns absolute output units.
+        if self.rangelck {
+            if let Some((_, fs)) = range_full_scale(&r_tok) {
+                if fs > 0.0 && v < 0.20 * fs {
+                    let abs_u = (ppm * 1e-6) * fs * 0.15;
+                    return format!(
+                        "   {},{},{}",
+                        fmt_sci_c(abs_u, 4, true),
+                        out_unit,
+                        self.cal_intv
+                    );
+                }
+            }
+        }
+        // Standard PPM shape.
+        format!("   {},PPM,{}", fmt_sci_c(ppm, 4, true), self.cal_intv)
+    }
+}
+
+// ============================================================================
+// 4. Sim3458AState (HP 3458A HPL Reference Multimeter)
+// ============================================================================
+
+/// Complete behavioral model of an HP 3458A 8.5-digit multimeter (HPL command set, never SCPI).
+pub struct Sim3458AState {
+    pub active_function: String,
+    pub meter_range: f64,
+    pub nplc: f64,
+    pub ndig: u8,
+    pub tarm_mode: String,
+    pub trig_mode: String,
+    pub end_mode: String,
+    pub oformat: String,
+    pub qformat: String,
+    pub strict_eoi_framing: bool,
+    pub pending_inflight_reading: Option<String>,
+    pub ocomp: bool,
+    pub lfilter: bool,
+    pub calnum: u32,
+    pub calstr: String,
+    pub internal_temp_base_c: f64,
+    pub last_acal_temp_c: Option<f64>,
+    pub read_count: usize,
+    pub errors: VecDeque<(i32, String)>,
+
+    rng: SimRng,
+    tx_queue: VecDeque<SimReply>,
+}
+
+impl Sim3458AState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            active_function: "DCV".to_string(),
+            meter_range: 10.0,
+            nplc: 10.0,
+            ndig: 9,
+            tarm_mode: "HOLD".to_string(),
+            trig_mode: "AUTO".to_string(),
+            end_mode: "ALWAYS".to_string(),
+            oformat: "ASCII".to_string(),
+            qformat: "NORM".to_string(),
+            strict_eoi_framing: false,
+            pending_inflight_reading: None,
+            ocomp: false,
+            lfilter: false,
+            calnum: 42,
+            calstr: "2025-11-15 LAB STD".to_string(),
+            internal_temp_base_c: 31.4,
+            last_acal_temp_c: Some(31.4),
+            read_count: 0,
+            errors: VecDeque::new(),
+            rng: SimRng::new(seed),
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    /// Configures the simulated 3458A to match a cold power-on bench instrument:
+    /// - `END OFF` (`END 0`): replies lack hardware `EOI` until `END ALWAYS` (`END 2` / `END ON`) is sent,
+    /// - Free-running `TARM AUTO` + `TRIG AUTO` with unread readings already queued in the output buffer,
+    /// - One conversion already mid-integration in the A/D that completes as `TARM HOLD` arrives,
+    /// - `QFORMAT ALPHA` command-header prefixes active until `QFORMAT NORM` is sent.
+    pub fn emulate_cold_power_on(&mut self) {
+        self.end_mode = "OFF".to_string();
+        self.tarm_mode = "AUTO".to_string();
+        self.trig_mode = "AUTO".to_string();
+        self.oformat = "DREAL".to_string();
+        self.qformat = "ALPHA".to_string();
+        self.strict_eoi_framing = true;
+        self.tx_queue.clear();
+        self.tx_queue
+            .push_back(SimReply::MessageWithoutEoi("+1.000004500E+01".to_string()));
+        self.tx_queue
+            .push_back(SimReply::MessageWithoutEoi("+1.000004800E+01".to_string()));
+        self.pending_inflight_reading = Some("+1.000005100E+01".to_string());
+    }
+
+    fn push_meter_reply(&mut self, msg: String) {
+        let has_eoi = matches!(self.end_mode.as_str(), "ALWAYS" | "2" | "ON" | "1");
+        if self.strict_eoi_framing && !has_eoi {
+            self.tx_queue.push_back(SimReply::MessageWithoutEoi(msg));
+        } else {
+            self.tx_queue.push_back(SimReply::Message(msg));
+        }
+    }
+
+    fn format_q(&self, prefix: &str, value: String) -> String {
+        if self.qformat == "ALPHA" {
+            format!("{prefix} {value}")
+        } else {
+            value
+        }
+    }
+
+    pub fn stb_byte(&self) -> u8 {
+        let mut stb = 0u8;
+        if !self.errors.is_empty() {
+            stb |= 0x04; // Error available bit
+        }
+        if matches!(
+            self.tx_queue.front(),
+            Some(SimReply::Message(_) | SimReply::MessageWithoutEoi(_))
+        ) {
+            stb |= 0x10; // Data / MAV ready
+        }
+        stb
+    }
+
+    fn clear_io(&mut self) {
+        self.tx_queue.clear();
+    }
+
+    fn push_error(&mut self, code: i32, msg: &str) {
+        self.errors.push_back((code, msg.to_string()));
+    }
+
+    fn handle_command_chain(
+        &mut self,
+        full_cmd: &str,
+        calibrator: &Sim5720AState,
+        ambient_temp_c: f64,
+        drift_ppm_per_read: f64,
+        outlier_every_n: Option<usize>,
+    ) {
+        for raw_sub in full_cmd.split(';') {
+            let sub = raw_sub.trim();
+            if !sub.is_empty() {
+                self.handle_single_command(
+                    sub,
+                    calibrator,
+                    ambient_temp_c,
+                    drift_ppm_per_read,
+                    outlier_every_n,
+                );
+            }
+        }
+    }
+
+    fn handle_single_command(
+        &mut self,
+        sub: &str,
+        calibrator: &Sim5720AState,
+        ambient_temp_c: f64,
+        drift_ppm_per_read: f64,
+        outlier_every_n: Option<usize>,
+    ) {
+        let collapsed = sub.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (head_raw, arg_raw) = match collapsed.split_once(' ') {
+            Some((h, a)) => (h, a.trim()),
+            None => (collapsed.as_str(), ""),
+        };
+        let head = head_raw.to_uppercase();
+
+        match head.as_str() {
+            // --- HPL Trap: `*IDN?` is SCPI syntax error 103 + silent read timeout! ---
+            "*IDN?" => {
+                self.push_error(103, "SYNTAX -- *IDN?");
+                self.tx_queue.push_back(SimReply::SilentTimeout);
+            }
+            "ID?" => {
+                self.push_meter_reply("HP3458A".to_string());
+            }
+            "REV?" => {
+                let s = self.format_q("REV", "9,2".to_string());
+                self.push_meter_reply(s);
+            }
+            "OPT?" => {
+                self.push_meter_reply("0,0".to_string());
+            }
+            "TEMP?" => {
+                let ambient_delta = ambient_temp_c - 23.0;
+                let t = self.internal_temp_base_c + ambient_delta + self.rng.gauss(0.0, 0.015);
+                let s = self.format_q("TEMP", format!("{t:.2}"));
+                self.push_meter_reply(s);
+            }
+            "CALNUM?" => {
+                let s = self.format_q("CALNUM", self.calnum.to_string());
+                self.push_meter_reply(s);
+            }
+            "CALSTR?" => {
+                let s = self.format_q("CALSTR", format!("\"{}\"", self.calstr));
+                self.push_meter_reply(s);
+            }
+            "ERR?" => {
+                let code = self.errors.pop_front().map(|(c, _)| c).unwrap_or(0);
+                self.push_meter_reply(code.to_string());
+            }
+            "ERRSTR?" => {
+                let (code, msg) = self
+                    .errors
+                    .pop_front()
+                    .unwrap_or_else(|| (0, "NO ERROR".to_string()));
+                let s = self.format_q("ERRSTR", format!("{code},\"{msg}\""));
+                self.push_meter_reply(s);
+            }
+            "CAL?" => {
+                if let Ok(idx) = arg_raw.parse::<u16>() {
+                    if (1..=75).contains(&idx) {
+                        let val = match idx {
+                            1 => 7.1512384,  // LTZ1000 7V DC reference
+                            2 => 10000.0485, // 10 kOhm reference resistor
+                            _ => 1.0 + ((idx as f64) * 1.37e-6),
+                        };
+                        let s = self.format_q("CAL", format!("{val:+.8E}"));
+                        self.push_meter_reply(s);
+                    } else {
+                        self.push_error(105, "PARAMETER OUT OF RANGE");
+                        self.push_meter_reply("0".to_string());
+                    }
+                } else {
+                    self.push_error(103, "SYNTAX -- CAL?");
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                }
+            }
+            "MREAD" => {
+                let addr_res = if let Some(hex) = arg_raw
+                    .strip_prefix("0X")
+                    .or_else(|| arg_raw.strip_prefix("0x"))
+                    .or_else(|| arg_raw.strip_prefix('$'))
+                {
+                    u32::from_str_radix(hex.trim(), 16)
+                } else {
+                    arg_raw.parse::<u32>()
+                };
+                match addr_res {
+                    Ok(addr) if (0x60000..=0x60FFF).contains(&addr) => {
+                        // Deterministic non-trivial 16-bit signed word (exercises negative i16 values too).
+                        let byte_idx = ((addr - 0x60000) / 2) & 0x7FF;
+                        let low_byte =
+                            ((byte_idx.wrapping_mul(73).wrapping_add(0xA5)) & 0xFF) as u16;
+                        let high_byte = if byte_idx % 2 == 0 {
+                            0xFF00u16
+                        } else {
+                            0x0000u16
+                        };
+                        let signed_word = (high_byte | low_byte) as i16;
+                        self.push_meter_reply(signed_word.to_string());
+                    }
+                    Ok(_) => {
+                        self.push_meter_reply("0".to_string());
+                    }
+                    Err(_) => {
+                        self.push_error(103, "SYNTAX -- MREAD");
+                        self.tx_queue.push_back(SimReply::SilentTimeout);
+                    }
+                }
+            }
+            "ACAL" => {
+                let up = arg_raw.to_uppercase();
+                if matches!(
+                    up.as_str(),
+                    "ALL" | "DCV" | "OHMS" | "AC" | "1" | "2" | "3" | "0"
+                ) {
+                    let ambient_delta = ambient_temp_c - 23.0;
+                    self.last_acal_temp_c = Some(self.internal_temp_base_c + ambient_delta);
+                } else {
+                    self.push_error(105, "INVALID ACAL PARAMETER");
+                }
+            }
+            "DCV" | "ACV" | "DCI" | "ACI" | "OHM" | "OHMF" => {
+                self.configure_mode_and_range(&head, arg_raw);
+            }
+            "FUNC" => {
+                // Supports both `FUNC OHMF, 10000` and `FUNC OHMF OHM, 10000`.
+                let (mode_part, rng_part) = match arg_raw.split_once(',') {
+                    Some((m, r)) => (m.trim(), r.trim()),
+                    None => (arg_raw.trim(), ""),
+                };
+                let mode_tok = mode_part
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("DCV")
+                    .to_uppercase();
+                let mapped = match mode_tok.as_str() {
+                    "DCV" | "ACV" | "DCI" | "ACI" | "OHM" | "OHMF" => mode_tok,
+                    _ => {
+                        self.push_error(103, "SYNTAX -- FUNC");
+                        return;
+                    }
+                };
+                self.configure_mode_and_range(&mapped, rng_part);
+            }
+            "NPLC" => {
+                if let Ok(v) = arg_raw.parse::<f64>() {
+                    if v > 0.0 {
+                        self.nplc = v;
+                    }
+                }
+            }
+            "NDIG" => {
+                if let Ok(d) = arg_raw.parse::<u8>() {
+                    self.ndig = d.clamp(4, 9);
+                }
+            }
+            "TARM" => {
+                let mode = arg_raw
+                    .split(|c: char| c.is_whitespace() || c == ',')
+                    .next()
+                    .unwrap_or("")
+                    .to_uppercase();
+                match mode.as_str() {
+                    "HOLD" | "AUTO" | "EXT" => {
+                        if mode == "HOLD" {
+                            if let Some(inflight) = self.pending_inflight_reading.take() {
+                                self.push_meter_reply(inflight);
+                            }
+                        }
+                        self.tarm_mode = mode;
+                    }
+                    "SGL" => {
+                        self.tarm_mode = "HOLD".to_string();
+                        let rdg = self.sample_terminal_reading(
+                            calibrator,
+                            drift_ppm_per_read,
+                            outlier_every_n,
+                        );
+                        self.push_meter_reply(rdg);
+                    }
+                    _ => self.push_error(103, "SYNTAX -- TARM"),
+                }
+            }
+            "TRIG" => {
+                let mode = arg_raw.to_uppercase();
+                if mode == "SGL" && self.tarm_mode != "HOLD" {
+                    let rdg = self.sample_terminal_reading(
+                        calibrator,
+                        drift_ppm_per_read,
+                        outlier_every_n,
+                    );
+                    self.push_meter_reply(rdg);
+                } else {
+                    self.trig_mode = mode;
+                }
+            }
+            "OCOMP" => {
+                self.ocomp = matches!(arg_raw.to_uppercase().as_str(), "ON" | "1");
+            }
+            "LFILTER" => {
+                self.lfilter = matches!(arg_raw.to_uppercase().as_str(), "ON" | "1");
+            }
+            "END" => {
+                let mode = arg_raw.trim().to_uppercase();
+                self.end_mode = match mode.as_str() {
+                    "ALWAYS" | "2" => "ALWAYS".to_string(),
+                    "ON" | "1" | "GP-IB" => "ON".to_string(),
+                    "OFF" | "0" | "" => "OFF".to_string(),
+                    _ => {
+                        self.push_error(105, "INVALID END PARAMETER");
+                        self.end_mode.clone()
+                    }
+                };
+            }
+            "OFORMAT" => {
+                let fmt = arg_raw.trim().to_uppercase();
+                if !fmt.is_empty() {
+                    self.oformat = fmt;
+                }
+            }
+            "QFORMAT" => {
+                let fmt = arg_raw.trim().to_uppercase();
+                self.qformat = match fmt.as_str() {
+                    "ALPHA" | "1" => "ALPHA".to_string(),
+                    _ => "NORM".to_string(),
+                };
+            }
+            "PRESET" => {
+                self.active_function = "DCV".to_string();
+                self.meter_range = 10.0;
+                self.nplc = 1.0;
+                self.ndig = 6;
+                self.tarm_mode = "AUTO".to_string();
+                self.trig_mode = "SYN".to_string();
+                self.end_mode = "OFF".to_string();
+                self.oformat = "ASCII".to_string();
+                self.qformat = "NORM".to_string();
+            }
+            "RESET" => {
+                self.active_function = "DCV".to_string();
+                self.meter_range = 1000.0;
+                self.nplc = 10.0;
+                self.ndig = 7;
+                self.tarm_mode = "AUTO".to_string();
+                self.trig_mode = "AUTO".to_string();
+                self.end_mode = "OFF".to_string();
+                self.oformat = "ASCII".to_string();
+                self.qformat = "NORM".to_string();
+            }
+            "INBUF" | "MEM" | "NRDGS" | "ACBAND" | "SETACV" | "AZERO" | "FIXEDZ" | "DELAY"
+            | "DISP" | "MATH" | "CSB" => {}
+            _ => {
+                self.push_error(103, &format!("SYNTAX -- {sub}"));
+                if head.ends_with('?') {
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                }
+            }
+        }
+    }
+
+    fn configure_mode_and_range(&mut self, mode: &str, range_arg: &str) {
+        self.active_function = mode.to_string();
+        let first_tok = range_arg.split(',').next().unwrap_or("").trim();
+        if first_tok.is_empty() || first_tok.eq_ignore_ascii_case("AUTO") {
+            self.meter_range = match mode {
+                "OHM" | "OHMF" => 1.0e8,
+                "DCI" | "ACI" => 1.0,
+                _ => 1000.0,
+            };
+        } else if let Ok(v) = first_tok.parse::<f64>() {
+            let v = v.abs();
+            // Snap upward to standard 3458A full-scale decade ranges (0.1, 1, 10, 100, 1000, ...).
+            let decades: &[f64] = match mode {
+                "DCV" | "ACV" => &[0.1, 1.0, 10.0, 100.0, 1000.0],
+                "DCI" | "ACI" => &[1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1.0],
+                _ => &[10.0, 100.0, 1e3, 10e3, 100e3, 1e6, 10e6, 100e3 * 1e3, 1e9],
+            };
+            let snapped = decades
+                .iter()
+                .copied()
+                .find(|&fs| v <= fs * 1.05)
+                .unwrap_or(v.max(1e-9));
+            self.meter_range = snapped;
+        }
+    }
+
+    fn sample_terminal_reading(
+        &mut self,
+        calibrator: &Sim5720AState,
+        drift_ppm_per_read: f64,
+        outlier_every_n: Option<usize>,
+    ) -> String {
+        const OVERLOAD_STR: &str = "+9.99999000E+37";
+
+        let f = self.active_function.as_str();
+        let Some(term_val) = calibrator.terminal_output() else {
+            // Calibrator in STBY (open output relays): Ohms sees open-circuit overload!
+            if f == "OHM" || f == "OHMF" {
+                return OVERLOAD_STR.to_string();
+            }
+            let open_noise = self.rng.gauss(0.0, 1.5e-8);
+            return fmt_sci_c(open_noise, 9, true);
+        };
+
+        let src_fn = calibrator.active_function();
+        let raw_sig = match f {
+            "DCV" => {
+                if src_fn == "DCV" {
+                    term_val
+                } else {
+                    0.0
+                }
+            }
+            "ACV" => {
+                if src_fn == "ACV" {
+                    term_val.abs()
+                } else {
+                    0.0
+                }
+            }
+            "DCI" => {
+                if src_fn == "DCI" {
+                    if term_val.abs() > 1.05 {
+                        return OVERLOAD_STR.to_string();
+                    }
+                    term_val
+                } else {
+                    0.0
+                }
+            }
+            "ACI" => {
+                if src_fn == "ACI" {
+                    if term_val.abs() > 1.05 {
+                        return OVERLOAD_STR.to_string();
+                    }
+                    term_val.abs()
+                } else {
+                    0.0
+                }
+            }
+            "OHM" | "OHMF" => {
+                if src_fn == "OHM" {
+                    term_val
+                } else {
+                    return OVERLOAD_STR.to_string();
+                }
+            }
+            _ => 0.0,
+        };
+
+        if raw_sig.abs() > 1.2 * self.meter_range {
+            return OVERLOAD_STR.to_string();
+        }
+
+        let read_idx = self.read_count;
+        self.read_count += 1;
+
+        let sigma_ppm = 0.2 / (self.nplc.max(0.01) / 10.0).sqrt();
+        let noise_ppm = self.rng.gauss(0.0, sigma_ppm);
+        let drift_ppm = drift_ppm_per_read * (read_idx as f64);
+        let outlier_ppm = match outlier_every_n {
+            Some(n) if n > 0 && (read_idx + 1) % n == 0 => 25.0,
+            _ => 0.0,
+        };
+
+        let total_ppm = noise_ppm + drift_ppm + outlier_ppm;
+        let measured = if raw_sig.abs() > 0.0 {
+            raw_sig * (1.0 + total_ppm * 1e-6)
+        } else {
+            self.rng.gauss(0.0, 1.0e-8)
+        };
+
+        fmt_sci_c(measured, 9, true)
+    }
+}
+
+// ============================================================================
+// 5. SimSession Implementing GpibSession
+// ============================================================================
+
+/// In-process `GpibSession` backed by `Arc<Mutex<SimBench>>` with `WriteGate` enforcement,
+/// timeout/desync tracking, and live `BusMonitor` event streaming.
+pub struct SimSession {
+    target_name: String,
+    endpoint: EndpointConfig,
+    gate_mode: WriteGateMode,
+    bench: Arc<Mutex<SimBench>>,
+    pad: u8,
+    monitor: Option<BusMonitor>,
+    desync_suspected: bool,
+}
+
+impl SimSession {
+    /// Constructs a simulated GPIB session (compatible with the 5-argument call in `hub.rs`).
+    pub fn new(
+        target_name: &str,
+        endpoint: EndpointConfig,
+        gate_mode: WriteGateMode,
+        bench: Arc<Mutex<SimBench>>,
+        pad: u8,
+    ) -> Self {
+        Self::with_monitor(target_name, endpoint, gate_mode, bench, pad, None)
+    }
+
+    /// Alias for an unmonitored simulated session.
+    pub fn new_unmonitored(
+        target_name: &str,
+        endpoint: EndpointConfig,
+        gate_mode: WriteGateMode,
+        bench: Arc<Mutex<SimBench>>,
+        pad: u8,
+    ) -> Self {
+        Self::with_monitor(target_name, endpoint, gate_mode, bench, pad, None)
+    }
+
+    /// Constructs a simulated GPIB session wired to a live `BusMonitor` (accepts `BusMonitor` or `Option<BusMonitor>`).
+    pub fn with_monitor(
+        target_name: &str,
+        endpoint: EndpointConfig,
+        gate_mode: WriteGateMode,
+        bench: Arc<Mutex<SimBench>>,
+        pad: u8,
+        monitor: impl Into<Option<BusMonitor>>,
+    ) -> Self {
+        let sess = Self {
+            target_name: target_name.to_string(),
+            endpoint,
+            gate_mode,
+            bench,
+            pad,
+            monitor: monitor.into(),
+            desync_suspected: false,
+        };
+        if !sess.is_meter() {
+            if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
+                let up = profile.to_uppercase();
+                if up.contains("5730") {
+                    sess.bench.lock().calibrator.model = "5730A".to_string();
+                } else if up.contains("5700") {
+                    sess.bench.lock().calibrator.model = "5700A".to_string();
+                } else if up.contains("5720") {
+                    sess.bench.lock().calibrator.model = "5720A".to_string();
+                }
+            }
+        }
+        sess
+    }
+
+    /// Attaches or replaces the `BusMonitor` on an existing `SimSession`.
+    pub fn set_monitor(&mut self, monitor: Option<BusMonitor>) {
+        self.monitor = monitor;
+    }
+
+    fn is_meter(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            let p = profile.to_ascii_uppercase();
+            if p.contains("3458") {
+                return true;
+            }
+            if p.contains("5700") || p.contains("5720") || p.contains("5730") {
+                return false;
+            }
+        }
+        self.pad == 22
+            || self.pad == 25
+            || (self.pad != 4 && self.pad != 9 && self.target_name.to_uppercase().contains("3458"))
+    }
+
+    fn emit(
+        &self,
+        direction: BusDirection,
+        payload: String,
+        eoi: bool,
+        stb: Option<u8>,
+        elapsed: Duration,
+    ) {
+        if let Some(ref mon) = self.monitor {
+            mon.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "sim".to_string(),
+                target: self.target_name.clone(),
+                direction,
+                payload,
+                eoi,
+                stb,
+                elapsed_us: elapsed.as_micros() as u64,
+            });
+        }
+    }
+}
+
+impl GpibSession for SimSession {
+    fn target_name(&self) -> &str {
+        &self.target_name
+    }
+
+    fn endpoint(&self) -> &EndpointConfig {
+        &self.endpoint
+    }
+
+    fn gate_mode(&self) -> WriteGateMode {
+        self.gate_mode
+    }
+
+    fn set_gate_mode(&mut self, mode: WriteGateMode) {
+        self.gate_mode = mode;
+    }
+
+    fn is_desync_suspected(&self) -> bool {
+        self.desync_suspected
+    }
+
+    fn write(&mut self, cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+        let start = Instant::now();
+        if let Err(err) = check_gate(cmd, self.gate_mode) {
+            self.emit(
+                BusDirection::GateRefused,
+                cmd.to_string(),
+                false,
+                None,
+                start.elapsed(),
+            );
+            return Err(err);
+        }
+
+        {
+            let mut b = self.bench.lock();
+            if !b.fast_settle {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if self.is_meter() {
+                let SimBench {
+                    ambient_temp_c,
+                    inject_linear_drift_ppm_per_read,
+                    inject_outlier_every_n,
+                    ref calibrator,
+                    ref mut meter,
+                    ..
+                } = *b;
+                meter.handle_command_chain(
+                    cmd,
+                    calibrator,
+                    ambient_temp_c,
+                    inject_linear_drift_ppm_per_read,
+                    inject_outlier_every_n,
+                );
+            } else {
+                b.calibrator.handle_command_chain(cmd);
+            }
+        }
+
+        self.emit(
+            BusDirection::Tx,
+            cmd.to_string(),
+            true,
+            None,
+            start.elapsed(),
+        );
+        Ok(())
+    }
+
+    fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError> {
+        if self.desync_suspected {
+            return Err(TransportError::DesyncSuspected);
+        }
+
+        let start = Instant::now();
+        let next_reply = {
+            let mut b = self.bench.lock();
+            if self.is_meter() {
+                b.meter.tx_queue.pop_front()
+            } else {
+                b.calibrator.tx_queue.pop_front()
+            }
+        };
+
+        match next_reply {
+            Some(SimReply::Message(msg)) => {
+                self.emit(BusDirection::Rx, msg.clone(), true, None, start.elapsed());
+                Ok(msg)
+            }
+            Some(SimReply::MessageWithoutEoi(raw)) => {
+                self.desync_suspected = true;
+                self.emit(
+                    BusDirection::Error,
+                    format!("TIMEOUT (END OFF; no EOI on `{raw}`)"),
+                    false,
+                    None,
+                    start.elapsed(),
+                );
+                Err(TransportError::Timeout(timeout))
+            }
+            Some(SimReply::SilentTimeout) | None => {
+                self.desync_suspected = true;
+                self.emit(
+                    BusDirection::Error,
+                    "TIMEOUT".to_string(),
+                    false,
+                    None,
+                    start.elapsed(),
+                );
+                Err(TransportError::Timeout(timeout))
+            }
+        }
+    }
+
+    fn read_stb(&mut self) -> Result<u8, TransportError> {
+        let start = Instant::now();
+        let stb = {
+            let b = self.bench.lock();
+            if self.is_meter() {
+                b.meter.stb_byte()
+            } else {
+                b.calibrator.stb_byte()
+            }
+        };
+        self.emit(
+            BusDirection::Spoll,
+            format!("0x{stb:02X}"),
+            false,
+            Some(stb),
+            start.elapsed(),
+        );
+        Ok(stb)
+    }
+
+    fn clear(&mut self) -> Result<(), TransportError> {
+        let start = Instant::now();
+        {
+            let mut b = self.bench.lock();
+            if self.is_meter() {
+                b.meter.clear_io();
+            } else {
+                b.calibrator.clear_io();
+            }
+        }
+        self.desync_suspected = false;
+        self.emit(
+            BusDirection::Clear,
+            String::new(),
+            false,
+            None,
+            start.elapsed(),
+        );
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 6. Comprehensive Behavioral Simulation Unit Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_pair(
+        gate_cal: WriteGateMode,
+        gate_dmm: WriteGateMode,
+    ) -> (Arc<Mutex<SimBench>>, SimSession, SimSession, BusMonitor) {
+        let bench = Arc::new(Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let cal = SimSession::with_monitor(
+            "fluke5720a",
+            EndpointConfig::Simulated {
+                profile: "5720A".into(),
+                pad: 9,
+            },
+            gate_cal,
+            bench.clone(),
+            9,
+            monitor.clone(),
+        );
+        let dmm = SimSession::with_monitor(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".into(),
+                pad: 25,
+            },
+            gate_dmm,
+            bench.clone(),
+            25,
+            monitor.clone(),
+        );
+        (bench, cal, dmm, monitor)
+    }
+
+    #[test]
+    fn prng_is_deterministic_and_gaussian_stats_are_sane() {
+        let mut r1 = SimRng::new(123456789);
+        let mut r2 = SimRng::new(123456789);
+        for _ in 0..100 {
+            assert_eq!(r1.next_u64(), r2.next_u64());
+        }
+        let samples: Vec<f64> = (0..2000).map(|_| r1.gauss(10.0, 0.5)).collect();
+        let mean = samples.iter().sum::<f64>() / (samples.len() as f64);
+        let var =
+            samples.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / ((samples.len() - 1) as f64);
+        assert!((mean - 10.0).abs() < 0.05);
+        assert!((var.sqrt() - 0.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn range_adjustment_drops_dcv_and_ohms_error_and_format_rng_resets() {
+        let t = Duration::from_secs(1);
+        let unlock = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+            allow_wizard_cco: true,
+        };
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: true,
+        };
+        let (bench, mut cal, mut dmm, _mon) = make_pair(unlock, verify);
+
+        // 1. DCV 11V range (`TW3`) at 10 V
+        dmm.write("DCV 10; NPLC 10; TARM HOLD", t).unwrap();
+        cal.write("CAL_RNG DC11V, 10V; OPER; *WAI", t).unwrap();
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "DC11V");
+
+        dmm.write("TARM SGL", t).unwrap();
+        let pre_dcv: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+        let pre_err_ppm = ((pre_dcv - 10.0) / 10.0) * 1e6;
+        assert!(
+            pre_err_ppm.abs() >= 18.0 && pre_err_ppm.abs() <= 50.0,
+            "expected ~20-45 ppm pre-adjustment bias, got {pre_err_ppm} ppm"
+        );
+
+        let delta_v = 10.0 - pre_dcv;
+        cal.write(&format!("INCR {delta_v:.8e}"), t).unwrap();
+        cal.write("CAL_RNG NULL; *WAI", t).unwrap();
+        cal.write("CAL_RNG STORE; *WAI", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+
+        let tw3 = bench.lock().calibrator.eeprom_active["TW3"];
+        assert!((tw3 - 1.0).abs() > 15e-6);
+
+        cal.write("OUT 10 V, 0 HZ; OPER; *WAI", t).unwrap();
+        dmm.write("TARM SGL", t).unwrap();
+        let post_dcv: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+        let post_err_ppm = ((post_dcv - 10.0) / 10.0).abs() * 1e6;
+        assert!(
+            post_err_ppm < 0.8,
+            "expected sub-ppm residual after CAL_RNG STORE, got {post_err_ppm} ppm"
+        );
+
+        // 2. OHM 10K range (`TW22`) using 4W OHMF and opposite INCR sign convention
+        dmm.write("FUNC OHMF, 10000; NPLC 10; TARM HOLD", t)
+            .unwrap();
+        cal.write("STBY; EXTSENSE ON; CAL_RNG OHM10K, 10000; OPER; *WAI", t)
+            .unwrap();
+        let out_str = cal.query("OUT?", t).unwrap();
+        let stored_before: f64 = out_str.split(',').next().unwrap().parse().unwrap();
+
+        dmm.write("TARM SGL", t).unwrap();
+        let pre_ohm: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+        let pre_ohm_ppm = ((pre_ohm - stored_before) / stored_before).abs() * 1e6;
+        assert!(pre_ohm_ppm >= 18.0);
+
+        let delta_r = pre_ohm - stored_before;
+        cal.write(
+            &format!("INCR {delta_r:.8e}; CAL_RNG NULL; CAL_RNG STORE; *WAI"),
+            t,
+        )
+        .unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+
+        cal.write("OUT 10 KOHM; OPER; *WAI", t).unwrap();
+        let stored_after: f64 = cal
+            .query("OUT?", t)
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        dmm.write("TARM SGL", t).unwrap();
+        let post_ohm: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+        let post_ohm_ppm = ((post_ohm - stored_after) / stored_after).abs() * 1e6;
+        assert!(
+            post_ohm_ppm < 0.8,
+            "expected sub-ppm ohms residual after CAL_RNG STORE, got {post_ohm_ppm} ppm"
+        );
+
+        // 3. FORMAT RNG resets TW1..TW60 back to 1.0 and restores unadjusted drift
+        cal.write("STBY; FORMAT RNG; *WAI", t).unwrap();
+        assert_eq!(bench.lock().calibrator.eeprom_active["TW3"], 1.0);
+        assert_eq!(bench.lock().calibrator.eeprom_active["TW22"], 1.0);
+    }
+
+    #[test]
+    fn cal_switch_disabled_and_5730a_cal_secure_raise_fault_838() {
+        let t = Duration::from_secs(1);
+        let unlock = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+            allow_wizard_cco: false,
+        };
+        let (bench, mut cal, _dmm, _mon) = make_pair(unlock, WriteGateMode::ReadOnly);
+
+        // Rear calibration switch in NORMAL -> fault 838 and STB == 8
+        bench.lock().calibrator.cal_switch_enabled = false;
+        cal.write(
+            "CAL_RNG DC11V, 10V; INCR -0.0003; CAL_RNG NULL; CAL_RNG STORE",
+            t,
+        )
+        .unwrap();
+        assert_eq!(cal.read_stb().unwrap(), 8);
+        assert_eq!(cal.query("*STB?", t).unwrap(), "8");
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "838");
+        assert!(cal.query("EXPLAIN? 838", t).unwrap().contains("NORMAL"));
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        assert_eq!(cal.read_stb().unwrap(), 0);
+        assert_eq!(bench.lock().calibrator.eeprom_active["TW3"], 1.0);
+
+        // 5730A requires CAL_SECURE OFF even when switch is enabled
+        {
+            let mut b = bench.lock();
+            b.calibrator.cal_switch_enabled = true;
+            b.calibrator.model = "5730A".into();
+            b.calibrator.cal_secure_5730_unlocked = false;
+        }
+        cal.write(
+            "CAL_RNG DC11V, 10V; INCR -0.0003; CAL_RNG NULL; CAL_RNG STORE",
+            t,
+        )
+        .unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "838");
+
+        cal.write("CAL_SECURE OFF, \"5730\"", t).unwrap();
+        cal.write(
+            "CAL_RNG DC11V, 10V; INCR -0.0003; CAL_RNG NULL; CAL_RNG STORE",
+            t,
+        )
+        .unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        assert!((bench.lock().calibrator.eeprom_active["TW3"] - 1.0).abs() > 1e-5);
+    }
+
+    #[test]
+    fn external_artifact_cal_store_swaps_ab_banks_and_resets_all_tw_multipliers() {
+        let t = Duration::from_secs(1);
+        let unlock = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+            allow_wizard_cco: false,
+        };
+        let (bench, mut cal, _dmm, _mon) = make_pair(unlock, WriteGateMode::ReadOnly);
+
+        // Pre-trim TW1 so we can prove CAL_STORE resets all TW1..TW60 to 1.0
+        cal.write(
+            "CAL_RNG DC220MV, 0.1V; INCR -3e-6; CAL_RNG NULL; CAL_RNG STORE",
+            t,
+        )
+        .unwrap();
+        assert_ne!(bench.lock().calibrator.eeprom_active["TW1"], 1.0);
+
+        let old_active_a6fj = bench.lock().calibrator.eeprom_active["A6FJ"];
+        let old_active_kv6 = bench.lock().calibrator.eeprom_active["KV6"];
+
+        cal.write("STBY; CAL_TEMP 23.4; CAL_ZERO", t).unwrap();
+        assert_eq!(cal.query("CAL_DATE? ZERO", t).unwrap(), "261203");
+
+        cal.write("CAL_REF 10.000025 V", t).unwrap();
+        cal.write("CAL_REF -10.000025 V", t).unwrap();
+        cal.write("CAL_REF 10000.055 OHM", t).unwrap();
+        cal.write("CAL_REF 1.000009 OHM", t).unwrap();
+        cal.write("CAL_ADJ; *WAI", t).unwrap();
+        assert_eq!(cal.query("*OPC?", t).unwrap(), "1");
+
+        let rpt = cal.query("CAL_RPT? CHECK", t).unwrap();
+        assert!(rpt.contains("A6FJ"));
+        let shift = cal.query("CAL_SHIFT?", t).unwrap();
+        assert!(shift.contains("KV6"));
+
+        cal.write("CAL_STORE; *WAI", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        assert_eq!(cal.query("CAL_DATE? CAL", t).unwrap(), "261203");
+        assert_eq!(cal.query("CAL_TEMP? CAL", t).unwrap(), "+23.4");
+
+        // Verify A/B bank swap and negated artifact references
+        let clst_cal = cal.query("CAL_CLST? CAL", t).unwrap();
+        let clst_prev = cal.query("CAL_CLST? PREV", t).unwrap();
+        assert_eq!(clst_cal.lines().count(), 435);
+        assert_eq!(clst_prev.lines().count(), 435);
+
+        let b = bench.lock();
+        assert!((b.calibrator.eeprom_active["A6FJ"] - (-10.000025)).abs() < 1e-9);
+        assert!((b.calibrator.eeprom_active["A6FK"] - (-10000.055)).abs() < 1e-9);
+        assert!((b.calibrator.eeprom_active["A6FL"] - (-1.000009)).abs() < 1e-9);
+        assert!((b.calibrator.eeprom_prev["A6FJ"] - old_active_a6fj).abs() < 1e-9);
+        assert!((b.calibrator.eeprom_prev["KV6"] - old_active_kv6).abs() < 1e-9);
+        for k in 1..=60 {
+            assert_eq!(b.calibrator.eeprom_active[&format!("TW{k}")], 1.0);
+            assert_eq!(b.calibrator.ram[&format!("TW{k}")], 1.0);
+        }
+    }
+
+    #[test]
+    fn wizard_elbereth_unlocks_getcco_5_sets_and_setcco_and_relocks() {
+        let t = Duration::from_secs(1);
+        let unlock = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+            allow_wizard_cco: true,
+        };
+        let (_bench, mut cal, _dmm, _mon) = make_pair(unlock, WriteGateMode::ReadOnly);
+
+        // Locked GETCCO raises 2217 and times out on read
+        cal.write("GETCCO KV6", t).unwrap();
+        assert!(matches!(
+            cal.read_to_eoi(t),
+            Err(TransportError::Timeout(_))
+        ));
+        cal.clear().unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "2217");
+
+        // Unlock with WIZARD ELBERETH
+        cal.write("WIZARD ELBERETH", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+
+        let cco = cal.query("GETCCO KV6", t).unwrap();
+        let lines: Vec<&str> = cco.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[0].starts_with("\"RAM\","));
+        assert!(lines[1].starts_with("\"EEPROM\","));
+        assert!(lines[2].starts_with("\"DEFAULT\",+6.750000000000E+00"));
+        assert!(lines[3].starts_with("\"PREVIOUS\","));
+        assert!(lines[4].starts_with("\"CALCHECK\","));
+
+        // Write via SETCCO and verify RAM + EEPROM updated
+        cal.write("SETCCO TW5 1.000024500000e0", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        let tw5_cco = cal.query("GETCCO TW5", t).unwrap();
+        assert!(tw5_cco.contains("\"RAM\",+1.000024500000E+00"));
+        assert!(tw5_cco.contains("\"EEPROM\",+1.000024500000E+00"));
+
+        // Relock with WIZARD X -> no fault on relock, subsequent SETCCO raises 2217
+        cal.write("WIZARD X", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        cal.write("SETCCO TW5 1.0", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "2217");
+    }
+
+    #[test]
+    fn v14_100_mohm_extsense_traps_828_and_835_preserve_prior_output() {
+        let t = Duration::from_secs(1);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
+
+        // V1.4 accepts EXTSENSE ON at 19 MOHM
+        cal.write("OUT 19 MOHM; EXTSENSE ON", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "OHM19M");
+        let isr_stby: u16 = cal.query("ISR?", t).unwrap().parse().unwrap();
+        assert_eq!(isr_stby & 0x04, 0x04); // extsense bit 2 set
+        assert_eq!(isr_stby & (4096 | 2048), 4096 | 2048); // stby bits
+
+        // Sending OUT 100 MOHM while EXTSENSE ON raises 835 and leaves 19 MOHM armed!
+        cal.write("OUT 100 MOHM", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "835");
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "OHM19M");
+
+        // Switching EXTSENSE OFF first allows 100 MOHM, and EXTSENSE ON at 100 MOHM raises 828!
+        cal.write("EXTSENSE OFF; OUT 100 MOHM", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "OHM100M");
+
+        cal.write("EXTSENSE ON", t).unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "828");
+        let isr_after: u16 = cal.query("ISR?", t).unwrap().parse().unwrap();
+        assert_eq!(isr_after & 0x04, 0);
+    }
+
+    #[test]
+    fn v14_out_retains_prior_ac_frequency_until_explicit_zero_hz() {
+        let t = Duration::from_secs(1);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
+
+        cal.write("OUT 1 V, 1000 HZ", t).unwrap();
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "AC2_2V");
+        assert!(cal.query("OUT?", t).unwrap().ends_with(",V,1.0000E+03"));
+
+        // Omitting frequency retains 1000 Hz -> 1 mA AC!
+        cal.write("OUT 1 MA", t).unwrap();
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "AC2_2MA");
+        assert!(cal.query("OUT?", t).unwrap().ends_with(",A,1.0000E+03"));
+
+        // Explicit 0 HZ returns cleanly to DC current
+        cal.write("OUT 1 MA, 0 HZ", t).unwrap();
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "DC2_2MA");
+        assert!(cal.query("OUT?", t).unwrap().ends_with(",A,0.0000E+00"));
+    }
+
+    #[test]
+    fn bare_cal_date_times_out_and_marks_desync_while_fatality_preserves_lf() {
+        let t = Duration::from_millis(50);
+        let (_bench, mut cal, _dmm, _mon) =
+            make_pair(WriteGateMode::ReadOnly, WriteGateMode::ReadOnly);
+
+        // *OPT? lists all 10 V1.4 modules; FATALITY? contains embedded raw LF
+        let opt = cal.query("*OPT?", t).unwrap();
+        assert_eq!(opt.split(',').count(), 10);
+        assert_eq!(cal.query("FATALITY?", t).unwrap(), "\"\n\"");
+
+        assert_eq!(cal.query("CAL_DATE? CAL", t).unwrap(), "260929");
+        assert_eq!(cal.query("CAL_DATE? ZERO", t).unwrap(), "260930");
+
+        // ReadOnly gate refuses bare CAL_DATE? upfront; in VerificationOutput mode, V1.4 hangs -> Timeout + desync!
+        assert!(matches!(
+            cal.query("CAL_DATE?", t),
+            Err(TransportError::GateRefused { .. })
+        ));
+        cal.set_gate_mode(WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        });
+        assert!(matches!(
+            cal.query("CAL_DATE?", t),
+            Err(TransportError::Timeout(_))
+        ));
+        assert!(cal.is_desync_suspected());
+        assert!(matches!(
+            cal.read_to_eoi(t),
+            Err(TransportError::DesyncSuspected)
+        ));
+
+        cal.clear().unwrap();
+        assert!(!cal.is_desync_suspected());
+        assert_eq!(cal.query("*IDN?", t).unwrap(), "FLUKE,5720A,0,1.4+B+*");
+    }
+
+    #[test]
+    fn uncert_returns_all_three_v14_shapes_ppm_pct_and_abs_units() {
+        let t = Duration::from_secs(1);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
+
+        // Shape 1: Zero output -> absolute unit
+        cal.write("OUT 0 V, 0 HZ", t).unwrap();
+        let u_zero = cal.query("UNCERT?", t).unwrap();
+        assert!(u_zero.contains(",V,365"), "got {u_zero}");
+
+        // Shape 2: AC2_2MV -> PCT
+        cal.write("OUT 2 MV, 1000 HZ", t).unwrap();
+        let u_pct = cal.query("UNCERT?", t).unwrap();
+        assert!(u_pct.contains(",PCT,365"), "got {u_pct}");
+
+        // Shape 3: Standard -> PPM, and range-locked <20% FS -> absolute unit
+        cal.write("OUT 10 V, 0 HZ", t).unwrap();
+        let u_ppm = cal.query("UNCERT?", t).unwrap();
+        assert!(u_ppm.contains(",PPM,365"), "got {u_ppm}");
+
+        cal.write("RANGELCK ON; OUT 1 V, 0 HZ", t).unwrap();
+        assert_eq!(cal.query("RANGE?", t).unwrap(), "DC11V");
+        let u_locked = cal.query("UNCERT?", t).unwrap();
+        assert!(u_locked.contains(",V,365"), "got {u_locked}");
+    }
+
+    #[test]
+    fn hp3458a_id_vs_scpi_idn_trap_and_overload_conditions() {
+        let t = Duration::from_millis(50);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (_bench, mut cal, mut dmm, _mon) = make_pair(verify, verify);
+
+        assert_eq!(dmm.query("ID?", t).unwrap(), "HP3458A");
+        assert_eq!(dmm.query("REV?", t).unwrap(), "9,2");
+        assert_eq!(dmm.query("OPT?", t).unwrap(), "0,0");
+        assert_eq!(dmm.query("CALNUM?", t).unwrap(), "42");
+        assert!(dmm.query("CALSTR?", t).unwrap().contains("2025-11-15"));
+
+        // SCPI *IDN? on 3458A pushes syntax error 103 and times out on read!
+        assert!(matches!(
+            dmm.query("*IDN?", t),
+            Err(TransportError::Timeout(_))
+        ));
+        dmm.clear().unwrap();
+        let errstr = dmm.query("ERRSTR?", t).unwrap();
+        assert!(errstr.starts_with("103,") && errstr.contains("*IDN?"));
+        assert_eq!(dmm.query("ERR?", t).unwrap(), "0");
+
+        // Overload 1: Calibrator in STBY while 3458A on OHMF
+        cal.write("STBY; OUT 10 KOHM", t).unwrap();
+        dmm.write("OHMF 10000; TARM SGL", t).unwrap();
+        assert_eq!(dmm.read_to_eoi(t).unwrap(), "+9.99999000E+37");
+
+        // Overload 2: Current > 1.05 A on 3458A direct input
+        cal.write("OUT 2 A, 0 HZ; OPER", t).unwrap();
+        dmm.write("DCI 1; TARM SGL", t).unwrap();
+        assert_eq!(dmm.read_to_eoi(t).unwrap(), "+9.99999000E+37");
+
+        // Overload 3: Input > 1.2 * meter_range
+        cal.write("OUT 10 V, 0 HZ; OPER", t).unwrap();
+        dmm.write("DCV 1; TARM SGL", t).unwrap();
+        assert_eq!(dmm.read_to_eoi(t).unwrap(), "+9.99999000E+37");
+    }
+
+    #[test]
+    fn hp3458a_nplc_noise_drift_outliers_acal_and_signed_mread() {
+        let t = Duration::from_secs(1);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (bench, mut cal, mut dmm, _mon) = make_pair(verify, verify);
+
+        cal.write("OUT 10 V, 0 HZ; OPER", t).unwrap();
+        dmm.write("DCV 10; NPLC 100; TARM HOLD", t).unwrap();
+
+        bench.lock().inject_linear_drift_ppm_per_read = 2.0;
+        bench.lock().inject_outlier_every_n = Some(4);
+
+        let mut samples = Vec::new();
+        for _ in 0..4 {
+            dmm.write("TARM SGL", t).unwrap();
+            let v: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+            samples.push(v);
+        }
+        // Sample[2] has +4 ppm drift over Sample[0]; Sample[3] (4th read) has +25 ppm outlier spike!
+        let diff_2_0_ppm = ((samples[2] - samples[0]) / 10.0) * 1e6;
+        let spike_3_2_ppm = ((samples[3] - samples[2]) / 10.0) * 1e6;
+        assert!((diff_2_0_ppm - 4.0).abs() < 0.5, "got {diff_2_0_ppm}");
+        assert!(spike_3_2_ppm > 20.0, "got {spike_3_2_ppm}");
+
+        // CAL? 1..75 and signed 16-bit MREAD across 0x60000..=0x60FFF
+        let c1: f64 = dmm.query("CAL? 1", t).unwrap().parse().unwrap();
+        assert!((c1 - 7.1512384).abs() < 1e-6);
+
+        let w0: i32 = dmm
+            .query(&format!("MREAD {}", 0x60000), t)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let w1: i32 = dmm
+            .query(&format!("MREAD {}", 0x60002), t)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            w0 < 0,
+            "even word should test negative signed 16-bit HPL formatting"
+        );
+        assert!(w1 >= 0);
+
+        // ACAL ALL updates last_acal_temp_c
+        bench.lock().ambient_temp_c = 24.5;
+        dmm.write("ACAL ALL", t).unwrap();
+        let temp_now: f64 = dmm.query("TEMP?", t).unwrap().parse().unwrap();
+        assert!((temp_now - 32.9).abs() < 0.2);
+    }
+
+    #[test]
+    fn write_gate_and_bus_monitor_events_stream_across_sim_sessions() {
+        let t = Duration::from_secs(1);
+        let (_bench, mut cal, _dmm, mon) =
+            make_pair(WriteGateMode::ReadOnly, WriteGateMode::ReadOnly);
+        let rx = mon.subscribe();
+
+        assert!(matches!(
+            cal.write("OUT 10 V, 0 HZ", t),
+            Err(TransportError::GateRefused { .. })
+        ));
+        let _ = cal.query("*IDN?", t).unwrap();
+        let _ = cal.read_stb().unwrap();
+        cal.clear().unwrap();
+
+        let mut dirs = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            dirs.push(ev.direction);
+        }
+        assert_eq!(
+            dirs,
+            vec![
+                BusDirection::GateRefused,
+                BusDirection::Tx,
+                BusDirection::Rx,
+                BusDirection::Spoll,
+                BusDirection::Clear,
+            ]
+        );
+    }
+
+    #[test]
+    fn cold_power_on_3458a_times_out_without_end_always_and_succeeds_after_handshake() {
+        let t = Duration::from_secs(1);
+        let (bench, _cal, mut dmm, _mon) =
+            make_pair(WriteGateMode::ReadOnly, WriteGateMode::ReadOnly);
+
+        // Cold power-on: END OFF, TARM AUTO, QFORMAT ALPHA, 2 unread readings + 1 in-flight reading
+        bench.lock().meter.emulate_cold_power_on();
+
+        // Raw ID? without clear() + END ALWAYS times out because EOI is OFF!
+        dmm.write("ID?", t).unwrap();
+        let err = dmm.read_to_eoi(t).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        assert!(dmm.is_desync_suspected());
+
+        // Proper handshake: clear() -> END ALWAYS -> TARM HOLD -> OFORMAT ASCII -> QFORMAT NORM
+        bench.lock().meter.emulate_cold_power_on();
+        dmm.clear().unwrap();
+        dmm.write("END ALWAYS", t).unwrap();
+        dmm.write("TARM HOLD", t).unwrap();
+        dmm.write("OFORMAT ASCII", t).unwrap();
+        dmm.write("QFORMAT NORM", t).unwrap();
+
+        // One in-flight reading completed as TARM HOLD arrived, followed by HP3458A
+        dmm.write("ID?", t).unwrap();
+        let inflight = dmm.read_to_eoi(t).unwrap();
+        assert!(inflight.parse::<f64>().is_ok());
+        let id = dmm.read_to_eoi(t).unwrap();
+        assert_eq!(id, "HP3458A");
+        assert_eq!(dmm.query("REV?", t).unwrap(), "9,2");
+    }
+}

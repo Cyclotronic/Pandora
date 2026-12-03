@@ -1,0 +1,26 @@
+[package]
+name = "cal5700-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Native egui Command & Control desktop application for Fluke 5700-series + HP 3458A calibration."
+
+[[bin]]
+name = "cal5700"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+egui_extras.workspace = true
+tracing-subscriber.workspace = true
+cal5700-transport.workspace = true
+cal5700-instruments.workspace = true
+cal5700-core.workspace = true

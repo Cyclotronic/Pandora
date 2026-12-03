@@ -1,0 +1,322 @@
+//! Local user-defined Bench Connection & Workflow presets (`cal5700.local.json`).
+//! Never contains hardcoded third-party lab setups; persists only the operator's
+//! own saved presets and last-session preferences locally (gitignored).
+
+use crate::app::EndpointFormState;
+use crate::theme::ThemeMode;
+use cal5700_core::manual_specs::CalInterval;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedBenchPreset {
+    pub name: String,
+    pub calibrator: EndpointFormState,
+    pub meter: EndpointFormState,
+    pub meter_has_opt002: bool,
+    pub shunt_enabled: bool,
+    pub shunt_ohms_val: f64,
+    pub artifact_10v_pos: f64,
+    pub artifact_10v_neg: f64,
+    pub artifact_10k_ohm: f64,
+    pub artifact_1_ohm: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedWorkflowPreset {
+    pub name: String,
+    pub phase_preflight: bool,
+    pub phase_zero: bool,
+    pub phase_ext_artifact: bool,
+    pub phase_wideband: bool,
+    pub phase_range_adj: bool,
+    pub phase_verification: bool,
+    pub fn_dcv: bool,
+    pub fn_acv: bool,
+    pub fn_ohm: bool,
+    pub fn_dci: bool,
+    pub fn_aci: bool,
+    pub perform_adjustment: bool,
+    pub nplc: f64,
+    pub readings_per_point: usize,
+    pub ambient_temp_c: f64,
+    pub ref_spec_interval: CalInterval,
+    pub output_dir_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LastSessionSnapshot {
+    pub dark_theme: bool,
+    pub ui_zoom: f32,
+    pub raw_scientific_readout: bool,
+    pub calibrator: EndpointFormState,
+    pub meter: EndpointFormState,
+    pub meter_has_opt002: bool,
+    pub shunt_enabled: bool,
+    pub shunt_ohms_val: f64,
+    pub artifact_10v_pos: f64,
+    pub artifact_10v_neg: f64,
+    pub artifact_10k_ohm: f64,
+    pub artifact_1_ohm: f64,
+    pub fn_dcv: bool,
+    pub fn_acv: bool,
+    pub fn_ohm: bool,
+    pub fn_dci: bool,
+    pub fn_aci: bool,
+    pub nplc: f64,
+    pub readings_per_point: usize,
+    pub ambient_temp_c: f64,
+    pub ref_spec_interval: CalInterval,
+    pub output_dir_text: String,
+}
+
+impl LastSessionSnapshot {
+    pub fn theme_mode(&self) -> ThemeMode {
+        if self.dark_theme {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserProfilesStore {
+    #[serde(default)]
+    pub bench_presets: Vec<SavedBenchPreset>,
+    #[serde(default)]
+    pub workflow_presets: Vec<SavedWorkflowPreset>,
+    #[serde(default)]
+    pub last_session: Option<LastSessionSnapshot>,
+}
+
+impl UserProfilesStore {
+    /// Seeds editable starter presets reflecting the two instruments' factory-default
+    /// GPIB addresses: Fluke 5700/5720/5730A `REM_ADDR = 4` and HP 3458A `ADDRESS 22`.
+    pub fn with_factory_defaults() -> Self {
+        let visa_cal = EndpointFormState::default_calibrator(false);
+        let visa_meter = EndpointFormState::default_meter(false);
+
+        let mut plx_cal = EndpointFormState::default_calibrator(false);
+        plx_cal.backend_idx = 1;
+        let mut plx_meter = EndpointFormState::default_meter(false);
+        plx_meter.backend_idx = 1;
+
+        Self {
+            bench_presets: vec![
+                SavedBenchPreset {
+                    name: "Host VISA (Factory PAD 4 & 22)".into(),
+                    calibrator: visa_cal,
+                    meter: visa_meter,
+                    meter_has_opt002: false,
+                    shunt_enabled: false,
+                    shunt_ohms_val: 0.1,
+                    artifact_10v_pos: 10.0,
+                    artifact_10v_neg: -10.0,
+                    artifact_10k_ohm: 10_000.0,
+                    artifact_1_ohm: 1.0,
+                },
+                SavedBenchPreset {
+                    name: "Prologix TCP (Factory PAD 4 & 22)".into(),
+                    calibrator: plx_cal,
+                    meter: plx_meter,
+                    meter_has_opt002: false,
+                    shunt_enabled: false,
+                    shunt_ohms_val: 0.1,
+                    artifact_10v_pos: 10.0,
+                    artifact_10v_neg: -10.0,
+                    artifact_10k_ohm: 10_000.0,
+                    artifact_1_ohm: 1.0,
+                },
+            ],
+            workflow_presets: Vec::new(),
+            last_session: None,
+        }
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        if !path.exists() {
+            return Self::with_factory_defaults();
+        }
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(Self::with_factory_defaults)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_bench(&mut self, preset: SavedBenchPreset) {
+        let key = preset.name.trim().to_ascii_lowercase();
+        if let Some(existing) = self
+            .bench_presets
+            .iter_mut()
+            .find(|p| p.name.trim().to_ascii_lowercase() == key)
+        {
+            *existing = preset;
+        } else {
+            self.bench_presets.push(preset);
+        }
+    }
+
+    pub fn delete_bench(&mut self, name: &str) -> bool {
+        let key = name.trim().to_ascii_lowercase();
+        let before = self.bench_presets.len();
+        self.bench_presets
+            .retain(|p| p.name.trim().to_ascii_lowercase() != key);
+        self.bench_presets.len() != before
+    }
+
+    pub fn upsert_workflow(&mut self, preset: SavedWorkflowPreset) {
+        let key = preset.name.trim().to_ascii_lowercase();
+        if let Some(existing) = self
+            .workflow_presets
+            .iter_mut()
+            .find(|p| p.name.trim().to_ascii_lowercase() == key)
+        {
+            *existing = preset;
+        } else {
+            self.workflow_presets.push(preset);
+        }
+    }
+
+    pub fn delete_workflow(&mut self, name: &str) -> bool {
+        let key = name.trim().to_ascii_lowercase();
+        let before = self.workflow_presets.len();
+        self.workflow_presets
+            .retain(|p| p.name.trim().to_ascii_lowercase() != key);
+        self.workflow_presets.len() != before
+    }
+}
+
+/// Resolves the local gitignored preset store path:
+/// 1. `cal5700.local.json` alongside the running executable if it already exists or can be written.
+/// 2. `%APPDATA%\cal5700\cal5700.local.json` (Windows) or `$XDG_CONFIG_HOME/cal5700/cal5700.local.json` fallback.
+pub fn resolve_default_store_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable = dir.join("cal5700.local.json");
+            if portable.exists() {
+                return portable;
+            }
+            // Prefer portable file next to the binary unless in a Cargo `target/` build directory
+            let dir_str = dir.to_string_lossy();
+            if !dir_str.contains("cargo-target") {
+                return portable;
+            }
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata)
+            .join("cal5700")
+            .join("cal5700.local.json");
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg)
+            .join("cal5700")
+            .join("cal5700.local.json");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("cal5700")
+            .join("cal5700.local.json");
+    }
+    PathBuf::from("cal5700.local.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_presets_upsert_delete_and_roundtrip_json() {
+        let tmp = std::env::temp_dir().join("cal5700_presets_unit_test.local.json");
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut store = UserProfilesStore::default();
+        assert!(store.bench_presets.is_empty());
+
+        let mut cal = EndpointFormState::default_calibrator(false);
+        cal.visa_resource = "GPIB0::11::INSTR".into();
+        let mut dmm = EndpointFormState::default_meter(false);
+        dmm.visa_resource = "GPIB0::22::INSTR".into();
+
+        store.upsert_bench(SavedBenchPreset {
+            name: "Bench A".into(),
+            calibrator: cal.clone(),
+            meter: dmm.clone(),
+            meter_has_opt002: true,
+            shunt_enabled: true,
+            shunt_ohms_val: 0.1,
+            artifact_10v_pos: 10.0000123,
+            artifact_10v_neg: -10.0000121,
+            artifact_10k_ohm: 10000.015,
+            artifact_1_ohm: 1.000004,
+        });
+        assert_eq!(store.bench_presets.len(), 1);
+
+        // Case-insensitive overwrite by name
+        cal.visa_resource = "GPIB0::14::INSTR".into();
+        store.upsert_bench(SavedBenchPreset {
+            name: "bench a".into(),
+            calibrator: cal,
+            meter: dmm,
+            meter_has_opt002: false,
+            shunt_enabled: false,
+            shunt_ohms_val: 0.1,
+            artifact_10v_pos: 10.0,
+            artifact_10v_neg: -10.0,
+            artifact_10k_ohm: 10000.0,
+            artifact_1_ohm: 1.0,
+        });
+        assert_eq!(store.bench_presets.len(), 1);
+        assert_eq!(
+            store.bench_presets[0].calibrator.visa_resource,
+            "GPIB0::14::INSTR"
+        );
+
+        store.upsert_workflow(SavedWorkflowPreset {
+            name: "Daily DCV Check".into(),
+            phase_preflight: true,
+            phase_zero: false,
+            phase_ext_artifact: false,
+            phase_wideband: false,
+            phase_range_adj: false,
+            phase_verification: true,
+            fn_dcv: true,
+            fn_acv: false,
+            fn_ohm: false,
+            fn_dci: false,
+            fn_aci: false,
+            perform_adjustment: false,
+            nplc: 100.0,
+            readings_per_point: 16,
+            ambient_temp_c: 23.0,
+            ref_spec_interval: CalInterval::Days90,
+            output_dir_text: "reports".into(),
+        });
+
+        store.save_to(&tmp).expect("save local presets");
+        let loaded = UserProfilesStore::load_from(&tmp);
+        assert_eq!(loaded.bench_presets.len(), 1);
+        assert_eq!(loaded.workflow_presets.len(), 1);
+        assert_eq!(loaded.workflow_presets[0].nplc, 100.0);
+
+        let mut loaded = loaded;
+        assert!(loaded.delete_bench("BENCH A"));
+        assert!(loaded.bench_presets.is_empty());
+        assert!(loaded.delete_workflow("daily dcv check"));
+        assert!(loaded.workflow_presets.is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+}

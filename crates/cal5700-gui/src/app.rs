@@ -1,0 +1,1500 @@
+//! Centralized `Cal5700App` state, Left-Rail Workspace Navigation, Theme/Zoom state,
+//! non-blocking `EngineEvent` pump, and automated OpenGL screenshot review driver.
+
+use crate::panels::{
+    connection::ConnectionPanel, gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
+    plots::PlotsPanel, results::ResultsPanel, sequencer::SequencerPanel, vault::VaultPanel,
+};
+use crate::presets::{
+    LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
+};
+use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
+use cal5700_core::{
+    CalibrationPhase, ConstantCategory, ConstantDiffRow, EngineChannels, EngineCommand,
+    EngineEvent, LiveSampleEvent, LogLevel, OperatorGate, RangePointResult, RestoreSummary,
+    RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison,
+    WiringGroup,
+};
+use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
+use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
+use chrono::{DateTime, Utc};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+/// Primary full-screen workspaces accessible from the Left Navigation Rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceTab {
+    Connect = 0,
+    Workflow = 1,
+    GraphAndResults = 2,
+    Vault = 3,
+    GpibMonitor = 4,
+}
+
+/// Guided workflow procedure preset cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcedurePreset {
+    AsFoundVerify,
+    RangeTrim3458A,
+    FullChapter3Cal,
+    Custom,
+}
+
+/// Editable form state for one instrument's connection endpoint across all 5 backends.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EndpointFormState {
+    /// `0 = Visa`, `1 = PrologixEthernet`, `2 = PrologixUsb`, `3 = Vxi11Lan`, `4 = Simulated`
+    pub backend_idx: usize,
+    pub visa_resource: String,
+    pub prologix_host: String,
+    pub prologix_port: u16,
+    pub prologix_pad: u8,
+    pub prologix_sad_enabled: bool,
+    pub prologix_sad: u8,
+    pub usb_port_name: String,
+    pub usb_baud_rate: u32,
+    pub usb_pad: u8,
+    pub vxi11_host: String,
+    pub vxi11_interface: String,
+    pub vxi11_pad: u8,
+    pub sim_profile: String,
+    pub sim_pad: u8,
+}
+
+impl EndpointFormState {
+    pub fn default_calibrator(sim: bool) -> Self {
+        Self {
+            backend_idx: if sim { 4 } else { 0 },
+            visa_resource: "GPIB0::4::INSTR".to_string(),
+            prologix_host: "127.0.0.1".to_string(),
+            prologix_port: 1234,
+            prologix_pad: 4,
+            prologix_sad_enabled: false,
+            prologix_sad: 0,
+            usb_port_name: "COM3".to_string(),
+            usb_baud_rate: 115_200,
+            usb_pad: 4,
+            vxi11_host: String::new(),
+            vxi11_interface: "gpib0".to_string(),
+            vxi11_pad: 4,
+            sim_profile: "fluke5720a".to_string(),
+            sim_pad: 4,
+        }
+    }
+
+    pub fn default_meter(sim: bool) -> Self {
+        Self {
+            backend_idx: if sim { 4 } else { 0 },
+            visa_resource: "GPIB0::22::INSTR".to_string(),
+            prologix_host: "127.0.0.1".to_string(),
+            prologix_port: 1234,
+            prologix_pad: 22,
+            prologix_sad_enabled: false,
+            prologix_sad: 0,
+            usb_port_name: "COM3".to_string(),
+            usb_baud_rate: 115_200,
+            usb_pad: 22,
+            vxi11_host: String::new(),
+            vxi11_interface: "gpib0".to_string(),
+            vxi11_pad: 22,
+            sim_profile: "hp3458a".to_string(),
+            sim_pad: 22,
+        }
+    }
+
+    pub fn backend_short_label(&self) -> &'static str {
+        match self.backend_idx {
+            0 => "Host VISA",
+            1 => "Prologix TCP",
+            2 => "Prologix USB",
+            3 => "VXI-11 LAN",
+            _ => "Simulated",
+        }
+    }
+
+    pub fn to_endpoint(&self) -> EndpointConfig {
+        match self.backend_idx {
+            0 => EndpointConfig::Visa {
+                resource: self.visa_resource.trim().to_string(),
+            },
+            1 => EndpointConfig::PrologixEthernet {
+                host: self.prologix_host.trim().to_string(),
+                port: self.prologix_port,
+                pad: self.prologix_pad,
+                sad: self.prologix_sad_enabled.then_some(self.prologix_sad),
+            },
+            2 => EndpointConfig::PrologixUsb {
+                port_name: self.usb_port_name.trim().to_string(),
+                baud_rate: self.usb_baud_rate,
+                pad: self.usb_pad,
+                sad: None,
+            },
+            3 => EndpointConfig::Vxi11Lan {
+                host: self.vxi11_host.trim().to_string(),
+                interface: self.vxi11_interface.trim().to_string(),
+                pad: self.vxi11_pad,
+            },
+            _ => EndpointConfig::Simulated {
+                profile: self.sim_profile.trim().to_string(),
+                pad: self.sim_pad,
+            },
+        }
+    }
+}
+
+/// Optional automated screenshot-tour state (`--capture-screenshots <dir>`).
+pub struct ScreenshotTour {
+    pub out_dir: PathBuf,
+    pub step: usize,
+    pub frames_waited: usize,
+    pub requested_this_step: bool,
+}
+
+pub struct Cal5700App {
+    pub channels: EngineChannels,
+
+    // Visual Appearance & Formatting Preferences
+    pub theme_mode: ThemeMode,
+    pub ui_zoom: f32,
+    pub raw_scientific_readout: bool,
+    pub style_dirty: bool,
+    pub active_workspace: WorkspaceTab,
+
+    // Connection & Run Configuration
+    pub config: RunConfiguration,
+    pub cal_ep_form: EndpointFormState,
+    pub meter_ep_form: EndpointFormState,
+    pub discovered_visa: Vec<DiscoveredResource>,
+    pub visa_scan_error: Option<String>,
+    pub sim_knobs: SimKnobs,
+
+    // Guided Workflow & Presets
+    pub active_preset: ProcedurePreset,
+    pub phase_preflight: bool,
+    pub phase_zero: bool,
+    pub phase_ext_artifact: bool,
+    pub phase_wideband: bool,
+    pub phase_range_adj: bool,
+    pub phase_verification: bool,
+    pub fn_dcv: bool,
+    pub fn_acv: bool,
+    pub fn_ohm: bool,
+    pub fn_dci: bool,
+    pub fn_aci: bool,
+    pub shunt_enabled: bool,
+    pub shunt_ohms_val: f64,
+    pub output_dir_text: String,
+
+    // Live Instrument & Campaign Telemetry
+    pub calibrator_state: Option<CalibratorLiveState>,
+    pub meter_state: Option<Meter3458ALiveState>,
+    pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
+    pub settling_countdown: Option<(String, f64, f64)>,
+    pub pending_gate: Option<OperatorGate>,
+
+    // Live Streaming Samples & Completed Results
+    pub active_point_label: String,
+    pub live_pre_samples: Vec<LiveSampleEvent>,
+    pub live_post_samples: Vec<LiveSampleEvent>,
+    pub completed_results: Vec<RangePointResult>,
+    pub selected_result_idx: Option<usize>,
+    pub results_func_filter: String,
+    pub results_grade_filter: usize,
+
+    // Plot Controls
+    pub plot_tab: usize,
+    pub plot_y_ppm: bool,
+    pub plot_x_elapsed: bool,
+    pub show_spec_lines: bool,
+    pub show_sigma_band: bool,
+    pub show_drift_line: bool,
+    pub show_temp_overlay: bool,
+
+    // GPIB Monitor & Activity Log Sub-View
+    pub monitor_subtab: usize,
+    pub bus_events: VecDeque<BusEvent>,
+    pub gpib_paused: bool,
+    pub gpib_target_filter: usize,
+    pub gpib_dir_filter: usize,
+    pub gpib_search: String,
+    pub journal_enabled: bool,
+    pub journal_path: String,
+    pub console_target_is_meter: bool,
+    pub console_query: String,
+    pub console_last_reply: Option<Result<String, String>>,
+
+    // Cal Data Vault
+    pub vault_diff: Option<VaultComparison>,
+    pub active_vs_prev_diff: Option<VaultComparison>,
+    pub last_cal_backup_path: Option<PathBuf>,
+    pub last_meter_backup_path: Option<PathBuf>,
+    pub last_restore_summary: Option<RestoreSummary>,
+    pub include_u132_nvram: bool,
+    pub diff_left_path: String,
+    pub diff_right_path: String,
+    pub restore_path: String,
+    pub restore_tw_only: bool,
+    pub restore_force_serial: bool,
+    pub confirm_restore_armed: bool,
+    pub confirm_reset_tw_armed: bool,
+    pub vault_cat_filter: usize,
+    pub vault_changed_only: bool,
+
+    // Activity & Fault Log
+    pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
+
+    // User-Defined Persistent Bench & Workflow Presets (gitignored local file)
+    pub profiles_store: UserProfilesStore,
+    pub profiles_path: Option<PathBuf>,
+    pub bench_preset_name_input: String,
+    pub workflow_preset_name_input: String,
+    pub preset_status_note: Option<String>,
+
+    // Automated Visual QA Tour
+    pub screenshot_tour: Option<ScreenshotTour>,
+}
+
+impl eframe::App for Cal5700App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_ui(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_local_state();
+    }
+}
+
+impl Cal5700App {
+    pub fn new(channels: EngineChannels, start_in_sim: bool) -> Self {
+        let cal_ep_form = EndpointFormState::default_calibrator(start_in_sim);
+        let meter_ep_form = EndpointFormState::default_meter(start_in_sim);
+        let config = RunConfiguration {
+            calibrator_endpoint: cal_ep_form.to_endpoint(),
+            meter_endpoint: meter_ep_form.to_endpoint(),
+            perform_adjustment: false,
+            ..Default::default()
+        };
+
+        Self {
+            channels,
+            theme_mode: ThemeMode::Light,
+            ui_zoom: 1.0,
+            raw_scientific_readout: false,
+            style_dirty: true,
+            active_workspace: if start_in_sim {
+                WorkspaceTab::Workflow
+            } else {
+                WorkspaceTab::Connect
+            },
+            config,
+            cal_ep_form,
+            meter_ep_form,
+            discovered_visa: Vec::new(),
+            visa_scan_error: None,
+            sim_knobs: SimKnobs::default(),
+            active_preset: ProcedurePreset::AsFoundVerify,
+            phase_preflight: true,
+            phase_zero: false,
+            phase_ext_artifact: false,
+            phase_wideband: false,
+            phase_range_adj: false,
+            phase_verification: true,
+            fn_dcv: true,
+            fn_acv: false,
+            fn_ohm: true,
+            fn_dci: false,
+            fn_aci: false,
+            shunt_enabled: false,
+            shunt_ohms_val: 0.1,
+            output_dir_text: "reports".to_string(),
+            calibrator_state: None,
+            meter_state: None,
+            phase_status: (None, "Ready".to_string(), 0.0, false),
+            settling_countdown: None,
+            pending_gate: None,
+            active_point_label: String::new(),
+            live_pre_samples: Vec::new(),
+            live_post_samples: Vec::new(),
+            completed_results: Vec::new(),
+            selected_result_idx: None,
+            results_func_filter: "ALL".to_string(),
+            results_grade_filter: 0,
+            plot_tab: 0,
+            plot_y_ppm: true,
+            plot_x_elapsed: false,
+            show_spec_lines: true,
+            show_sigma_band: true,
+            show_drift_line: true,
+            show_temp_overlay: false,
+            monitor_subtab: 0,
+            bus_events: VecDeque::new(),
+            gpib_paused: false,
+            gpib_target_filter: 0,
+            gpib_dir_filter: 0,
+            gpib_search: String::new(),
+            journal_enabled: false,
+            journal_path: "reports/gpib_session.jsonl".to_string(),
+            console_target_is_meter: false,
+            console_query: "*IDN?".to_string(),
+            console_last_reply: None,
+            vault_diff: None,
+            active_vs_prev_diff: None,
+            last_cal_backup_path: None,
+            last_meter_backup_path: None,
+            last_restore_summary: None,
+            include_u132_nvram: false,
+            diff_left_path: String::new(),
+            diff_right_path: String::new(),
+            restore_path: String::new(),
+            restore_tw_only: true,
+            restore_force_serial: false,
+            confirm_restore_armed: false,
+            confirm_reset_tw_armed: false,
+            vault_cat_filter: 0,
+            vault_changed_only: true,
+            activity_log: VecDeque::new(),
+            profiles_store: UserProfilesStore::with_factory_defaults(),
+            profiles_path: None,
+            bench_preset_name_input: String::new(),
+            workflow_preset_name_input: String::new(),
+            preset_status_note: None,
+            screenshot_tour: None,
+        }
+    }
+
+    pub fn enable_local_persistence(&mut self, path: PathBuf, force_sim: bool) {
+        let store = UserProfilesStore::load_from(&path);
+        if let Some(ref snap) = store.last_session {
+            self.theme_mode = snap.theme_mode();
+            self.ui_zoom = snap.ui_zoom.clamp(0.85, 1.50);
+            self.raw_scientific_readout = snap.raw_scientific_readout;
+            self.style_dirty = true;
+            if !force_sim {
+                self.cal_ep_form = snap.calibrator.clone();
+                self.meter_ep_form = snap.meter.clone();
+            }
+            self.config.meter_has_opt002 = snap.meter_has_opt002;
+            self.shunt_enabled = snap.shunt_enabled;
+            self.shunt_ohms_val = snap.shunt_ohms_val;
+            self.config.artifact_10v_pos = snap.artifact_10v_pos;
+            self.config.artifact_10v_neg = snap.artifact_10v_neg;
+            self.config.artifact_10k_ohm = snap.artifact_10k_ohm;
+            self.config.artifact_1_ohm = snap.artifact_1_ohm;
+            self.fn_dcv = snap.fn_dcv;
+            self.fn_acv = snap.fn_acv;
+            self.fn_ohm = snap.fn_ohm;
+            self.fn_dci = snap.fn_dci;
+            self.fn_aci = snap.fn_aci;
+            self.config.nplc = snap.nplc;
+            self.config.readings_per_point = snap.readings_per_point;
+            self.config.ambient_temp_c = snap.ambient_temp_c;
+            self.config.ref_spec_interval = snap.ref_spec_interval;
+            self.output_dir_text = snap.output_dir_text.clone();
+            self.sync_config_from_forms();
+        }
+        self.profiles_store = store;
+        self.profiles_path = Some(path);
+    }
+
+    pub fn persist_local_state(&mut self) {
+        let Some(path) = self.profiles_path.clone() else {
+            return;
+        };
+        self.sync_config_from_forms();
+        self.profiles_store.last_session = Some(LastSessionSnapshot {
+            dark_theme: self.theme_mode == ThemeMode::Dark,
+            ui_zoom: self.ui_zoom,
+            raw_scientific_readout: self.raw_scientific_readout,
+            calibrator: self.cal_ep_form.clone(),
+            meter: self.meter_ep_form.clone(),
+            meter_has_opt002: self.config.meter_has_opt002,
+            shunt_enabled: self.shunt_enabled,
+            shunt_ohms_val: self.shunt_ohms_val,
+            artifact_10v_pos: self.config.artifact_10v_pos,
+            artifact_10v_neg: self.config.artifact_10v_neg,
+            artifact_10k_ohm: self.config.artifact_10k_ohm,
+            artifact_1_ohm: self.config.artifact_1_ohm,
+            fn_dcv: self.fn_dcv,
+            fn_acv: self.fn_acv,
+            fn_ohm: self.fn_ohm,
+            fn_dci: self.fn_dci,
+            fn_aci: self.fn_aci,
+            nplc: self.config.nplc,
+            readings_per_point: self.config.readings_per_point,
+            ambient_temp_c: self.config.ambient_temp_c,
+            ref_spec_interval: self.config.ref_spec_interval,
+            output_dir_text: self.output_dir_text.clone(),
+        });
+
+        if self.profiles_store.save_to(&path).is_err() {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                let fallback = PathBuf::from(appdata)
+                    .join("cal5700")
+                    .join("cal5700.local.json");
+                if self.profiles_store.save_to(&fallback).is_ok() {
+                    self.profiles_path = Some(fallback);
+                }
+            }
+        }
+    }
+
+    pub fn save_current_bench_preset(&mut self) {
+        let trimmed = self.bench_preset_name_input.trim().to_string();
+        if trimmed.is_empty() {
+            self.preset_status_note = Some("Enter a preset name first.".into());
+            return;
+        }
+        self.sync_config_from_forms();
+        self.profiles_store.upsert_bench(SavedBenchPreset {
+            name: trimmed.clone(),
+            calibrator: self.cal_ep_form.clone(),
+            meter: self.meter_ep_form.clone(),
+            meter_has_opt002: self.config.meter_has_opt002,
+            shunt_enabled: self.shunt_enabled,
+            shunt_ohms_val: self.shunt_ohms_val,
+            artifact_10v_pos: self.config.artifact_10v_pos,
+            artifact_10v_neg: self.config.artifact_10v_neg,
+            artifact_10k_ohm: self.config.artifact_10k_ohm,
+            artifact_1_ohm: self.config.artifact_1_ohm,
+        });
+        self.persist_local_state();
+        self.preset_status_note = Some(format!("Saved bench setup '{trimmed}'."));
+    }
+
+    pub fn apply_saved_bench_preset(&mut self, idx: usize) {
+        if let Some(p) = self.profiles_store.bench_presets.get(idx).cloned() {
+            self.bench_preset_name_input = p.name.clone();
+            self.cal_ep_form = p.calibrator;
+            self.meter_ep_form = p.meter;
+            self.config.meter_has_opt002 = p.meter_has_opt002;
+            self.shunt_enabled = p.shunt_enabled;
+            self.shunt_ohms_val = p.shunt_ohms_val;
+            self.config.artifact_10v_pos = p.artifact_10v_pos;
+            self.config.artifact_10v_neg = p.artifact_10v_neg;
+            self.config.artifact_10k_ohm = p.artifact_10k_ohm;
+            self.config.artifact_1_ohm = p.artifact_1_ohm;
+            self.sync_config_from_forms();
+            self.persist_local_state();
+            self.preset_status_note = Some(format!("Loaded bench setup '{}'.", p.name));
+        }
+    }
+
+    pub fn delete_saved_bench_preset(&mut self, name: &str) {
+        let target = name.trim().to_string();
+        if self.profiles_store.delete_bench(&target) {
+            self.persist_local_state();
+            self.preset_status_note = Some(format!("Deleted bench setup '{target}'."));
+        }
+    }
+
+    pub fn save_current_workflow_preset(&mut self) {
+        let trimmed = self.workflow_preset_name_input.trim().to_string();
+        if trimmed.is_empty() {
+            self.preset_status_note = Some("Enter a workflow preset name first.".into());
+            return;
+        }
+        self.profiles_store.upsert_workflow(SavedWorkflowPreset {
+            name: trimmed.clone(),
+            phase_preflight: self.phase_preflight,
+            phase_zero: self.phase_zero,
+            phase_ext_artifact: self.phase_ext_artifact,
+            phase_wideband: self.phase_wideband,
+            phase_range_adj: self.phase_range_adj,
+            phase_verification: self.phase_verification,
+            fn_dcv: self.fn_dcv,
+            fn_acv: self.fn_acv,
+            fn_ohm: self.fn_ohm,
+            fn_dci: self.fn_dci,
+            fn_aci: self.fn_aci,
+            perform_adjustment: self.config.perform_adjustment,
+            nplc: self.config.nplc,
+            readings_per_point: self.config.readings_per_point,
+            ambient_temp_c: self.config.ambient_temp_c,
+            ref_spec_interval: self.config.ref_spec_interval,
+            output_dir_text: self.output_dir_text.clone(),
+        });
+        self.persist_local_state();
+        self.preset_status_note = Some(format!("Saved workflow preset '{trimmed}'."));
+    }
+
+    pub fn apply_saved_workflow_preset(&mut self, idx: usize) {
+        if let Some(p) = self.profiles_store.workflow_presets.get(idx).cloned() {
+            self.workflow_preset_name_input = p.name.clone();
+            self.active_preset = ProcedurePreset::Custom;
+            self.phase_preflight = p.phase_preflight;
+            self.phase_zero = p.phase_zero;
+            self.phase_ext_artifact = p.phase_ext_artifact;
+            self.phase_wideband = p.phase_wideband;
+            self.phase_range_adj = p.phase_range_adj;
+            self.phase_verification = p.phase_verification;
+            self.fn_dcv = p.fn_dcv;
+            self.fn_acv = p.fn_acv;
+            self.fn_ohm = p.fn_ohm;
+            self.fn_dci = p.fn_dci;
+            self.fn_aci = p.fn_aci;
+            self.config.perform_adjustment = p.perform_adjustment;
+            self.config.nplc = p.nplc;
+            self.config.readings_per_point = p.readings_per_point;
+            self.config.ambient_temp_c = p.ambient_temp_c;
+            self.config.ref_spec_interval = p.ref_spec_interval;
+            self.output_dir_text = p.output_dir_text;
+            self.sync_config_from_forms();
+            self.persist_local_state();
+            self.preset_status_note = Some(format!("Loaded workflow preset '{}'.", p.name));
+        }
+    }
+
+    pub fn delete_saved_workflow_preset(&mut self, name: &str) {
+        let target = name.trim().to_string();
+        if self.profiles_store.delete_workflow(&target) {
+            self.persist_local_state();
+            self.preset_status_note = Some(format!("Deleted workflow preset '{target}'."));
+        }
+    }
+
+    pub fn palette(&self) -> Palette {
+        Palette::for_mode(self.theme_mode)
+    }
+
+    pub fn apply_preset(&mut self, preset: ProcedurePreset) {
+        self.active_preset = preset;
+        match preset {
+            ProcedurePreset::AsFoundVerify => {
+                self.phase_preflight = true;
+                self.phase_zero = false;
+                self.phase_ext_artifact = false;
+                self.phase_wideband = false;
+                self.phase_range_adj = false;
+                self.phase_verification = true;
+                self.config.perform_adjustment = false;
+            }
+            ProcedurePreset::RangeTrim3458A => {
+                self.phase_preflight = true;
+                self.phase_zero = true;
+                self.phase_ext_artifact = false;
+                self.phase_wideband = false;
+                self.phase_range_adj = true;
+                self.phase_verification = false;
+                self.config.perform_adjustment = true;
+            }
+            ProcedurePreset::FullChapter3Cal => {
+                self.phase_preflight = true;
+                self.phase_zero = true;
+                self.phase_ext_artifact = true;
+                self.phase_wideband = false;
+                self.phase_range_adj = true;
+                self.phase_verification = true;
+                self.config.perform_adjustment = true;
+            }
+            ProcedurePreset::Custom => {}
+        }
+    }
+
+    pub fn sync_config_from_forms(&mut self) {
+        self.config.calibrator_endpoint = self.cal_ep_form.to_endpoint();
+        self.config.meter_endpoint = self.meter_ep_form.to_endpoint();
+        let mut fns = Vec::new();
+        if self.fn_dcv {
+            fns.push("DCV".to_string());
+        }
+        if self.fn_acv {
+            fns.push("ACV".to_string());
+        }
+        if self.fn_ohm {
+            fns.push("OHM".to_string());
+        }
+        if self.fn_dci {
+            fns.push("DCI".to_string());
+        }
+        if self.fn_aci {
+            fns.push("ACI".to_string());
+        }
+        self.config.enabled_functions = fns;
+        self.config.external_shunt_ohms = self.shunt_enabled.then_some(self.shunt_ohms_val);
+        self.config.output_dir = PathBuf::from(self.output_dir_text.trim());
+    }
+
+    pub fn selected_phases(&self) -> Vec<CalibrationPhase> {
+        let mut phases = Vec::new();
+        if self.phase_preflight {
+            phases.push(CalibrationPhase::PreflightAndBackup);
+        }
+        if self.phase_zero {
+            phases.push(CalibrationPhase::ZeroCalibration);
+        }
+        if self.phase_ext_artifact {
+            phases.push(CalibrationPhase::ExternalArtifactCal);
+        }
+        if self.phase_wideband {
+            phases.push(CalibrationPhase::WidebandAndBoostCal);
+        }
+        if self.phase_range_adj {
+            phases.push(CalibrationPhase::RangeAdjustment);
+        }
+        if self.phase_verification {
+            phases.push(CalibrationPhase::PerformanceVerification);
+        }
+        phases
+    }
+
+    pub fn push_log(&mut self, level: LogLevel, msg: String) {
+        if self.activity_log.len() >= 1000 {
+            self.activity_log.pop_back();
+        }
+        self.activity_log.push_front((Utc::now(), level, msg));
+    }
+
+    /// Populates realistic metrology data for `--smoke` and `--capture-screenshots`.
+    pub fn seed_demo_data(&mut self) {
+        self.calibrator_state = Some(CalibratorLiveState {
+            updated_at: Utc::now(),
+            model: CalibratorModel::Fluke5720A,
+            serial: "0000100".into(),
+            firmware: "V1.4+B+*".into(),
+            operate: true,
+            high_voltage_active: false,
+            function: Some(CalFunction::DcVolts),
+            output_value: 10.0,
+            output_unit: "V".into(),
+            frequency_hz: 0.0,
+            active_range: "DC11V".into(),
+            range_locked: false,
+            ext_sense: true,
+            ext_guard: false,
+            boost_5725a: false,
+            cal_switch_enabled: Some(true),
+            cal_temp_c: Some(23.1),
+            last_fault: None,
+        });
+        self.meter_state = Some(Meter3458ALiveState {
+            updated_at: Utc::now(),
+            id_string: "HP 3458A".into(),
+            active_function: "DCV".into(),
+            meter_range: 10.0,
+            nplc: 10.0,
+            target_reads: 10,
+            current_read_index: 8,
+            latest_reading: Some(10.000_001_4),
+            rolling_mean: Some(10.000_001_2),
+            rolling_stdev: Some(0.000_000_8),
+            spread_ppm: Some(0.24),
+            internal_temp_c: Some(31.4),
+            last_acal_temp_c: Some(31.2),
+        });
+        self.phase_status = (
+            Some(CalibrationPhase::RangeAdjustment),
+            "Range Trim: DC11V (10 V) [3/23]".into(),
+            0.42,
+            true,
+        );
+        self.settling_countdown = Some(("DC22V (10 V)".into(), 2.4, 5.0));
+
+        let pre_vals = [
+            10.000_215, 10.000_219, 10.000_222, 10.000_218, 10.000_224, 10.000_221, 10.000_225,
+            10.000_220,
+        ];
+        let post_vals = [
+            10.000_001_5,
+            9.999_999_4,
+            10.000_000_8,
+            10.000_001_2,
+            9.999_999_8,
+            10.000_000_4,
+            10.000_001_1,
+            10.000_000_6,
+        ];
+        self.active_point_label = "10 V".into();
+        for (i, &v) in pre_vals.iter().enumerate() {
+            self.live_pre_samples.push(LiveSampleEvent {
+                point_label: "10 V".into(),
+                function: "DCV".into(),
+                stage: SampleStage::Pre,
+                sample_index: i,
+                target_samples: 8,
+                elapsed_secs: i as f64 * 0.45,
+                nominal: 10.0,
+                raw_reading: v,
+                error_ppm: ((v - 10.0) / 10.0) * 1e6,
+                spec_ppm: 3.3,
+                tur: Some(1.25),
+                meter_temp_c: Some(31.4),
+            });
+        }
+        for (i, &v) in post_vals.iter().enumerate() {
+            self.live_post_samples.push(LiveSampleEvent {
+                point_label: "10 V".into(),
+                function: "DCV".into(),
+                stage: SampleStage::Post,
+                sample_index: i,
+                target_samples: 8,
+                elapsed_secs: i as f64 * 0.45,
+                nominal: 10.0,
+                raw_reading: v,
+                error_ppm: ((v - 10.0) / 10.0) * 1e6,
+                spec_ppm: 3.3,
+                tur: Some(1.25),
+                meter_temp_c: Some(31.4),
+            });
+        }
+
+        let demo_points = [
+            ("DCV", "DC220MV", "100 mV", 0.1, "V", 8.0, 2.8, 18.4, 0.22),
+            ("DCV", "DC2_2V", "1 V", 1.0, "V", 3.7, 3.4, -14.2, -0.11),
+            ("DCV", "DC11V", "10 V", 10.0, "V", 3.3, 1.25, 22.1, 0.08),
+            (
+                "OHM", "OHM100", "100 Ω", 100.0012, "OHM", 11.0, 2.1, 19.5, 0.35,
+            ),
+            (
+                "OHM", "OHM10K", "10 kΩ", 9999.985, "OHM", 9.0, 2.9, -16.8, -0.14,
+            ),
+            (
+                "OHM", "OHM19M", "19 MΩ", 19.0002e6, "OHM", 47.0, 2.15, 31.0, 1.8,
+            ),
+        ];
+        for (idx, (fn_c, rng, lbl, nom, u, sp, tur, pre_p, post_p)) in
+            demo_points.iter().enumerate()
+        {
+            let pre_r: Vec<f64> = (0..8)
+                .map(|k| nom * (1.0 + (pre_p + (k as f64 - 3.5) * 0.12) * 1e-6))
+                .collect();
+            let post_r: Vec<f64> = (0..8)
+                .map(|k| nom * (1.0 + (post_p + ((k % 3) as f64 - 1.0) * 0.09) * 1e-6))
+                .collect();
+            let pre_s = SampleBurstStats::compute(*nom, pre_r);
+            let post_s = SampleBurstStats::compute(*nom, post_r);
+            let pct_pre = (pre_s.mean_ppm / sp) * 100.0;
+            let pct_post = (post_s.mean_ppm / sp) * 100.0;
+            self.completed_results.push(RangePointResult {
+                index: idx,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::RangeAdjustment,
+                function: (*fn_c).to_string(),
+                range_token: (*rng).to_string(),
+                point_label: (*lbl).to_string(),
+                nominal: *nom,
+                unit: (*u).to_string(),
+                freq_hz: 0.0,
+                spec_ppm: *sp,
+                ref_uncert_ppm: Some(sp / tur),
+                tur: Some(*tur),
+                pre_grade: SpecGrade::from_pct_of_spec(pct_pre),
+                post_grade: Some(SpecGrade::from_pct_of_spec(pct_post)),
+                pct_of_spec_pre: pct_pre,
+                pct_of_spec_post: Some(pct_post),
+                pre_stats: pre_s,
+                post_stats: Some(post_s),
+                applied_adjustment: Some(-nom * pre_p * 1e-6),
+                notes: String::new(),
+            });
+        }
+        self.selected_result_idx = Some(2);
+
+        self.vault_diff = Some(VaultComparison {
+            left_label: "Active EEPROM (SN 0000100)".into(),
+            right_label: "Factory ROM Defaults".into(),
+            total_compared: 435,
+            changed_count: 6,
+            rows: vec![
+                ConstantDiffRow {
+                    id: Some(224),
+                    name: "A6FJ".into(),
+                    category: ConstantCategory::ExternalArtifactRef,
+                    left_value: Some(-10.0000185),
+                    right_value: Some(1.0),
+                    abs_delta: Some(-11.0000185),
+                    ppm_delta: None,
+                    changed: true,
+                },
+                ConstantDiffRow {
+                    id: Some(389),
+                    name: "TW1".into(),
+                    category: ConstantCategory::RangeTweakTw,
+                    left_value: Some(1.0000184),
+                    right_value: Some(1.0),
+                    abs_delta: Some(0.0000184),
+                    ppm_delta: Some(18.4),
+                    changed: true,
+                },
+                ConstantDiffRow {
+                    id: Some(390),
+                    name: "TW2".into(),
+                    category: ConstantCategory::RangeTweakTw,
+                    left_value: Some(0.9999858),
+                    right_value: Some(1.0),
+                    abs_delta: Some(-0.0000142),
+                    ppm_delta: Some(-14.2),
+                    changed: true,
+                },
+                ConstantDiffRow {
+                    id: Some(391),
+                    name: "TW3".into(),
+                    category: ConstantCategory::RangeTweakTw,
+                    left_value: Some(1.0000221),
+                    right_value: Some(1.0),
+                    abs_delta: Some(0.0000221),
+                    ppm_delta: Some(22.1),
+                    changed: true,
+                },
+                ConstantDiffRow {
+                    id: Some(406),
+                    name: "TW18".into(),
+                    category: ConstantCategory::RangeTweakTw,
+                    left_value: Some(1.0000195),
+                    right_value: Some(1.0),
+                    abs_delta: Some(0.0000195),
+                    ppm_delta: Some(19.5),
+                    changed: true,
+                },
+                ConstantDiffRow {
+                    id: Some(410),
+                    name: "TW22".into(),
+                    category: ConstantCategory::RangeTweakTw,
+                    left_value: Some(0.9999832),
+                    right_value: Some(1.0),
+                    abs_delta: Some(-0.0000168),
+                    ppm_delta: Some(-16.8),
+                    changed: true,
+                },
+            ],
+        });
+        self.last_cal_backup_path = Some(PathBuf::from(
+            "reports/0000100_20261203T120000Z.cal5700.json",
+        ));
+        self.restore_path = "reports/0000100_20261203T120000Z.cal5700.json".into();
+
+        let demo_bus = [
+            (
+                1,
+                "prologix",
+                "fluke5700",
+                BusDirection::AddrSwitch,
+                "++addr 4",
+                false,
+                42,
+            ),
+            (
+                2,
+                "prologix",
+                "fluke5700",
+                BusDirection::Tx,
+                "CAL_RNG DC11V, 10V; OPER; *WAI",
+                true,
+                185,
+            ),
+            (
+                3,
+                "prologix",
+                "fluke5700",
+                BusDirection::Tx,
+                "OUT?",
+                true,
+                94,
+            ),
+            (
+                4,
+                "prologix",
+                "fluke5700",
+                BusDirection::Rx,
+                "+1.0000000E+01,V,0",
+                true,
+                620,
+            ),
+            (
+                5,
+                "prologix",
+                "hp3458a",
+                BusDirection::AddrSwitch,
+                "++addr 22",
+                false,
+                38,
+            ),
+            (
+                6,
+                "prologix",
+                "hp3458a",
+                BusDirection::Tx,
+                "DCV 10; NPLC 10; NDIG 9",
+                true,
+                140,
+            ),
+            (
+                7,
+                "prologix",
+                "hp3458a",
+                BusDirection::Tx,
+                "TARM SGL",
+                true,
+                88,
+            ),
+            (
+                8,
+                "prologix",
+                "hp3458a",
+                BusDirection::Rx,
+                "+1.00000014E+01",
+                true,
+                204_150,
+            ),
+        ];
+        for (seq, bk, tgt, dir, pay, eoi, us) in demo_bus.into_iter().rev() {
+            self.bus_events.push_back(BusEvent {
+                seq,
+                timestamp: Utc::now(),
+                backend: bk.into(),
+                target: tgt.into(),
+                direction: dir,
+                payload: pay.into(),
+                eoi,
+                stb: None,
+                elapsed_us: us,
+            });
+        }
+        self.push_log(
+            LogLevel::Success,
+            "Connected: Fluke 5720A SN 0000100 (FW V1.4+B+*) + HP 3458A (REV 9,2)".into(),
+        );
+        self.push_log(
+            LogLevel::Info,
+            "Saved mandatory pre-campaign backup -> reports/0000100_20261203T120000Z.cal5700.json"
+                .into(),
+        );
+    }
+
+    fn drive_screenshot_tour(&mut self, ctx: &egui::Context) {
+        let mut received_img = None;
+        ctx.input(|i| {
+            for ev in &i.events {
+                if let egui::Event::Screenshot { image, .. } = ev {
+                    received_img = Some(image.clone());
+                }
+            }
+        });
+
+        let Some(ref mut tour) = self.screenshot_tour else {
+            return;
+        };
+
+        let tour_plan: &[(ThemeMode, WorkspaceTab, bool, &str)] = &[
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Connect,
+                false,
+                "01_connect_light.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Workflow,
+                false,
+                "02_workflow_light.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::GraphAndResults,
+                false,
+                "03_graph_results_light.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Vault,
+                false,
+                "04_vault_light.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::GpibMonitor,
+                false,
+                "05_gpib_monitor_light.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Workflow,
+                true,
+                "06_wiring_modal_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                false,
+                "07_workflow_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                false,
+                "08_graph_results_dark.png",
+            ),
+        ];
+
+        if let Some(img) = received_img {
+            if let Some((_, _, _, filename)) = tour_plan.get(tour.step) {
+                let path = tour.out_dir.join(filename);
+                let _ = crate::screenshot::save_color_image_png(&img, &path);
+            }
+            tour.step += 1;
+            tour.frames_waited = 0;
+            tour.requested_this_step = false;
+        }
+
+        if tour.step >= tour_plan.len() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let (t_mode, ws_tab, show_modal, _) = tour_plan[tour.step];
+        if self.theme_mode != t_mode {
+            self.theme_mode = t_mode;
+            self.style_dirty = true;
+        }
+        self.active_workspace = ws_tab;
+        if show_modal {
+            self.pending_gate = Some(OperatorGate::WiringChange {
+                group: WiringGroup::DmmResistance4WLeads,
+                title: "Connect 4-Wire Kelvin Resistance Leads -> HP 3458A OHMF".into(),
+                instructions: "1. Verify Fluke 5720A is in STANDBY (green badge above).\n2. Connect OUTPUT HI / LO to HP 3458A Input HI / LO using low-thermal copper leads.\n3. Connect SENSE HI / LO to HP 3458A 4-Wire Sense HI / LO.".into(),
+            });
+        } else {
+            self.pending_gate = None;
+        }
+
+        tour.frames_waited += 1;
+        if tour.frames_waited >= 3 && !tour.requested_this_step {
+            tour.requested_this_step = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        ctx.request_repaint();
+    }
+
+    fn show_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Cal5700")
+                .size(22.0)
+                .strong()
+                .color(pal.text_primary),
+        );
+        ui.label(
+            RichText::new("5700 / 5720A  •  HP 3458A")
+                .size(12.5)
+                .color(pal.text_muted),
+        );
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        ui.label(
+            RichText::new("WORKSPACES")
+                .size(11.5)
+                .strong()
+                .color(pal.text_muted),
+        );
+        ui.add_space(4.0);
+
+        let both_connected = self.calibrator_state.is_some() && self.meter_state.is_some();
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 5] = [
+            (
+                WorkspaceTab::Connect,
+                "1. Bench Connection",
+                Some(if both_connected {
+                    "Ready".to_string()
+                } else {
+                    self.cal_ep_form.backend_short_label().to_string()
+                }),
+            ),
+            (
+                WorkspaceTab::Workflow,
+                "2. Calibrate & Verify",
+                self.phase_status
+                    .3
+                    .then(|| format!("{:.0}%", self.phase_status.2 * 100.0)),
+            ),
+            (
+                WorkspaceTab::GraphAndResults,
+                "3. Graph & Results",
+                (!self.completed_results.is_empty())
+                    .then(|| format!("{} pts", self.completed_results.len())),
+            ),
+            (
+                WorkspaceTab::Vault,
+                "4. Cal Data Vault",
+                self.vault_diff
+                    .as_ref()
+                    .map(|d| format!("{} Δ", d.changed_count)),
+            ),
+            (
+                WorkspaceTab::GpibMonitor,
+                "5. GPIB Bus Monitor",
+                (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len())),
+            ),
+        ];
+
+        for (tab, label, badge) in nav_items {
+            let selected = self.active_workspace == tab;
+            let fill = if selected {
+                pal.accent_soft_bg
+            } else {
+                Color32::TRANSPARENT
+            };
+            let stroke = if selected {
+                Stroke::new(1.5_f32, pal.accent)
+            } else {
+                Stroke::NONE
+            };
+
+            let resp = Frame::NONE
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let txt_col = if selected {
+                            pal.accent_fg()
+                        } else {
+                            pal.text_primary
+                        };
+                        ui.label(RichText::new(label).size(14.5).strong().color(txt_col));
+                        if let Some(b_txt) = badge {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    draw_pill(
+                                        ui,
+                                        &b_txt,
+                                        if selected {
+                                            pal.accent_fg()
+                                        } else {
+                                            pal.text_secondary
+                                        },
+                                        pal.card_bg,
+                                    );
+                                },
+                            );
+                        }
+                    });
+                })
+                .response
+                .interact(egui::Sense::click());
+
+            if resp.clicked() {
+                self.active_workspace = tab;
+            }
+            ui.add_space(3.0);
+        }
+
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.add_space(8.0);
+            if ui
+                .add_sized(
+                    [ui.available_width(), 36.0],
+                    egui::Button::new(RichText::new("Poll Bench Status").strong()),
+                )
+                .clicked()
+            {
+                self.sync_config_from_forms();
+                let _ = self.channels.cmd_tx.send(EngineCommand::ConnectAndPoll {
+                    config: self.config.clone(),
+                });
+            }
+
+            ui.add_space(8.0);
+            Frame::NONE
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some((ref lbl, rem, tot)) = self.settling_countdown {
+                        let frac = if tot > 0.0 {
+                            ((tot - rem) / tot).clamp(0.0, 1.0) as f32
+                        } else {
+                            1.0
+                        };
+                        ui.add(egui::ProgressBar::new(frac).text(format!("{rem:.1}s / {tot:.0}s")));
+                        ui.label(
+                            RichText::new(format!("Settling {lbl}"))
+                                .size(12.0)
+                                .color(pal.weak),
+                        );
+                    } else {
+                        ui.add(
+                            egui::ProgressBar::new(self.phase_status.2.clamp(0.0, 1.0))
+                                .animate(self.phase_status.3),
+                        );
+                        ui.label(
+                            RichText::new(&self.phase_status.1)
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                        );
+                    }
+                    ui.label(
+                        RichText::new("ACTIVE STATUS")
+                            .size(11.0)
+                            .strong()
+                            .color(pal.text_muted),
+                    );
+                });
+        });
+    }
+
+    pub fn update_ui(&mut self, ctx: &egui::Context) {
+        self.drive_screenshot_tour(ctx);
+
+        if self.style_dirty {
+            apply_theme(ctx, self.theme_mode, self.ui_zoom);
+            self.style_dirty = false;
+        }
+
+        let mut received_any = false;
+        while let Ok(ev) = self.channels.event_rx.try_recv() {
+            self.handle_event(ev);
+            received_any = true;
+        }
+        if received_any || self.phase_status.3 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.channels.trigger_emergency_standby();
+            self.push_log(
+                LogLevel::Warn,
+                "Operator pressed Esc -> Emergency STANDBY (STBY) triggered".to_string(),
+            );
+        }
+
+        let pal = self.palette();
+
+        // 1. Persistent Top Instrument Readout & Safety Deck
+        egui::TopBottomPanel::top("instrument_deck")
+            .resizable(false)
+            .frame(
+                Frame::NONE
+                    .fill(pal.rail_bg)
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .stroke(Stroke::new(1.0_f32, pal.border)),
+            )
+            .show(ctx, |ui| {
+                HeaderPanel::show(self, ui, &pal);
+            });
+
+        // 2. Clean Left Navigation Rail
+        egui::SidePanel::left("workspace_rail")
+            .resizable(false)
+            .exact_width(236.0)
+            .frame(
+                Frame::NONE
+                    .fill(pal.rail_bg)
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .stroke(Stroke::new(1.0_f32, pal.border)),
+            )
+            .show(ctx, |ui| {
+                self.show_left_rail(ui, &pal);
+            });
+
+        // 3. Active Full-Screen Workspace Content
+        egui::CentralPanel::default()
+            .frame(
+                Frame::NONE
+                    .fill(pal.app_bg)
+                    .inner_margin(Margin::symmetric(20, 16)),
+            )
+            .show(ctx, |ui| match self.active_workspace {
+                WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
+                WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
+                WorkspaceTab::GraphAndResults => {
+                    let avail_h = ui.available_height();
+                    ui.allocate_ui(
+                        egui::vec2(ui.available_width(), (avail_h * 0.50).max(240.0)),
+                        |ui| {
+                            PlotsPanel::show(self, ui, &pal);
+                        },
+                    );
+                    ui.add_space(10.0);
+                    ResultsPanel::show(self, ui, &pal);
+                }
+                WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
+                WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
+            });
+
+        // 4. Interactive Vector Wiring & Safety Modals
+        Modals::show(self, ctx, &pal);
+    }
+
+    pub fn handle_event(&mut self, ev: EngineEvent) {
+        match ev {
+            EngineEvent::VisaResourcesDiscovered(res) => match res {
+                Ok(list) => {
+                    self.push_log(
+                        LogLevel::Info,
+                        format!("Host VISA scan discovered {} resource(s)", list.len()),
+                    );
+                    self.visa_scan_error = None;
+                    self.discovered_visa = list;
+                }
+                Err(e) => {
+                    self.visa_scan_error = Some(e.clone());
+                    self.push_log(LogLevel::Warn, format!("Host VISA scan: {e}"));
+                }
+            },
+            EngineEvent::Bus(ev) => {
+                if !self.gpib_paused {
+                    if self.bus_events.len() >= 5000 {
+                        self.bus_events.pop_back();
+                    }
+                    self.bus_events.push_front(ev);
+                }
+            }
+            EngineEvent::Log {
+                timestamp,
+                level,
+                message,
+            } => {
+                if self.activity_log.len() >= 1000 {
+                    self.activity_log.pop_back();
+                }
+                self.activity_log.push_front((timestamp, level, message));
+            }
+            EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s),
+            EngineEvent::MeterState(s) => self.meter_state = Some(s),
+            EngineEvent::PhaseStatus {
+                phase,
+                step_title,
+                progress_0_to_1,
+                running,
+            } => {
+                self.phase_status = (phase, step_title, progress_0_to_1, running);
+                if !running {
+                    self.settling_countdown = None;
+                }
+            }
+            EngineEvent::SettlingCountdown {
+                point_label,
+                remaining_secs,
+                total_secs,
+            } => {
+                if remaining_secs <= 0.02 {
+                    self.settling_countdown = None;
+                } else {
+                    self.settling_countdown = Some((point_label, remaining_secs, total_secs));
+                }
+            }
+            EngineEvent::GatePending(gate) => self.pending_gate = Some(gate),
+            EngineEvent::LiveSample(sample) => {
+                if self.active_point_label != sample.point_label {
+                    self.active_point_label = sample.point_label.clone();
+                    self.live_pre_samples.clear();
+                    self.live_post_samples.clear();
+                }
+                match sample.stage {
+                    SampleStage::Pre | SampleStage::Settling => {
+                        if sample.sample_index == 0 {
+                            self.live_pre_samples.clear();
+                            self.live_post_samples.clear();
+                        }
+                        self.live_pre_samples.push(sample);
+                    }
+                    SampleStage::Post => {
+                        if sample.sample_index == 0 {
+                            self.live_post_samples.clear();
+                        }
+                        self.live_post_samples.push(sample);
+                    }
+                }
+            }
+            EngineEvent::PointCompleted(res) => {
+                self.completed_results.push(res);
+            }
+            EngineEvent::ManualQueryReply { reply, .. } => {
+                self.console_last_reply = Some(reply);
+            }
+            EngineEvent::CalibratorBackupSaved {
+                path,
+                active_vs_prev_diff,
+                active_vs_default_diff,
+                ..
+            } => {
+                let p_str = path.display().to_string();
+                if self.diff_left_path.is_empty() {
+                    self.diff_left_path = p_str.clone();
+                }
+                if self.restore_path.is_empty() {
+                    self.restore_path = p_str;
+                }
+                self.last_cal_backup_path = Some(path);
+                self.active_vs_prev_diff = Some(active_vs_prev_diff);
+                self.vault_diff = Some(active_vs_default_diff);
+            }
+            EngineEvent::MeterBackupSaved { json_path, .. } => {
+                self.last_meter_backup_path = Some(json_path);
+            }
+            EngineEvent::RestoreCompleted(summary) => {
+                self.last_restore_summary = Some(summary);
+                self.confirm_restore_armed = false;
+            }
+            EngineEvent::VaultDiffReady(diff) => {
+                self.vault_diff = Some(diff);
+            }
+            EngineEvent::ReportGenerated { path } => {
+                self.push_log(
+                    LogLevel::Success,
+                    format!("PDF Certificate ready: {}", path.display()),
+                );
+            }
+            EngineEvent::ExportCompleted {
+                csv_path,
+                json_path,
+            } => {
+                self.push_log(
+                    LogLevel::Success,
+                    format!(
+                        "Exported {} and {}",
+                        csv_path.display(),
+                        json_path.display()
+                    ),
+                );
+            }
+            EngineEvent::CampaignFinished { summary, .. } => {
+                self.phase_status.3 = false;
+                self.phase_status.1 = summary;
+                self.settling_countdown = None;
+            }
+            EngineEvent::Error { context, message } => {
+                self.push_log(LogLevel::Error, format!("{context}: {message}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_ui_renders_all_workspaces_themes_and_modals_without_panic() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new(channels, true);
+        app.seed_demo_data();
+
+        let ctx = egui::Context::default();
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            app.theme_mode = mode;
+            app.style_dirty = true;
+            for ws in [
+                WorkspaceTab::Connect,
+                WorkspaceTab::Workflow,
+                WorkspaceTab::GraphAndResults,
+                WorkspaceTab::Vault,
+                WorkspaceTab::GpibMonitor,
+            ] {
+                app.active_workspace = ws;
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    app.update_ui(ctx);
+                });
+            }
+        }
+        assert!(!app.completed_results.is_empty());
+        assert!(!app.bus_events.is_empty());
+    }
+}

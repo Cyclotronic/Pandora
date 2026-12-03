@@ -1,0 +1,123 @@
+# Fluke 5700A / 5720A / 5730A and HP 3458A Calibration Procedures
+
+Summary of the calibration sequence and GPIB command rules implemented in
+`cal5700`, following Chapter 3 of the Fluke 5700A/5720A Series II Service Manual
+(June 1996) and HP / Keysight 3458A transfer practices.
+
+## 1. Calibration order
+
+Executing calibration phases out of order invalidates downstream constants or
+resets prior range trims:
+
+```mermaid
+flowchart TD
+    P0["0. Warm-Up & Preflight\n(>= 2h warm-up, drain faults,\n3458A TEMP? & ACAL ALL,\nCapture Cal Backup)"]
+    P1["1. Zero Calibration\n(CAL_ZERO with open terminals)\nUpdates ZERO_DATE & internal offsets"]
+    P2["2. External Artifact Calibration\n(+10 V, -10 V, 10 kOhm, 1 Ohm -> CAL_ADJ -> CAL_STORE)\nResets TW1..TW60 range multipliers to 1.0"]
+    P3["3. Wideband & 5725A Boost Cal\n(CAL_WBGAIN, CAL_WBFLAT, BOOST)\nIf Option -03 or 5725A installed"]
+    P4["4. Range Adjustment\n(CAL_RNG ... STORE against 3458A)\nUpdates TW1..TW60 multipliers in place"]
+    P5["5. Performance Verification & Certificate\n(DCV, ACV, OHM, DCI, ACI tables)\nGraded vs live UNCERT? and 3458A TUR"]
+
+    P0 --> P1 --> P2 --> P3 --> P4 --> P5
+```
+
+> [!IMPORTANT]
+> **Artifact `CAL_STORE` resets `TW1`..`TW60` to `1.0` and swaps the A/B EEPROM bank.** Always run External Artifact Calibration before Range Adjustment, and capture an external `.cal5700.json` backup before executing two consecutive `CAL_STORE` commits.
+
+## 2. Phase details
+
+### Phase 0: Warm-up, preflight, and backup
+
+1. Allow both the calibrator and HP 3458A to warm up for at least 2 hours (4
+   hours for sub-ppm DCV transfer).
+2. Run read-only preflight queries: `*IDN?`, `*OPT?`, `ISR?`, `FAULT?` /
+   `EXPLAIN?` drain, `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_TEMP? CAL`,
+   `CAL_INTV?`, and `CAL_CONF?`.
+3. Query `TEMP?` on the 3458A. If internal temperature has drifted by `1.0 °C`
+   or more since the last `ACAL`, run `ACAL ALL` (~12 minutes) with inputs open.
+4. Capture `CAL_CLST? CAL`, `CAL_CLST? PREV`, and `CAL_SLST? CAL` to a SHA-256
+   verified `.cal5700.json` archive before unlocking calibration writes.
+
+### Phase 1: Zero calibration (`CAL_ZERO`)
+
+- Interval: every 30 days and prior to verification or range adjustment.
+- Connections: disconnect all test leads from the front binding posts.
+- Sequence: set the rear `CALIBRATION` switch to `ENABLE` (or `CAL_SECURE OFF`
+  on 5730A), send `STBY`, send `CAL_TEMP <ambient_C>`, then execute `CAL_ZERO`
+  and poll `CALDONE?` / `*OPC?` to completion.
+
+### Phase 2: External artifact calibration
+
+Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω`
+(`Fluke 742A-1`) standards connected with low-thermal copper spade lugs:
+
+| **Sub-step** | **Connections** | **Command** | **Notes** |
+| :--- | :--- | :--- | :--- |
+| 2.1 Ambient temp | Rear `CALIBRATION` switch set to `ENABLE` | `CAL_TEMP <ambient_C>` | Recorded into calibration metadata |
+| 2.2 +10 V standard | `732B` `+10 V HI/LO` to `OUTPUT` and `SENSE` | `CAL_REF <true_10V> V` | Characterizes internal voltage references (`A6FJ`) |
+| 2.3 -10 V reversal | Reverse polarity at the `732B` terminals and allow thermal EMFs to settle | `CAL_REF -<true_10V> V` | Polarity transfer sub-steps |
+| 2.4 10 kΩ standard | `742A-10k` 4-wire Kelvin (`OUTPUT` current, `SENSE` potential) | `CAL_REF <true_10k> OHM` | Characterizes internal 10 kΩ reference (`A6FK`) |
+| 2.5 1 Ω standard | `742A-1` 4-wire Kelvin | `CAL_REF <true_1R> OHM` | Characterizes internal 1 Ω reference (`A6FL`) |
+| 2.6 Internal transfer | Disconnect standards and leave binding posts open | `CAL_ADJ` | Runs 62 internal transfer sub-steps across DCV, ACV, Ohms, DCI, and ACI |
+| 2.7 Shift check | Inspect proposed constant shifts before committing | `CAL_RPT? CHECK` / `CAL_SHIFT?` | Reviews ppm and `% of spec` shifts |
+| 2.8 Bank commit | Operator confirms commit, then returns rear switch to `NORMAL` | `CAL_STORE` | Commits alternate EEPROM bank and resets `TW1`..`TW60` to `1.0` |
+
+### Phase 3: Wideband (`-03`) and 5725A amplifier
+
+- Wideband gain (`CAL_WBGAIN`): connect the wideband RF cable through a 50 Ω
+  feedthrough into `SENSE HI/LO`.
+- Wideband flatness (`CAL_WBFLAT`): 2-year interval using an AC thermal
+  transfer standard across frequency points.
+- 5725A amplifier: calibrated via `BOOST` / `BCALSTORE` when attached.
+
+### Phase 4: Closed-loop range adjustment (`CAL_RNG`) with HP 3458A
+
+1. Configure the 3458A for fixed range and function (`DCV`, `ACV` with
+   `LFILTER ON; ACBAND 900,1100; SETACV SYNC`, `DCI`, `ACI`, `OHMF` below
+   `100 MΩ`, or `OHM` at `100 MΩ`), `NPLC <n>`, `NDIG 9`, and `TARM HOLD`.
+2. Send `CAL_RNG <range_token>, <cal_point>; OPER; *WAI` (with `EXTSENSE ON`
+   for 4-wire Ohms below `100 MΩ` and `CUR_POST AUX` for DCI/ACI up to `2.2 A`).
+3. Verify `FAULT?` returns `0` and wait the full range settling delay.
+4. Trigger `NReads` individual `TARM SGL` samples on the 3458A, streaming each
+   reading to the live plot and computing mean, standard deviation, linear
+   drift slope, and `> 2.5σ` outliers. On resistance ranges, read `OUT?` first
+   to obtain the calibrator's characterized resistance value (`stored_value`).
+5. When adjustment is enabled, compute `delta` (`cal_point - measured_mean` for
+   voltage/current, or `measured_mean - stored_value` for resistance), then send
+   `INCR <delta>`, `CAL_RNG NULL; *WAI`, and `CAL_RNG STORE; *WAI`.
+6. Program normal output (`OUT <cal_point>, <0HZ | 1000HZ>; OPER; *WAI`), wait
+   the settling delay, capture post-trim samples, return to `STBY`, and grade
+   both bursts against specification and TUR.
+
+| **Wiring group** | **Function** | **Range tokens** | **Setpoints** | **Settling (s)** |
+| :--- | :--- | :--- | :--- | :--- |
+| Voltage (`OUTPUT` to 3458A `V`) | DCV | `DC220MV` .. `DC1100V`* | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
+| Voltage (`OUTPUT` to 3458A `V`) | ACV (1 kHz) | `AC2_2MV` .. `AC1100V`* | `0.002, 0.02, 0.2, 2, 20, 200, 750` V | `10, 10, 5, 5, 5, 20, 20` |
+| 4-Wire Kelvin (`OUTPUT`+`SENSE` to 3458A `OHMF`/`OHM`) | OHM | `OHM1` .. `OHM100M` | `1` Ω .. `100` MΩ (17 ranges; read actual via `OUT?`) | `20, 20, 20, 5..5, 10, 10, 15, 15, 20` |
+| Current (`AUX` to 3458A `I` or Shunt) | DCI | `DC220UA` .. `DC2_2A`** | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
+| Current (`AUX` to 3458A `I` or Shunt) | ACI (1 kHz) | `AC220UA` .. `AC2_2A`** | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
+
+\* Setpoints above `100 V` require high-voltage unlock.
+\*\* Direct 3458A current input is limited to `1.05 A`; `2 A` verification
+points require an external precision shunt read on `DCV` or `ACV`.
+
+## 3. Protocol safeguards enforced in code
+
+1. Explicit `0 HZ` on DC outputs: omitting frequency after an AC setpoint
+   leaves the prior AC frequency active, so every DC output sends `, 0 HZ`.
+2. Pre-`OPER` readback: a rejected `OUT` command (such as `OUT 100 MOHM` while
+   `EXTSENSE ON`, fault `835`) leaves the previous output armed. The driver
+   commands `STBY` first, disables `EXTSENSE` before `100 MOHM`, and verifies
+   `OUT?`, `RANGE?`, and `ISR?` before `OPER`.
+3. Mandatory query parameters: bare `CAL_DATE?` and `CAL_SLST?` time out
+   without replying, and `CAL_TEMP? ZERO` raises fault `2203`. `WriteGate`
+   blocks those bare forms and requires `CAL_DATE? CAL/ZERO`, `CAL_SLST? CAL`,
+   and `CAL_TEMP? CAL`.
+4. HPL syntax on the HP 3458A: the 3458A speaks HPL (`ID?`, `ERRSTR?`,
+   `TARM SGL`) rather than SCPI (`*IDN?`), and `WriteGate` blocks `*IDN?` on
+   3458A sessions.
+5. Comma-separated `SETCCO <name>, <val>`: space-separated `SETCCO` raises
+   fault `2214`.
+6. Multi-line EOI reads: `CAL_CLST?` returns 435 lines and `FATALITY?` embeds
+   newlines inside quoted strings, so all transports read until IEEE-488 EOI
+   rather than stopping at the first linefeed.

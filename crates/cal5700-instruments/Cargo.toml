@@ -1,0 +1,16 @@
+[package]
+name = "cal5700-instruments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Typed protocol drivers and state machines for Fluke 5700A/5720A/5730A (+5725A) and HP 3458A."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+cal5700-transport.workspace = true

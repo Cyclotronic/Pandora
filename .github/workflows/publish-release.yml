@@ -1,0 +1,139 @@
+name: Publish Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: cal5700-windows
+            asset_name: cal5700-windows-amd64.exe
+            built_bin: target/release/cal5700.exe
+          - os: ubuntu-latest
+            artifact_name: cal5700-linux
+            asset_name: cal5700-linux-amd64
+            built_bin: target/release/cal5700
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libudev-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Select Rust toolchain
+        run: rustup default stable
+
+      - name: Confirm tag matches Cargo.toml version
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="v$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+          echo "tag=$TAG  cargo_version=$VER"
+          if [ "$TAG" != "$VER" ]; then
+            echo "::error::Tag $TAG does not match $VER in Cargo.toml."
+            exit 1
+          fi
+
+      - name: Verify formatting, lints, and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build and smoke-check release binary
+        run: |
+          cargo build --release --locked -p cal5700-gui
+          ./${{ matrix.built_bin }} --smoke
+
+      - name: Stage release asset and SHA-256 checksum
+        shell: bash
+        run: |
+          mkdir -p bin_out
+          cp "${{ matrix.built_bin }}" "bin_out/${{ matrix.asset_name }}"
+          cd bin_out
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256"
+          else
+            certutil -hashfile "${{ matrix.asset_name }}" SHA256 | sed -n '2p' \
+              | tr -d ' \r' | awk '{print $1"  ${{ matrix.asset_name }}"}' \
+              > "${{ matrix.asset_name }}.sha256"
+          fi
+
+      - name: Upload verified artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: bin_out/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+
+      - name: Collect assets
+        shell: bash
+        run: |
+          mkdir -p upload
+          find release_assets -type f -exec cp {} upload/ \;
+          ls -la upload/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          files: upload/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## Verifying your download
+
+            Each binary ships with a `.sha256` checksum file.
+
+            ```powershell
+            Get-FileHash cal5700-windows-amd64.exe -Algorithm SHA256
+            ```
+
+            ```sh
+            sha256sum -c cal5700-linux-amd64.sha256
+            ```
+
+            Release binaries are unsigned, so Windows SmartScreen may warn on
+            first run. Verify the checksum above, or build from source with
+            `cargo build --release --locked -p cal5700-gui`.

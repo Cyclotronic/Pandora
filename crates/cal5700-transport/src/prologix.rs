@@ -1,0 +1,648 @@
+use crate::{
+    BusDirection, BusEvent, BusMonitor, EndpointConfig, GpibSession, TransportError, WriteGateMode,
+};
+use chrono::Utc;
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub fn escape_prologix_payload(cmd: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cmd.len() + 2);
+    for b in cmd.bytes() {
+        if b == b'\r' || b == b'\n' || b == 0x1B || b == b'+' {
+            out.push(0x1B);
+        }
+        out.push(b);
+    }
+    out.push(b'\n');
+    out
+}
+
+pub enum LinkHandle {
+    Tcp(TcpStream),
+    Usb(Box<dyn serialport::SerialPort>),
+}
+
+impl Read for LinkHandle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            LinkHandle::Tcp(s) => s.read(buf),
+            LinkHandle::Usb(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for LinkHandle {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            LinkHandle::Tcp(s) => s.write(buf),
+            LinkHandle::Usb(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            LinkHandle::Tcp(s) => s.flush(),
+            LinkHandle::Usb(s) => s.flush(),
+        }
+    }
+}
+
+impl LinkHandle {
+    fn set_timeouts(&mut self, rx: Duration, tx: Duration) -> std::io::Result<()> {
+        match self {
+            LinkHandle::Tcp(s) => {
+                s.set_read_timeout(Some(rx))?;
+                s.set_write_timeout(Some(tx))?;
+                Ok(())
+            }
+            LinkHandle::Usb(s) => {
+                s.set_timeout(rx)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+pub struct PrologixLinkState {
+    pub handle: LinkHandle,
+    pub active_addr: Option<(u8, Option<u8>)>,
+    pub current_tmo_ms: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct SharedPrologixPool {
+    links: Arc<Mutex<HashMap<String, Arc<Mutex<PrologixLinkState>>>>>,
+}
+
+impl SharedPrologixPool {
+    pub fn new() -> Self {
+        Self {
+            links: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn get_or_connect(
+        &self,
+        config: &EndpointConfig,
+    ) -> Result<Arc<Mutex<PrologixLinkState>>, TransportError> {
+        let key = match config {
+            EndpointConfig::PrologixEthernet { host, port, .. } => {
+                format!("tcp://{}:{}", host, port)
+            }
+            EndpointConfig::PrologixUsb { port_name, .. } => {
+                format!("usb://{}", port_name.to_uppercase())
+            }
+            _ => {
+                return Err(TransportError::Io(
+                    "Unsupported endpoint for Prologix".into(),
+                ))
+            }
+        };
+
+        let mut map = self.links.lock();
+        if let Some(link) = map.get(&key) {
+            return Ok(link.clone());
+        }
+
+        let mut handle = match config {
+            EndpointConfig::PrologixEthernet { host, port, .. } => {
+                use std::net::ToSocketAddrs;
+                let addr_str = format!("{}:{}", host, port);
+                let sock_addr = addr_str
+                    .to_socket_addrs()
+                    .map_err(|e| {
+                        TransportError::Io(format!(
+                            "DNS/address resolve error for `{addr_str}`: {e}"
+                        ))
+                    })?
+                    .next()
+                    .ok_or_else(|| {
+                        TransportError::Io(format!("No socket address resolved for `{addr_str}`"))
+                    })?;
+                let stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(3))
+                    .map_err(|e| TransportError::Io(format!("TCP connect error: {}", e)))?;
+                stream.set_nodelay(true).unwrap_or(());
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(100)))
+                    .unwrap_or(());
+                LinkHandle::Tcp(stream)
+            }
+            EndpointConfig::PrologixUsb {
+                port_name,
+                baud_rate,
+                ..
+            } => {
+                let port = serialport::new(port_name, *baud_rate)
+                    .timeout(Duration::from_millis(100))
+                    .open()
+                    .map_err(|e| TransportError::Io(format!("USB connect error: {}", e)))?;
+                LinkHandle::Usb(port)
+            }
+            _ => unreachable!(),
+        };
+
+        handle
+            .write_all(
+                b"++mode 1\n++auto 0\n++eoi 1\n++eos 3\n++eot_enable 1\n++eot_char 4\n++read_tmo_ms 2500\n",
+            )
+            .map_err(|e| TransportError::Io(format!("Init write error: {}", e)))?;
+        handle.flush().unwrap_or(());
+
+        let state = Arc::new(Mutex::new(PrologixLinkState {
+            handle,
+            active_addr: None,
+            current_tmo_ms: Some(2500),
+        }));
+
+        map.insert(key, state.clone());
+        Ok(state)
+    }
+}
+
+impl Default for SharedPrologixPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct PrologixSession {
+    pub target_name: String,
+    pub endpoint: EndpointConfig,
+    pub gate_mode: WriteGateMode,
+    pub desync_suspected: bool,
+    pub pad: u8,
+    pub sad: Option<u8>,
+    pub link: Arc<Mutex<PrologixLinkState>>,
+    pub monitor: BusMonitor,
+}
+
+impl PrologixSession {
+    pub fn new(
+        target_name: String,
+        endpoint: EndpointConfig,
+        gate_mode: WriteGateMode,
+        link: Arc<Mutex<PrologixLinkState>>,
+        monitor: BusMonitor,
+    ) -> Result<Self, TransportError> {
+        let (pad, sad) = match &endpoint {
+            EndpointConfig::PrologixEthernet { pad, sad, .. } => (*pad, *sad),
+            EndpointConfig::PrologixUsb { pad, sad, .. } => (*pad, *sad),
+            _ => {
+                return Err(TransportError::Io(
+                    "Invalid endpoint type for PrologixSession".into(),
+                ))
+            }
+        };
+        Ok(Self {
+            target_name,
+            endpoint,
+            gate_mode,
+            desync_suspected: false,
+            pad,
+            sad,
+            link,
+            monitor,
+        })
+    }
+
+    fn ensure_addr(&self, link: &mut PrologixLinkState) -> Result<(), TransportError> {
+        let target_addr = (self.pad, self.sad);
+        if link.active_addr != Some(target_addr) {
+            let cmd = match self.sad {
+                Some(s) => format!("++addr {} {}\n", self.pad, s),
+                None => format!("++addr {}\n", self.pad),
+            };
+            let start = Instant::now();
+            link.handle
+                .write_all(cmd.as_bytes())
+                .map_err(|e| TransportError::Io(format!("Addr switch error: {}", e)))?;
+            link.active_addr = Some(target_addr);
+
+            self.monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "prologix".into(),
+                target: self.target_name.clone(),
+                direction: BusDirection::AddrSwitch,
+                payload: cmd.trim_end().into(),
+                eoi: false,
+                stb: None,
+                elapsed_us: start.elapsed().as_micros() as u64,
+            });
+        }
+        Ok(())
+    }
+
+    fn read_line(
+        &self,
+        link: &mut PrologixLinkState,
+        timeout: Duration,
+    ) -> Result<String, TransportError> {
+        let slice = timeout.min(Duration::from_millis(100));
+        link.handle.set_timeouts(slice, timeout).unwrap_or(());
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > timeout {
+                return Err(TransportError::Timeout(timeout));
+            }
+            match link.handle.read_exact(&mut byte) {
+                Ok(_) => {
+                    if buf.is_empty() && (byte[0] == b'\r' || byte[0] == b'\n' || byte[0] == 0x04) {
+                        continue;
+                    }
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                    buf.push(byte[0]);
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                    if start.elapsed() > timeout {
+                        return Err(TransportError::Timeout(timeout));
+                    }
+                }
+                Err(e) => return Err(TransportError::Io(format!("Read error: {}", e))),
+            }
+        }
+        let s = String::from_utf8_lossy(&buf).to_string();
+        Ok(s.trim_end_matches('\r').to_string())
+    }
+
+    /// Reads a complete IEEE-488 EOI-terminated payload (including multi-line replies such as
+    /// 435-line `CAL_CLST? CAL`, 5-line `GETCCO`, `CAL_RPT?`, and `FATALITY?`) delimited by
+    /// the Prologix `++eot_enable 1` + `++eot_char 4` (`0x04`) hardware EOI marker.
+    fn read_until_eot(
+        &self,
+        link: &mut PrologixLinkState,
+        timeout: Duration,
+    ) -> Result<String, TransportError> {
+        let slice = timeout.min(Duration::from_millis(100));
+        link.handle.set_timeouts(slice, timeout).unwrap_or(());
+        let mut out = Vec::with_capacity(256);
+        let mut chunk = [0u8; 4096];
+        let start = Instant::now();
+
+        loop {
+            if start.elapsed() > timeout {
+                return Err(TransportError::Timeout(timeout));
+            }
+            match link.handle.read(&mut chunk) {
+                Ok(0) => {
+                    return Err(TransportError::Io(
+                        "Prologix gateway closed connection during read".into(),
+                    ));
+                }
+                Ok(n) => {
+                    let mut slice_bytes = &chunk[..n];
+                    if out.is_empty() {
+                        while let Some(&first) = slice_bytes.first() {
+                            if first == b'\r' || first == b'\n' {
+                                slice_bytes = &slice_bytes[1..];
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(eot_pos) = slice_bytes.iter().position(|&b| b == 0x04) {
+                        out.extend_from_slice(&slice_bytes[..eot_pos]);
+                        if out.is_empty() {
+                            // Empty EOT sentinel (`\x04\r\n`) on read timeout
+                            return Err(TransportError::Timeout(timeout));
+                        }
+                        let text = String::from_utf8_lossy(&out);
+                        return Ok(text
+                            .trim_end_matches("\r\n")
+                            .trim_end_matches('\n')
+                            .trim_end_matches('\r')
+                            .to_string());
+                    }
+                    out.extend_from_slice(slice_bytes);
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                    if start.elapsed() > timeout {
+                        return Err(TransportError::Timeout(timeout));
+                    }
+                }
+                Err(e) => return Err(TransportError::Io(format!("Read error: {}", e))),
+            }
+        }
+    }
+}
+
+impl GpibSession for PrologixSession {
+    fn target_name(&self) -> &str {
+        &self.target_name
+    }
+    fn endpoint(&self) -> &EndpointConfig {
+        &self.endpoint
+    }
+    fn gate_mode(&self) -> WriteGateMode {
+        self.gate_mode
+    }
+    fn set_gate_mode(&mut self, mode: WriteGateMode) {
+        self.gate_mode = mode;
+    }
+    fn is_desync_suspected(&self) -> bool {
+        self.desync_suspected
+    }
+
+    fn write(&mut self, cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+        if let Err(e) = crate::gate::check_gate(cmd, self.gate_mode) {
+            self.monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "prologix".into(),
+                target: self.target_name.clone(),
+                direction: BusDirection::GateRefused,
+                payload: cmd.into(),
+                eoi: false,
+                stb: None,
+                elapsed_us: 0,
+            });
+            return Err(e);
+        }
+
+        let mut link = self.link.lock();
+        self.ensure_addr(&mut link)?;
+
+        let payload = escape_prologix_payload(cmd);
+        let start = Instant::now();
+        link.handle
+            .write_all(&payload)
+            .map_err(|e| TransportError::Io(format!("Write error: {}", e)))?;
+        link.handle.flush().unwrap_or(());
+
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "prologix".into(),
+            target: self.target_name.clone(),
+            direction: BusDirection::Tx,
+            payload: cmd.into(),
+            eoi: false,
+            stb: None,
+            elapsed_us: start.elapsed().as_micros() as u64,
+        });
+        Ok(())
+    }
+
+    fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError> {
+        if self.desync_suspected {
+            return Err(TransportError::DesyncSuspected);
+        }
+
+        let mut link = self.link.lock();
+        self.ensure_addr(&mut link)?;
+
+        let tmo_ms = timeout.as_millis().clamp(1, 3000) as u32;
+        if link.current_tmo_ms != Some(tmo_ms) {
+            let cmd = format!("++read_tmo_ms {}\n", tmo_ms);
+            link.handle
+                .write_all(cmd.as_bytes())
+                .map_err(|e| TransportError::Io(format!("TMO write error: {}", e)))?;
+            link.current_tmo_ms = Some(tmo_ms);
+        }
+
+        let start = Instant::now();
+        if let Err(e) = link.handle.write_all(b"++read eoi\n") {
+            return Err(TransportError::Io(format!("Read command error: {}", e)));
+        }
+        link.handle.flush().unwrap_or(());
+
+        match self.read_until_eot(&mut link, timeout) {
+            Ok(reply) => {
+                self.monitor.broadcast(BusEvent {
+                    seq: 0,
+                    timestamp: Utc::now(),
+                    backend: "prologix".into(),
+                    target: self.target_name.clone(),
+                    direction: BusDirection::Rx,
+                    payload: reply.clone(),
+                    eoi: true,
+                    stb: None,
+                    elapsed_us: start.elapsed().as_micros() as u64,
+                });
+                Ok(reply)
+            }
+            Err(TransportError::Timeout(t)) => {
+                self.desync_suspected = true;
+                self.monitor.broadcast(BusEvent {
+                    seq: 0,
+                    timestamp: Utc::now(),
+                    backend: "prologix".into(),
+                    target: self.target_name.clone(),
+                    direction: BusDirection::Error,
+                    payload: "Timeout".into(),
+                    eoi: false,
+                    stb: None,
+                    elapsed_us: start.elapsed().as_micros() as u64,
+                });
+                Err(TransportError::Timeout(t))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn read_stb(&mut self) -> Result<u8, TransportError> {
+        let mut link = self.link.lock();
+        self.ensure_addr(&mut link)?;
+
+        let start = Instant::now();
+        link.handle
+            .write_all(b"++spoll\n")
+            .map_err(|e| TransportError::Io(format!("Spoll write error: {}", e)))?;
+        link.handle.flush().unwrap_or(());
+
+        let reply = self.read_line(&mut link, Duration::from_secs(1))?;
+        let val = reply
+            .parse::<u8>()
+            .map_err(|_| TransportError::Io("Invalid spoll response".into()))?;
+
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "prologix".into(),
+            target: self.target_name.clone(),
+            direction: BusDirection::Spoll,
+            payload: reply,
+            eoi: false,
+            stb: Some(val),
+            elapsed_us: start.elapsed().as_micros() as u64,
+        });
+        Ok(val)
+    }
+
+    fn clear(&mut self) -> Result<(), TransportError> {
+        let mut link = self.link.lock();
+        self.ensure_addr(&mut link)?;
+
+        let start = Instant::now();
+        link.handle
+            .write_all(b"++clr\n")
+            .map_err(|e| TransportError::Io(format!("Clear write error: {}", e)))?;
+        link.handle.flush().unwrap_or(());
+
+        // Drain
+        link.handle
+            .set_timeouts(Duration::from_millis(10), Duration::from_millis(10))
+            .unwrap_or(());
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = link.handle.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+
+        self.desync_suspected = false;
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "prologix".into(),
+            target: self.target_name.clone(),
+            direction: BusDirection::Clear,
+            payload: "".into(),
+            eoi: false,
+            stb: None,
+            elapsed_us: start.elapsed().as_micros() as u64,
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn test_escape_prologix_payload() {
+        let escaped = escape_prologix_payload("OUT +10.000V; *WAI");
+        assert_eq!(escaped, b"OUT \x1b+10.000V; *WAI\n");
+    }
+
+    #[test]
+    fn test_prologix_emulator() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+
+            // Init sequence (7 ++ setup lines)
+            for _ in 0..7 {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+
+            // Loop
+            let mut active_pad = 0;
+            let mut last_cmd = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                if let Some(stripped) = line.strip_prefix("++addr ") {
+                    active_pad = stripped.trim().parse().unwrap();
+                } else if line.starts_with("++read eoi") {
+                    if last_cmd.starts_with("*IDN?") {
+                        if active_pad == 9 {
+                            stream.write_all(b"5720A_REPLY\n\x04").unwrap();
+                        } else if active_pad == 25 {
+                            stream.write_all(b"3458A_REPLY\x04\r\n").unwrap();
+                        }
+                    } else if last_cmd.starts_with("CAL_CLST? CAL") {
+                        stream
+                            .write_all(b"\"D3P\",+3.9817500E+02\n\"TW1\",+1.0000000E+00\n\x04")
+                            .unwrap();
+                    } else if last_cmd.starts_with("*ESR?") {
+                        // timeout, send nothing
+                    }
+                } else if line.starts_with("++spoll") {
+                    stream.write_all(b"64\n").unwrap();
+                } else if line.starts_with("++clr")
+                    || line.starts_with("++read_tmo_ms")
+                    || line.starts_with("++eot_")
+                {
+                    // do nothing
+                } else {
+                    last_cmd = line.clone();
+                }
+            }
+        });
+
+        let pool = SharedPrologixPool::new();
+        let config9 = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 9,
+            sad: None,
+        };
+        let config25 = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 25,
+            sad: None,
+        };
+
+        let link9 = pool.get_or_connect(&config9).unwrap();
+        let link25 = pool.get_or_connect(&config25).unwrap();
+
+        // Prove only one TCP connection was accepted (they share the same link)
+        assert!(Arc::ptr_eq(&link9, &link25));
+
+        let monitor = BusMonitor::new();
+        let mut sess9 = PrologixSession::new(
+            "5720A".into(),
+            config9,
+            WriteGateMode::ReadOnly,
+            link9.clone(),
+            monitor.clone(),
+        )
+        .unwrap();
+        let mut sess25 = PrologixSession::new(
+            "3458A".into(),
+            config25,
+            WriteGateMode::ReadOnly,
+            link25.clone(),
+            monitor.clone(),
+        )
+        .unwrap();
+
+        sess9.write("*IDN?", Duration::from_secs(1)).unwrap();
+        let rep9 = sess9.read_to_eoi(Duration::from_secs(1)).unwrap();
+        assert_eq!(rep9, "5720A_REPLY");
+
+        sess25.write("*IDN?", Duration::from_secs(1)).unwrap();
+        let rep25 = sess25.read_to_eoi(Duration::from_secs(1)).unwrap();
+        assert_eq!(rep25, "3458A_REPLY");
+
+        // Multi-line EOI response (CAL_CLST? CAL)
+        sess9
+            .write("CAL_CLST? CAL", Duration::from_secs(1))
+            .unwrap();
+        let clst = sess9.read_to_eoi(Duration::from_secs(1)).unwrap();
+        assert_eq!(clst.lines().count(), 2);
+        assert!(clst.contains("\"TW1\""));
+
+        // Test timeout and desync
+        sess9.write("*ESR?", Duration::from_secs(1)).unwrap();
+        let err = sess9.read_to_eoi(Duration::from_millis(100));
+        assert!(matches!(err, Err(TransportError::Timeout(_))));
+        assert!(sess9.is_desync_suspected());
+
+        let err2 = sess9.read_to_eoi(Duration::from_millis(100));
+        assert!(matches!(err2, Err(TransportError::DesyncSuspected)));
+
+        sess9.clear().unwrap();
+        assert!(!sess9.is_desync_suspected());
+    }
+}
