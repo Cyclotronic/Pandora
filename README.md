@@ -8,6 +8,27 @@ continuous multi-unit 3458A `CAL? 72` and `U180` drift monitoring.
 
 ![Cal5700 3458A Drift and U180 Lab](docs/screenshots/cal72_monitor_dark.png)
 
+## Desktop tools
+
+The [desktop design language](DESIGN.md#desktop-design-language) describes the layout, plotting conventions, and visual review criteria for both tools.
+
+`crates/cal5700-gui` builds two standalone desktop and headless web executables:
+
+| Binary | Config file | Default `--web` bind | Scope |
+| --- | --- | --- | --- |
+| `57xxCal` (`57xxCal.exe` on Windows) | `57xxCal.local.json` | `127.0.0.1:8750` | Fluke 5700A, 5720A, and 5730A calibration, verification, Cal Data Vault, and GPIB monitor |
+| `3458aStudy` (`3458aStudy.exe` on Windows) | `3458aStudy.local.json` | `127.0.0.1:8758` | Multi-unit HP, Agilent, and Keysight 3458A `CAL? 72` and `U180` drift, temperature-coefficient, noise, and deep stability lab |
+
+Because each binary uses its own local state file and default web port, both tools can run and serve `--web` concurrently on the same host. Both executables support `--sim` for the built-in virtual bench, `--web [addr:port]` for the embedded web console, and `--headless` for daemon operation without a display server.
+
+In Graph & Results, Overview compares the selected point against its specification. Selecting a result row opens its sample detail. Burst analysis, percent-of-spec plots, and constant shifts remain available alongside the overview.
+
+## Sessions and archiving
+
+On startup, each tool checks its configured storage directory for prior logs and saved state. Choosing Resume restores the existing session and appends new measurements to the active CSV logs so multi-day drift runs survive restarts or reboots.
+
+Choosing New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` backup directory before resetting the active study to Day 0. Archived logs stay intact on disk for later comparison or re-import while the live plots and statistics start clean.
+
 ## Project layout
 
 - [`crates/cal5700-transport/`](crates/cal5700-transport/) provides the Host
@@ -27,8 +48,8 @@ continuous multi-unit 3458A `CAL? 72` and `U180` drift monitoring.
   exporters.
 - [`crates/cal5700-gui/`](crates/cal5700-gui/) provides the `eframe` / `egui`
   desktop console and the embedded zero-dependency HTTP/1.1 + JSON web server
-  (`cal5700` binary, compiled to `target/release/cal5700` or
-  `target\release\cal5700.exe`).
+  for the `57xxCal` and `3458aStudy` binaries (`target/release/57xxCal` and
+  `target/release/3458aStudy`, or `.exe` on Windows).
 
 See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
 [CALIBRATION-PROCEDURES.md](CALIBRATION-PROCEDURES.md) for the ordered Chapter 3
@@ -39,33 +60,39 @@ linearity methodology.
 
 ## Capabilities
 
-- Obsidian Dark default theme and a high-contrast Studio Light theme, `90%` to
+- Obsidian Dark default theme and a High-Contrast Light theme, `90%` to
   `125%` UI scaling, dual live instrument bezels with grouped engineering or
   scientific readouts (`+10.000 001 4 V`, `19.000 12 kΩ`, `+100.000 4 µA`),
   one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
   disconnect, and an `Esc` / Emergency Standby (`STBY`) control.
-- Two top-level functional areas (`5700 / 5720A Calibration` and
-  `3458A Drift & U180 Lab`) that swap both the page content and the left-rail
-  navigation menu.
+- Dedicated standalone workflows in `57xxCal` (5700A / 5720A / 5730A
+  Calibration, Cal Data Vault, and GPIB monitor) and `3458aStudy` (multi-unit
+  3458A Drift & U180 Lab), each with its own left-rail navigation menu.
 - Top-bar `Configuration` menu supporting live System, Web, and PIN settings,
   one-click `Save Configuration Now`, and portable JSON `Export Config Bundle`
   / `Import Config Bundle` files covering bench gateways, 3458A monitor slots
   and schedules, named presets, theme, storage paths, and hashed Web PINs. Local
-  state is persisted automatically to a gitignored `cal5700.local.json` file.
-- Optional embedded HTTP/1.1 + JSON Web Interface (`--web [addr:port]`) and pure
-  `--headless` daemon mode (`< 15 MB` RAM, no X11, Wayland, or OpenGL required)
-  for Raspberry Pi, Linux lab servers, or remote browser access. When a Control
-  PIN is configured (stored only as a salted `SHA-256` digest), browsers open in
-  Read-Only Viewer mode with full plotting, Deep Analyzer windowing, and CSV
-  downloads until unlocked, while physical Emergency `STBY` remains accessible
-  at all times without a PIN.
+  state is persisted automatically to gitignored `57xxCal.local.json` and
+  `3458aStudy.local.json` files.
+- Optional embedded HTTP/1.1 + JSON Web Interface (`--web [addr:port]`,
+  defaulting to `127.0.0.1:8750` for `57xxCal` and `127.0.0.1:8758` for
+  `3458aStudy`) and pure `--headless` daemon mode (`< 15 MB` RAM, no X11,
+  Wayland, or OpenGL required) for Raspberry Pi, Linux lab servers, or remote
+  browser access. When a Control PIN is configured (stored only as a salted
+  `SHA-256` digest), browsers open in Read-Only Viewer mode with full plotting,
+  Deep Analyzer windowing, and CSV downloads until unlocked, while physical
+  Emergency `STBY` remains accessible at all times without a PIN.
 - Continuous background multi-3458A `CAL? 72` and `U180` drift monitor
   supporting four primary slots (expandable to any number of units), stacked
   synchronized drift/temperature/noise/tempco graphs, per-unit Deep Stability
   Analyzer (`Analyze` link and left-rail unit menu with custom time windows,
   iso-thermal same-`TEMP?` record matching, multi-band fixed-effects and
   step-immune Theil-Sen drift estimators, forward `+1d` to `+365d` spec-budget
-  projections, multi-stride Allan deviation, and discrete step-jump detection),
+  projections, true block-averaged overlapping Allan deviation with gap guard
+  and chi-squared 95% confidence bars, `dt`-aware persistence-verified
+  step-jump detection, Student-t and AR(1)/HAC autocorrelation-adjusted 95%
+  confidence intervals, `VIF <= 10` collinearity guard, quadratic tempco
+  `beta_2 * dT^2` modeling, and Hampel/MAD burst outlier detection),
   `NPLC 1` vs `NPLC 100` aperture-linearity probes, dedicated `Import 3458A Log`
   menu items for Ian Johnston WinGPIB CSVs, `tin-/3458a_diag` logs and cal
   dumps, xDevs `X18` pipe/DSV logs, and TestController exports, and crash- or
@@ -86,10 +113,10 @@ linearity methodology.
 
 ## Host requirements
 
-The compiled Windows release (`target\release\cal5700.exe`) is a standalone
-single-file 64-bit executable with the C runtime statically linked
-(`+crt-static`). No installer, Python environment, or Visual C++ Redistributable
-is needed.
+The compiled Windows releases (`target\release\57xxCal.exe` and
+`target\release\3458aStudy.exe`) are standalone single-file 64-bit executables
+with the C runtime statically linked (`+crt-static`). No installer, Python
+environment, or Visual C++ Redistributable is needed.
 
 - Desktop GUI mode runs on Windows 10 or 11 (x86-64) and Linux (x86-64 or
   ARM64) with OpenGL 2.0+ (`opengl32.dll` / Mesa, or Windows WARP software
@@ -107,35 +134,39 @@ is needed.
 
 ## Build and run
 
-Rust 1.80 or newer is required. Cargo writes the release binary to
-`target/release/cal5700` (`target\release\cal5700.exe` on Windows):
+Rust 1.80 or newer is required. Cargo writes the release binaries to
+`target/release/57xxCal` and `target/release/3458aStudy` (`57xxCal.exe` and
+`3458aStudy.exe` on Windows):
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p cal5700-gui --locked -- --smoke
-cargo build --release --locked -p cal5700-gui
+cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
+cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
+cargo build --release --locked -p cal5700-gui --bins
 ```
 
-Launch the desktop GUI (Obsidian Dark default; pass `--sim` for the virtual
+Launch either desktop GUI (Obsidian Dark default; pass `--sim` for the virtual
 bench, or `--web` to also serve the browser UI):
 
 ```sh
-cargo run --release --locked -p cal5700-gui
-cargo run --release --locked -p cal5700-gui -- --sim --web 127.0.0.1:8750
+cargo run --release --locked -p cal5700-gui --bin 57xxCal
+cargo run --release --locked -p cal5700-gui --bin 57xxCal -- --sim --web 127.0.0.1:8750
+cargo run --release --locked -p cal5700-gui --bin 3458aStudy -- --sim --web 127.0.0.1:8758
 ```
 
-Run as a lightweight headless daemon on Linux or a Raspberry Pi with a salted
-`SHA-256` Web Control PIN and a portable exported config bundle:
+Run either tool as a lightweight headless daemon on Linux or a Raspberry Pi with
+a salted `SHA-256` Web Control PIN and a portable exported config bundle:
 
 ```sh
-./target/release/cal5700 --config cal5700-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8750
+./target/release/57xxCal --config 57xxCal-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8750
+./target/release/3458aStudy --config 3458aStudy-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8758
 ```
 
 ## Verification status
 
-Version 0.1.0 passes 64 automated unit and integration tests covering transport
+Version 0.1.0 passes 69 automated unit and integration tests covering transport
 framing and write gates, HPL and Series II command parsers, 40-range closed-loop
 adjustment and 104-point verification tables, multi-3458A `CAL? 72` and `U180`
 windowed/iso-thermal analysis, external log ingestion, salted `SHA-256` Web PIN

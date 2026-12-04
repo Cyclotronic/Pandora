@@ -6,9 +6,10 @@
 //! 2. `show_calibration_deck`: Dual dark OLED/VFD instrument bezels (`Fluke 5700/5720/5730A` + `HP 3458A`),
 //!    IEEE-488 `Local` disconnect, and `EMERGENCY STANDBY (Esc)`.
 
-use crate::app::{Cal5700App, TopFunctionalArea};
+use crate::app::Cal5700App;
 use crate::formatting::{format_frequency, format_metrology_reading};
 use crate::theme::{draw_pill, Palette, ThemeMode};
+use crate::AppFlavor;
 use cal5700_core::{model_display_str, EngineCommand, ExternalLogFormat};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
@@ -39,87 +40,101 @@ impl HeaderPanel {
         }
 
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("CAL5700")
-                    .size(16.5)
-                    .strong()
-                    .color(Color32::from_rgb(56, 189, 248)),
+            // Dedicated application badge + subtitle (no cross-tool switcher)
+            draw_pill(
+                ui,
+                app.flavor.header_brand(),
+                Color32::WHITE,
+                Color32::from_rgb(2, 132, 199),
             );
-            ui.add_space(2.0);
-
-            // Functional Area Tab 1: Fluke 5700 / 5720 / 5730A Calibration
-            let cal_sel = app.top_area == TopFunctionalArea::Calibration;
-            let cal_badge = if app.phase_status.3 {
-                format!(" ({:.0}%)", app.phase_status.2 * 100.0)
-            } else if app.calibrator_state.is_some() && app.meter_state.is_some() {
-                " • Ready".to_string()
-            } else {
-                String::new()
-            };
-            let cal_btn = egui::Button::new(
-                RichText::new(format!("5700 / 5720A Calibration{cal_badge}"))
-                    .size(13.5)
+            ui.label(
+                RichText::new(app.flavor.header_subtitle())
+                    .size(14.5)
                     .strong()
-                    .color(if cal_sel { Color32::WHITE } else { top_fg }),
-            )
-            .fill(if cal_sel { pal.accent } else { inactive_tab_bg })
-            .stroke(Stroke::new(
-                1.2_f32,
-                if cal_sel {
-                    Color32::from_rgb(125, 211, 252)
-                } else {
-                    inactive_tab_border
-                },
-            ))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(egui::vec2(0.0, 31.0));
-            if ui.add(cal_btn).clicked() {
-                app.top_area = TopFunctionalArea::Calibration;
-            }
+                    .color(top_fg),
+            );
+            ui.separator();
 
-            // Functional Area Tab 2: 3458A CAL72 Drift & U180 Lab (Whole-Page Swap!)
-            let drift_sel = app.top_area == TopFunctionalArea::DriftLab;
-            let drift_badge = if app.cal72_polling_now {
-                " • ACAL"
-            } else if app.cal72_active {
-                " • LIVE"
-            } else {
-                ""
-            };
-            let drift_btn = egui::Button::new(
-                RichText::new(format!("3458A Drift & U180 Lab{drift_badge}"))
-                    .size(13.5)
+            // Session Menu + Direct New Fresh Session Button
+            ui.menu_button(
+                RichText::new("Session v")
+                    .size(12.8)
                     .strong()
-                    .color(if drift_sel {
-                        Color32::WHITE
-                    } else if app.cal72_active {
-                        Color32::from_rgb(74, 222, 128)
-                    } else {
-                        top_fg
-                    }),
-            )
-            .fill(if drift_sel {
-                pal.accent
-            } else {
-                inactive_tab_bg
-            })
-            .stroke(Stroke::new(
-                1.2_f32,
-                if drift_sel {
-                    Color32::from_rgb(125, 211, 252)
-                } else if app.cal72_active {
-                    Color32::from_rgb(34, 197, 94)
-                } else {
-                    inactive_tab_border
+                    .color(top_fg),
+                |ui| {
+                    *ui.style_mut() = base_style.clone();
+                    ui.set_min_width(290.0);
+                    match app.flavor {
+                        AppFlavor::Study3458a => {
+                            let total_pts: usize =
+                                app.cal72_slots.iter().map(|s| s.samples.len()).sum();
+                            if !app.cal72_active {
+                                let start_lbl = if total_pts > 0 {
+                                    format!("Resume Existing Session ({total_pts} samples)")
+                                } else {
+                                    "Start Monitoring Session".to_string()
+                                };
+                                if ui
+                                    .button(RichText::new(start_lbl).strong().color(pal.good))
+                                    .clicked()
+                                {
+                                    let cfg = app.build_cal72_config();
+                                    app.persist_local_state();
+                                    let _ =
+                                        app.channels.cmd_tx.send(EngineCommand::StartCal72Monitor {
+                                            config: cfg,
+                                            capture_immediately: true,
+                                        });
+                                    ui.close_menu();
+                                }
+                            } else if ui.button("Stop Monitoring (Return 3458As to LOCAL)").clicked()
+                            {
+                                let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button("Reload Saved Session CSVs from Disk")
+                                .clicked()
+                            {
+                                let _ = app.channels.cmd_tx.send(
+                                    EngineCommand::LoadOrResumeCal72Session {
+                                        log_dir: std::path::PathBuf::from(
+                                            app.cal72_log_dir_text.trim(),
+                                        ),
+                                        allow_auto_resume: false,
+                                    },
+                                );
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(
+                                    RichText::new(
+                                        "New Fresh Session (Archive CSVs & Reset Day-0)...",
+                                    )
+                                    .strong(),
+                                )
+                                .clicked()
+                            {
+                                app.fresh_session_modal_open = true;
+                                ui.close_menu();
+                            }
+                        }
+                        AppFlavor::Cal57xx => {
+                            if ui
+                                .button(
+                                    RichText::new("New Fresh Session (Clear Run Results)...")
+                                        .strong(),
+                                )
+                                .clicked()
+                            {
+                                app.fresh_session_modal_open = true;
+                                ui.close_menu();
+                            }
+                        }
+                    }
                 },
-            ))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(egui::vec2(0.0, 31.0));
-            if ui.add(drift_btn).clicked() {
-                app.top_area = TopFunctionalArea::DriftLab;
-            }
-
-            ui.add_space(4.0);
+            );
 
             // Dedicated Configuration Menu (Save / Export / Import / Web & PIN Settings)
             ui.menu_button(
@@ -129,7 +144,7 @@ impl HeaderPanel {
                     .color(top_fg),
                 |ui| {
                     *ui.style_mut() = base_style.clone();
-                    ui.set_min_width(270.0);
+                    ui.set_min_width(275.0);
                     if ui
                         .button(RichText::new("System, Web & PIN Settings...").strong())
                         .clicked()
@@ -149,7 +164,8 @@ impl HeaderPanel {
                     if ui.button("Export Config Bundle (.json)...").clicked() {
                         app.config_bundle_is_import = false;
                         if app.config_bundle_path_text.trim().is_empty() {
-                            app.config_bundle_path_text = "cal5700-bench.config.json".into();
+                            app.config_bundle_path_text =
+                                app.flavor.default_bundle_filename().into();
                         }
                         app.config_bundle_modal_open = true;
                         ui.close_menu();
@@ -176,37 +192,61 @@ impl HeaderPanel {
                 },
             );
 
-            // External Tool Log Import Menu
-            ui.menu_button(
-                RichText::new("Import 3458A Log v")
-                    .size(12.8)
-                    .strong()
-                    .color(top_fg),
-                |ui| {
-                    *ui.style_mut() = base_style.clone();
-                    ui.set_min_width(290.0);
-                    ui.label(
-                        RichText::new("Import External Tool Data (Analyze or Seed Session)")
-                            .size(11.5)
-                            .color(pal.text_muted),
-                    );
-                    ui.separator();
-                    for fmt in [
-                        ExternalLogFormat::IanJohnstonWinGpib,
-                        ExternalLogFormat::Tin3458aDiag,
-                        ExternalLogFormat::XdevsX18Dsv,
-                        ExternalLogFormat::TestController,
-                        ExternalLogFormat::GenericDelimited,
-                        ExternalLogFormat::AutoDetect,
-                    ] {
-                        if ui.button(fmt.menu_label()).clicked() {
-                            app.open_import_modal_for_format(fmt);
-                            ui.close_menu();
+            if app.flavor == AppFlavor::Study3458a {
+                ui.menu_button(
+                    RichText::new("Import 3458A Log v")
+                        .size(12.8)
+                        .strong()
+                        .color(top_fg),
+                    |ui| {
+                        *ui.style_mut() = base_style.clone();
+                        ui.set_min_width(290.0);
+                        ui.label(
+                            RichText::new("Import External Tool Data (Analyze or Seed Session)")
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                        ui.separator();
+                        for fmt in [
+                            ExternalLogFormat::IanJohnstonWinGpib,
+                            ExternalLogFormat::Tin3458aDiag,
+                            ExternalLogFormat::XdevsX18Dsv,
+                            ExternalLogFormat::TestController,
+                            ExternalLogFormat::GenericDelimited,
+                            ExternalLogFormat::AutoDetect,
+                        ] {
+                            if ui.button(fmt.menu_label()).clicked() {
+                                app.open_import_modal_for_format(fmt);
+                                ui.close_menu();
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                );
+            }
 
+            // Direct visible "New Fresh Session..." button so operators never hunt for it
+            let fresh_btn = egui::Button::new(
+                RichText::new("New Fresh Session...")
+                    .size(12.2)
+                    .strong()
+                    .color(Color32::from_rgb(186, 230, 253)),
+            )
+            .fill(Color32::from_rgb(17, 44, 74))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)));
+            if ui
+                .add(fresh_btn)
+                .on_hover_text(match app.flavor {
+                    AppFlavor::Study3458a => {
+                        "Archives existing CSV logs into a timestamped backup folder and starts a clean Day-0 baseline"
+                    }
+                    AppFlavor::Cal57xx => {
+                        "Clears in-memory test points to begin a fresh calibration or verification session"
+                    }
+                })
+                .clicked()
+            {
+                app.fresh_session_modal_open = true;
+            }
             // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let zoom_btn = egui::Button::new(
@@ -301,7 +341,7 @@ impl HeaderPanel {
                     }
                 }
 
-                if app.top_area == TopFunctionalArea::DriftLab {
+                if app.flavor == AppFlavor::Study3458a {
                     let one_shot = egui::Button::new(
                         RichText::new("Capture Cycle")
                             .size(12.2)
@@ -331,14 +371,28 @@ impl HeaderPanel {
                             let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
                         }
                     } else {
+                        let has_existing = app.cal72_slots.iter().any(|s| !s.samples.is_empty());
+                        let start_lbl = if has_existing {
+                            "Resume Session"
+                        } else {
+                            "Start Session"
+                        };
                         let start_btn = egui::Button::new(
-                            RichText::new("Start Monitor")
+                            RichText::new(start_lbl)
                                 .size(12.2)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
                         .fill(Color32::from_rgb(16, 163, 104));
-                        if ui.add(start_btn).clicked() {
+                        if ui
+                            .add(start_btn)
+                            .on_hover_text(if has_existing {
+                                "Resumes scheduled CAL? 72 polling while preserving your existing Day-1 CSV baseline"
+                            } else {
+                                "Starts scheduled CAL? 72 polling on this clean Day-0 session"
+                            })
+                            .clicked()
+                        {
                             let cfg = app.build_cal72_config();
                             app.persist_local_state();
                             let _ = app.channels.cmd_tx.send(EngineCommand::StartCal72Monitor {

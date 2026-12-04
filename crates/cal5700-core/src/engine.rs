@@ -18,6 +18,7 @@ use cal5700_instruments::{
 use cal5700_transport::{EndpointConfig, TransportHub, WriteGateMode};
 use chrono::Utc;
 use crossbeam_channel::{Receiver, Sender};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -65,6 +66,16 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     EngineCommand::StopCal72Monitor => {
                         cal72_stop_router.store(true, Ordering::SeqCst);
                         let _ = cal72_cmd_tx.send(EngineCommand::StopCal72Monitor);
+                    }
+                    EngineCommand::ArchiveAndResetAllCal72 {
+                        config,
+                        start_immediately,
+                    } => {
+                        cal72_stop_router.store(!start_immediately, Ordering::SeqCst);
+                        let _ = cal72_cmd_tx.send(EngineCommand::ArchiveAndResetAllCal72 {
+                            config,
+                            start_immediately,
+                        });
                     }
                     EngineCommand::LoadOrResumeCal72Session { .. }
                     | EngineCommand::StartCal72Monitor { .. }
@@ -1933,6 +1944,12 @@ impl Cal72MonitorWorker {
             EngineCommand::ArchiveAndResetCal72Slot { config, slot_index } => {
                 self.handle_archive_reset_slot(config, slot_index);
             }
+            EngineCommand::ArchiveAndResetAllCal72 {
+                config,
+                start_immediately,
+            } => {
+                self.handle_archive_reset_all(config, start_immediately);
+            }
             _ => {}
         }
     }
@@ -2222,6 +2239,39 @@ impl Cal72MonitorWorker {
         }
     }
 
+    fn move_file_checked(src: &Path, dst: &Path) -> Result<(), String> {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+        if std::fs::rename(src, dst).is_ok() {
+            return Ok(());
+        }
+        std::fs::copy(src, dst)
+            .map_err(|e| format!("Failed copying {} -> {}: {e}", src.display(), dst.display()))?;
+        std::fs::remove_file(src).map_err(|e| {
+            format!(
+                "Copied backup to {}, but {} is locked by another process ({e})",
+                dst.display(),
+                src.display()
+            )
+        })
+    }
+
+    fn unique_archive_dir(log_dir: &Path, stamp: &str) -> PathBuf {
+        let base = log_dir.join(format!("archive_{stamp}"));
+        if !base.exists() {
+            return base;
+        }
+        for idx in 1..=999 {
+            let candidate = log_dir.join(format!("archive_{stamp}_{idx}"));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        log_dir.join(format!("archive_{stamp}_overflow"))
+    }
+
     fn handle_archive_reset_slot(&mut self, config: Cal72MonitorConfig, slot_index: usize) {
         self.config = config;
         let Some(slot) = self.config.slots.get(slot_index).cloned() else {
@@ -2229,9 +2279,23 @@ impl Cal72MonitorWorker {
         };
         let csv_path = slot.resolved_csv_path(&self.config.log_dir);
         if csv_path.exists() {
-            let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
-            let archived = csv_path.with_extension(format!("{stamp}.bak.csv"));
-            let _ = std::fs::rename(&csv_path, &archived);
+            let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+            let archive_dir = Self::unique_archive_dir(&self.config.log_dir, &stamp);
+            let fname = csv_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("slot_cal72.csv");
+            let archived = archive_dir.join(fname);
+            if let Err(err) = Self::move_file_checked(&csv_path, &archived) {
+                self.emit_error(
+                    "Archive & Reset Slot",
+                    format!(
+                        "Aborted reset so prior data is not overwritten or merged: {err}. Close any external viewer holding '{}' and retry.",
+                        csv_path.display()
+                    ),
+                );
+                return;
+            }
             self.log(
                 LogLevel::Info,
                 format!(
@@ -2242,6 +2306,7 @@ impl Cal72MonitorWorker {
             );
         }
         self.histories.insert(slot.slot_id.clone(), Vec::new());
+        self.save_checkpoint();
         let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &[]);
         let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
             slot_id: slot.slot_id,
@@ -2249,6 +2314,81 @@ impl Cal72MonitorWorker {
             samples: Vec::new(),
             analysis,
         });
+    }
+
+    fn handle_archive_reset_all(&mut self, config: Cal72MonitorConfig, start_immediately: bool) {
+        self.config = config;
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let archive_dir = Self::unique_archive_dir(&self.config.log_dir, &stamp);
+        let mut archived_files = 0usize;
+
+        for slot in &self.config.slots {
+            let csv_path = slot.resolved_csv_path(&self.config.log_dir);
+            if csv_path.exists() {
+                let fname = csv_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("slot_cal72.csv");
+                let dest = archive_dir.join(fname);
+                if let Err(err) = Self::move_file_checked(&csv_path, &dest) {
+                    self.emit_error(
+                        "New Fresh Session",
+                        format!(
+                            "Aborted Fresh Session reset because '{}' could not be moved cleanly ({err}). Close Excel or any process locking the CSV and retry.",
+                            csv_path.display()
+                        ),
+                    );
+                    return;
+                }
+                archived_files += 1;
+            }
+        }
+
+        let ckpt_path = Cal72SessionCheckpoint::state_file_path(&self.config.log_dir);
+        if ckpt_path.exists() && archived_files > 0 {
+            let _ = std::fs::copy(
+                &ckpt_path,
+                archive_dir.join("cal72_monitor_checkpoint.json"),
+            );
+        }
+
+        self.histories.clear();
+        self.last_cycle_utc = None;
+        self.active = start_immediately;
+        self.next_due_utc = start_immediately.then(Utc::now);
+        self.save_checkpoint();
+
+        for slot in &self.config.slots {
+            let csv_path = slot.resolved_csv_path(&self.config.log_dir);
+            self.histories.insert(slot.slot_id.clone(), Vec::new());
+            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &[]);
+            let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+                slot_id: slot.slot_id.clone(),
+                csv_path,
+                samples: Vec::new(),
+                analysis,
+            });
+        }
+
+        let archive_note = if archived_files > 0 {
+            format!(
+                "Archived {archived_files} prior CSV log(s) -> {}",
+                archive_dir.display()
+            )
+        } else {
+            format!(
+                "Initialized clean Day-0 session in {}",
+                self.config.log_dir.display()
+            )
+        };
+        self.log(LogLevel::Success, archive_note.clone());
+
+        if start_immediately {
+            self.stop_flag.store(false, Ordering::SeqCst);
+            self.execute_cycle();
+        } else {
+            self.emit_status(false, format!("Fresh Day-0 session ready ({archive_note})"));
+        }
     }
 
     fn execute_cycle(&mut self) {

@@ -45,7 +45,9 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Run headless UI smoke check
-        run: cargo run -p cal5700-gui --locked -- --smoke
+        run: |
+          cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
+          cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
 
-      - name: Build release binary
-        run: cargo build --release --locked -p cal5700-gui
+      - name: Build release binaries
+        run: cargo build --release --locked -p cal5700-gui --bins

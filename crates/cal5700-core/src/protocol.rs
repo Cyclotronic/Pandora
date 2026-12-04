@@ -332,6 +332,12 @@ pub enum EngineCommand {
         config: Cal72MonitorConfig,
         slot_index: usize,
     },
+    /// Archive all existing slot CSV logs into a timestamped `archive_<UTC>/` subfolder,
+    /// clear baselines to a fresh Day-0 session, and optionally start polling immediately.
+    ArchiveAndResetAllCal72 {
+        config: Cal72MonitorConfig,
+        start_immediately: bool,
+    },
     /// Shut down the worker thread cleanly.
     Shutdown,
 }

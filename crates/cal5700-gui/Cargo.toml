@@ -6,11 +6,19 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Native egui Command & Control desktop application for Fluke 5700-series + HP 3458A calibration."
+description = "Native egui Command & Control desktop suite: 57xxCal (Fluke 5700/5720/5730A) and 3458aStudy (HP/Keysight 3458A CAL? 72 & U180 Lab)."
+
+[lib]
+name = "cal5700_gui"
+path = "src/lib.rs"
 
 [[bin]]
-name = "cal5700"
-path = "src/main.rs"
+name = "57xxCal"
+path = "src/bin/57xx_cal.rs"
+
+[[bin]]
+name = "3458aStudy"
+path = "src/bin/3458a_study.rs"
 
 [dependencies]
 chrono.workspace = true

@@ -4,6 +4,7 @@
 
 use crate::app::EndpointFormState;
 use crate::theme::ThemeMode;
+use crate::AppFlavor;
 use cal5700_core::manual_specs::CalInterval;
 use cal5700_core::{Cal72MonitorConfig, WebSecurityConfig};
 use serde::{Deserialize, Serialize};
@@ -160,10 +161,51 @@ impl UserProfilesStore {
         if !path.exists() {
             return Self::with_factory_defaults();
         }
-        std::fs::read_to_string(path)
+        match std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(Self::with_factory_defaults)
+        {
+            Some(parsed) => parsed,
+            None => {
+                // Preserve any corrupt or hand-edited JSON before falling back to factory defaults
+                let bad = path.with_extension("json.corrupt");
+                let _ = std::fs::copy(path, &bad);
+                Self::with_factory_defaults()
+            }
+        }
+    }
+
+    /// Loads the flavor-specific store (`57xxCal.local.json` or `3458aStudy.local.json`),
+    /// seamlessly migrating from a legacy `cal5700.local.json` in the same folder if present.
+    pub fn load_for_flavor(path: &Path, flavor: AppFlavor) -> Self {
+        if path.exists() {
+            return Self::load_from(path);
+        }
+        if let Some(parent) = path.parent() {
+            let legacy = parent.join("cal5700.local.json");
+            if legacy.exists() {
+                let mut migrated = Self::load_from(&legacy);
+                if flavor == AppFlavor::Study3458a {
+                    if let Some(ref mut snap) = migrated.last_session {
+                        // Always assign `3458aStudy`'s non-colliding port (`:8758`) on legacy migration
+                        let host = snap
+                            .web_security
+                            .bind_addr
+                            .rsplit_once(':')
+                            .map(|(h, _)| h)
+                            .unwrap_or("127.0.0.1");
+                        snap.web_security.bind_addr = format!("{host}:8758");
+                        if snap.cal72_log_dir_text.trim().is_empty()
+                            || snap.cal72_log_dir_text.trim() == "cal72_logs"
+                        {
+                            snap.cal72_log_dir_text = "cal72_logs".to_string();
+                        }
+                    }
+                }
+                return migrated;
+            }
+        }
+        Self::with_factory_defaults()
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -219,17 +261,17 @@ impl UserProfilesStore {
     }
 }
 
-/// Resolves the local gitignored preset store path:
-/// 1. `cal5700.local.json` alongside the running executable if it already exists or can be written.
-/// 2. `%APPDATA%\cal5700\cal5700.local.json` (Windows) or `$XDG_CONFIG_HOME/cal5700/cal5700.local.json` fallback.
-pub fn resolve_default_store_path() -> PathBuf {
+/// Resolves the local gitignored preset store path for `flavor`:
+/// 1. `<bin>.local.json` alongside the running executable if it already exists or can be written.
+/// 2. `%APPDATA%\cal5700\<bin>.local.json` (Windows) or `$XDG_CONFIG_HOME/cal5700/<bin>.local.json` fallback.
+pub fn resolve_default_store_path(flavor: AppFlavor) -> PathBuf {
+    let fname = flavor.default_store_filename();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let portable = dir.join("cal5700.local.json");
+            let portable = dir.join(fname);
             if portable.exists() {
                 return portable;
             }
-            // Prefer portable file next to the binary unless in a Cargo `target/` build directory
             let dir_str = dir.to_string_lossy();
             if !dir_str.contains("cargo-target") {
                 return portable;
@@ -237,22 +279,18 @@ pub fn resolve_default_store_path() -> PathBuf {
         }
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("cal5700")
-            .join("cal5700.local.json");
+        return PathBuf::from(appdata).join("cal5700").join(fname);
     }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg)
-            .join("cal5700")
-            .join("cal5700.local.json");
+        return PathBuf::from(xdg).join("cal5700").join(fname);
     }
     if let Some(home) = std::env::var_os("HOME") {
         return PathBuf::from(home)
             .join(".config")
             .join("cal5700")
-            .join("cal5700.local.json");
+            .join(fname);
     }
-    PathBuf::from("cal5700.local.json")
+    PathBuf::from(fname)
 }
 
 #[cfg(test)]

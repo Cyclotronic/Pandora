@@ -319,9 +319,16 @@ impl Cal72Sample {
     }
 
     pub fn has_a3_hardware_fault(&self) -> bool {
-        let up = self.err_codes.to_ascii_uppercase();
-        up.contains("114") || up.contains("205") || up.contains("209") || up.contains("204")
+        err_codes_have_a3_fault(&self.err_codes)
     }
+}
+
+/// Tokenized check for HP 3458A A3 ADC / `CAL? 72` hardware fault codes (`114`, `204`, `205`, `209`),
+/// avoiding substring false-positives on multi-digit codes like `"1140"`.
+pub fn err_codes_have_a3_fault(err_codes: &str) -> bool {
+    err_codes
+        .split(|c: char| !c.is_ascii_digit())
+        .any(|tok| matches!(tok, "114" | "204" | "205" | "209"))
 }
 
 /// Appends one `Cal72Sample` to `csv_path`, creating parent directories and writing the CSV header
@@ -959,7 +966,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                 slot_id: slot_id.to_string(),
                                 meter_id: meter_id.clone(),
                                 event_kind: "3458A_DIAG".to_string(),
-                                temp_c: cur_temp_c.unwrap_or(35.0),
+                                temp_c: cur_temp_c.unwrap_or(f64::NAN),
                                 cal72: c72,
                                 cal72_ppm: 0.0,
                                 cal73: cur_cal73,
@@ -997,7 +1004,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                         slot_id: slot_id.to_string(),
                                         meter_id: meter_id.clone(),
                                         event_kind: "3458A_DIAG".to_string(),
-                                        temp_c: cur_temp_c.unwrap_or(35.0),
+                                        temp_c: cur_temp_c.unwrap_or(f64::NAN),
                                         cal72: c72,
                                         cal72_ppm: 0.0,
                                         cal73: cur_cal73,
@@ -1061,6 +1068,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
     }
 
     if !samples.is_empty() {
+        backfill_missing_imported_temps(&mut samples);
         renormalize_samples(&mut samples);
         return Some(samples);
     }
@@ -1405,7 +1413,9 @@ pub fn ingest_external_log_str_with_format(
             continue;
         };
 
-        let temp_c = parse_at(temp_col).unwrap_or(35.0);
+        let temp_c = parse_at(temp_col)
+            .filter(|v| (5.0..=85.0).contains(v))
+            .unwrap_or(f64::NAN);
         let rms_noise_ppm = parse_at(noise_col);
         let cal_40k_ohm = parse_at(c40k_col);
         let cal_7v_ref = parse_at(c7v_col);
@@ -1443,8 +1453,28 @@ pub fn ingest_external_log_str_with_format(
         ));
     }
 
+    backfill_missing_imported_temps(&mut samples);
     renormalize_samples(&mut samples);
     Ok(samples)
+}
+
+/// Ensures missing `TEMP?` cells in imported third-party logs carry forward the nearest real
+/// temperature (or stay flat at `35.0 °C` if the entire file lacked `TEMP?`), preventing artificial
+/// `35.0 °C` steps from corrupting bivariate tempco regression.
+fn backfill_missing_imported_temps(samples: &mut [Cal72Sample]) {
+    samples.sort_by_key(|s| s.timestamp_utc);
+    let first_real = samples
+        .iter()
+        .find_map(|s| s.temp_c.is_finite().then_some(s.temp_c))
+        .unwrap_or(35.0);
+    let mut carry = first_real;
+    for s in samples.iter_mut() {
+        if s.temp_c.is_finite() {
+            carry = s.temp_c;
+        } else {
+            s.temp_c = carry;
+        }
+    }
 }
 
 // ============================================================================
@@ -1544,6 +1574,15 @@ pub struct Cal72SlotAnalysis {
     pub bivariate_r2: Option<f64>,
     /// Residual RMS scatter (`ppm`) after removing linear time drift and linear tempco.
     pub fit_residual_rms_ppm: Option<f64>,
+    /// Student-`t` + AR(1)/HAC autocorrelation-adjusted 95% confidence half-width (`±ppm/day`) on `temp_decoupled_ppm_per_day`.
+    #[serde(default)]
+    pub alpha_ci95_ppm_per_day: Option<f64>,
+    /// Variance Inflation Factor `1 / (1 - r^2_{t,T})` between elapsed time and `TEMP?` (`<= 10.0` when accepted).
+    #[serde(default)]
+    pub collinearity_vif: Option<f64>,
+    /// Durbin-Watson residual serial-correlation statistic (`~2.0` = white noise, `< 1.2` = positive autocorrelation).
+    #[serde(default)]
+    pub durbin_watson: Option<f64>,
     /// Whether `TEMP?` spanned at least `0.4 °C` across `>= 4` samples so `tempco_ppm_per_c` is well-conditioned.
     pub tempco_well_conditioned: bool,
 
@@ -1578,6 +1617,9 @@ pub(crate) fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f6
     if n < 2 {
         return None;
     }
+    if xs[..n].iter().any(|v| !v.is_finite()) || ys[..n].iter().any(|v| !v.is_finite()) {
+        return None;
+    }
     let nf = n as f64;
     let mx = xs[..n].iter().sum::<f64>() / nf;
     let my = ys[..n].iter().sum::<f64>() / nf;
@@ -1591,7 +1633,7 @@ pub(crate) fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f6
         sxy += dx * dy;
         syy += dy * dy;
     }
-    if sxx <= 1e-15 {
+    if !sxx.is_finite() || sxx <= 1e-15 {
         return None;
     }
     let b = sxy / sxx;
@@ -1599,27 +1641,132 @@ pub(crate) fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f6
     let r2 = if syy > 1e-15 {
         ((b * sxy) / syy).clamp(0.0, 1.0)
     } else {
-        1.0
+        0.0
     };
     Some((a, b, r2))
 }
 
-/// Solves centered bivariate OLS `y - my = alpha * (t - mt) + beta * (T - mT)`
-/// (`y` in ppm, `t` in days, `T` in °C). Falls back cleanly if time or temperature is constant.
-pub(crate) fn fit_bivariate_time_temp(
+/// Full diagnostic output of centered bivariate OLS `y = c0 + alpha * t + beta * (T - T_ref)`
+/// with `VIF <= 10.0` collinearity protection, Durbin-Watson, lag-1 AR(1)/HAC standard-error
+/// inflation, and Student-`t` 95% confidence intervals.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BivariateDiagnostics {
+    pub intercept_at_t0_tref: f64,
+    pub alpha_ppm_per_day: f64,
+    pub ci95_alpha: Option<f64>,
+    pub beta_ppm_per_c: f64,
+    pub ci95_beta: Option<f64>,
+    pub r2: f64,
+    pub residual_rms_ppm: f64,
+    pub r_time_temp: f64,
+    pub vif: f64,
+    pub ar1_rho: f64,
+    pub durbin_watson: f64,
+    pub effective_n: f64,
+    pub mean_t_days: f64,
+    pub mean_temp_c: f64,
+    pub s_tt: f64,
+    pub s_uu: f64,
+    pub s_tc: f64,
+    pub det: f64,
+    pub hac_sigma2: f64,
+    pub t_crit_95: f64,
+}
+
+/// Computes lag-1 autocorrelation `rho1`, Durbin-Watson `DW`, and Bartlett/AR(1) HAC standard-error
+/// multiplier across regression residuals `res`, skipping pairs separated by large logging gaps.
+pub(crate) fn residual_autocorr_diagnostics(t_days: &[f64], res: &[f64]) -> (f64, f64, f64, f64) {
+    let n = res.len();
+    if n < 3 {
+        return (0.0, 2.0, 1.0, n as f64);
+    }
+    let sse: f64 = res.iter().map(|&e| e * e).sum();
+    if sse <= 1e-18 {
+        return (0.0, 2.0, 1.0, n as f64);
+    }
+    let mut dts: Vec<f64> = t_days
+        .windows(2)
+        .map(|w| (w[1] - w[0]).max(0.0))
+        .filter(|&d| d > 0.0)
+        .collect();
+    dts.sort_by(|a, b| a.total_cmp(b));
+    let med_dt = if dts.is_empty() {
+        1.0
+    } else {
+        dts[dts.len() / 2]
+    };
+    let mut diff_sq = 0.0;
+    let mut cov1 = 0.0;
+    for i in 1..n {
+        let de = res[i] - res[i - 1];
+        diff_sq += de * de;
+        if (t_days[i] - t_days[i - 1]) <= 2.5 * med_dt {
+            cov1 += res[i] * res[i - 1];
+        }
+    }
+    let dw = (diff_sq / sse).clamp(0.0, 4.0);
+    let rho1 = (cov1 / sse).clamp(-0.5, 0.96);
+    let pos_rho = rho1.max(0.0);
+    let hac_mult = ((1.0 + pos_rho) / (1.0 - pos_rho)).sqrt().clamp(1.0, 8.0);
+    let eff_n = ((n as f64) * (1.0 - pos_rho) / (1.0 + pos_rho)).clamp(1.0, n as f64);
+    (rho1, dw, hac_mult, eff_n)
+}
+
+/// Univariate OLS `y = a + b * x` with `(a, b, r2, ci95_b, rms_resid, mean_x, sxx, hac_sigma2, t_crit)`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn fit_univariate_ols_with_ci95(
+    xs: &[f64],
+    ys: &[f64],
+) -> Option<(f64, f64, f64, Option<f64>, f64, f64, f64, f64, f64)> {
+    let (a, b, r2) = fit_univariate_ols(xs, ys)?;
+    let n = xs.len().min(ys.len());
+    let nf = n as f64;
+    let mx = xs[..n].iter().sum::<f64>() / nf;
+    let mut sxx = 0.0;
+    let mut res = Vec::with_capacity(n);
+    for i in 0..n {
+        let dx = xs[i] - mx;
+        sxx += dx * dx;
+        res.push(ys[i] - (a + b * xs[i]));
+    }
+    let sse: f64 = res.iter().map(|&e| e * e).sum();
+    let rms = (sse / ((n.saturating_sub(2).max(1)) as f64)).sqrt();
+    let (ci95, hac_sigma2, t_crit) = if n >= 3 && sxx > 1e-15 {
+        let sigma2 = sse / ((n - 2) as f64);
+        let (rho1, _, hac_mult, _) = residual_autocorr_diagnostics(&xs[..n], &res);
+        let pos_r2 = rho1.max(0.0).powi(2);
+        let df_satt = (((n - 2) as f64) * (1.0 - pos_r2) / (1.0 + pos_r2)).max(2.0);
+        let tc = crate::student_t_crit_95(df_satt);
+        let hs2 = sigma2 * hac_mult * hac_mult;
+        let se_b = (hs2 / sxx).max(0.0).sqrt();
+        (Some(tc * se_b), hs2, tc)
+    } else {
+        (None, 0.0, 1.96)
+    };
+    Some((a, b, r2, ci95, rms, mx, sxx, hac_sigma2, t_crit))
+}
+
+pub(crate) fn fit_bivariate_time_temp_full(
     t_days: &[f64],
     temps_c: &[f64],
     y_ppm: &[f64],
     t_ref_c: f64,
-) -> Option<(f64, f64, f64, f64, f64)> {
-    let n = t_days.len();
-    if n < 3 {
+) -> Option<BivariateDiagnostics> {
+    let n = t_days.len().min(temps_c.len()).min(y_ppm.len());
+    if n < 4 || !t_ref_c.is_finite() {
+        return None;
+    }
+    if t_days[..n].iter().any(|v| !v.is_finite())
+        || temps_c[..n].iter().any(|v| !v.is_finite())
+        || y_ppm[..n].iter().any(|v| !v.is_finite())
+    {
         return None;
     }
     let nf = n as f64;
-    let mt = t_days.iter().sum::<f64>() / nf;
-    let mtemp = temps_c.iter().sum::<f64>() / nf;
-    let my = y_ppm.iter().sum::<f64>() / nf;
+    let mt = t_days[..n].iter().sum::<f64>() / nf;
+    let mtemp = temps_c[..n].iter().sum::<f64>() / nf;
+    let mu = mtemp - t_ref_c;
+    let my = y_ppm[..n].iter().sum::<f64>() / nf;
 
     let mut stt = 0.0;
     let mut scc = 0.0;
@@ -1641,29 +1788,239 @@ pub(crate) fn fit_bivariate_time_temp(
     }
 
     let det = stt * scc - stc * stc;
-    // Require genuine variance in both time and temperature AND non-collinear determinant
-    // (`r^2_tc < 0.985`) before trusting joint separation.
-    if stt <= 1e-10 || scc <= 1e-6 || det <= 1e-12 || (stc * stc) > 0.985 * stt * scc {
+    if !det.is_finite() || stt <= 1e-10 || scc <= 1e-6 || det <= 1e-12 {
         return None;
     }
+    let r2_tc = ((stc * stc) / (stt * scc)).clamp(0.0, 1.0);
+    // Reject severe multicollinearity (`VIF > 10.0`, i.e., `r^2_{t,T} > 0.90`) so monotonic room
+    // drift cannot masquerade as unstable opposing `alpha` and `beta` slopes.
+    if r2_tc > 0.90 {
+        return None;
+    }
+    let vif = 1.0 / (1.0 - r2_tc).max(1e-6);
+    let r_time_temp = (stc / (stt * scc).sqrt()).clamp(-1.0, 1.0);
 
     let alpha = (sty * scc - scy * stc) / det;
     let beta = (scy * stt - sty * stc) / det;
-    let intercept_at_t0_tref = my - alpha * mt - beta * (mtemp - t_ref_c);
+    let intercept_at_t0_tref = my - alpha * mt - beta * mu;
 
+    let mut res = Vec::with_capacity(n);
     let mut sse = 0.0;
     for i in 0..n {
         let pred = intercept_at_t0_tref + alpha * t_days[i] + beta * (temps_c[i] - t_ref_c);
         let err = y_ppm[i] - pred;
+        res.push(err);
         sse += err * err;
     }
     let r2 = if syy > 1e-15 {
         (1.0 - sse / syy).clamp(0.0, 1.0)
     } else {
-        1.0
+        0.0
     };
-    let rms_resid = (sse / ((n.saturating_sub(3).max(1)) as f64)).sqrt();
-    Some((intercept_at_t0_tref, alpha, beta, r2, rms_resid))
+    let df = (n - 3) as f64;
+    let sigma2 = sse / df;
+    let residual_rms_ppm = sigma2.sqrt();
+    let (ar1_rho, durbin_watson, hac_mult, effective_n) =
+        residual_autocorr_diagnostics(&t_days[..n], &res);
+    let pos_r2 = ar1_rho.max(0.0).powi(2);
+    let df_satt = (df * (1.0 - pos_r2) / (1.0 + pos_r2)).max(2.0);
+    let t_crit_95 = crate::student_t_crit_95(df_satt);
+    let hac_sigma2 = sigma2 * hac_mult * hac_mult;
+
+    let se_alpha_hac = ((hac_sigma2 * scc) / det).max(0.0).sqrt();
+    let se_beta_hac = ((hac_sigma2 * stt) / det).max(0.0).sqrt();
+    let ci95_alpha = Some(t_crit_95 * se_alpha_hac);
+    let ci95_beta = Some(t_crit_95 * se_beta_hac);
+
+    Some(BivariateDiagnostics {
+        intercept_at_t0_tref,
+        alpha_ppm_per_day: alpha,
+        ci95_alpha,
+        beta_ppm_per_c: beta,
+        ci95_beta,
+        r2,
+        residual_rms_ppm,
+        r_time_temp,
+        vif,
+        ar1_rho,
+        durbin_watson,
+        effective_n,
+        mean_t_days: mt,
+        mean_temp_c: mtemp,
+        s_tt: stt,
+        s_uu: scc,
+        s_tc: stc,
+        det,
+        hac_sigma2,
+        t_crit_95,
+    })
+}
+
+/// Unified CI-, span-, and sample-count-aware Service Note 3458A-18A verdict classifier
+/// shared across both [`analyze_slot`] and [`crate::cal72_analyzer::analyze_slot_deep`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn classify_u180_verdict(
+    n: usize,
+    span_hours: f64,
+    any_hw_err: bool,
+    drift_ppm_per_day: Option<f64>,
+    ci95_ppm_per_day: Option<f64>,
+    tempco_ppm_per_c: Option<f64>,
+    mean_rms_noise_ppm: Option<f64>,
+    mean_aperture_offset_ppm: Option<f64>,
+) -> U180HealthVerdict {
+    if any_hw_err {
+        return U180HealthVerdict::CriticalHardwareFault;
+    }
+    if n < 2 {
+        return U180HealthVerdict::CollectingBaseline;
+    }
+    let Some(raw_rate) = drift_ppm_per_day.filter(|v| v.is_finite()) else {
+        return if span_hours < 24.0 {
+            U180HealthVerdict::WarmingUpNominal
+        } else {
+            U180HealthVerdict::MarginalWatch
+        };
+    };
+    let rate = raw_rate.abs();
+    let ci_opt = ci95_ppm_per_day.filter(|v| v.is_finite() && *v >= 0.0);
+    if span_hours < 22.8 {
+        return if ci_opt.is_some_and(|c| (rate - c) > SN18A_MAX_DRIFT_PPM_PER_DAY)
+            || rate > SN18A_MAX_DRIFT_PPM_PER_DAY * 1.5
+        {
+            U180HealthVerdict::MarginalWatch
+        } else {
+            U180HealthVerdict::WarmingUpNominal
+        };
+    }
+
+    // Require finite CI and lower confidence bound `|rate| - ci > 0.43` to declare hardware FAIL;
+    // when point estimate > 0.43 but 95% CI straddles 0.43 (or CI is unavailable), hold at Watch!
+    if rate > SN18A_MAX_DRIFT_PPM_PER_DAY {
+        return if ci_opt.is_some_and(|c| (rate - c) > SN18A_MAX_DRIFT_PPM_PER_DAY) {
+            U180HealthVerdict::Sn18aDriftFail
+        } else {
+            U180HealthVerdict::MarginalWatch
+        };
+    }
+
+    // Require `n >= 4` and a finite CI to award `HealthyPass` or `ReferenceGrade`
+    let Some(ci) = ci_opt.filter(|_| n >= 4) else {
+        return U180HealthVerdict::MarginalWatch;
+    };
+
+    let noisy = mean_rms_noise_ppm.is_some_and(|v| v > NOISE_WATCH_NPLC100_PPM);
+    let ap_high = mean_aperture_offset_ppm.is_some_and(|v| v > APERTURE_OFFSET_WATCH_PPM);
+    let tc_high = tempco_ppm_per_c.is_some_and(|b| b.abs() > 0.50);
+
+    if rate > WATCH_DRIFT_PPM_PER_DAY
+        || (rate + ci) > SN18A_MAX_DRIFT_PPM_PER_DAY
+        || noisy
+        || ap_high
+        || tc_high
+    {
+        U180HealthVerdict::MarginalWatch
+    } else if n >= 8
+        && (rate + ci) <= 0.10
+        && rate <= REFERENCE_GRADE_PPM_PER_DAY
+        && mean_rms_noise_ppm.is_some_and(|v| v <= 0.015)
+    {
+        U180HealthVerdict::ReferenceGrade
+    } else {
+        U180HealthVerdict::HealthyPass
+    }
+}
+
+/// Removes persistent Heaviside step jumps (`>= 0.65 ppm`, `z >= 4.5`, post-confirmed) from `y_ppm`
+/// so continuous U180 aging rate is not distorted by a discrete calibration/popcorn step.
+pub(crate) fn remove_persistent_steps(t_days: &[f64], y_ppm: &[f64]) -> (Vec<f64>, usize) {
+    let n = t_days.len().min(y_ppm.len());
+    if n < 6 {
+        return (y_ppm[..n].to_vec(), 0);
+    }
+    let mut dts: Vec<f64> = t_days[..n]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).max(0.0))
+        .filter(|&d| d > 0.0)
+        .collect();
+    dts.sort_by(|a, b| a.total_cmp(b));
+    let med_dt = dts.get(dts.len() / 2).copied().unwrap_or(0.25).max(1e-4);
+    let mut step_rates = Vec::new();
+    for i in 1..n {
+        let dt = t_days[i] - t_days[i - 1];
+        if dt >= 0.2 * med_dt && dt <= 2.2 * med_dt {
+            step_rates.push((y_ppm[i] - y_ppm[i - 1]) / dt);
+        }
+    }
+    step_rates.sort_by(|a, b| a.total_cmp(b));
+    let prelim_slope = step_rates.get(step_rates.len() / 2).copied().unwrap_or(0.0);
+    let mut innovs = Vec::with_capacity(n - 1);
+    let mut active_innovs = Vec::new();
+    for i in 1..n {
+        let dt = (t_days[i] - t_days[i - 1]).max(0.0);
+        let inv = (y_ppm[i] - y_ppm[i - 1]) - prelim_slope * dt;
+        innovs.push(inv);
+        if dt <= 2.2 * med_dt {
+            active_innovs.push(inv);
+        }
+    }
+    if active_innovs.len() < 4 {
+        return (y_ppm[..n].to_vec(), 0);
+    }
+    let mut s_inv = active_innovs.clone();
+    s_inv.sort_by(|a, b| a.total_cmp(b));
+    let med_inv = s_inv[s_inv.len() / 2];
+    let mut abs_d: Vec<f64> = active_innovs.iter().map(|&v| (v - med_inv).abs()).collect();
+    abs_d.sort_by(|a, b| a.total_cmp(b));
+    let sigma_rob = (1.4826 * abs_d[abs_d.len() / 2]).max(0.04);
+    let levels: Vec<f64> = (0..n)
+        .map(|i| y_ppm[i] - prelim_slope * (t_days[i] - t_days[0]))
+        .collect();
+
+    let mut out = Vec::with_capacity(n);
+    let mut cum_jump = 0.0;
+    let mut jump_cnt = 0usize;
+    out.push(y_ppm[0]);
+    for i in 1..n {
+        let dt = (t_days[i] - t_days[i - 1]).max(0.0);
+        let inv = innovs[i - 1];
+        let z = (inv - med_inv).abs() / sigma_rob;
+        if dt <= 2.2 * med_dt && z >= 4.5 && inv.abs() >= 0.65 && i + 1 < n {
+            let pre_end = i;
+            let pre_start = i.saturating_sub(3);
+            let post_end = (i + 3).min(n);
+            let mut pre_v = levels[pre_start..pre_end].to_vec();
+            let mut post_v = levels[i..post_end].to_vec();
+            pre_v.sort_by(|a, b| a.total_cmp(b));
+            post_v.sort_by(|a, b| a.total_cmp(b));
+            let med_pre = pre_v[pre_v.len() / 2];
+            let med_post = post_v[post_v.len() / 2];
+            if (med_post - med_pre) * inv.signum() >= 0.45 * inv.abs() {
+                cum_jump += inv;
+                jump_cnt += 1;
+            }
+        }
+        out.push(y_ppm[i] - cum_jump);
+    }
+    (out, jump_cnt)
+}
+
+/// Solves centered bivariate OLS `y - my = alpha * (t - mt) + beta * (T - mT)`
+/// (`y` in ppm, `t` in days, `T` in °C). Falls back cleanly if time/temp is constant or `VIF > 10`.
+pub(crate) fn fit_bivariate_time_temp(
+    t_days: &[f64],
+    temps_c: &[f64],
+    y_ppm: &[f64],
+    t_ref_c: f64,
+) -> Option<(f64, f64, f64, f64, f64)> {
+    let d = fit_bivariate_time_temp_full(t_days, temps_c, y_ppm, t_ref_c)?;
+    Some((
+        d.intercept_at_t0_tref,
+        d.alpha_ppm_per_day,
+        d.beta_ppm_per_c,
+        d.r2,
+        d.residual_rms_ppm,
+    ))
 }
 
 /// Finds the modal (`0.5 °C` bin center) internal temperature and sorted top histogram bins.
@@ -1771,6 +2128,9 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
             univariate_tempco_ppm_per_c: None,
             bivariate_r2: None,
             fit_residual_rms_ppm: None,
+            alpha_ci95_ppm_per_day: None,
+            collinearity_vif: None,
+            durbin_watson: None,
             tempco_well_conditioned: false,
             latest_temp_c: None,
             modal_temp_c: None,
@@ -1834,12 +2194,12 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         None
     };
 
-    let raw_ols = if elapsed_days >= 0.02 && n >= 2 {
-        fit_univariate_ols(&t_days, &y_ppm)
+    let raw_ols_full = if elapsed_days >= 0.02 && n >= 2 {
+        fit_univariate_ols_with_ci95(&t_days, &y_ppm)
     } else {
         None
     };
-    let raw_ols_ppm_per_day = raw_ols.map(|(_, b, _)| b);
+    let raw_ols_ppm_per_day = raw_ols_full.map(|(_, b, _, _, _, _, _, _, _)| b);
 
     let uni_tc = if temp_span_pp_c >= 0.20 && n >= 3 {
         fit_univariate_ols(&temps, &y_ppm)
@@ -1849,31 +2209,91 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
     let univariate_tempco_ppm_per_c = uni_tc.map(|(_, b, _)| b);
 
     let tempco_well_conditioned = temp_span_pp_c >= 0.40 && n >= 4 && elapsed_days >= 0.05;
+    let mut vif_collinear_rejected = false;
     let biv = if n >= 4 && temp_span_pp_c >= 0.20 && elapsed_days >= 0.02 {
-        fit_bivariate_time_temp(&t_days, &temps, &y_ppm, modal_temp_c)
+        let fit = fit_bivariate_time_temp_full(&t_days, &temps, &y_ppm, modal_temp_c);
+        if fit.is_none() {
+            if let Some((_, _, r2_tc)) = fit_univariate_ols(&t_days, &temps) {
+                if r2_tc > 0.90 {
+                    vif_collinear_rejected = true;
+                }
+            }
+        }
+        fit
     } else {
         None
     };
 
-    let (intercept0, eff_alpha, eff_beta, eff_r2, resid_rms) = match biv {
-        Some((c_int, a, b, r2, rms)) => (c_int, Some(a), Some(b), Some(r2), Some(rms)),
-        None => (
-            0.0,
-            raw_ols_ppm_per_day,
-            univariate_tempco_ppm_per_c,
-            raw_ols.map(|(_, _, r2)| r2),
-            None,
-        ),
+    // If persistent step jumps exist and contaminate OLS (`DW < 0.85`), detect steps on the
+    // temperature-normalized series (never on raw diurnal thermal swings!) and refit step-removed bivariate OLS.
+    let (detected_jumps_cnt, destep_biv) = if let Some(orig) = biv {
+        if orig.durbin_watson < 0.85 && n >= 6 {
+            let norm_y: Vec<f64> = (0..n)
+                .map(|i| y_ppm[i] - orig.beta_ppm_per_c * (temps[i] - modal_temp_c))
+                .collect();
+            let (norm_destep, jumps_cnt) = remove_persistent_steps(&t_days, &norm_y);
+            if jumps_cnt > 0 {
+                let y_destep: Vec<f64> = (0..n)
+                    .map(|i| y_ppm[i] - (norm_y[i] - norm_destep[i]))
+                    .collect();
+                (
+                    jumps_cnt,
+                    fit_bivariate_time_temp_full(&t_days, &temps, &y_destep, modal_temp_c),
+                )
+            } else {
+                (0, None)
+            }
+        } else {
+            (0, None)
+        }
+    } else {
+        (0, None)
     };
 
+    let active_biv = destep_biv.or(biv);
+    let is_biv_decoupled = active_biv.is_some();
+
+    let (intercept0, eff_alpha, eff_beta, eff_r2, resid_rms, alpha_ci95, vif_opt, dw_opt) =
+        match active_biv {
+            Some(d) => (
+                d.intercept_at_t0_tref,
+                Some(d.alpha_ppm_per_day),
+                Some(d.beta_ppm_per_c),
+                Some(d.r2),
+                Some(d.residual_rms_ppm),
+                d.ci95_alpha,
+                Some(d.vif),
+                Some(
+                    biv.map(|orig| orig.durbin_watson)
+                        .unwrap_or(d.durbin_watson),
+                ),
+            ),
+            None => (
+                raw_ols_full
+                    .map(|(a, _, _, _, _, _, _, _, _)| a)
+                    .unwrap_or(0.0),
+                raw_ols_ppm_per_day,
+                None, // Never mix unadjusted time OLS with univariate tempco (prevents double-counting H7!)
+                raw_ols_full.map(|(_, _, r2, _, _, _, _, _, _)| r2),
+                raw_ols_full.map(|(_, _, _, _, rms, _, _, _, _)| rms),
+                raw_ols_full.and_then(|(_, _, _, ci, _, _, _, _, _)| ci),
+                None,
+                None,
+            ),
+        };
+
     let beta_for_comp = eff_beta.unwrap_or(0.0);
-    let temp_compensated_trace: Vec<(f64, f64)> = samples
-        .iter()
-        .map(|s| {
-            let comp = s.cal72_ppm - beta_for_comp * (s.temp_c - modal_temp_c);
-            (s.elapsed_hours, comp)
-        })
-        .collect();
+    let temp_compensated_trace: Vec<(f64, f64)> = if is_biv_decoupled {
+        samples
+            .iter()
+            .map(|s| {
+                let comp = s.cal72_ppm - beta_for_comp * (s.temp_c - modal_temp_c);
+                (s.elapsed_hours, comp)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // Build Tempco Projection rows: Top 4 most common observed 0.5 °C bins + `Modal - 1°C` & `Modal + 1°C` ACAL guard steps
     let mut temp_projections = Vec::new();
@@ -1932,12 +2352,14 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         ("Last 10 Days (SN18A)", 24.0 * 10.0),
         ("Last 30 Days", 24.0 * 30.0),
     ] {
-        if end_h >= w_hours * 0.5 {
+        // Only emit a trailing window when total session duration reaches at least 85% of that window
+        // so "Last 30 Days" on a 10-day log never silently duplicates "Full Dataset"!
+        if end_h >= w_hours * 0.85 {
             let start_idx = samples
                 .iter()
                 .position(|s| s.elapsed_hours >= (end_h - w_hours))
                 .unwrap_or(0);
-            if n - start_idx >= 3 {
+            if n - start_idx >= 4 {
                 window_summaries.push(summarize_window(w_lbl, &samples[start_idx..]));
             }
         }
@@ -1971,94 +2393,103 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
     }
     let hardware_fault_count = samples.iter().filter(|s| s.has_a3_hardware_fault()).count();
 
-    // Verdict & Plain-English Metrology Findings
+    // Verdict & Plain-English Metrology Findings (unified CI-aware classifier H3/H4/H7)
     let mut findings = Vec::new();
-    let primary_rate = eff_alpha.or(sn18a_endpoint_ppm_per_day).unwrap_or(0.0);
+    let rate_opt = eff_alpha
+        .or(raw_ols_ppm_per_day)
+        .or(sn18a_endpoint_ppm_per_day);
+    let primary_rate = rate_opt.unwrap_or(0.0);
     let sn18_rate = sn18a_endpoint_ppm_per_day.unwrap_or(primary_rate);
+    let basis_lbl = if destep_biv.is_some() {
+        "Step-adjusted thermally decoupled drift"
+    } else if is_biv_decoupled {
+        "Thermally decoupled drift"
+    } else {
+        "Unadjusted time OLS drift"
+    };
 
     if calnum_changed_count > 0 {
         findings.push(format!(
             "CALNUM? incremented {calnum_changed_count} time(s) during this log; external CAL resets baseline continuity."
         ));
     }
-
-    let verdict = if hardware_fault_count > 0 {
-        findings.push(format!(
-            "Detected {hardware_fault_count} A3 hardware fault event(s) (ERR 114/204/205/209). Multislope rundown or CAL 72 range is failing."
-        ));
-        U180HealthVerdict::CriticalHardwareFault
-    } else if n < 2 {
+    if vif_collinear_rejected {
         findings.push(
-            "Initial baseline captured; waiting for subsequent ACAL DCV cycles to compute drift slope."
-                .into(),
+            "Bivariate temperature decoupling skipped: time and TEMP? were strongly collinear (VIF > 10 / r² > 0.90); reporting unadjusted time OLS.".into(),
         );
-        U180HealthVerdict::CollectingBaseline
-    } else if elapsed_days >= 0.95
-        && (primary_rate.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY
-            || (sn18_rate.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY && !tempco_well_conditioned))
-    {
+    }
+    if detected_jumps_cnt > 0 {
         findings.push(format!(
-            "Thermally decoupled drift ({primary_rate:+.3} ppm/day; SN18A endpoint {sn18_rate:+.3} ppm/day) exceeds the ±0.43 ppm/day Service Note 3458A-18A limit, indicating A3 U180 hybrid time drift."
+            "Detected {detected_jumps_cnt} persistent discrete step jump(s); continuous U180 drift ({primary_rate:+.3} ppm/d) separated from net OLS ({:+.3} ppm/d).",
+            biv.map(|b| b.alpha_ppm_per_day).unwrap_or(primary_rate)
         ));
-        U180HealthVerdict::Sn18aDriftFail
-    } else if elapsed_days < 0.95 {
-        if primary_rate.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY {
+    }
+
+    let verdict = classify_u180_verdict(
+        n,
+        last.elapsed_hours.max(0.0),
+        hardware_fault_count > 0,
+        rate_opt,
+        alpha_ci95,
+        eff_beta,
+        mean_rms_noise_ppm,
+        mean_aperture_offset_ppm,
+    );
+
+    match verdict {
+        U180HealthVerdict::CriticalHardwareFault => {
             findings.push(format!(
-                "Early slope ({primary_rate:+.3} ppm/day over {:.1} h) exceeds ±0.43 ppm/day; continue past 24 h warm-up (7-10 days for SN18A) to separate initial thermal soak from U180 drift.",
-                elapsed_days * 24.0
+                "Detected {hardware_fault_count} A3 hardware fault event(s) (ERR 114/204/205/209). Multislope rundown or CAL 72 range is failing."
             ));
-            U180HealthVerdict::MarginalWatch
-        } else {
+        }
+        U180HealthVerdict::CollectingBaseline => {
+            findings.push(
+                "Initial baseline captured; waiting for subsequent ACAL DCV cycles to compute drift slope.".into(),
+            );
+        }
+        U180HealthVerdict::WarmingUpNominal => {
             findings.push(format!(
                 "Span is {:.1} h (< 24 h); early slope is {primary_rate:+.3} ppm/day. Service Note 3458A-18A recommends 7-10 days of continuous operation after warm-up.",
                 elapsed_days * 24.0
             ));
-            U180HealthVerdict::WarmingUpNominal
         }
-    } else {
-        let noisy = mean_rms_noise_ppm.is_some_and(|v| v > NOISE_WATCH_NPLC100_PPM);
-        let ap_high = mean_aperture_offset_ppm.is_some_and(|v| v > APERTURE_OFFSET_WATCH_PPM);
-        let tc_high = eff_beta.is_some_and(|b| b.abs() > 0.50);
-
-        if primary_rate.abs() > WATCH_DRIFT_PPM_PER_DAY || noisy || ap_high || tc_high {
-            if primary_rate.abs() > WATCH_DRIFT_PPM_PER_DAY {
-                findings.push(format!(
-                    "Drift rate ({primary_rate:+.3} ppm/day) passes ±0.43 ppm/day SN18A but exceeds ±0.20 ppm/day watch band."
-                ));
-            }
-            if tc_high {
-                findings.push(format!(
-                    "Internal CAL? 72 tempco ({:+.3} ppm/°C) exceeds ±0.50 ppm/°C; run ACAL DCV whenever TEMP? shifts >= 0.5 °C.",
-                    eff_beta.unwrap_or(0.0)
-                ));
-            }
-            if noisy {
-                findings.push(format!(
-                    "Shorted/DCV 10 V RMS noise ({:.3} ppm) is above the 0.025 ppm watch threshold.",
-                    mean_rms_noise_ppm.unwrap_or(0.0)
-                ));
-            }
-            if ap_high {
-                findings.push(format!(
-                    "NPLC 1 vs NPLC 100 aperture offset ({:+.3} ppm) exceeds ±0.25 ppm; inspect U180 charge-injection / rundown switching.",
-                    latest_aperture_offset_ppm.unwrap_or(0.0)
-                ));
-            }
-            U180HealthVerdict::MarginalWatch
-        } else if primary_rate.abs() <= REFERENCE_GRADE_PPM_PER_DAY
-            && mean_rms_noise_ppm.unwrap_or(0.010) <= 0.015
-        {
+        U180HealthVerdict::Sn18aDriftFail => {
+            let ci_txt = alpha_ci95.map(|c| format!(" ± {c:.3}")).unwrap_or_default();
             findings.push(format!(
-                "Reference-grade A3 stability: thermally decoupled drift is {primary_rate:+.4} ppm/day (well within ±0.43 ppm/day SN18A)."
+                "{basis_lbl} ({primary_rate:+.3}{ci_txt} ppm/day; SN18A endpoint {sn18_rate:+.3} ppm/day) statistically exceeds the ±0.43 ppm/day Service Note 3458A-18A limit."
             ));
-            U180HealthVerdict::ReferenceGrade
-        } else {
-            findings.push(format!(
-                "Passes Service Note 3458A-18A: thermally decoupled drift is {primary_rate:+.3} ppm/day (SN18A limit ±0.43 ppm/day)."
-            ));
-            U180HealthVerdict::HealthyPass
         }
-    };
+        U180HealthVerdict::MarginalWatch => {
+            let ci_txt = alpha_ci95
+                .map(|c| format!(" ± {c:.3}"))
+                .unwrap_or_else(|| " (CI pending)".into());
+            findings.push(format!(
+                "{basis_lbl} is {primary_rate:+.3}{ci_txt} ppm/day; monitor further to tighten confidence bounds or check tempco/noise watch flags."
+            ));
+        }
+        U180HealthVerdict::ReferenceGrade => {
+            let ci_txt = alpha_ci95.map(|c| format!(" ± {c:.4}")).unwrap_or_default();
+            let span_note = if elapsed_days < 7.0 {
+                format!(
+                    " ({:.1} d logged; continue to 7–10 d for formal SN18A sign-off)",
+                    elapsed_days
+                )
+            } else {
+                String::new()
+            };
+            findings.push(format!(
+                "Reference-grade A3 stability: {} is {primary_rate:+.4}{ci_txt} ppm/day{span_note}.",
+                basis_lbl.to_ascii_lowercase()
+            ));
+        }
+        U180HealthVerdict::HealthyPass => {
+            let ci_txt = alpha_ci95.map(|c| format!(" ± {c:.3}")).unwrap_or_default();
+            findings.push(format!(
+                "Passes Service Note 3458A-18A: {} is {primary_rate:+.3}{ci_txt} ppm/day (within ±0.43 ppm/day).",
+                basis_lbl.to_ascii_lowercase()
+            ));
+        }
+    }
 
     if let Some(tc) = eff_beta {
         if tempco_well_conditioned {
@@ -2091,6 +2522,9 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         univariate_tempco_ppm_per_c,
         bivariate_r2: eff_r2,
         fit_residual_rms_ppm: resid_rms,
+        alpha_ci95_ppm_per_day: alpha_ci95,
+        collinearity_vif: vif_opt,
+        durbin_watson: dw_opt,
         tempco_well_conditioned,
         latest_temp_c: Some(last.temp_c),
         modal_temp_c: Some(modal_temp_c),

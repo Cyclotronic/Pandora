@@ -3,15 +3,186 @@
 
 use crate::app::Cal5700App;
 use crate::theme::{draw_pill, Palette, ThemeMode};
-use eframe::egui::{self, Color32, RichText};
+use crate::AppFlavor;
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::path::PathBuf;
 
 pub struct ConfigModal;
 
 impl ConfigModal {
     pub fn show(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
+        Self::show_fresh_session_modal(app, ctx, pal);
         Self::show_system_settings_modal(app, ctx, pal);
         Self::show_export_import_bundle_modal(app, ctx, pal);
+    }
+
+    fn show_fresh_session_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
+        if !app.fresh_session_modal_open {
+            return;
+        }
+        let mut open = app.fresh_session_modal_open;
+        let mut close_now = false;
+
+        // Draw dimmed modal scrim behind the centered confirmation dialog
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("fresh_session_scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (_, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+            });
+
+        let win_title = match app.flavor {
+            AppFlavor::Study3458a => "Start New Fresh 3458A Session (Archive & Reset Baseline)",
+            AppFlavor::Cal57xx => "Start New Fresh Calibration / Verification Session",
+        };
+
+        egui::Window::new(win_title)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(640.0)
+            .show(ctx, |ui| match app.flavor {
+                AppFlavor::Study3458a => {
+                    let total_pts: usize = app.cal72_slots.iter().map(|s| s.samples.len()).sum();
+                    let max_days = app
+                        .cal72_slots
+                        .iter()
+                        .map(|s| s.analysis.elapsed_days)
+                        .fold(0.0_f64, f64::max);
+                    let log_dir = app.cal72_log_dir_text.trim();
+                    let keep_hint = if app.cal72_active {
+                        "• To keep the active session running without resetting Day 0, click 'Cancel (Keep Active Session)'."
+                    } else {
+                        "• To continue appending to your existing CSV history instead, click 'Cancel' and use 'Resume Session'."
+                    };
+
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!(
+                                    "Current session on disk: {total_pts} recorded samples across {:.2} days",
+                                    max_days
+                                ))
+                                .strong()
+                                .color(pal.text_primary),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "• Zero data is deleted: existing slot CSVs and checkpoint in '{log_dir}' are moved into '{log_dir}/archive_<UTC-timestamp>/'.\n\
+                                     • All enabled 3458A slots reset cleanly to Day 0.00 (Δ ppm = 0.000) so the next ACAL DCV reading establishes a fresh baseline.\n\
+                                     {keep_hint}"
+                                ))
+                                .size(12.5)
+                                .color(pal.text_secondary),
+                            );
+                        });
+
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let cancel_btn = egui::Button::new(
+                            RichText::new(if app.cal72_active {
+                                "Cancel (Keep Active Session)"
+                            } else {
+                                "Cancel (Keep Existing Session)"
+                            })
+                            .strong(),
+                        );
+                        let cancel_resp = ui.add(cancel_btn);
+                        if cancel_resp.clicked() {
+                            close_now = true;
+                        }
+
+                        let start_now_btn = egui::Button::new(
+                            RichText::new("Archive Prior Logs & Start Polling Day-0 Now")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.good);
+                        if ui.add(start_now_btn).clicked() {
+                            app.execute_start_fresh_session(true);
+                            close_now = true;
+                        }
+
+                        let idle_reset_btn = egui::Button::new(
+                            RichText::new("Archive & Reset to Idle Day-0").strong(),
+                        );
+                        if ui.add(idle_reset_btn).clicked() {
+                            app.execute_start_fresh_session(false);
+                            close_now = true;
+                        }
+                    });
+                }
+                AppFlavor::Cal57xx => {
+                    let pt_cnt = app.completed_results.len();
+                    let out_dir = app.output_dir_text.trim();
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!(
+                                    "Current run in memory: {pt_cnt} completed verification / adjustment point(s)"
+                                ))
+                                .strong()
+                                .color(pal.text_primary),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "• Non-destructive reset: any completed points in memory are automatically archived to '{out_dir}/archive_<UTC-timestamp>/' (CSV + JSON) before clearing.\n\
+                                     • If a run is active, the calibrator is immediately placed in STANDBY (STBY).\n\
+                                     • Saved EEPROM backups (.cal5700.json), bus journals, and PDF certificates in '{out_dir}' remain intact."
+                                ))
+                                .size(12.5)
+                                .color(pal.text_secondary),
+                            );
+                        });
+
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(RichText::new("Cancel (Keep Current Run)").strong())
+                            .clicked()
+                        {
+                            close_now = true;
+                        }
+
+                        let fresh_btn = egui::Button::new(
+                            RichText::new(if pt_cnt > 0 {
+                                "Archive Current Results & Start Fresh Session"
+                            } else {
+                                "Start Fresh Session"
+                            })
+                            .strong()
+                            .color(Color32::WHITE),
+                        )
+                        .fill(pal.good);
+                        if ui.add(fresh_btn).clicked() {
+                            app.execute_start_fresh_session(false);
+                            close_now = true;
+                        }
+                    });
+                }
+            });
+
+        if close_now {
+            open = false;
+        }
+        app.fresh_session_modal_open = open;
     }
 
     fn show_system_settings_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
@@ -95,6 +266,8 @@ impl ConfigModal {
                 ui.add_space(6.0);
 
                 ui.horizontal_wrapped(|ui| {
+                    let def_local = app.flavor.default_web_bind();
+                    let def_lan = app.flavor.default_lan_bind();
                     ui.checkbox(
                         &mut app.web_security.enabled,
                         "Auto-Start Web Server on Launch",
@@ -103,14 +276,17 @@ impl ConfigModal {
                     ui.label("Listen Address:Port:");
                     ui.add(
                         egui::TextEdit::singleline(&mut app.web_security.bind_addr)
-                            .hint_text("127.0.0.1:8750 or 0.0.0.0:8750")
+                            .hint_text(format!("{def_local} or {def_lan}"))
                             .desired_width(175.0),
                     );
-                    if ui.small_button("Localhost (127.0.0.1:8750)").clicked() {
-                        app.web_security.bind_addr = "127.0.0.1:8750".into();
+                    if ui
+                        .small_button(format!("Localhost ({def_local})"))
+                        .clicked()
+                    {
+                        app.web_security.bind_addr = def_local.into();
                     }
-                    if ui.small_button("LAN / Pi (0.0.0.0:8750)").clicked() {
-                        app.web_security.bind_addr = "0.0.0.0:8750".into();
+                    if ui.small_button(format!("LAN / Pi ({def_lan})")).clicked() {
+                        app.web_security.bind_addr = def_lan.into();
                     }
                 });
 
@@ -275,9 +451,15 @@ impl ConfigModal {
         let mut open = app.config_bundle_modal_open;
         let mut close_now = false;
         let title = if app.config_bundle_is_import {
-            "Import Cal5700 Configuration Bundle (.json)"
+            format!(
+                "Import {} Configuration Bundle (.json)",
+                app.flavor.bin_name()
+            )
         } else {
-            "Export Cal5700 Configuration Bundle (.json)"
+            format!(
+                "Export {} Configuration Bundle (.json)",
+                app.flavor.bin_name()
+            )
         };
 
         egui::Window::new(title)

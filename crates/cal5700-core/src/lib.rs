@@ -89,8 +89,54 @@ impl SpecGrade {
     }
 }
 
+/// Two-sided 95% Student-t critical quantile `t_{0.975, df}` (exact lookup for `df = 1..=30`,
+/// Peizer-Pratt / Cornish-Fisher fourth-order expansion for `df > 30` and fractional `df`).
+pub fn student_t_crit_95(df: f64) -> f64 {
+    if !df.is_finite() || df <= 1.0 {
+        return 12.7062;
+    }
+    const TABLE_95: [f64; 30] = [
+        12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.3060, 2.2622, 2.2281, 2.2010,
+        2.1788, 2.1604, 2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.0930, 2.0860, 2.0796, 2.0739,
+        2.0687, 2.0639, 2.0595, 2.0555, 2.0518, 2.0484, 2.0452, 2.0423,
+    ];
+    if df <= 30.0 {
+        let lo = (df.floor() as usize).clamp(1, 30);
+        let hi = (df.ceil() as usize).clamp(1, 30);
+        let frac = df - (lo as f64);
+        return TABLE_95[lo - 1] * (1.0 - frac) + TABLE_95[hi - 1] * frac;
+    }
+    let z = 1.959_963_984_540;
+    let z3 = z * z * z;
+    let z5 = z3 * z * z;
+    z + (z3 + z) / (4.0 * df) + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * df * df)
+}
+
+/// Two-sided 99% Student-t critical quantile `t_{0.995, df}` for burst linear-trend gating.
+pub fn student_t_crit_99(df: f64) -> f64 {
+    if !df.is_finite() || df <= 1.0 {
+        return 63.6567;
+    }
+    const TABLE_99: [f64; 20] = [
+        63.6567, 9.9248, 5.8409, 4.6041, 4.0321, 3.7074, 3.4995, 3.3554, 3.2498, 3.1693, 3.1058,
+        3.0545, 3.0123, 2.9768, 2.9467, 2.9208, 2.8982, 2.8784, 2.8609, 2.8453,
+    ];
+    if df <= 20.0 {
+        let lo = (df.floor() as usize).clamp(1, 20);
+        let hi = (df.ceil() as usize).clamp(1, 20);
+        let frac = df - (lo as f64);
+        return TABLE_99[lo - 1] * (1.0 - frac) + TABLE_99[hi - 1] * frac;
+    }
+    let z = 2.575_829_303_549;
+    let z2 = z * z;
+    let z3 = z2 * z;
+    let z5 = z3 * z2;
+    z + (z3 + z) / (4.0 * df) + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * df * df)
+}
+
 /// Statistical summary of a multi-reading measurement burst (`NReads` at `NPLC`),
-/// including linear drift detection (`|slope| * (n - 1) > stdev`) and `2.5 * stdev` outliers.
+/// using Hampel/MAD + leave-one-out studentized outlier detection (unmasked at `N <= 8`)
+/// and a two-sided Student-`t` regression test for intra-burst settling drift.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleBurstStats {
     pub nominal: f64,
@@ -99,7 +145,17 @@ pub struct SampleBurstStats {
     pub mean: f64,
     pub mean_ppm: f64,
     pub stdev_ppm: f64,
+    #[serde(default)]
+    pub sem_ppm: f64,
+    #[serde(default)]
+    pub coverage_k95: f64,
+    #[serde(default)]
+    pub expanded_u_k2_ppm: f64,
+    #[serde(default)]
+    pub trimmed_mean_ppm: f64,
     pub slope_ppm_per_read: f64,
+    #[serde(default)]
+    pub slope_t_stat: f64,
     pub is_trending: bool,
     pub outlier_indices: Vec<usize>,
 }
@@ -115,21 +171,29 @@ impl SampleBurstStats {
                 mean: 0.0,
                 mean_ppm: 0.0,
                 stdev_ppm: 0.0,
+                sem_ppm: 0.0,
+                coverage_k95: 0.0,
+                expanded_u_k2_ppm: 0.0,
+                trimmed_mean_ppm: 0.0,
                 slope_ppm_per_read: 0.0,
+                slope_t_stat: 0.0,
                 is_trending: false,
                 outlier_indices: Vec::new(),
             };
         }
-        let errors_ppm: Vec<f64> = if nominal.abs() > 0.0 {
+        // For zero nominal setpoints (e.g. `OHM0` 4W short or `0 V`), express deviations in
+        // micro-units (`µV` / `µΩ`) so noise, drift, and outlier tests remain fully active.
+        let errors_ppm: Vec<f64> = if nominal.abs() > 1e-15 {
             readings
                 .iter()
-                .map(|&r| ((r - nominal) / nominal) * 1e6)
+                .map(|&r| ((r - nominal) / nominal.abs()) * 1e6)
                 .collect()
         } else {
-            vec![0.0; n]
+            readings.iter().map(|&r| (r - nominal) * 1e6).collect()
         };
-        let mean = readings.iter().sum::<f64>() / (n as f64);
-        let mean_ppm = errors_ppm.iter().sum::<f64>() / (n as f64);
+        let nf = n as f64;
+        let mean = readings.iter().sum::<f64>() / nf;
+        let mean_ppm = errors_ppm.iter().sum::<f64>() / nf;
         let stdev_ppm = if n >= 2 {
             let var = errors_ppm
                 .iter()
@@ -140,31 +204,110 @@ impl SampleBurstStats {
         } else {
             0.0
         };
-        let (slope_ppm_per_read, is_trending) = if n >= 3 {
-            let x_mean = ((n - 1) as f64) / 2.0;
+        let sem_ppm = if n >= 2 { stdev_ppm / nf.sqrt() } else { 0.0 };
+        let coverage_k95 = if n >= 2 {
+            student_t_crit_95((n - 1) as f64)
+        } else {
+            0.0
+        };
+        let expanded_u_k2_ppm = coverage_k95 * sem_ppm;
+
+        // Student-t significance test on linear settling drift `e_i = a + b * i` (`df = n - 2`)
+        let (slope_ppm_per_read, slope_t_stat, is_trending) = if n >= 4 {
+            let x_mean = ((n - 1) as f64) * 0.5;
             let x_var: f64 = (0..n).map(|i| ((i as f64) - x_mean).powi(2)).sum();
             let slope = if x_var > 0.0 {
                 (0..n)
-                    .map(|i| ((i as f64) - x_mean) * errors_ppm[i])
+                    .map(|i| ((i as f64) - x_mean) * (errors_ppm[i] - mean_ppm))
                     .sum::<f64>()
                     / x_var
             } else {
                 0.0
             };
-            let trending = stdev_ppm > 0.0 && (slope.abs() * ((n - 1) as f64) > stdev_ppm);
-            (slope, trending)
+            let sse: f64 = (0..n)
+                .map(|i| {
+                    let pred = mean_ppm + slope * ((i as f64) - x_mean);
+                    (errors_ppm[i] - pred).powi(2)
+                })
+                .sum();
+            let s_res = (sse / ((n - 2) as f64)).sqrt();
+            let se_slope = if x_var > 0.0 {
+                s_res / x_var.sqrt()
+            } else {
+                0.0
+            };
+            let t_stat = if se_slope > 1e-15 {
+                slope / se_slope
+            } else if slope.abs() > 1e-12 {
+                99.0_f64.copysign(slope)
+            } else {
+                0.0
+            };
+            let t_crit = student_t_crit_99((n - 2) as f64);
+            let total_sweep = slope.abs() * ((n - 1) as f64);
+            let trending = t_stat.abs() > t_crit && total_sweep > 1.5 * s_res.max(1e-9);
+            (slope, t_stat, trending)
         } else {
-            (0.0, false)
+            (0.0, 0.0, false)
         };
-        let outlier_indices = if stdev_ppm > 0.0 {
+
+        // Unmasked Hampel / Modified-Z outlier detector (`3.5 * 1.4826 * MAD`) + leave-one-out
+        // studentized fallback when quantized readings yield `MAD == 0` (`N >= 4`).
+        let outlier_indices = if n >= 4 && stdev_ppm > 1e-12 {
+            let mut sorted = errors_ppm.clone();
+            sorted.sort_by(|a, b| a.total_cmp(b));
+            let med = if n % 2 == 1 {
+                sorted[n / 2]
+            } else {
+                0.5 * (sorted[n / 2 - 1] + sorted[n / 2])
+            };
+            let mut abs_devs: Vec<f64> = errors_ppm.iter().map(|&e| (e - med).abs()).collect();
+            abs_devs.sort_by(|a, b| a.total_cmp(b));
+            let mad = if n % 2 == 1 {
+                abs_devs[n / 2]
+            } else {
+                0.5 * (abs_devs[n / 2 - 1] + abs_devs[n / 2])
+            };
+            let sigma_mad = 1.4826 * mad;
             errors_ppm
                 .iter()
                 .enumerate()
-                .filter_map(|(i, &e)| ((e - mean_ppm).abs() > 2.5 * stdev_ppm).then_some(i))
+                .filter_map(|(i, &e)| {
+                    if sigma_mad > 1e-12 {
+                        ((e - med).abs() > 3.5 * sigma_mad).then_some(i)
+                    } else {
+                        // Leave-one-out mean & stdev when >=50% of burst readings are identical
+                        let rem_n = (n - 1) as f64;
+                        let rem_mean = (errors_ppm.iter().sum::<f64>() - e) / rem_n;
+                        let rem_var = errors_ppm
+                            .iter()
+                            .enumerate()
+                            .filter(|&(j, _)| j != i)
+                            .map(|(_, &v)| (v - rem_mean).powi(2))
+                            .sum::<f64>()
+                            / ((n - 2).max(1) as f64);
+                        let rem_sd = rem_var.sqrt().max(1e-9);
+                        ((e - rem_mean).abs() > 5.0 * rem_sd && (e - rem_mean).abs() > 1e-6)
+                            .then_some(i)
+                    }
+                })
                 .collect()
         } else {
             Vec::new()
         };
+
+        let trimmed_mean_ppm = if outlier_indices.is_empty() || outlier_indices.len() >= n {
+            mean_ppm
+        } else {
+            let kept: Vec<f64> = errors_ppm
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !outlier_indices.contains(i))
+                .map(|(_, &v)| v)
+                .collect();
+            kept.iter().sum::<f64>() / (kept.len() as f64)
+        };
+
         Self {
             nominal,
             readings,
@@ -172,7 +315,12 @@ impl SampleBurstStats {
             mean,
             mean_ppm,
             stdev_ppm,
+            sem_ppm,
+            coverage_k95,
+            expanded_u_k2_ppm,
+            trimmed_mean_ppm,
             slope_ppm_per_read,
+            slope_t_stat,
             is_trending,
             outlier_indices,
         }
@@ -290,5 +438,61 @@ impl WebSecurityConfig {
         h.update(b":");
         h.update(pin.as_bytes());
         hex::encode(h.finalize())
+    }
+}
+
+#[cfg(test)]
+mod burst_stats_tests {
+    use super::*;
+
+    #[test]
+    fn sample_burst_stats_detects_single_outlier_at_n_le_8_without_masking() {
+        // Under classical `|x - mean| > 2.5 * s`, Cauchy-Schwarz caps max Z at `(n-1)/sqrt(n) = 2.475`
+        // for `n = 8`, masking every single-sample spike regardless of amplitude. Hampel/MAD catches it.
+        let readings = vec![
+            10.000_000_1,
+            10.000_000_0,
+            9.999_999_9,
+            10.000_000_1,
+            10.000_000_0,
+            10.000_085_0, // +8.5 ppm single-reading glitch at N = 8
+            10.000_000_0,
+            9.999_999_9,
+        ];
+        let stats = SampleBurstStats::compute(10.0, readings);
+        assert_eq!(stats.outlier_indices, vec![5]);
+        assert!(stats.trimmed_mean_ppm.abs() < 0.02);
+        assert!(stats.mean_ppm > 1.0);
+    }
+
+    #[test]
+    fn sample_burst_stats_student_t_rejects_stationary_noise_and_flags_real_settling_ramp() {
+        // Stationary alternating noise (`slope ≈ 0`) must NOT trigger `is_trending`
+        let stationary = vec![
+            10.000_001_0,
+            9.999_999_0,
+            10.000_000_8,
+            9.999_999_2,
+            10.000_001_1,
+            9.999_998_9,
+            10.000_000_9,
+            9.999_999_1,
+        ];
+        let st = SampleBurstStats::compute(10.0, stationary);
+        assert!(!st.is_trending);
+        assert!(st.expanded_u_k2_ppm > st.sem_ppm * 2.2);
+
+        // Monotonic thermal settling ramp (+0.25 ppm/read across 8 reads) MUST trigger `is_trending`
+        let ramping: Vec<f64> = (0..8)
+            .map(|i| 10.0 * (1.0 + (i as f64) * 0.25e-6))
+            .collect();
+        let tr = SampleBurstStats::compute(10.0, ramping);
+        assert!(tr.is_trending);
+        assert!((tr.slope_ppm_per_read - 0.25).abs() < 1e-4);
+
+        // Zero-nominal 4W short (`0.0 Ohm`) still computes micro-unit stats cleanly
+        let zero_short = vec![1.0e-7, 1.1e-7, 0.9e-7, 1.0e-7, 1.0e-7, 4.5e-6];
+        let zs = SampleBurstStats::compute(0.0, zero_short);
+        assert_eq!(zs.outlier_indices, vec![5]);
     }
 }

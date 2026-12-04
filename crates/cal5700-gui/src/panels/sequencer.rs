@@ -68,7 +68,7 @@ impl SequencerPanel {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.heading("Calibrate & Verify Procedure");
+                        ui.label(RichText::new("Calibrate and verify").size(30.0).strong());
                         ui.label(
                             RichText::new(
                                 "Choose a guided metrology preset or customize SM Rev 2 Chapter 3 calibration phases.",

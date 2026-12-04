@@ -12,13 +12,14 @@ use crate::presets::{
 };
 use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
 use crate::web_server::{spawn_web_server, SharedWebSnapshot, WebServerHandle, WebSlotView};
+use crate::AppFlavor;
 use cal5700_core::{
     analyze_slot, renormalize_samples, AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig,
     Cal72PollMode, Cal72Sample, Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase,
     ConstantCategory, ConstantDiffRow, DeepSlotAnalysis, EngineChannels, EngineCommand,
     EngineEvent, ExternalLogFormat, LiveSampleEvent, LogLevel, OperatorGate, RangePointResult,
     RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade,
-    VaultComparison, WebSecurityConfig, WiringGroup,
+    VaultComparison, WebSecurityConfig,
 };
 use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
 use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
@@ -37,6 +38,15 @@ pub enum TopFunctionalArea {
     DriftLab = 1,
 }
 
+impl TopFunctionalArea {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Calibration => "Fluke Calibration",
+            Self::DriftLab => "3458A Drift Lab",
+        }
+    }
+}
+
 /// Left-rail navigation items when `TopFunctionalArea::Calibration` is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceTab {
@@ -47,12 +57,13 @@ pub enum WorkspaceTab {
     GpibMonitor = 4,
 }
 
-/// Left-rail navigation items when `TopFunctionalArea::DriftLab` is active.
+/// Left-rail navigation items when `TopFunctionalArea::DriftLab` (`3458aStudy`) is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriftLabSubView {
     StackedMonitor,
     SetupAndSchedule,
     TempcoAndTables,
+    GpibBusMonitor,
     UnitAnalyzer(usize),
 }
 
@@ -240,9 +251,10 @@ pub struct ScreenshotTour {
 }
 
 pub struct Cal5700App {
+    pub flavor: AppFlavor,
     pub channels: EngineChannels,
 
-    // Visual Appearance, Top Functional Area & Left-Rail Sub-Views
+    // Visual Appearance & Dedicated Left-Rail Sub-Views
     pub theme_mode: ThemeMode,
     pub ui_zoom: f32,
     pub raw_scientific_readout: bool,
@@ -250,6 +262,8 @@ pub struct Cal5700App {
     pub top_area: TopFunctionalArea,
     pub active_workspace: WorkspaceTab,
     pub drift_subview: DriftLabSubView,
+    pub fresh_session_modal_open: bool,
+    pub sample_detail_stage_mode: usize,
 
     // Connection & Run Configuration
     pub config: RunConfiguration,
@@ -407,6 +421,10 @@ impl eframe::App for Cal5700App {
 
 impl Cal5700App {
     pub fn new(channels: EngineChannels, start_in_sim: bool) -> Self {
+        Self::new_for_flavor(AppFlavor::Cal57xx, channels, start_in_sim)
+    }
+
+    pub fn new_for_flavor(flavor: AppFlavor, channels: EngineChannels, start_in_sim: bool) -> Self {
         let cal_ep_form = EndpointFormState::default_calibrator(start_in_sim);
         let meter_ep_form = EndpointFormState::default_meter(start_in_sim);
         let config = RunConfiguration {
@@ -433,19 +451,31 @@ impl Cal5700App {
             })
             .collect();
 
+        let top_area = match flavor {
+            AppFlavor::Cal57xx => TopFunctionalArea::Calibration,
+            AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
+        };
+        let web_security = WebSecurityConfig {
+            bind_addr: flavor.default_web_bind().to_string(),
+            ..Default::default()
+        };
+
         Self {
+            flavor,
             channels,
             theme_mode: ThemeMode::Dark,
             ui_zoom: 1.0,
             raw_scientific_readout: false,
             style_dirty: true,
-            top_area: TopFunctionalArea::Calibration,
+            top_area,
             active_workspace: if start_in_sim {
                 WorkspaceTab::Workflow
             } else {
                 WorkspaceTab::Connect
             },
             drift_subview: DriftLabSubView::StackedMonitor,
+            fresh_session_modal_open: false,
+            sample_detail_stage_mode: 0,
             config,
             cal_ep_form,
             meter_ep_form,
@@ -479,7 +509,7 @@ impl Cal5700App {
             selected_result_idx: None,
             results_func_filter: "ALL".to_string(),
             results_grade_filter: 0,
-            plot_tab: 0,
+            plot_tab: PlotsPanel::OVERVIEW,
             plot_y_ppm: true,
             plot_x_elapsed: false,
             show_spec_lines: true,
@@ -553,8 +583,8 @@ impl Cal5700App {
             cal72_file_browser_open: false,
             cal72_browser_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             cal72_deep_cache: None,
-            web_security: WebSecurityConfig::default(),
-            shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(start_in_sim))),
+            web_security,
+            shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim))),
             web_server_handle: None,
             web_last_error: None,
             config_modal_open: false,
@@ -563,8 +593,68 @@ impl Cal5700App {
             config_status_banner: None,
             config_bundle_modal_open: false,
             config_bundle_is_import: false,
-            config_bundle_path_text: "cal5700-bench.config.json".to_string(),
+            config_bundle_path_text: flavor.default_bundle_filename().to_string(),
             screenshot_tour: None,
+        }
+    }
+
+    pub fn execute_start_fresh_session(&mut self, start_immediately: bool) {
+        match self.flavor {
+            AppFlavor::Study3458a => {
+                let cfg = self.build_cal72_config();
+                self.cal72_deep_cache = None;
+                for s in &mut self.cal72_slots {
+                    s.confirm_reset_armed = false;
+                }
+                self.drift_subview = DriftLabSubView::StackedMonitor;
+                self.persist_local_state();
+                // Do not clear in-memory `s.samples` until the engine confirms the CSV archive
+                // succeeded via `Cal72SlotUpdated` (prevents silent data loss if a CSV is locked!).
+                let _ = self
+                    .channels
+                    .cmd_tx
+                    .send(EngineCommand::ArchiveAndResetAllCal72 {
+                        config: cfg,
+                        start_immediately,
+                    });
+            }
+            AppFlavor::Cal57xx => {
+                if self.phase_status.3 {
+                    self.channels.trigger_emergency_standby();
+                }
+                if !self.completed_results.is_empty() {
+                    self.sync_config_from_forms();
+                    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+                    let arch_dir = self.config.output_dir.join(format!("archive_{ts}"));
+                    let _ = std::fs::create_dir_all(&arch_dir);
+                    let csv_path = arch_dir.join(format!("57xxCal_archived_{ts}.csv"));
+                    let json_path = arch_dir.join(format!("57xxCal_archived_{ts}.json"));
+                    let _ = self.channels.cmd_tx.send(EngineCommand::ExportCsvJson {
+                        results: self.completed_results.clone(),
+                        csv_path,
+                        json_path,
+                    });
+                }
+                self.completed_results.clear();
+                self.selected_result_idx = None;
+                self.live_pre_samples.clear();
+                self.live_post_samples.clear();
+                self.active_point_label.clear();
+                self.pending_gate = None;
+                self.settling_countdown = None;
+                self.phase_status = (None, "Fresh session ready".into(), 0.0, false);
+                {
+                    let mut g = self.shared_web.write().unwrap_or_else(|e| e.into_inner());
+                    g.completed_results.clear();
+                    g.pending_gate = None;
+                    g.settling_countdown = None;
+                    g.phase_status = self.phase_status.clone();
+                }
+                self.push_log(
+                    LogLevel::Info,
+                    "Archived prior run points and started a fresh 57xxCal session.".into(),
+                );
+            }
         }
     }
 
@@ -659,7 +749,7 @@ impl Cal5700App {
         }
         self.sync_shared_web_security();
         let bind = if self.web_security.bind_addr.trim().is_empty() {
-            "127.0.0.1:8750".to_string()
+            self.flavor.default_web_bind().to_string()
         } else {
             self.web_security.bind_addr.trim().to_string()
         };
@@ -804,7 +894,7 @@ impl Cal5700App {
         self.profiles_store = store;
         self.sync_shared_web_security();
 
-        if reload_engine_cal72 {
+        if reload_engine_cal72 && self.flavor == AppFlavor::Study3458a {
             let _ = self
                 .channels
                 .cmd_tx
@@ -844,10 +934,15 @@ impl Cal5700App {
         Ok(())
     }
 
-    pub fn enable_local_persistence(&mut self, path: PathBuf, force_sim: bool) {
-        let store = UserProfilesStore::load_from(&path);
+    pub fn enable_local_persistence(
+        &mut self,
+        path: PathBuf,
+        force_sim: bool,
+        reload_engine_cal72: bool,
+    ) {
+        let store = UserProfilesStore::load_for_flavor(&path, self.flavor);
         self.profiles_path = Some(path);
-        self.apply_loaded_store(store, force_sim, true);
+        self.apply_loaded_store(store, force_sim, reload_engine_cal72);
     }
 
     pub fn persist_local_state(&mut self) {
@@ -862,7 +957,7 @@ impl Cal5700App {
             if let Some(appdata) = std::env::var_os("APPDATA") {
                 let fallback = PathBuf::from(appdata)
                     .join("cal5700")
-                    .join("cal5700.local.json");
+                    .join(self.flavor.default_store_filename());
                 if self.profiles_store.save_to(&fallback).is_ok() {
                     self.profiles_path = Some(fallback);
                 }
@@ -1449,7 +1544,10 @@ impl Cal5700App {
                     let dt = 1.35 * phase.sin() + 0.45 * (phase * 0.37).cos();
                     let jitter = (((k * 17 + idx * 7) % 11) as f64 - 5.0) * 0.006;
                     let temp_c = base_t + dt;
-                    let ppm = alpha * d + beta * dt + jitter;
+                    let step_jump = if idx == 2 && k >= 28 { -1.35 } else { 0.0 };
+                    let quad_curv = if idx == 3 { -0.048 * dt * dt } else { 0.0 };
+                    let hys = if idx == 3 { 0.055 * phase.cos() } else { 0.0 };
+                    let ppm = alpha * d + beta * dt + quad_curv + hys + step_jump + jitter;
                     let cal72 = c0 * (1.0 + ppm * 1e-6);
                     let n_jit = 1.0 + (((k * 13 + idx * 5) % 7) as f64 - 3.0) * 0.04;
                     samples.push(Cal72Sample {
@@ -1524,122 +1622,144 @@ impl Cal5700App {
             return;
         };
 
-        let tour_plan: &[(
-            ThemeMode,
-            TopFunctionalArea,
-            WorkspaceTab,
-            DriftLabSubView,
-            u8,
-            &str,
-        )] = &[
+        let cal57xx_plan: &[(ThemeMode, WorkspaceTab, usize, u8, &str)] = &[
             (
-                ThemeMode::Light,
-                TopFunctionalArea::Calibration,
+                ThemeMode::Dark,
                 WorkspaceTab::Connect,
-                DriftLabSubView::StackedMonitor,
+                PlotsPanel::OVERVIEW,
                 0,
-                "01_connect_light.png",
+                "57xx_01_connect_dark.png",
             ),
             (
-                ThemeMode::Light,
-                TopFunctionalArea::Calibration,
+                ThemeMode::Dark,
                 WorkspaceTab::Workflow,
-                DriftLabSubView::StackedMonitor,
+                PlotsPanel::OVERVIEW,
                 0,
-                "02_workflow_light.png",
+                "57xx_02_workflow_dark.png",
             ),
             (
                 ThemeMode::Light,
-                TopFunctionalArea::Calibration,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                0,
+                "57xx_03_workflow_light.png",
+            ),
+            (
+                ThemeMode::Dark,
                 WorkspaceTab::GraphAndResults,
-                DriftLabSubView::StackedMonitor,
+                PlotsPanel::OVERVIEW,
                 0,
-                "03_graph_results_light.png",
+                "57xx_04_overview_gauge_dark.png",
             ),
             (
                 ThemeMode::Light,
-                TopFunctionalArea::Calibration,
-                WorkspaceTab::Vault,
-                DriftLabSubView::StackedMonitor,
-                0,
-                "04_vault_light.png",
-            ),
-            (
-                ThemeMode::Light,
-                TopFunctionalArea::Calibration,
-                WorkspaceTab::GpibMonitor,
-                DriftLabSubView::StackedMonitor,
-                0,
-                "05_gpib_monitor_light.png",
-            ),
-            (
-                ThemeMode::Light,
-                TopFunctionalArea::Calibration,
-                WorkspaceTab::Workflow,
-                DriftLabSubView::StackedMonitor,
-                1,
-                "06_wiring_modal_light.png",
-            ),
-            (
-                ThemeMode::Dark,
-                TopFunctionalArea::Calibration,
-                WorkspaceTab::Workflow,
-                DriftLabSubView::StackedMonitor,
-                0,
-                "07_workflow_dark.png",
-            ),
-            (
-                ThemeMode::Dark,
-                TopFunctionalArea::Calibration,
                 WorkspaceTab::GraphAndResults,
-                DriftLabSubView::StackedMonitor,
+                PlotsPanel::OVERVIEW,
                 0,
-                "08_graph_results_dark.png",
-            ),
-            (
-                ThemeMode::Light,
-                TopFunctionalArea::DriftLab,
-                WorkspaceTab::Connect,
-                DriftLabSubView::StackedMonitor,
-                0,
-                "09_cal72_monitor_light.png",
+                "57xx_05_overview_gauge_light.png",
             ),
             (
                 ThemeMode::Dark,
-                TopFunctionalArea::DriftLab,
-                WorkspaceTab::Connect,
-                DriftLabSubView::StackedMonitor,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
                 0,
-                "10_cal72_monitor_dark.png",
-            ),
-            (
-                ThemeMode::Light,
-                TopFunctionalArea::DriftLab,
-                WorkspaceTab::Connect,
-                DriftLabSubView::UnitAnalyzer(2),
-                0,
-                "11_cal72_deep_analyzer_light.png",
+                "57xx_06_sample_detail_dark.png",
             ),
             (
                 ThemeMode::Dark,
-                TopFunctionalArea::DriftLab,
-                WorkspaceTab::Connect,
-                DriftLabSubView::UnitAnalyzer(2),
-                0,
-                "12_cal72_deep_analyzer_dark.png",
-            ),
-            (
-                ThemeMode::Dark,
-                TopFunctionalArea::DriftLab,
-                WorkspaceTab::Connect,
-                DriftLabSubView::StackedMonitor,
-                2,
-                "13_config_web_pin_dark.png",
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                3,
+                "57xx_07_fresh_session_modal_dark.png",
             ),
         ];
 
+        let study3458a_plan: &[(ThemeMode, DriftLabSubView, usize, bool, u8, &str)] = &[
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::StackedMonitor,
+                0,
+                false,
+                0,
+                "3458a_01_stacked_monitor_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                DriftLabSubView::StackedMonitor,
+                0,
+                false,
+                0,
+                "3458a_02_stacked_monitor_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::StackedMonitor,
+                0,
+                true,
+                0,
+                "3458a_03_small_multiples_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::StackedMonitor,
+                0,
+                false,
+                3,
+                "3458a_04_fresh_session_modal_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(2),
+                0,
+                false,
+                0,
+                "3458a_05_analyzer_drift_residuals_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                DriftLabSubView::UnitAnalyzer(2),
+                0,
+                false,
+                0,
+                "3458a_06_analyzer_drift_residuals_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(3),
+                1,
+                false,
+                0,
+                "3458a_07_analyzer_hysteresis_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(2),
+                2,
+                false,
+                0,
+                "3458a_08_analyzer_projections_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(0),
+                3,
+                false,
+                0,
+                "3458a_09_analyzer_allan_loglog_dark.png",
+            ),
+        ];
+
+        let total_steps = match self.flavor {
+            AppFlavor::Cal57xx => cal57xx_plan.len(),
+            AppFlavor::Study3458a => study3458a_plan.len(),
+        };
+
         if let Some(img) = received_img {
-            if let Some((_, _, _, _, _, filename)) = tour_plan.get(tour.step) {
+            let filename_opt = match self.flavor {
+                AppFlavor::Cal57xx => cal57xx_plan.get(tour.step).map(|t| t.4),
+                AppFlavor::Study3458a => study3458a_plan.get(tour.step).map(|t| t.5),
+            };
+            if let Some(filename) = filename_opt {
                 let path = tour.out_dir.join(filename);
                 let _ = crate::screenshot::save_color_image_png(&img, &path);
             }
@@ -1648,28 +1768,39 @@ impl Cal5700App {
             tour.requested_this_step = false;
         }
 
-        if tour.step >= tour_plan.len() {
+        if tour.step >= total_steps {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
 
-        let (t_mode, area, ws_tab, d_sub, modal_kind, _) = tour_plan[tour.step];
-        if self.theme_mode != t_mode {
-            self.theme_mode = t_mode;
-            self.style_dirty = true;
-        }
-        self.top_area = area;
-        self.active_workspace = ws_tab;
-        self.drift_subview = d_sub;
-        self.config_modal_open = modal_kind == 2;
-        if modal_kind == 1 {
-            self.pending_gate = Some(OperatorGate::WiringChange {
-                group: WiringGroup::DmmResistance4WLeads,
-                title: "Connect 4-Wire Kelvin Resistance Leads -> HP 3458A OHMF".into(),
-                instructions: "1. Verify Fluke 5720A is in STANDBY (green badge above).\n2. Connect OUTPUT HI / LO to HP 3458A Input HI / LO using low-thermal copper leads.\n3. Connect SENSE HI / LO to HP 3458A 4-Wire Sense HI / LO.".into(),
-            });
-        } else {
-            self.pending_gate = None;
+        match self.flavor {
+            AppFlavor::Cal57xx => {
+                let (t_mode, ws_tab, p_tab, modal_kind, _) = cal57xx_plan[tour.step];
+                if self.theme_mode != t_mode {
+                    self.theme_mode = t_mode;
+                    self.style_dirty = true;
+                }
+                self.top_area = TopFunctionalArea::Calibration;
+                self.active_workspace = ws_tab;
+                self.plot_tab = p_tab;
+                self.config_modal_open = modal_kind == 2;
+                self.fresh_session_modal_open = modal_kind == 3;
+                self.pending_gate = None;
+            }
+            AppFlavor::Study3458a => {
+                let (t_mode, d_sub, an_tab, small_mult, modal_kind, _) = study3458a_plan[tour.step];
+                if self.theme_mode != t_mode {
+                    self.theme_mode = t_mode;
+                    self.style_dirty = true;
+                }
+                self.top_area = TopFunctionalArea::DriftLab;
+                self.drift_subview = d_sub;
+                self.cal72_analyzer_subtab = an_tab;
+                self.cal72_stack_per_unit_cards = small_mult;
+                self.config_modal_open = modal_kind == 2;
+                self.fresh_session_modal_open = modal_kind == 3;
+                self.pending_gate = None;
+            }
         }
 
         tour.frames_waited += 1;
@@ -1872,19 +2003,6 @@ impl Cal5700App {
                             .strong()
                             .color(pal.text_muted),
                     );
-                    if self.cal72_active {
-                        let en_cnt = self.cal72_slots.iter().filter(|s| s.enabled).count();
-                        if ui
-                            .small_button(
-                                RichText::new(format!("3458A Drift: LIVE ({en_cnt} units) ->"))
-                                    .color(pal.good)
-                                    .strong(),
-                            )
-                            .clicked()
-                        {
-                            self.top_area = TopFunctionalArea::DriftLab;
-                        }
-                    }
                 });
         });
     }
@@ -1947,6 +2065,18 @@ impl Cal5700App {
             None,
         ) {
             self.drift_subview = DriftLabSubView::TempcoAndTables;
+        }
+
+        let bus_badge = (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len()));
+        if Self::draw_rail_item(
+            ui,
+            pal,
+            self.drift_subview == DriftLabSubView::GpibBusMonitor,
+            "4. GPIB Bus Monitor",
+            bus_badge.as_deref(),
+            None,
+        ) {
+            self.drift_subview = DriftLabSubView::GpibBusMonitor;
         }
 
         ui.add_space(8.0);
@@ -2090,8 +2220,12 @@ impl Cal5700App {
         }
 
         let pal = self.palette();
+        self.top_area = match self.flavor {
+            AppFlavor::Cal57xx => TopFunctionalArea::Calibration,
+            AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
+        };
 
-        // 1. Global Top Functional Area Bar (Dark slate command bar across both Dark & Light modes)
+        // 1. Global Top Command Bar (Dark slate command bar across both Dark & Light modes)
         egui::TopBottomPanel::top("top_func_bar")
             .resizable(false)
             .frame(
@@ -2104,8 +2238,8 @@ impl Cal5700App {
                 HeaderPanel::show_top_functional_bar(self, ui, &pal);
             });
 
-        // 2. Calibration Instrument Bezels Deck (ONLY shown in Calibration functional area!)
-        if self.top_area == TopFunctionalArea::Calibration {
+        // 2. Calibration Instrument Bezels Deck (57xxCal)
+        if self.flavor == AppFlavor::Cal57xx {
             egui::TopBottomPanel::top("instrument_deck")
                 .resizable(false)
                 .frame(
@@ -2119,10 +2253,10 @@ impl Cal5700App {
                 });
         }
 
-        // 3. Context-Specific Left Navigation Rail (swaps with Top Functional Area!)
-        let rail_id = match self.top_area {
-            TopFunctionalArea::Calibration => "cal_workspace_rail",
-            TopFunctionalArea::DriftLab => "drift_lab_rail",
+        // 3. Persistent Left Navigation Rail (never hijacked by plot subtabs!)
+        let rail_id = match self.flavor {
+            AppFlavor::Cal57xx => "cal_workspace_rail",
+            AppFlavor::Study3458a => "drift_lab_rail",
         };
         egui::SidePanel::left(rail_id)
             .resizable(false)
@@ -2143,29 +2277,32 @@ impl Cal5700App {
             .frame(
                 Frame::NONE
                     .fill(pal.app_bg)
-                    .inner_margin(Margin::symmetric(20, 14)),
+                    .inner_margin(Margin::symmetric(18, 12)),
             )
-            .show(ctx, |ui| match self.top_area {
-                TopFunctionalArea::Calibration => match self.active_workspace {
+            .show(ctx, |ui| match self.flavor {
+                AppFlavor::Cal57xx => match self.active_workspace {
                     WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
                     WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
                     WorkspaceTab::GraphAndResults => {
                         let avail_h = ui.available_height();
-                        ui.allocate_ui(
-                            egui::vec2(ui.available_width(), (avail_h * 0.50).max(240.0)),
-                            |ui| {
-                                PlotsPanel::show(self, ui, &pal);
-                            },
-                        );
+                        let top_h = if self.plot_tab == PlotsPanel::OVERVIEW {
+                            252.0
+                        } else {
+                            (avail_h * 0.50).max(255.0)
+                        };
+                        ui.allocate_ui(egui::vec2(ui.available_width(), top_h), |ui| {
+                            PlotsPanel::show(self, ui, &pal);
+                        });
                         ui.add_space(10.0);
                         ResultsPanel::show(self, ui, &pal);
                     }
                     WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
                     WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
                 },
-                TopFunctionalArea::DriftLab => {
-                    Cal72MonitorPanel::show(self, ui, &pal);
-                }
+                AppFlavor::Study3458a => match self.drift_subview {
+                    DriftLabSubView::GpibBusMonitor => GpibMonitor::show(self, ui, &pal),
+                    _ => Cal72MonitorPanel::show(self, ui, &pal),
+                },
             });
 
         // 5. Interactive Vector Wiring, Safety, and System/Web/PIN Configuration Modals
@@ -2410,46 +2547,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn headless_ui_renders_all_workspaces_themes_and_modals_without_panic() {
-        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
-        let mut app = Cal5700App::new(channels, true);
-        app.seed_demo_data();
-
+    fn headless_ui_renders_both_flavors_themes_and_modals_without_panic() {
         let ctx = egui::Context::default();
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            app.theme_mode = mode;
-            app.style_dirty = true;
-            app.top_area = TopFunctionalArea::Calibration;
-            for ws in [
-                WorkspaceTab::Connect,
-                WorkspaceTab::Workflow,
-                WorkspaceTab::GraphAndResults,
-                WorkspaceTab::Vault,
-                WorkspaceTab::GpibMonitor,
-            ] {
-                app.active_workspace = ws;
+        for flavor in [AppFlavor::Cal57xx, AppFlavor::Study3458a] {
+            let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
+            app.seed_demo_data();
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.theme_mode = mode;
+                app.style_dirty = true;
+                match flavor {
+                    AppFlavor::Cal57xx => {
+                        for ws in [
+                            WorkspaceTab::Connect,
+                            WorkspaceTab::Workflow,
+                            WorkspaceTab::GraphAndResults,
+                            WorkspaceTab::Vault,
+                            WorkspaceTab::GpibMonitor,
+                        ] {
+                            app.active_workspace = ws;
+                            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                                app.update_ui(ctx);
+                            });
+                        }
+                    }
+                    AppFlavor::Study3458a => {
+                        for d_sub in [
+                            DriftLabSubView::StackedMonitor,
+                            DriftLabSubView::SetupAndSchedule,
+                            DriftLabSubView::TempcoAndTables,
+                            DriftLabSubView::GpibBusMonitor,
+                            DriftLabSubView::UnitAnalyzer(2),
+                        ] {
+                            app.drift_subview = d_sub;
+                            for sub in 0..4 {
+                                app.cal72_analyzer_subtab = sub;
+                                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                                    app.update_ui(ctx);
+                                });
+                            }
+                        }
+                    }
+                }
+                app.fresh_session_modal_open = true;
                 let _ = ctx.run(egui::RawInput::default(), |ctx| {
                     app.update_ui(ctx);
                 });
+                app.fresh_session_modal_open = false;
             }
-            app.top_area = TopFunctionalArea::DriftLab;
-            for d_sub in [
-                DriftLabSubView::StackedMonitor,
-                DriftLabSubView::SetupAndSchedule,
-                DriftLabSubView::TempcoAndTables,
-                DriftLabSubView::UnitAnalyzer(2),
-            ] {
-                app.drift_subview = d_sub;
-                for sub in 0..4 {
-                    app.cal72_analyzer_subtab = sub;
-                    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                        app.update_ui(ctx);
-                    });
-                }
-            }
+            assert!(!app.completed_results.is_empty());
+            assert!(!app.bus_events.is_empty());
         }
-        assert!(!app.completed_results.is_empty());
-        assert!(!app.bus_events.is_empty());
     }
 
     #[test]

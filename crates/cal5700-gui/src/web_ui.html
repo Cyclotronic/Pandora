@@ -20,6 +20,7 @@
     --accent: #0ea5e9;
     --accent-soft: rgba(14, 165, 233, 0.18);
     --good: #10b981;
+    --pass: #0284c7;
     --warn: #f59e0b;
     --bad: #ef4444;
     --grid: rgba(148, 163, 184, 0.16);
@@ -40,6 +41,7 @@
     --accent: #026ac7;
     --accent-soft: rgba(2, 106, 199, 0.14);
     --good: #057a55;
+    --pass: #0369a1;
     --warn: #b45309;
     --bad: #b91c1c;
     --grid: rgba(71, 85, 105, 0.22);
@@ -109,6 +111,7 @@
     padding: 3px 9px; border-radius: 5px; font-size: 11.5px; font-weight: 700;
   }
   .chip-good { background: var(--good); color: #fff; }
+  .chip-pass { background: var(--pass); color: #fff; }
   .chip-warn { background: var(--warn); color: #111; }
   .chip-bad { background: var(--bad); color: #fff; }
   .chip-muted { background: var(--card-alt); border: 1px solid var(--border); color: var(--fg-sec); }
@@ -200,22 +203,33 @@
 <body>
 
 <header class="topbar">
-  <span class="brand">CAL5700</span>
+  <span class="brand" id="app-brand">CAL5700</span>
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
-  <button onclick="openImportModal()">Import 3458A Log...</button>
+  <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
   <button onclick="exportConfigBundle()" id="btn-exp-cfg">Export Config</button>
+  <button id="btn-fresh-session" class="btn-warn" onclick="openFreshModal()">New Fresh Session...</button>
   <div class="spacer"></div>
-  <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start Monitor</button>
+  <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start New Session</button>
   <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Cycle</button>
   <button id="btn-pin" onclick="openPinModal()">PIN Status</button>
   <button onclick="toggleTheme()" id="btn-theme">Light</button>
-  <button class="btn-danger" onclick="emergencyStandby()" title="Always active — immediately places calibrator in STANDBY">EMERGENCY STBY</button>
+  <button id="btn-emg-stby" class="btn-danger" onclick="emergencyStandby()" title="Always active — immediately places calibrator in STANDBY">EMERGENCY STBY</button>
 </header>
 
 <div class="shell">
   <aside class="rail" id="left-rail"></aside>
   <main class="content" id="main-view"></main>
+</div>
+
+<!-- New Fresh Session Modal -->
+<div class="modal-backdrop" id="fresh-modal">
+  <div class="modal">
+    <h3 style="margin-top:0" id="fresh-title">Start New Fresh Session</h3>
+    <p id="fresh-desc" style="color:var(--fg-sec);font-size:13px"></p>
+    <div id="fresh-err" style="color:var(--bad);font-size:12.5px;margin:6px 0"></div>
+    <div class="toolbar" id="fresh-actions" style="justify-content:flex-end;margin-top:10px"></div>
+  </div>
 </div>
 
 <!-- PIN Unlock Modal -->
@@ -268,8 +282,8 @@
 </div>
 
 <script>
-const SLOT_COLORS = ['#38bdf8', '#34d399', '#fb923c', '#c084fc', '#2dd4bf', '#fb7185'];
-const SLOT_COLORS_LIGHT = ['#026ac7', '#057a55', '#c2410c', '#7e22ce', '#0f766e', '#be123c'];
+const SLOT_COLORS = ['#56b4e9', '#00c48f', '#e69f00', '#cc79a7', '#38bdf8', '#f06e34'];
+const SLOT_COLORS_LIGHT = ['#0072b2', '#00946c', '#c65d00', '#a23b80', '#0369a1', '#b9380c'];
 
 let S = {
   area: 'drift',
@@ -303,7 +317,8 @@ function slotColor(i) {
 
 function verdictClass(v) {
   if (!v) return 'chip-muted';
-  if (v === 'ReferenceGrade' || v === 'HealthyPass') return 'chip-good';
+  if (v === 'ReferenceGrade') return 'chip-good';
+  if (v === 'HealthyPass') return 'chip-pass';
   if (v === 'MarginalWatch') return 'chip-warn';
   if (v === 'Sn18aDriftFail' || v === 'CriticalHardwareFault') return 'chip-bad';
   return 'chip-muted';
@@ -398,15 +413,48 @@ async function pollState() {
 function updateHeader() {
   const st = S.state;
   if (!st) return;
+  const brand = document.getElementById('app-brand');
+  const tabDrift = document.getElementById('tab-drift');
+  const tabCal = document.getElementById('tab-cal');
+  const btnImport = document.getElementById('btn-import-log');
+  const btnMon = document.getElementById('btn-mon-toggle');
+  const btnPoll = document.getElementById('btn-poll-now');
+  const btnFresh = document.getElementById('btn-fresh-session');
+  const btnEmg = document.getElementById('btn-emg-stby');
+
+  if (st.app_flavor === 'study3458a') {
+    document.title = '3458aStudy - HP/Keysight 3458A U180 & CAL? 72 Stability Lab';
+    if (brand) brand.textContent = '3458aStudy';
+    S.area = 'drift';
+    if (tabDrift) tabDrift.style.display = 'none';
+    if (tabCal) tabCal.style.display = 'none';
+    if (btnEmg) btnEmg.style.display = 'none';
+    if (btnImport) btnImport.style.display = '';
+    if (btnMon) btnMon.style.display = '';
+    if (btnPoll) btnPoll.style.display = '';
+    if (btnFresh) btnFresh.style.display = '';
+  } else if (st.app_flavor === 'cal57xx') {
+    document.title = '57xxCal - Fluke 5700/5720/5730A Calibration Console';
+    if (brand) brand.textContent = '57xxCal';
+    S.area = 'cal';
+    if (tabDrift) tabDrift.style.display = 'none';
+    if (tabCal) tabCal.style.display = 'none';
+    if (btnImport) btnImport.style.display = 'none';
+    if (btnMon) btnMon.style.display = 'none';
+    if (btnPoll) btnPoll.style.display = 'none';
+    if (btnFresh) btnFresh.style.display = '';
+    if (btnEmg) btnEmg.style.display = '';
+  }
+
   document.getElementById('hdr-drift-tag').textContent = st.cal72_polling_now ? '• ACAL' : (st.cal72_active ? '• LIVE' : '');
   document.getElementById('hdr-cal-tag').textContent = st.phase_running ? `(${Math.round(st.phase_progress*100)}%)` : '';
-  const mBtn = document.getElementById('btn-mon-toggle');
+  const totSamples = (st.cal72_slots || []).reduce((a, s) => a + (s.samples ? s.samples.length : 0), 0);
   if (st.cal72_active) {
-    mBtn.textContent = 'Stop (Local)';
-    mBtn.className = 'btn-warn';
+    btnMon.textContent = 'Stop (Local)';
+    btnMon.className = 'btn-warn';
   } else {
-    mBtn.textContent = 'Start Monitor';
-    mBtn.className = 'btn-good';
+    btnMon.textContent = totSamples > 0 ? 'Resume Session' : 'Start New Session';
+    btnMon.className = 'btn-good';
   }
   const pBtn = document.getElementById('btn-pin');
   if (!st.pin_required) {
@@ -489,10 +537,16 @@ function renderStackedMonitor(main, st) {
     <button class="pill-btn" style="color:${slotColor(i)}" onclick="openDeep(${i})">Analyze -&gt;</button>`;
   }).join(' ');
 
+  let totSamples = 0;
   let rows = st.cal72_slots.map((sl, i) => {
+    totSamples += sl.samples ? sl.samples.length : 0;
     const a = sl.analysis;
     const alpha = a.temp_decoupled_ppm_per_day;
+    const alphaCi = a.alpha_ci95_ppm_per_day;
     const alphaCol = alpha == null ? 'inherit' : (Math.abs(alpha) > 0.43 ? 'var(--bad)' : (Math.abs(alpha) > 0.20 ? 'var(--warn)' : 'var(--good)'));
+    const alphaTxt = alpha != null
+      ? `${fmtSigned(alpha,3)}${alphaCi != null ? ' ± ' + alphaCi.toFixed(3) : ''} ppm/d`
+      : '—';
     return `<tr>
       <td><span class="dot" style="background:${slotColor(i)}"></span><strong>${esc(sl.label)}</strong></td>
       <td><span class="chip ${verdictClass(a.verdict)}">${verdictLabel(a.verdict)}</span></td>
@@ -500,7 +554,7 @@ function renderStackedMonitor(main, st) {
       <td class="mono">${a.latest_cal72 != null ? a.latest_cal72.toFixed(8) : '—'}</td>
       <td class="mono">${a.net_delta_ppm != null ? fmtSigned(a.net_delta_ppm,3)+' ppm' : '—'}</td>
       <td class="mono">${a.sn18a_endpoint_ppm_per_day != null ? fmtSigned(a.sn18a_endpoint_ppm_per_day,3)+'/d' : '—'}</td>
-      <td class="mono" style="font-weight:700;color:${alphaCol}">${alpha != null ? fmtSigned(alpha,3)+' ppm/d' : '—'}</td>
+      <td class="mono" style="font-weight:700;color:${alphaCol}">${alphaTxt}</td>
       <td class="mono">${a.tempco_ppm_per_c != null ? fmtSigned(a.tempco_ppm_per_c,2)+'/°C' : '—'}</td>
       <td class="mono">${a.modal_temp_c != null ? a.modal_temp_c.toFixed(1)+' °C' : '—'}</td>
       <td class="mono">${a.mean_rms_noise_ppm != null ? a.mean_rms_noise_ppm.toFixed(3)+' ppm' : '—'}</td>
@@ -516,6 +570,8 @@ function renderStackedMonitor(main, st) {
       <div class="toolbar">
         <span class="card-title" style="margin:0">Synchronized Stacked Stability Graphs</span>
         ${unitChecks}
+        <div class="spacer"></div>
+        ${totSamples > 0 ? `<button class="pill-btn btn-warn" onclick="openFreshModal()">New Fresh Session...</button>` : ''}
       </div>
       <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
         <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Decoupled U180 (dashed)</label>
@@ -581,9 +637,13 @@ function renderDeepAnalyzer(main, st, idx) {
     </tr>`).join('');
     subBody = `
       <div style="font-size:12px;color:var(--fg-sec);margin-bottom:4px">
-        Solid = Raw CAL? 72 • Dashed = Temp-Normalized (${dr.reference_temp_c.toFixed(1)}°C) • Gold Rings = Matched Same-TEMP? (${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)}°C) • Dotted Red = ±0.43 ppm/d
+        Solid = Raw CAL? 72 • Dashed = Temp-Normalized (${dr.reference_temp_c.toFixed(1)}°C) • Shaded = OLS 95% CI • Gold Rings = Matched Same-TEMP? (${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)}°C) • Dotted Red = ±0.43 ppm/d
       </div>
       <canvas id="cv-deep-drift" class="plot" height="185"></canvas>
+      <div style="font-size:11.5px;color:var(--fg-sec);margin:6px 0 3px">
+        OLS Residuals (ppm) • Dashed: ±2σ (${(2 * (dr.bivariate_residual_rms_ppm || 0)).toFixed(3)} ppm) • Durbin-Watson: ${dr.durbin_watson != null ? dr.durbin_watson.toFixed(2) : '—'} • AR(1) ρ₁: ${dr.ar1_rho != null ? dr.ar1_rho.toFixed(2) : '—'} • VIF: ${dr.collinearity_vif != null ? dr.collinearity_vif.toFixed(2) : '—'}
+      </div>
+      <canvas id="cv-deep-resid" class="plot" height="84"></canvas>
       <canvas id="cv-deep-temp" class="plot" height="86" style="margin-top:6px"></canvas>
       <div class="two-col" style="margin-top:10px">
         <div>
@@ -623,13 +683,21 @@ function renderDeepAnalyzer(main, st, idx) {
       </div>
     </div>`;
   } else {
-    const aRows = d.stability.allan_strides.map(a => `<tr>
+    const aRows = d.stability.allan_strides.map(a => {
+      const ciTxt = (a.norm_ci_low_ppm != null && a.norm_ci_high_ppm != null)
+        ? `[${a.norm_ci_low_ppm.toFixed(4)}, ${a.norm_ci_high_ppm.toFixed(4)}]`
+        : '—';
+      const edfTxt = a.edf != null ? a.edf.toFixed(1) : '—';
+      return `<tr>
       <td class="mono">m = ${a.stride_m}</td>
       <td class="mono">${a.tau_hours.toFixed(2)} h</td>
       <td class="mono">${a.raw_allan_ppm.toFixed(4)} ppm</td>
       <td class="mono"><strong>${a.temp_norm_allan_ppm.toFixed(4)} ppm</strong></td>
+      <td class="mono">${ciTxt}</td>
+      <td class="mono">${edfTxt}</td>
       <td class="mono">${a.pair_count}</td>
-    </tr>`).join('');
+    </tr>`;
+    }).join('');
     const jRows = d.stability.step_jumps.length === 0
       ? `<tr><td colspan="5" style="color:var(--good);font-weight:700">Zero discrete step discontinuities detected in this window.</td></tr>`
       : d.stability.step_jumps.map(j => `<tr>
@@ -640,9 +708,14 @@ function renderDeepAnalyzer(main, st, idx) {
           <td class="mono">${j.robust_z_score.toFixed(1)}σ</td>
         </tr>`).join('');
     const notes = d.expert_notes.map(n => `<li style="margin-bottom:4px">${esc(n)}</li>`).join('');
-    subBody = `<div class="two-col">
+    subBody = `
+      <div style="font-size:12px;color:var(--fg-sec);margin-bottom:4px">
+        Log-Log Overlapping Allan Deviation σy(τ) • Bars = 95% χ² CI • Dashed = τ^-1/2 White FM • Dotted = τ^+1/2 Drift • Dimmed = Low EDF (&lt;3)
+      </div>
+      <canvas id="cv-deep-allan" class="plot" height="170" style="margin-bottom:10px"></canvas>
+      <div class="two-col">
       <div><div style="font-weight:700;margin-bottom:4px">Multi-Stride Overlapping Allan Deviation σy(τ)</div>
-        <div class="tbl-wrap"><table><thead><tr><th>Stride</th><th>τ</th><th>Raw σy</th><th>Temp-Norm σy</th><th>Pairs</th></tr></thead><tbody>${aRows}</tbody></table></div>
+        <div class="tbl-wrap"><table><thead><tr><th>Stride</th><th>τ</th><th>Raw σy</th><th>Temp-Norm σy</th><th>[95% CI]</th><th>EDF</th><th>Pairs</th></tr></thead><tbody>${aRows}</tbody></table></div>
       </div>
       <div><div style="font-weight:700;margin-bottom:4px">Discrete Step Jumps (Popcorn Detector)</div>
         <div class="tbl-wrap"><table><thead><tr><th>Row</th><th>UTC</th><th>Raw Step</th><th>Temp-Adj Step</th><th>z-MAD</th></tr></thead><tbody>${jRows}</tbody></table></div>
@@ -717,6 +790,7 @@ function renderDeepAnalyzer(main, st, idx) {
       ${subBody}
     </div>`;
   if (S.deepSub === 0) requestAnimationFrame(() => drawDeepPlots(idx));
+  else if (S.deepSub === 2) requestAnimationFrame(() => drawAllanLogLogPlot(idx));
 }
 
 function renderCalArea(main, st) {
@@ -737,12 +811,15 @@ function renderCalArea(main, st) {
 
   let subHtml = '';
   if (S.calSub === 'results') {
-    const rRows = st.completed_results.map(r => `<tr>
+    const rRows = st.completed_results.map(r => {
+      const pct = (r.pct_of_spec_post != null ? r.pct_of_spec_post : r.pct_of_spec_pre);
+      return `<tr>
       <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
       <td class="mono">${r.pre_stats.mean_ppm.toFixed(2)} ppm</td>
       <td class="mono">±${r.spec_ppm.toFixed(2)} ppm</td>
-      <td><span class="chip ${r.final_pct_of_spec<=100?'chip-good':'chip-bad'}">${r.final_pct_of_spec.toFixed(1)}%</span></td>
-    </tr>`).join('');
+      <td><span class="chip ${pct != null && pct<=100?'chip-good':'chip-bad'}">${pct != null ? pct.toFixed(1)+'%' : '—'}</span></td>
+    </tr>`;
+    }).join('');
     subHtml = `<div class="card"><div class="card-title">Completed Calibration / Verification Points</div>
       <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Point</th><th>Pre Error</th><th>Spec</th><th>% Spec</th></tr></thead><tbody>${rRows}</tbody></table></div></div>`;
   } else if (S.calSub === 'log') {
@@ -774,7 +851,15 @@ function renderCalArea(main, st) {
     ${subHtml}`;
 }
 
-// High-DPI Canvas Plot Renderer
+function arrMinMax(arr) {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return [lo, hi];
+}
 function setupCanvas(id) {
   const cv = document.getElementById(id);
   if (!cv) return null;
@@ -788,7 +873,7 @@ function setupCanvas(id) {
   return { ctx, w, h };
 }
 
-function drawMultiSeries(id, seriesList, yLabel, hLines=[]) {
+function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
   const c = setupCanvas(id);
   if (!c) return;
   const { ctx, w, h } = c;
@@ -798,11 +883,12 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[]) {
 
   let xs = [], ys = [];
   seriesList.forEach(s => s.pts.forEach(p => { xs.push(p[0]); ys.push(p[1]); }));
+  bands.forEach(b => b.pts.forEach(p => { xs.push(p[0]); ys.push(p[1], p[2]); }));
   hLines.forEach(hl => ys.push(hl.y));
   if (xs.length === 0) return;
 
-  let xMin = Math.min(...xs), xMax = Math.max(...xs);
-  let yMin = Math.min(...ys), yMax = Math.max(...ys);
+  let [xMin, xMax] = arrMinMax(xs);
+  let [yMin, yMax] = arrMinMax(ys);
   if (xMax - xMin < 1e-6) xMax = xMin + 1;
   const ySpan = Math.max(1e-6, yMax - yMin);
   yMin -= ySpan * 0.12; yMax += ySpan * 0.12;
@@ -820,7 +906,14 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[]) {
     const yv = yMin + (i / 3) * (yMax - yMin);
     const py = ty(yv);
     ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
-    ctx.fillText(yv.toFixed(Math.abs(yMax) > 10 ? 1 : 2), 4, py + 3);
+    ctx.fillText(yv.toFixed(Math.abs(yMax) > 10 ? 1 : (Math.abs(yMax) < 0.1 ? 3 : 2)), 4, py + 3);
+  }
+  if (yLabel) {
+    ctx.save();
+    ctx.font = 'bold 10.5px sans-serif';
+    ctx.fillStyle = cs.getPropertyValue('--fg-sec').trim();
+    ctx.fillText(yLabel, 4, 11);
+    ctx.restore();
   }
   for (let i = 0; i <= 5; i++) {
     const xv = xMin + (i / 5) * (xMax - xMin);
@@ -828,6 +921,20 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[]) {
     ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph); ctx.stroke();
     ctx.fillText(xv.toFixed(1) + 'd', px - 10, h - 5);
   }
+
+  bands.forEach(b => {
+    if (b.pts.length < 2) return;
+    ctx.save();
+    ctx.fillStyle = b.color;
+    ctx.beginPath();
+    b.pts.forEach((p, k) => k === 0 ? ctx.moveTo(tx(p[0]), ty(p[2])) : ctx.lineTo(tx(p[0]), ty(p[2])));
+    for (let k = b.pts.length - 1; k >= 0; k--) {
+      ctx.lineTo(tx(b.pts[k][0]), ty(b.pts[k][1]));
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  });
 
   hLines.forEach(hl => {
     ctx.save();
@@ -851,7 +958,13 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[]) {
     }
     if (s.dots) {
       s.pts.forEach(p => {
-        ctx.beginPath(); ctx.arc(tx(p[0]), ty(p[1]), s.radius || 3.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(tx(p[0]), ty(p[1]), s.radius || 3.5, 0, Math.PI * 2);
+        if (s.openRing) {
+          ctx.lineWidth = s.ringWidth || 1.8;
+          ctx.stroke();
+        } else {
+          ctx.fill();
+        }
       });
     }
     ctx.restore();
@@ -886,28 +999,180 @@ function drawStackedPlots() {
 function drawDeepPlots(idx) {
   const d = S.deep;
   if (!d || !d.points.length) return;
+  const dr = d.drift;
   const c = slotColor(idx);
   const raw = d.points.map(p => [p.hours/24, p.raw_ppm]);
   const norm = d.points.map(p => [p.hours/24, p.temp_normalized_ppm]);
   const iso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.raw_ppm]);
-  const x0 = raw[0][0], x1 = raw[raw.length-1][0], y0 = norm[0][1];
+  const ciBand = d.points
+    .filter(p => p.ols_fitted_ppm != null && p.ols_ci95_band_ppm != null)
+    .map(p => [p.hours/24, p.ols_fitted_ppm - p.ols_ci95_band_ppm, p.ols_fitted_ppm + p.ols_ci95_band_ppm]);
+  const olsFit = d.points
+    .filter(p => p.ols_fitted_ppm != null)
+    .map(p => [p.hours/24, p.ols_fitted_ppm]);
+  const x0 = raw[0][0], x1 = raw[raw.length-1][0], y0 = olsFit.length ? olsFit[0][1] : 0.0;
   const s1 = [
     { pts: raw, color: c, width: 1.4 },
     { pts: norm, color: c, width: 2.3, dash: [7,4] },
+    ...(olsFit.length >= 2 ? [{ pts: olsFit, color: '#38bdf8', width: 1.2, dash: [2,2] }] : []),
     { pts: [[x0, y0],[x1, y0 + 0.43*(x1-x0)]], color: '#ef4444', width: 1.3, dash: [3,4] },
     { pts: [[x0, y0],[x1, y0 - 0.43*(x1-x0)]], color: '#ef4444', width: 1.3, dash: [3,4] },
-    { pts: iso, color: '#eab308', pointsOnly: true, dots: true, radius: 5.0 }
+    { pts: iso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 2.0, radius: 5.0 }
   ];
-  drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }]);
+  const bands = ciBand.length >= 2 ? [{ pts: ciBand, color: 'rgba(56, 189, 248, 0.16)' }] : [];
+  drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }], bands);
+
+  const residPts = d.points
+    .filter(p => p.ols_residual_ppm != null)
+    .map(p => [p.hours/24, p.ols_residual_ppm]);
+  const twoSigma = 2 * (dr.bivariate_residual_rms_ppm || 0);
+  const residHLines = [{ y: 0, color: '#64748b', dash: [2, 3] }];
+  if (twoSigma > 0) {
+    residHLines.push({ y: twoSigma, color: '#f59e0b', dash: [4, 4] });
+    residHLines.push({ y: -twoSigma, color: '#f59e0b', dash: [4, 4] });
+  }
+  drawMultiSeries('cv-deep-resid', [
+    { pts: residPts, color: c, width: 1.3, dots: residPts.length <= 120, radius: 2.2 }
+  ], 'ppm', residHLines);
+
   const tPts = d.points.map(p => [p.hours/24, p.temp_c]);
   const tIso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_c]);
   drawMultiSeries('cv-deep-temp', [
     { pts: tPts, color: c, width: 1.7 },
-    { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, radius: 4.2 }
+    { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 1.8, radius: 4.2 }
   ], 'C', [
     { y: d.iso_thermal.target_temp_c + d.iso_thermal.tolerance_c, color: '#eab308' },
     { y: d.iso_thermal.target_temp_c - d.iso_thermal.tolerance_c, color: '#eab308' }
   ]);
+}
+
+function drawAllanLogLogPlot(idx) {
+  const d = S.deep;
+  const cv = setupCanvas('cv-deep-allan');
+  if (!cv) return;
+  const { ctx, w, h } = cv;
+  ctx.clearRect(0, 0, w, h);
+
+  const strides = (d && d.stability && d.stability.allan_strides) ? d.stability.allan_strides : [];
+  const pts = strides
+    .filter(a => a.tau_hours > 0 && a.temp_norm_allan_ppm > 0)
+    .map(a => {
+      const lx = Math.log10(a.tau_hours);
+      const ly = Math.log10(Math.max(1e-5, a.temp_norm_allan_ppm));
+      const lyLow = a.norm_ci_low_ppm != null ? Math.log10(Math.max(1e-5, a.norm_ci_low_ppm)) : ly;
+      const lyHigh = a.norm_ci_high_ppm != null ? Math.log10(Math.max(1e-5, a.norm_ci_high_ppm)) : ly;
+      return { lx, ly, lyLow, lyHigh, reliable: a.reliable !== false, tau: a.tau_hours, val: a.temp_norm_allan_ppm };
+    });
+
+  const cs = getComputedStyle(document.documentElement);
+  const gridCol = cs.getPropertyValue('--grid').trim();
+  const mutedCol = cs.getPropertyValue('--fg-muted').trim();
+  if (!pts.length) {
+    ctx.fillStyle = mutedCol;
+    ctx.font = '12px sans-serif';
+    ctx.fillText('Need more samples for overlapping Allan deviation.', 16, h / 2);
+    return;
+  }
+
+  const padL = 62, padR = 16, padT = 12, padB = 24;
+  const pw = Math.max(10, w - padL - padR), ph = Math.max(10, h - padT - padB);
+  let xMin = Math.min(...pts.map(p => p.lx)) - 0.14;
+  let xMax = Math.max(...pts.map(p => p.lx)) + 0.14;
+  if (xMax - xMin < 0.2) { xMin -= 0.4; xMax += 0.4; }
+  let yMin = Math.min(...pts.map(p => p.lyLow)) - 0.18;
+  let yMax = Math.max(...pts.map(p => p.lyHigh)) + 0.18;
+  if (yMax - yMin < 0.3) { yMin -= 0.3; yMax += 0.3; }
+
+  const tx = lx => padL + ((lx - xMin) / (xMax - xMin)) * pw;
+  const ty = ly => padT + (1 - (ly - yMin) / (yMax - yMin)) * ph;
+
+  ctx.strokeStyle = gridCol;
+  ctx.fillStyle = mutedCol;
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+
+  // Y grid & labels in ppm
+  for (let i = 0; i <= 4; i++) {
+    const lyv = yMin + (i / 4) * (yMax - yMin);
+    const py = ty(lyv);
+    const val = Math.pow(10, lyv);
+    const lbl = val >= 1 ? val.toFixed(2) : (val >= 0.01 ? val.toFixed(3) : val.toFixed(4));
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+    ctx.fillText(lbl, 4, py + 3);
+  }
+
+  // X grid & labels (1h / 6h / 1d / 4d)
+  const stdTaus = [1, 3, 6, 12, 24, 48, 96, 168, 336, 720];
+  let xTicks = stdTaus.filter(t => {
+    const lx = Math.log10(t);
+    return lx >= xMin - 0.01 && lx <= xMax + 0.01;
+  });
+  if (xTicks.length < 2) {
+    xTicks = [0, 1, 2, 3].map(i => Math.pow(10, xMin + (i / 3) * (xMax - xMin)));
+  }
+  xTicks.forEach(t => {
+    const px = tx(Math.log10(t));
+    ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph); ctx.stroke();
+    const lbl = t >= 24 ? `${(t / 24).toFixed(t % 24 === 0 ? 0 : 1)}d` : `${t.toFixed(t >= 1 ? 0 : 1)}h`;
+    ctx.fillText(lbl, px - 9, h - 6);
+  });
+
+  // Clip slope guides to plot area
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, pw, ph);
+  ctx.clip();
+
+  // White FM slope guide: tau^-1/2 (slope -0.5) from first stride point
+  const p0 = pts[0];
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.moveTo(tx(xMin), ty(p0.ly - 0.5 * (xMin - p0.lx)));
+  ctx.lineTo(tx(xMax), ty(p0.ly - 0.5 * (xMax - p0.lx)));
+  ctx.stroke();
+
+  // Drift slope guide: tau^+1/2 (slope +0.5) from minimum stride point
+  let pMin = pts[0];
+  pts.forEach(p => { if (p.ly < pMin.ly) pMin = p; });
+  ctx.strokeStyle = '#f59e0b';
+  ctx.setLineDash([2, 3]);
+  ctx.beginPath();
+  ctx.moveTo(tx(xMin), ty(pMin.ly + 0.5 * (xMin - pMin.lx)));
+  ctx.lineTo(tx(xMax), ty(pMin.ly + 0.5 * (xMax - pMin.lx)));
+  ctx.stroke();
+  ctx.restore();
+
+  // Connect Allan points
+  const col = slotColor(idx);
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  pts.forEach((p, k) => k === 0 ? ctx.moveTo(tx(p.lx), ty(p.ly)) : ctx.lineTo(tx(p.lx), ty(p.ly)));
+  ctx.stroke();
+  ctx.restore();
+
+  // Draw 95% chi-squared error bars and markers
+  pts.forEach(p => {
+    const px = tx(p.lx), py = ty(p.ly);
+    const pyL = ty(p.lyLow), pyH = ty(p.lyHigh);
+    ctx.save();
+    if (!p.reliable) ctx.globalAlpha = 0.45;
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(px, pyL); ctx.lineTo(px, pyH);
+    ctx.moveTo(px - 4, pyL); ctx.lineTo(px + 4, pyL);
+    ctx.moveTo(px - 4, pyH); ctx.lineTo(px + 4, pyH);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
 }
 
 // Actions & Modals
@@ -923,6 +1188,42 @@ function openImportModal() {
   if (typeof S.driftSub === 'number') sel.value = String(S.driftSub);
   document.getElementById('imp-msg').textContent = '';
   document.getElementById('import-modal').classList.add('open');
+}
+function openFreshModal() {
+  const isStudy = (S.state && S.state.app_flavor === 'study3458a') || S.area === 'drift';
+  document.getElementById('fresh-err').textContent = '';
+  const titleEl = document.getElementById('fresh-title');
+  const descEl = document.getElementById('fresh-desc');
+  const actEl = document.getElementById('fresh-actions');
+  if (isStudy) {
+    titleEl.textContent = 'Start New Fresh 3458A Study';
+    descEl.textContent = 'All existing CSV logs on disk are safely archived into a timestamped archive_<UTC>/ folder before resetting all meters to a clean Day-0 baseline.';
+    actEl.innerHTML = `
+      <button class="btn-good" onclick="submitFreshSession(true)">Archive &amp; Start Polling Day-0</button>
+      <button class="btn-warn" onclick="submitFreshSession(false)">Archive &amp; Reset to Idle</button>
+      <button onclick="closeModals()">Cancel</button>`;
+  } else {
+    titleEl.textContent = 'Start New Fresh Calibration Session';
+    descEl.textContent = 'Completed points are archived to disk (CSV + JSON) before clearing in-memory results and placing the calibrator in STANDBY.';
+    actEl.innerHTML = `
+      <button class="btn-good" onclick="submitFreshSession(false)">Archive &amp; Start Fresh Session</button>
+      <button onclick="closeModals()">Cancel</button>`;
+  }
+  document.getElementById('fresh-modal').classList.add('open');
+}
+async function submitFreshSession(startImmediately) {
+  try {
+    await api('/api/session/reset', 'POST', { start_immediately: startImmediately });
+    closeModals();
+    S.deepKey = '';
+    S.deep = null;
+    if (S.state && S.state.app_flavor === 'study3458a') S.driftSub = 'stack';
+    setTimeout(pollState, 200);
+  } catch (e) {
+    document.getElementById('fresh-err').textContent = (e && e.message === 'PIN required')
+      ? 'Control locked: enter your Web PIN first.'
+      : 'Session reset failed (check server activity log for locked CSV files).';
+  }
 }
 function closeModals() {
   document.querySelectorAll('.modal-backdrop').forEach(el => el.classList.remove('open'));
@@ -958,7 +1259,9 @@ async function submitImport(startSession) {
     S.deepKey = '';
     setTimeout(pollState, 250);
   } catch (e) {
-    msg.textContent = 'Import failed or PIN required.';
+    msg.textContent = (e && e.message === 'PIN required')
+      ? 'Control locked: enter your Web PIN first.'
+      : 'Import failed: verify CSV/DSV format.';
   }
 }
 async function toggleMonitor() {
@@ -990,8 +1293,12 @@ function esc(s) { return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<
 
 window.addEventListener('resize', () => {
   if (S.area === 'drift') {
-    if (typeof S.driftSub === 'number' && S.deepSub === 0) drawDeepPlots(S.driftSub);
-    else if (S.driftSub === 'stack') drawStackedPlots();
+    if (typeof S.driftSub === 'number') {
+      if (S.deepSub === 0) drawDeepPlots(S.driftSub);
+      else if (S.deepSub === 2) drawAllanLogLogPlot(S.driftSub);
+    } else if (S.driftSub === 'stack') {
+      drawStackedPlots();
+    }
   }
 });
 

@@ -46,27 +46,27 @@ impl Palette {
         match mode {
             ThemeMode::Dark => Self {
                 is_dark: true,
-                top_bar_bg: Color32::from_rgb(7, 11, 18),
-                top_bar_border: Color32::from_rgb(38, 52, 74),
-                app_bg: Color32::from_rgb(10, 14, 22),
-                rail_bg: Color32::from_rgb(14, 20, 31),
-                card_bg: Color32::from_rgb(20, 28, 43),
-                card_alt_bg: Color32::from_rgb(15, 22, 34),
+                top_bar_bg: Color32::from_rgb(8, 12, 20),
+                top_bar_border: Color32::from_rgb(40, 56, 80),
+                app_bg: Color32::from_rgb(11, 16, 26),
+                rail_bg: Color32::from_rgb(15, 22, 34),
+                card_bg: Color32::from_rgb(19, 27, 42),
+                card_alt_bg: Color32::from_rgb(14, 20, 32),
                 readout_bg: Color32::from_rgb(6, 9, 15),
-                border: Color32::from_rgb(44, 60, 86),
-                border_strong: Color32::from_rgb(86, 108, 140),
+                border: Color32::from_rgb(46, 63, 90),
+                border_strong: Color32::from_rgb(90, 114, 148),
                 text_primary: Color32::from_rgb(248, 250, 252),
                 text_secondary: Color32::from_rgb(203, 213, 225),
                 text_muted: Color32::from_rgb(148, 163, 184),
-                accent: Color32::from_rgb(14, 145, 233),
-                accent_soft_bg: Color32::from_rgb(17, 56, 94),
+                accent: Color32::from_rgb(14, 165, 233),
+                accent_soft_bg: Color32::from_rgb(17, 48, 78),
                 source_digits: Color32::from_rgb(251, 191, 36), // Crisp amber calibrator OLED
                 meter_digits: Color32::from_rgb(56, 224, 248),  // Crisp cyan 8.5-digit DMM VFD
-                good: Color32::from_rgb(16, 185, 129),
-                pass: Color32::from_rgb(14, 165, 233),
-                weak: Color32::from_rgb(245, 158, 11),
-                fail: Color32::from_rgb(249, 115, 22),
-                bad: Color32::from_rgb(239, 68, 68),
+                good: Color32::from_rgb(16, 185, 129),          // Emerald (<=30% spec / Ref)
+                pass: Color32::from_rgb(56, 189, 248), // Sky sapphire (<=60% spec, CVD-distinct)
+                weak: Color32::from_rgb(245, 158, 11), // Amber (<=100% spec / Watch)
+                fail: Color32::from_rgb(249, 115, 22), // Orange (>100% spec)
+                bad: Color32::from_rgb(239, 68, 68),   // Crimson (SN18A / Hardware Fail)
                 hv_danger: Color32::from_rgb(220, 38, 38),
             },
             ThemeMode::Light => Self {
@@ -74,26 +74,26 @@ impl Palette {
                 // Deep slate-navy command bar even in Light Mode so top chrome never washes out!
                 top_bar_bg: Color32::from_rgb(15, 23, 42),
                 top_bar_border: Color32::from_rgb(51, 65, 85),
-                // Distinct cool-steel canvas (#CBD5E1) so crisp white (#FFFFFF) cards pop cleanly!
+                // Cool steel-slate canvas (#CFD8E4) so bordered white (#FFFFFF) cards stand out sharply!
                 app_bg: Color32::from_rgb(207, 216, 228),
-                rail_bg: Color32::from_rgb(222, 230, 240),
+                rail_bg: Color32::from_rgb(222, 230, 241),
                 card_bg: Color32::from_rgb(255, 255, 255),
                 card_alt_bg: Color32::from_rgb(238, 243, 249),
                 readout_bg: Color32::from_rgb(13, 19, 31),
-                border: Color32::from_rgb(148, 163, 184),
+                border: Color32::from_rgb(143, 161, 184),
                 border_strong: Color32::from_rgb(71, 85, 105),
                 text_primary: Color32::from_rgb(9, 14, 23),
                 text_secondary: Color32::from_rgb(30, 41, 59),
                 text_muted: Color32::from_rgb(71, 85, 105),
                 accent: Color32::from_rgb(2, 106, 199),
-                accent_soft_bg: Color32::from_rgb(212, 234, 252),
+                accent_soft_bg: Color32::from_rgb(214, 234, 253),
                 source_digits: Color32::from_rgb(251, 191, 36),
                 meter_digits: Color32::from_rgb(74, 232, 248),
-                good: Color32::from_rgb(5, 122, 85),
-                pass: Color32::from_rgb(2, 106, 199),
-                weak: Color32::from_rgb(180, 83, 9),
-                fail: Color32::from_rgb(194, 65, 12),
-                bad: Color32::from_rgb(185, 28, 28),
+                good: Color32::from_rgb(5, 122, 85), // Deep emerald
+                pass: Color32::from_rgb(2, 106, 199), // Deep sapphire blue (CVD-distinct from emerald!)
+                weak: Color32::from_rgb(180, 83, 9),  // Ochre amber
+                fail: Color32::from_rgb(194, 65, 12), // Burnt orange
+                bad: Color32::from_rgb(185, 28, 28),  // Deep crimson
                 hv_danger: Color32::from_rgb(198, 22, 22),
             },
         }
@@ -201,14 +201,14 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
         },
     );
 
-    // Noninteractive strokes control plot gridlines and separators — keep crisp in both modes!
+    // Noninteractive strokes control plot gridlines — keep crisp yet visually subordinate to data traces!
     visuals.widgets.noninteractive.bg_fill = pal.card_bg;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(
-        1.0_f32,
+        0.75_f32,
         if pal.is_dark {
-            Color32::from_rgb(44, 60, 86)
+            Color32::from_rgb(35, 49, 72)
         } else {
-            Color32::from_rgb(162, 177, 196)
+            Color32::from_rgb(172, 186, 204)
         },
     );
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
@@ -281,15 +281,84 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
 pub fn card_frame(pal: &Palette) -> egui::Frame {
     egui::Frame::NONE
         .fill(pal.card_bg)
-        .stroke(Stroke::new(1.1_f32, pal.border))
-        .shadow(Shadow {
-            offset: [0, 2],
-            blur: 6,
-            spread: 0,
-            color: Color32::from_black_alpha(if pal.is_dark { 75 } else { 26 }),
-        })
+        .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(15, 12))
+        .shadow(Shadow {
+            offset: [0, 3],
+            blur: 10,
+            spread: 0,
+            color: Color32::from_black_alpha(if pal.is_dark { 70 } else { 26 }),
+        })
+        .inner_margin(Margin::symmetric(14, 11))
+}
+
+/// Peak-preserving min/max decimation for multi-thousand-point scientific time-series traces,
+/// guaranteeing spikes and extrema remain visible while keeping 60 fps OpenGL interactivity.
+pub fn decimate_minmax_pts(pts: &[[f64; 2]], max_buckets: usize) -> Vec<[f64; 2]> {
+    if pts.len() <= max_buckets.saturating_mul(2) || max_buckets < 8 {
+        return pts.to_vec();
+    }
+    let chunk_sz = (pts.len() / max_buckets).max(2);
+    let mut out = Vec::with_capacity(max_buckets * 2 + 2);
+    for chunk in pts.chunks(chunk_sz) {
+        let mut min_i = 0usize;
+        let mut max_i = 0usize;
+        for (i, p) in chunk.iter().enumerate().skip(1) {
+            if p[1] < chunk[min_i][1] {
+                min_i = i;
+            }
+            if p[1] > chunk[max_i][1] {
+                max_i = i;
+            }
+        }
+        if min_i <= max_i {
+            out.push(chunk[min_i]);
+            if max_i != min_i {
+                out.push(chunk[max_i]);
+            }
+        } else {
+            out.push(chunk[max_i]);
+            out.push(chunk[min_i]);
+        }
+    }
+    if let Some(&last) = pts.last() {
+        if out.last().copied() != Some(last) {
+            out.push(last);
+        }
+    }
+    out
+}
+
+/// Perceptually ordered time-progression color ramp (`0.0 = start` cyan/blue -> `0.5 = mid` amber -> `1.0 = latest` rose/magenta)
+/// for visualizing trajectory evolution on thermal hysteresis loops.
+pub fn time_gradient_color(frac_0_to_1: f32, is_dark: bool) -> Color32 {
+    let t = frac_0_to_1.clamp(0.0, 1.0);
+    let (c0, c1, c2) = if is_dark {
+        (
+            (56u8, 189u8, 248u8),
+            (250u8, 204u8, 21u8),
+            (244u8, 63u8, 94u8),
+        )
+    } else {
+        ((2u8, 106u8, 199u8), (180u8, 83u8, 9u8), (190u8, 18u8, 60u8))
+    };
+    let lerp =
+        |a: u8, b: u8, u: f32| -> u8 { ((a as f32) * (1.0 - u) + (b as f32) * u).round() as u8 };
+    if t < 0.5 {
+        let u = t * 2.0;
+        Color32::from_rgb(
+            lerp(c0.0, c1.0, u),
+            lerp(c0.1, c1.1, u),
+            lerp(c0.2, c1.2, u),
+        )
+    } else {
+        let u = (t - 0.5) * 2.0;
+        Color32::from_rgb(
+            lerp(c1.0, c2.0, u),
+            lerp(c1.1, c2.1, u),
+            lerp(c1.2, c2.2, u),
+        )
+    }
 }
 
 /// Pill badge helper for crisp status chips.

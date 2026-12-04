@@ -8,6 +8,20 @@ use chrono::Utc;
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 
+fn point_description(r: &cal5700_core::RangePointResult) -> String {
+    if !r.point_label.is_empty() {
+        r.point_label.replace("OHM", "Ω")
+    } else if r.freq_hz > 0.0 {
+        format!(
+            "{} @ {}",
+            format_setpoint(r.nominal, &r.unit),
+            format_frequency(r.freq_hz)
+        )
+    } else {
+        format_setpoint(r.nominal, &r.unit)
+    }
+}
+
 pub struct ResultsPanel;
 
 impl ResultsPanel {
@@ -30,7 +44,7 @@ impl ResultsPanel {
             }
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Verification & Adjustment Results").size(16.0).strong());
+                ui.label(RichText::new("Verification points").size(16.0).strong());
                 egui::ComboBox::from_id_salt("res_fn_filter")
                     .selected_text(format!("Func: {}", app.results_func_filter))
                     .width(105.0)
@@ -69,7 +83,6 @@ impl ResultsPanel {
                         pal.bad,
                     );
                 }
-
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let pdf_btn = egui::Button::new(
                         RichText::new("Generate PDF Certificate")
@@ -166,6 +179,7 @@ impl ResultsPanel {
                 .collect();
 
             TableBuilder::new(ui)
+                .sense(egui::Sense::click())
                 .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -209,42 +223,13 @@ impl ResultsPanel {
                         let active = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
                         let grade = r.effective_grade();
 
-                        let setpoint_desc = if !r.point_label.is_empty() {
-                            r.point_label.replace("OHM", "Ω")
-                        } else if r.freq_hz > 0.0 {
-                            format!(
-                                "{} @ {}",
-                                format_setpoint(r.nominal, &r.unit),
-                                format_frequency(r.freq_hz)
-                            )
-                        } else {
-                            format_setpoint(r.nominal, &r.unit)
-                        };
-
-                        let mut clicked = false;
-                        row.col(|ui| {
-                            if ui
-                                .selectable_label(is_sel, format!("{}", r.index + 1))
-                                .clicked()
-                            {
-                                clicked = true;
-                            }
+                        row.set_selected(is_sel);
+                        row.col(|ui| { ui.label((r.index + 1).to_string()); });
+                        row.col(|ui| { ui.label(&r.function); });
+                        row.col(|ui| {                            ui.monospace(&r.range_token);
                         });
                         row.col(|ui| {
-                            if ui.selectable_label(is_sel, &r.function).clicked() {
-                                clicked = true;
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.monospace(&r.range_token);
-                        });
-                        row.col(|ui| {
-                            if ui
-                                .selectable_label(is_sel, RichText::new(setpoint_desc).strong())
-                                .clicked()
-                            {
-                                clicked = true;
-                            }
+                            ui.label(point_description(r));
                         });
                         row.col(|ui| {
                             ui.monospace(format!("{:+.2}", r.pre_stats.mean_ppm));
@@ -293,15 +278,22 @@ impl ResultsPanel {
                                 flg.push_str(&r.notes);
                             }
                             if flg.is_empty() {
-                                ui.label(RichText::new("Stable").size(12.0).color(pal.text_muted));
+                                if let Some(t) = r.tur.filter(|&t| t < 4.0) {
+                                    ui.label(
+                                        RichText::new(format!("Simple acc. (TUR {t:.2}:1 < 4:1)"))
+                                            .size(11.8)
+                                            .color(pal.text_secondary),
+                                    );
+                                } else {
+                                    ui.label(RichText::new("Stable").size(12.0).color(pal.text_muted));
+                                }
                             } else {
                                 ui.label(RichText::new(flg).size(12.0).strong().color(pal.weak));
                             }
                         });
 
-                        if clicked {
+                        if row.response().clicked() {
                             app.selected_result_idx = Some(orig_idx);
-                            app.plot_tab = 0;
                         }
                     });
                 });

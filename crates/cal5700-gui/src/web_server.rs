@@ -10,6 +10,7 @@
 //!   is configured in `WebSecurityConfig`.
 
 use crate::presets::UserProfilesStore;
+use crate::AppFlavor;
 use cal5700_core::{
     analyze_slot, analyze_slot_deep, ingest_external_log_str_with_format, renormalize_samples,
     write_all_samples_csv, AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig, Cal72Sample,
@@ -47,6 +48,7 @@ pub struct WebSlotView {
 /// Thread-safe live state mirror shared between the Engine/Desktop loop and the Web Server.
 #[derive(Debug, Clone)]
 pub struct SharedWebSnapshot {
+    pub app_flavor: AppFlavor,
     pub security: WebSecurityConfig,
     pub run_config: RunConfiguration,
     pub calibrator_state: Option<CalibratorLiveState>,
@@ -68,7 +70,7 @@ pub struct SharedWebSnapshot {
 }
 
 impl SharedWebSnapshot {
-    pub fn new(start_in_sim: bool) -> Self {
+    pub fn new(app_flavor: AppFlavor, start_in_sim: bool) -> Self {
         let cal72_config = Cal72MonitorConfig::new_with_mode(start_in_sim);
         let cal72_slots = cal72_config
             .slots
@@ -81,8 +83,13 @@ impl SharedWebSnapshot {
                 analysis: analyze_slot(&s.slot_id, &[]),
             })
             .collect();
+        let security = WebSecurityConfig {
+            bind_addr: app_flavor.default_web_bind().to_string(),
+            ..Default::default()
+        };
         Self {
-            security: WebSecurityConfig::default(),
+            app_flavor,
+            security,
             run_config: RunConfiguration::default(),
             calibrator_state: None,
             meter_state: None,
@@ -302,13 +309,15 @@ pub fn spawn_web_server(
 /// Runs `cal5700` in pure headless daemon mode (no X11/Wayland/OpenGL required — ideal for
 /// Raspberry Pi or Linux lab servers), serving the Web UI until `Ctrl+C` or process termination.
 pub fn run_headless_web_daemon(
+    flavor: AppFlavor,
     bind_override: Option<String>,
     start_in_sim: bool,
+    fresh_session: bool,
     store_path: PathBuf,
 ) -> Result<(), String> {
-    let store = UserProfilesStore::load_from(&store_path);
+    let store = UserProfilesStore::load_for_flavor(&store_path, flavor);
     let channels = cal5700_core::spawn_engine();
-    let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(start_in_sim)));
+    let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim)));
 
     {
         let mut guard = shared.write().unwrap_or_else(|e| e.into_inner());
@@ -328,27 +337,39 @@ pub fn run_headless_web_daemon(
         }
     }
 
-    let (log_dir, auto_res, default_bind, has_pin) = {
+    let (log_dir, auto_res, cal72_cfg, default_bind, has_pin) = {
         let g = shared.read().unwrap_or_else(|e| e.into_inner());
         (
             g.cal72_config.log_dir.clone(),
             g.cal72_config.auto_resume_on_launch,
+            g.cal72_config.clone(),
             g.security.bind_addr.clone(),
             g.security.has_pin(),
         )
     };
-    let _ = channels
-        .cmd_tx
-        .send(EngineCommand::LoadOrResumeCal72Session {
-            log_dir,
-            allow_auto_resume: auto_res,
-        });
+    if fresh_session && flavor == AppFlavor::Study3458a {
+        let _ = channels
+            .cmd_tx
+            .send(EngineCommand::ArchiveAndResetAllCal72 {
+                config: cal72_cfg,
+                start_immediately: false,
+            });
+    } else if flavor == AppFlavor::Study3458a {
+        let _ = channels
+            .cmd_tx
+            .send(EngineCommand::LoadOrResumeCal72Session {
+                log_dir,
+                allow_auto_resume: auto_res,
+            });
+    }
 
     let bind = bind_override.unwrap_or(default_bind);
     let _srv = spawn_web_server(&bind, shared.clone(), channels.clone())?;
     println!(
-        "cal5700 headless server listening on http://{} (PIN required: {})",
-        _srv.bound_addr, has_pin
+        "{} headless server listening on http://{} (PIN required: {})",
+        flavor.bin_name(),
+        _srv.bound_addr,
+        has_pin
     );
 
     loop {
@@ -372,6 +393,7 @@ pub fn run_headless_web_daemon(
 
 #[derive(Serialize)]
 struct ApiStateResponse<'a> {
+    app_flavor: AppFlavor,
     pin_required: bool,
     authenticated: bool,
     calibrator_state: &'a Option<CalibratorLiveState>,
@@ -432,6 +454,12 @@ struct WebImportCsvReq {
 #[derive(Deserialize)]
 struct GateResolveReq {
     decision: String,
+}
+
+#[derive(Deserialize)]
+struct SessionResetReq {
+    #[serde(default)]
+    start_immediately: bool,
 }
 
 fn handle_http_connection(
@@ -536,6 +564,7 @@ fn handle_http_connection(
                 })
                 .collect();
             let resp = ApiStateResponse {
+                app_flavor: g.app_flavor,
                 pin_required,
                 authenticated: is_authed,
                 calibrator_state: &g.calibrator_state,
@@ -757,14 +786,58 @@ fn handle_http_connection(
                 .send(EngineCommand::ResolveGate { decision: dec });
             write_json(&mut stream, 200, r#"{"ok":true}"#)
         }
+        ("POST", "/api/session/reset") => {
+            let req =
+                serde_json::from_slice::<SessionResetReq>(body_bytes).unwrap_or(SessionResetReq {
+                    start_immediately: false,
+                });
+            let (flavor, cfg, was_running, prior_results, out_dir) = {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                let running = g.phase_status.3;
+                let prior = g.completed_results.clone();
+                let o_dir = g.run_config.output_dir.clone();
+                if g.app_flavor == AppFlavor::Cal57xx {
+                    g.completed_results.clear();
+                    g.pending_gate = None;
+                    g.settling_countdown = None;
+                    g.phase_status = (None, "Fresh session ready".into(), 0.0, false);
+                }
+                (g.app_flavor, g.cal72_config.clone(), running, prior, o_dir)
+            };
+            if flavor == AppFlavor::Study3458a {
+                let _ = channels
+                    .cmd_tx
+                    .send(EngineCommand::ArchiveAndResetAllCal72 {
+                        config: cfg,
+                        start_immediately: req.start_immediately,
+                    });
+            } else {
+                if was_running {
+                    channels.trigger_emergency_standby();
+                }
+                if !prior_results.is_empty() {
+                    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+                    let arch_dir = out_dir.join(format!("archive_{ts}"));
+                    let _ = std::fs::create_dir_all(&arch_dir);
+                    let _ = channels.cmd_tx.send(EngineCommand::ExportCsvJson {
+                        results: prior_results,
+                        csv_path: arch_dir.join(format!("57xxCal_archived_{ts}.csv")),
+                        json_path: arch_dir.join(format!("57xxCal_archived_{ts}.json")),
+                    });
+                }
+            }
+            write_json(&mut stream, 200, r#"{"ok":true}"#)
+        }
         ("GET", "/api/config/export") => {
-            let js = shared
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .config_export_json
-                .clone();
+            let (js, dl_name) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                (
+                    g.config_export_json.clone(),
+                    g.app_flavor.default_bundle_filename(),
+                )
+            };
             let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Disposition: attachment; filename=\"cal5700-bench.config.json\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Disposition: attachment; filename=\"{dl_name}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 js.len()
             );
             stream.write_all(hdr.as_bytes())?;
@@ -878,7 +951,10 @@ mod tests {
     #[test]
     fn embedded_web_server_enforces_pin_gate_and_allows_emergency_standby() {
         let (channels, cmd_rx, _ev_tx) = EngineChannels::dummy();
-        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(true)));
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
         {
             let mut g = shared.write().unwrap();
             g.security.set_pin("7391");
@@ -892,10 +968,11 @@ mod tests {
         // 1. Root HTML & read-only state work without a PIN
         let (c_html, html) = raw_http_call(&addr, "GET", "/", None, "");
         assert_eq!(c_html, 200);
-        assert!(html.contains("Cal5700") && html.contains("data-theme=\"dark\""));
+        assert!(html.contains("data-theme=\"dark\""));
 
         let (c_state, st_json) = raw_http_call(&addr, "GET", "/api/state", None, "");
         assert_eq!(c_state, 200);
+        assert!(st_json.contains(r#""app_flavor":"study3458a""#));
         assert!(st_json.contains(r#""pin_required":true"#));
         assert!(st_json.contains(r#""authenticated":false"#));
 
@@ -934,6 +1011,25 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("engine received StartCal72Monitor");
         assert!(matches!(cmd, EngineCommand::StartCal72Monitor { .. }));
+
+        let (c_reset, _) = raw_http_call(
+            &addr,
+            "POST",
+            "/api/session/reset",
+            Some(&tok),
+            r#"{"start_immediately":true}"#,
+        );
+        assert_eq!(c_reset, 200);
+        let reset_cmd = cmd_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("engine received ArchiveAndResetAllCal72");
+        assert!(matches!(
+            reset_cmd,
+            EngineCommand::ArchiveAndResetAllCal72 {
+                start_immediately: true,
+                ..
+            }
+        ));
 
         let (c_exp, exp_body) = raw_http_call(&addr, "GET", "/api/config/export", Some(&tok), "");
         assert_eq!(c_exp, 200);

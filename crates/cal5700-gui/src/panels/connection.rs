@@ -210,118 +210,9 @@ impl ConnectionPanel {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.heading("Bench Connection & GPIB Gateways");
-                        ui.label(
-                            RichText::new(
-                                "Configure how Cal5700 reaches your Fluke 5700/5720/5730A calibrator and HP 3458A multimeter.",
-                            )
-                            .color(pal.text_secondary),
-                        );
-                    });
-                });
+                ui.label(RichText::new("Connect the bench").size(30.0).strong());
+                ui.label("Select the source and reference, then verify their connections.");
                 ui.add_space(12.0);
-
-                // User-Defined Saved Bench Setups & Bus Tools
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Saved Bench Setups:").strong());
-                        if app.profiles_store.bench_presets.is_empty() {
-                            ui.label(
-                                RichText::new(
-                                    "None saved yet — configure your bench below, enter a name, and click Save.",
-                                )
-                                .size(12.5)
-                                .color(pal.text_muted),
-                            );
-                        } else {
-                            let names: Vec<String> = app
-                                .profiles_store
-                                .bench_presets
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .collect();
-                            for (idx, name) in names.iter().enumerate() {
-                                let is_active = app
-                                    .bench_preset_name_input
-                                    .trim()
-                                    .eq_ignore_ascii_case(name);
-                                if ui.selectable_label(is_active, name).clicked() {
-                                    app.apply_saved_bench_preset(idx);
-                                }
-                            }
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Virtual Bench (Offline)").clicked() {
-                                app.cal_ep_form.backend_idx = 4;
-                                app.meter_ep_form.backend_idx = 4;
-                                app.config.auto_confirm_gates_in_sim = true;
-                                app.sync_config_from_forms();
-                            }
-                            if ui.button("Factory Defaults (4 & 22)").clicked() {
-                                app.cal_ep_form = EndpointFormState::default_calibrator(false);
-                                app.meter_ep_form = EndpointFormState::default_meter(false);
-                                app.sync_config_from_forms();
-                            }
-                            if ui.button("Scan Host VISA Bus").clicked() {
-                                let _ = app.channels.cmd_tx.send(EngineCommand::ScanVisaResources);
-                            }
-                        });
-                    });
-
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Setup Name:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.bench_preset_name_input)
-                                .hint_text("e.g. Lab Bench VISA or Prologix Rack")
-                                .desired_width(230.0),
-                        );
-                        let can_save = !app.bench_preset_name_input.trim().is_empty();
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save Bench Setup"))
-                            .clicked()
-                        {
-                            app.save_current_bench_preset();
-                        }
-                        let entered = app.bench_preset_name_input.trim().to_string();
-                        let exists = !entered.is_empty()
-                            && app
-                                .profiles_store
-                                .bench_presets
-                                .iter()
-                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
-                        if ui
-                            .add_enabled(exists, egui::Button::new("Delete"))
-                            .clicked()
-                        {
-                            app.delete_saved_bench_preset(&entered);
-                        }
-                        if let Some(ref note) = app.preset_status_note {
-                            ui.label(RichText::new(note).size(12.0).color(pal.good));
-                        }
-                    });
-
-                    if let Some(ref err) = app.visa_scan_error {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("VISA Note: {err}")).color(pal.weak));
-                    } else if !app.discovered_visa.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Found {} VISA instrument resource(s) — select from the dropdown below.",
-                                app.discovered_visa.len()
-                            ))
-                            .color(pal.good),
-                        );
-                    }
-                });
-
-                ui.add_space(14.0);
-
                 let cal_badge = app
                     .calibrator_state
                     .as_ref()
@@ -427,6 +318,107 @@ impl ConnectionPanel {
                     });
                 });
 
+                ui.collapsing("Saved setups and bus discovery", |ui| {
+                // User-Defined Saved Bench Setups & Bus Tools
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Saved Bench Setups:").strong());
+                        if app.profiles_store.bench_presets.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "None saved yet — configure your bench below, enter a name, and click Save.",
+                                )
+                                .size(12.5)
+                                .color(pal.text_muted),
+                            );
+                        } else {
+                            let names: Vec<String> = app
+                                .profiles_store
+                                .bench_presets
+                                .iter()
+                                .map(|p| p.name.clone())
+                                .collect();
+                            for (idx, name) in names.iter().enumerate() {
+                                let is_active = app
+                                    .bench_preset_name_input
+                                    .trim()
+                                    .eq_ignore_ascii_case(name);
+                                if ui.selectable_label(is_active, name).clicked() {
+                                    app.apply_saved_bench_preset(idx);
+                                }
+                            }
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Virtual Bench (Offline)").clicked() {
+                                app.cal_ep_form.backend_idx = 4;
+                                app.meter_ep_form.backend_idx = 4;
+                                app.config.auto_confirm_gates_in_sim = true;
+                                app.sync_config_from_forms();
+                            }
+                            if ui.button("Factory Defaults (4 & 22)").clicked() {
+                                app.cal_ep_form = EndpointFormState::default_calibrator(false);
+                                app.meter_ep_form = EndpointFormState::default_meter(false);
+                                app.sync_config_from_forms();
+                            }
+                            if ui.button("Scan Host VISA Bus").clicked() {
+                                let _ = app.channels.cmd_tx.send(EngineCommand::ScanVisaResources);
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Setup Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.bench_preset_name_input)
+                                .hint_text("e.g. Lab Bench VISA or Prologix Rack")
+                                .desired_width(230.0),
+                        );
+                        let can_save = !app.bench_preset_name_input.trim().is_empty();
+                        if ui
+                            .add_enabled(can_save, egui::Button::new("Save Bench Setup"))
+                            .clicked()
+                        {
+                            app.save_current_bench_preset();
+                        }
+                        let entered = app.bench_preset_name_input.trim().to_string();
+                        let exists = !entered.is_empty()
+                            && app
+                                .profiles_store
+                                .bench_presets
+                                .iter()
+                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
+                        if ui
+                            .add_enabled(exists, egui::Button::new("Delete"))
+                            .clicked()
+                        {
+                            app.delete_saved_bench_preset(&entered);
+                        }
+                        if let Some(ref note) = app.preset_status_note {
+                            ui.label(RichText::new(note).size(12.0).color(pal.good));
+                        }
+                    });
+
+                    if let Some(ref err) = app.visa_scan_error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("VISA Note: {err}")).color(pal.weak));
+                    } else if !app.discovered_visa.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Found {} VISA instrument resource(s) — select from the dropdown below.",
+                                app.discovered_visa.len()
+                            ))
+                            .color(pal.good),
+                        );
+                    }
+                });
+
+                ui.add_space(14.0);
+
+                });
                 // Optional Simulation Impairment Drawer when Simulated is active
                 if app.cal_ep_form.backend_idx == 4 || app.meter_ep_form.backend_idx == 4 {
                     ui.add_space(14.0);

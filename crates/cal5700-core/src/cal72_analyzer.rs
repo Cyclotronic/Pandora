@@ -10,8 +10,9 @@
 //!   `CAL? 1,1` / `CAL? 2,1` continuity checks, and discrete `U180` step-jump detection.
 
 use crate::cal72_monitor::{
-    fit_bivariate_time_temp, fit_univariate_ols, Cal72Sample, U180HealthVerdict,
-    SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
+    classify_u180_verdict, err_codes_have_a3_fault, fit_bivariate_time_temp_full,
+    fit_univariate_ols, fit_univariate_ols_with_ci95, residual_autocorr_diagnostics, Cal72Sample,
+    U180HealthVerdict, SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,18 @@ pub struct WindowedPoint {
     pub time_detrended_ppm: f64,
     /// Whether this record falls inside the active iso-thermal match band `|T - T_iso| <= tol`.
     pub is_iso_matched: bool,
+    /// Fitted temperature-normalized regression curve value (`ppm`) at `reference_temp_c`.
+    #[serde(default)]
+    pub ols_fitted_ppm: f64,
+    /// Point-wise 95% Student-`t` + AR(1)/HAC confidence half-width (`±ppm`) on `ols_fitted_ppm`.
+    #[serde(default)]
+    pub ols_ci95_band_ppm: f64,
+    /// Regression residual `observed_ppm - model_ppm` (`ppm`) for residual diagnostics.
+    #[serde(default)]
+    pub ols_residual_ppm: f64,
+    /// Local rate of temperature change `dT/dt` (`°C/hour`) for thermal hysteresis direction.
+    #[serde(default)]
+    pub temp_rate_c_per_h: f64,
 }
 
 /// Summary of one recurring `0.1 °C` (or `0.2 °C`) constant-temperature band across the window.
@@ -121,6 +134,8 @@ pub struct IsoThermalReport {
     pub matched_span_hours: f64,
     pub iso_endpoint_ppm_per_day: Option<f64>,
     pub iso_ols_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub iso_ols_ci95_ppm_per_day: Option<f64>,
     pub iso_ols_r2: Option<f64>,
     pub iso_residual_rms_ppm: Option<f64>,
     /// Top recurring constant-temperature bands available to click/inspect in the window.
@@ -128,6 +143,8 @@ pub struct IsoThermalReport {
     /// Non-parametric fixed-effects consensus slope (`ppm/day`) pooled across *all* recurring
     /// `0.1 °C` bands (`>= 2` samples), making zero linearity assumptions on `f(TEMP?)`.
     pub multi_band_consensus_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub multi_band_ci95_ppm_per_day: Option<f64>,
     pub multi_band_count: usize,
 }
 
@@ -150,15 +167,35 @@ pub struct NormalizedDriftComparison {
     pub tempco_ci95_ppm_per_c: Option<f64>,
     pub bivariate_r2: Option<f64>,
     pub bivariate_residual_rms_ppm: Option<f64>,
+    #[serde(default)]
+    pub r_time_temp: Option<f64>,
+    #[serde(default)]
+    pub collinearity_vif: Option<f64>,
+    #[serde(default)]
+    pub ar1_rho: Option<f64>,
+    #[serde(default)]
+    pub durbin_watson: Option<f64>,
+    #[serde(default)]
+    pub effective_n: Option<f64>,
+    #[serde(default)]
+    pub quadratic_tempco_ppm_per_c2: Option<f64>,
     /// 2. Selected single-band iso-thermal OLS slope (`ppm/day`) at `T = iso_target ± tol`.
     pub iso_single_band_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub iso_single_band_ci95_ppm_per_day: Option<f64>,
     /// 3. Multi-band fixed-effects iso-thermal slope (`ppm/day`) across all recurring `0.1 °C` strata.
     pub iso_multi_band_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub iso_multi_band_ci95_ppm_per_day: Option<f64>,
     /// 4. Robust Theil-Sen median pairwise slope (`ppm/day`) on temperature-normalized points
     ///    (immune to isolated step jumps / popcorn events).
     pub robust_theil_sen_ppm_per_day: Option<f64>,
-    /// Primary recommended temperature-normalized `U180` drift number (`ppm/day`) and explanation.
+    #[serde(default)]
+    pub theil_sen_ci95_ppm_per_day: Option<f64>,
+    /// Primary recommended temperature-normalized `U180` drift number (`ppm/day`), its 95% CI, and explanation.
     pub recommended_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub recommended_ci95_ppm_per_day: Option<f64>,
     pub recommendation_basis: String,
     pub window_verdict: U180HealthVerdict,
 }
@@ -190,6 +227,11 @@ pub struct TempTrendReport {
     /// Mean difference (`ppm`) between warming (`dT/dt > 0`) and cooling (`dT/dt < 0`) branches
     /// after removing linear drift and linear tempco.
     pub hysteresis_gap_ppm: Option<f64>,
+    /// Parabolic thermal curve `y_detrend = c + beta1 * (T - T_ref) + beta2 * (T - T_ref)^2`.
+    #[serde(default)]
+    pub quadratic_beta1_ppm_per_c: Option<f64>,
+    #[serde(default)]
+    pub quadratic_beta2_ppm_per_c2: Option<f64>,
     pub histogram_bins: Vec<TempHistogramBin>,
 }
 
@@ -217,6 +259,12 @@ pub struct ThresholdBudgetRow {
     pub limit_ppm: f64,
     /// Estimated days for `|alpha| * days` to reach `limit_ppm` (`None` if `|alpha| < 1e-5`).
     pub days_to_reach: Option<f64>,
+    /// Lower 95% confidence bound on hold time (`limit / (|alpha| + CI95)`).
+    #[serde(default)]
+    pub days_ci_low: Option<f64>,
+    /// Upper 95% confidence bound on hold time (`limit / max(0, |alpha| - CI95)`, `None` if zero-drift is inside CI).
+    #[serde(default)]
+    pub days_ci_high: Option<f64>,
     pub status_note: String,
 }
 
@@ -231,7 +279,7 @@ pub struct DriftProjectionReport {
     pub budgets: Vec<ThresholdBudgetRow>,
 }
 
-/// One octave stride in an overlapping Allan deviation `sigma_y(m * tau_0)` analysis.
+/// One octave stride in a block-averaged overlapping Allan deviation `sigma_y(m * tau_0)` analysis.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AllanStridePoint {
     pub stride_m: usize,
@@ -239,6 +287,20 @@ pub struct AllanStridePoint {
     pub raw_allan_ppm: f64,
     pub temp_norm_allan_ppm: f64,
     pub pair_count: usize,
+    /// Equivalent degrees of freedom (`chi^2` EDF) for this overlapping `m`-sample stride.
+    #[serde(default)]
+    pub edf: f64,
+    #[serde(default)]
+    pub raw_ci_low_ppm: f64,
+    #[serde(default)]
+    pub raw_ci_high_ppm: f64,
+    #[serde(default)]
+    pub norm_ci_low_ppm: f64,
+    #[serde(default)]
+    pub norm_ci_high_ppm: f64,
+    /// True when `edf >= 4.5` (high statistical confidence; plotted solid rather than dimmed).
+    #[serde(default)]
+    pub reliable: bool,
 }
 
 /// Discrete step-discontinuity ("popcorn" / switch / thin-film step) detected between consecutive ACALs.
@@ -263,6 +325,15 @@ pub struct StabilityAndNoiseReport {
     pub acal_repeatability_floor_ppm: Option<f64>,
     /// Robust `1.4826 * MAD / sqrt(2)` cycle-to-cycle repeatability (`ppm`, unaffected by jumps).
     pub robust_acal_floor_ppm: Option<f64>,
+    /// Detection threshold (`max(4.5 * sigma_rob, 0.65)`, `ppm`) drawn on the step-innovation chart.
+    #[serde(default)]
+    pub step_threshold_ppm: Option<f64>,
+    /// Detrended step innovations `(hours, innov_ppm)` for visual step-vs-noise inspection.
+    #[serde(default)]
+    pub detrended_step_innovations: Vec<(f64, f64)>,
+    /// Residual autocorrelation function `(lag_k, rho_k)` for lags `1..=8`.
+    #[serde(default)]
+    pub residual_acf: Vec<(usize, f64)>,
     pub allan_strides: Vec<AllanStridePoint>,
     pub step_jumps: Vec<StepJumpEvent>,
     /// External calibration constant continuity checks (`CAL? 1,1` 40 kOhm and `CAL? 2,1` 7 V LTZ1000).
@@ -362,9 +433,9 @@ pub fn analyze_slot_deep(
     let modal_c = compute_modal_temp_half_c(&temps);
     let ref_temp_c = spec.reference_temp_c.unwrap_or(modal_c);
 
-    // 2. Bivariate OLS + Standard Errors (95% CI)
-    let biv = fit_bivariate_with_se(&t_days_rel, &temps, &raw_ppms, ref_temp_c);
-    let simple_time = fit_univariate_ols(&t_days_rel, &raw_ppms);
+    // 2. Bivariate OLS + Student-t / AR(1) HAC Standard Errors (95% CI, VIF <= 10 guard)
+    let biv = fit_bivariate_time_temp_full(&t_days_rel, &temps, &raw_ppms, ref_temp_c);
+    let simple_time = fit_univariate_ols_with_ci95(&t_days_rel, &raw_ppms);
 
     let raw_endpoint_ppm_per_day = if win_span_days >= (5.0 / 1440.0) && raw_ppms.len() >= 2 {
         Some((raw_ppms[raw_ppms.len() - 1] - raw_ppms[0]) / win_span_days)
@@ -377,26 +448,77 @@ pub fn analyze_slot_deep(
         None
     };
 
-    let (alpha_used_for_traces, beta_used_for_traces) = if let Some(ref b) = biv {
-        (b.alpha_ppm_per_day, b.beta_ppm_per_c)
-    } else if let Some((_, sl, _)) = simple_time {
-        (sl, 0.0)
-    } else {
-        (raw_endpoint_ppm_per_day.unwrap_or(0.0), 0.0)
-    };
+    let (intercept_for_traces, alpha_used_for_traces, beta_used_for_traces) =
+        if let Some(ref b) = biv {
+            (
+                b.intercept_at_t0_tref,
+                b.alpha_ppm_per_day,
+                b.beta_ppm_per_c,
+            )
+        } else if let Some((ic, sl, _, _, _, _, _, _, _)) = simple_time {
+            (ic, sl, 0.0)
+        } else {
+            (
+                raw_ppms.first().copied().unwrap_or(0.0),
+                raw_endpoint_ppm_per_day.unwrap_or(0.0),
+                0.0,
+            )
+        };
 
     // 3. Iso-Thermal ("Matched Environmental / Same TEMP?") Analysis
     let iso_tol = spec.iso_tolerance_c.clamp(0.01, 2.0);
     let iso_report =
         compute_iso_thermal_report(&sliced, &raw_ppms, spec.iso_target_temp_c, iso_tol);
 
-    // Build WindowedPoint vector with iso-matched flags
-    let mut points = Vec::with_capacity(sliced.len());
+    // Build WindowedPoint vector with iso-matched flags, OLS fitted curve, 95% CI band, residual, and dT/dt
+    let n_win = sliced.len();
+    let nf_win = (n_win.max(1)) as f64;
+    let mut points = Vec::with_capacity(n_win);
     for (k, &(orig_idx, s)) in sliced.iter().enumerate() {
         let r_ppm = raw_ppms[k];
+        let t_d = t_days_rel[k];
         let norm_ppm = r_ppm - beta_used_for_traces * (s.temp_c - ref_temp_c);
-        let detrend_ppm = r_ppm - alpha_used_for_traces * t_days_rel[k];
+        let detrend_ppm = r_ppm - alpha_used_for_traces * t_d;
         let is_matched = (s.temp_c - iso_report.target_temp_c).abs() <= iso_tol;
+        let fitted_norm_ppm = intercept_for_traces + alpha_used_for_traces * t_d;
+        let ols_residual_ppm = norm_ppm - fitted_norm_ppm;
+
+        let ols_ci95_band_ppm = if let Some(ref b) = biv {
+            let dt = t_d - b.mean_t_days;
+            let du_ref = ref_temp_c - b.mean_temp_c;
+            let quad_cov =
+                (dt * dt * b.s_uu - 2.0 * dt * du_ref * b.s_tc + du_ref * du_ref * b.s_tt).max(0.0);
+            let var_fit = b.hac_sigma2 * ((1.0 / nf_win) + quad_cov / b.det.max(1e-18));
+            b.t_crit_95 * var_fit.max(0.0).sqrt()
+        } else if let Some((_, _, _, _, _, mx, sxx, hs2, tc)) = simple_time {
+            if sxx > 1e-15 && hs2 > 0.0 {
+                let dx = t_d - mx;
+                tc * (hs2 * ((1.0 / nf_win) + (dx * dx) / sxx)).max(0.0).sqrt()
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        let temp_rate_c_per_h = if k > 0 {
+            let dt_h = (sliced[k].1.elapsed_hours - sliced[k - 1].1.elapsed_hours).max(0.0);
+            if dt_h >= 1e-3 {
+                (s.temp_c - sliced[k - 1].1.temp_c) / dt_h
+            } else {
+                0.0
+            }
+        } else if n_win >= 2 {
+            let dt_h = (sliced[1].1.elapsed_hours - s.elapsed_hours).max(0.0);
+            if dt_h >= 1e-3 {
+                (sliced[1].1.temp_c - s.temp_c) / dt_h
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
         points.push(WindowedPoint {
             original_index: orig_idx,
             timestamp_utc: s.timestamp_utc,
@@ -407,16 +529,20 @@ pub fn analyze_slot_deep(
             temp_normalized_ppm: norm_ppm,
             time_detrended_ppm: detrend_ppm,
             is_iso_matched: is_matched,
+            ols_fitted_ppm: fitted_norm_ppm,
+            ols_ci95_band_ppm,
+            ols_residual_ppm,
+            temp_rate_c_per_h,
         });
     }
 
-    // 7. Noise, Allan Deviation, Step-Jump Detector, & CAL? 1,1 / 2,1 Continuity
+    // 7. Noise, Block-Averaged Allan Deviation, Step-Jump Detector, & CAL? 1,1 / 2,1 Continuity
     let stability = compute_stability_and_noise(&sliced, &points);
 
     // 4. Step- & Outlier-Immune Continuous Slope (removes discrete Heaviside step jumps first,
-    //    then takes Theil-Sen median pairwise slope so neither popcorn steps nor single-cycle
-    //    outliers bias the continuous aging estimate).
+    //    then refits step-adjusted Bivariate OLS AND all-pairs Theil-Sen with HAC-adjusted Sen CI).
     let mut destepped_norm = Vec::with_capacity(points.len());
+    let mut destepped_raw = Vec::with_capacity(points.len());
     let mut cum_jump = 0.0;
     let mut jump_iter = stability.step_jumps.iter().peekable();
     for p in &points {
@@ -429,82 +555,19 @@ pub fn analyze_slot_deep(
             }
         }
         destepped_norm.push(p.temp_normalized_ppm - cum_jump);
+        destepped_raw.push(p.raw_ppm - cum_jump);
     }
-    let robust_theil_sen = compute_theil_sen_slope(&t_days_rel, &destepped_norm, win_span_days);
 
-    // Choose primary recommended normalized drift rate
-    let (recommended_ppm_per_day, recommendation_basis) = if let Some(ref b) = biv {
-        (
-            Some(b.alpha_ppm_per_day),
-            format!(
-                "Bivariate OLS decoupled at T_ref = {ref_temp_c:.2} °C (R² = {:.3})",
-                b.r2
-            ),
-        )
-    } else if let Some(multi_iso) = iso_report.multi_band_consensus_ppm_per_day {
-        (
-            Some(multi_iso),
-            format!(
-                "Multi-band iso-thermal consensus across {} constant-TEMP? strata (ΔT < 0.4 °C for bivariate OLS)",
-                iso_report.multi_band_count
-            ),
-        )
-    } else if let Some(single_iso) = iso_report.iso_ols_ppm_per_day {
-        (
-            Some(single_iso),
-            format!(
-                "Iso-thermal matched TEMP? = {:.1} ± {:.2} °C ({} pts)",
-                iso_report.target_temp_c,
-                iso_report.tolerance_c,
-                iso_report.matched_rows.len()
-            ),
-        )
-    } else if let Some((_, sl, _)) = simple_time {
-        (
-            Some(sl),
-            "Unadjusted time OLS (temperature nearly constant across window)".into(),
-        )
+    let destep_biv = if !stability.step_jumps.is_empty() && n_win >= 5 {
+        fit_bivariate_time_temp_full(&t_days_rel, &temps, &destepped_raw, ref_temp_c)
     } else {
-        (
-            raw_endpoint_ppm_per_day,
-            "Two-point SN18A endpoint slope".into(),
-        )
+        None
     };
 
-    // Verdict within this window
-    let any_hw_err = sliced.iter().any(|(_, s)| {
-        s.err_codes.contains("114")
-            || s.err_codes.contains("204")
-            || s.err_codes.contains("205")
-            || s.err_codes.contains("209")
-    });
-    let window_verdict = classify_window_verdict(
-        sliced.len(),
-        win_span_hours_for_verdict(win_span_h),
-        any_hw_err,
-        recommended_ppm_per_day,
-    );
+    let (robust_theil_sen, theil_sen_ci95) =
+        compute_theil_sen_slope_with_ci95(&t_days_rel, &destepped_norm, win_span_days);
 
-    let drift = NormalizedDriftComparison {
-        reference_temp_c: ref_temp_c,
-        raw_endpoint_ppm_per_day,
-        raw_ols_ppm_per_day: simple_time.map(|(_, s, _)| s),
-        endpoint_temp_mismatch_c,
-        bivariate_ols_ppm_per_day: biv.as_ref().map(|b| b.alpha_ppm_per_day),
-        bivariate_ols_ci95_ppm_per_day: biv.as_ref().and_then(|b| b.se_alpha.map(|se| 1.96 * se)),
-        tempco_ppm_per_c: biv.as_ref().map(|b| b.beta_ppm_per_c),
-        tempco_ci95_ppm_per_c: biv.as_ref().and_then(|b| b.se_beta.map(|se| 1.96 * se)),
-        bivariate_r2: biv.as_ref().map(|b| b.r2),
-        bivariate_residual_rms_ppm: biv.as_ref().map(|b| b.residual_rms_ppm),
-        iso_single_band_ppm_per_day: iso_report.iso_ols_ppm_per_day,
-        iso_multi_band_ppm_per_day: iso_report.multi_band_consensus_ppm_per_day,
-        robust_theil_sen_ppm_per_day: robust_theil_sen,
-        recommended_ppm_per_day,
-        recommendation_basis,
-        window_verdict,
-    };
-
-    // 5. Thermal Trends, Lag Cross-Correlation, Hysteresis, & Occupancy Histogram
+    // 5. Thermal Trends, Lag Cross-Correlation, Hysteresis, Parabolic Tempco & Histogram
     let detrended_ppms: Vec<f64> = points.iter().map(|p| p.time_detrended_ppm).collect();
     let temp_trends = compute_temp_trends(
         &t_days_rel,
@@ -516,13 +579,127 @@ pub fn analyze_slot_deep(
         beta_used_for_traces,
     );
 
-    // 6. Forward Drift Projections & Calibration Budget Horizons
+    // Choose primary recommended normalized drift rate AND propagate its 95% CI across every fallback.
+    // When persistent step discontinuities exist (H5), prefer step-adjusted Bivariate OLS so continuous
+    // U180 aging rate and CI are not distorted by a discrete calibration/popcorn step.
+    let (recommended_ppm_per_day, recommended_ci95_ppm_per_day, recommendation_basis) =
+        if let Some(ref db) = destep_biv {
+            (
+                Some(db.alpha_ppm_per_day),
+                db.ci95_alpha.or(theil_sen_ci95),
+                format!(
+                    "Step-adjusted Bivariate OLS ({} step(s) removed) at T_ref = {ref_temp_c:.2} °C (R² = {:.3}, VIF = {:.2})",
+                    stability.step_jumps.len(),
+                    db.r2,
+                    db.vif
+                ),
+            )
+        } else if let Some(ref b) = biv {
+            (
+                Some(b.alpha_ppm_per_day),
+                b.ci95_alpha.or(theil_sen_ci95),
+                format!(
+                    "Bivariate OLS decoupled at T_ref = {ref_temp_c:.2} °C (R² = {:.3}, VIF = {:.2})",
+                    b.r2, b.vif
+                ),
+            )
+        } else if let Some(multi_iso) = iso_report.multi_band_consensus_ppm_per_day {
+            (
+                Some(multi_iso),
+                iso_report.multi_band_ci95_ppm_per_day.or(theil_sen_ci95),
+                format!(
+                    "Multi-band iso-thermal fixed-effects across {} constant-TEMP? strata",
+                    iso_report.multi_band_count
+                ),
+            )
+        } else if let Some(single_iso) = iso_report.iso_ols_ppm_per_day {
+            (
+                Some(single_iso),
+                iso_report.iso_ols_ci95_ppm_per_day.or(theil_sen_ci95),
+                format!(
+                    "Iso-thermal matched TEMP? = {:.1} ± {:.2} °C ({} pts)",
+                    iso_report.target_temp_c,
+                    iso_report.tolerance_c,
+                    iso_report.matched_rows.len()
+                ),
+            )
+        } else if let Some((_, sl, _, ci, _, _, _, _, _)) = simple_time {
+            (
+                Some(sl),
+                ci.or(theil_sen_ci95),
+                "Unadjusted time OLS (constant TEMP? or collinear thermal ramp)".into(),
+            )
+        } else {
+            (
+                raw_endpoint_ppm_per_day,
+                theil_sen_ci95,
+                "Two-point SN18A endpoint slope".into(),
+            )
+        };
+
+    // Verdict within this window using shared CI-aware SN18A classifier (H3/H4)
+    let any_hw_err = sliced
+        .iter()
+        .any(|(_, s)| err_codes_have_a3_fault(&s.err_codes));
+    let window_verdict = classify_u180_verdict(
+        sliced.len(),
+        win_span_hours_for_verdict(win_span_h),
+        any_hw_err,
+        recommended_ppm_per_day,
+        recommended_ci95_ppm_per_day,
+        destep_biv
+            .as_ref()
+            .or(biv.as_ref())
+            .map(|b| b.beta_ppm_per_c),
+        stability.live_rms_noise_mean_ppm,
+        stability.aperture_offset_mean_ppm,
+    );
+
+    let fallback_resid_rms = biv
+        .as_ref()
+        .map(|b| b.residual_rms_ppm)
+        .or(iso_report.iso_residual_rms_ppm)
+        .or_else(|| simple_time.map(|(_, _, _, _, rms, _, _, _, _)| rms))
+        .unwrap_or(0.0);
+
+    let drift = NormalizedDriftComparison {
+        reference_temp_c: ref_temp_c,
+        raw_endpoint_ppm_per_day,
+        raw_ols_ppm_per_day: simple_time.map(|(_, s, _, _, _, _, _, _, _)| s),
+        endpoint_temp_mismatch_c,
+        bivariate_ols_ppm_per_day: biv.as_ref().map(|b| b.alpha_ppm_per_day),
+        bivariate_ols_ci95_ppm_per_day: biv.as_ref().and_then(|b| b.ci95_alpha),
+        tempco_ppm_per_c: biv.as_ref().map(|b| b.beta_ppm_per_c),
+        tempco_ci95_ppm_per_c: biv.as_ref().and_then(|b| b.ci95_beta),
+        bivariate_r2: biv.as_ref().map(|b| b.r2),
+        bivariate_residual_rms_ppm: biv.as_ref().map(|b| b.residual_rms_ppm),
+        r_time_temp: biv.as_ref().map(|b| b.r_time_temp),
+        collinearity_vif: biv.as_ref().map(|b| b.vif),
+        ar1_rho: biv.as_ref().map(|b| b.ar1_rho),
+        durbin_watson: biv.as_ref().map(|b| b.durbin_watson),
+        effective_n: biv.as_ref().map(|b| b.effective_n),
+        quadratic_tempco_ppm_per_c2: temp_trends.quadratic_beta2_ppm_per_c2,
+        iso_single_band_ppm_per_day: iso_report.iso_ols_ppm_per_day,
+        iso_single_band_ci95_ppm_per_day: iso_report.iso_ols_ci95_ppm_per_day,
+        iso_multi_band_ppm_per_day: iso_report.multi_band_consensus_ppm_per_day,
+        iso_multi_band_ci95_ppm_per_day: iso_report.multi_band_ci95_ppm_per_day,
+        robust_theil_sen_ppm_per_day: robust_theil_sen,
+        theil_sen_ci95_ppm_per_day: theil_sen_ci95,
+        recommended_ppm_per_day,
+        recommended_ci95_ppm_per_day,
+        recommendation_basis,
+        window_verdict,
+    };
+
+    // 6. Forward Drift Projections & Calibration Budget Horizons (including forecast scatter)
     let latest_norm_ppm = points.last().map(|p| p.temp_normalized_ppm).unwrap_or(0.0);
     let projections = compute_drift_projections(
         active_c0,
         latest_norm_ppm,
         recommended_ppm_per_day.unwrap_or(0.0),
-        drift.bivariate_ols_ci95_ppm_per_day.unwrap_or(0.0),
+        recommended_ci95_ppm_per_day.unwrap_or(0.0),
+        fallback_resid_rms,
+        n_win,
         beta_used_for_traces,
         spec.lab_temp_guard_plus_minus_c.abs(),
     );
@@ -605,65 +782,6 @@ fn filter_window_samples(
     }
 }
 
-struct BivariateWithSe {
-    alpha_ppm_per_day: f64,
-    se_alpha: Option<f64>,
-    beta_ppm_per_c: f64,
-    se_beta: Option<f64>,
-    r2: f64,
-    residual_rms_ppm: f64,
-}
-
-fn fit_bivariate_with_se(
-    t_days: &[f64],
-    temps_c: &[f64],
-    y_ppm: &[f64],
-    ref_temp_c: f64,
-) -> Option<BivariateWithSe> {
-    let (intercept_ppm, alpha_ppm_per_day, beta_ppm_per_c, r2, residual_rms_ppm) =
-        fit_bivariate_time_temp(t_days, temps_c, y_ppm, ref_temp_c)?;
-    let n = t_days.len();
-    let nf = n as f64;
-    let mean_t = t_days.iter().sum::<f64>() / nf;
-    let mean_u = temps_c.iter().map(|&tc| tc - ref_temp_c).sum::<f64>() / nf;
-
-    let mut s_tt = 0.0;
-    let mut s_uu = 0.0;
-    let mut s_tu = 0.0;
-    let mut ss_res = 0.0;
-    for i in 0..n {
-        let dt = t_days[i] - mean_t;
-        let du = (temps_c[i] - ref_temp_c) - mean_u;
-        s_tt += dt * dt;
-        s_uu += du * du;
-        s_tu += dt * du;
-        let pred = intercept_ppm
-            + alpha_ppm_per_day * t_days[i]
-            + beta_ppm_per_c * (temps_c[i] - ref_temp_c);
-        let err = y_ppm[i] - pred;
-        ss_res += err * err;
-    }
-
-    let det = s_tt * s_uu - s_tu * s_tu;
-    let (se_alpha, se_beta) = if n > 3 && det > 1e-15 {
-        let sigma2 = ss_res / ((n - 3) as f64);
-        let var_a = (sigma2 * s_uu / det).max(0.0);
-        let var_b = (sigma2 * s_tt / det).max(0.0);
-        (Some(var_a.sqrt()), Some(var_b.sqrt()))
-    } else {
-        (None, None)
-    };
-
-    Some(BivariateWithSe {
-        alpha_ppm_per_day,
-        se_alpha,
-        beta_ppm_per_c,
-        se_beta,
-        r2,
-        residual_rms_ppm,
-    })
-}
-
 fn compute_modal_temp_half_c(temps: &[f64]) -> f64 {
     if temps.is_empty() {
         return 35.0;
@@ -673,9 +791,10 @@ fn compute_modal_temp_half_c(temps: &[f64]) -> f64 {
         let k = (t * 2.0).round() as i32;
         *buckets.entry(k).or_insert(0) += 1;
     }
+    // Tie-break deterministically toward the lower bin key (`a.0.cmp(&b.0)`), matching `compute_temp_histogram`
     buckets
         .into_iter()
-        .max_by_key(|&(_, cnt)| cnt)
+        .min_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)))
         .map(|(k, _)| (k as f64) * 0.5)
         .unwrap_or(temps[0])
 }
@@ -698,6 +817,7 @@ fn compute_iso_thermal_report(
     let mut fe_num = 0.0;
     let mut fe_den = 0.0;
     let mut fe_strata_count = 0usize;
+    let mut fe_centered_pairs: Vec<(f64, f64)> = Vec::new();
 
     for (bucket_10x, idxs) in &tenths {
         if idxs.len() < 2 {
@@ -724,13 +844,17 @@ fn compute_iso_thermal_report(
         let mut s_xy = 0.0;
         for j in 0..b_days.len() {
             let dx = b_days[j] - mean_t;
+            let dy = b_ppms[j] - mean_y;
             s_xx += dx * dx;
-            s_xy += dx * (b_ppms[j] - mean_y);
+            s_xy += dx * dy;
         }
         if s_xx > 1e-8 {
             fe_num += s_xy;
             fe_den += s_xx;
             fe_strata_count += 1;
+            for j in 0..b_days.len() {
+                fe_centered_pairs.push((b_days[j] - mean_t, b_ppms[j] - mean_y));
+            }
         }
 
         let ols = fit_univariate_ols(&b_days, &b_ppms);
@@ -812,20 +936,21 @@ fn compute_iso_thermal_report(
         None
     };
 
-    let iso_ols = fit_univariate_ols(&m_days, &m_ppms);
-    let iso_residual_rms_ppm = iso_ols.map(|(ic, sl, _)| {
-        let ss: f64 = m_days
-            .iter()
-            .zip(m_ppms.iter())
-            .map(|(&d, &y)| {
-                let e = y - (ic + sl * d);
-                e * e
-            })
-            .sum();
-        (ss / (m_days.len().max(1) as f64)).sqrt()
-    });
-
+    let iso_ols = fit_univariate_ols_with_ci95(&m_days, &m_ppms);
     let multi_band_consensus_ppm_per_day = (fe_den > 1e-6).then_some(fe_num / fe_den);
+    let multi_band_ci95_ppm_per_day = multi_band_consensus_ppm_per_day.and_then(|beta_fe| {
+        let n_fe = fe_centered_pairs.len();
+        if n_fe <= fe_strata_count + 1 || fe_den <= 1e-9 {
+            return None;
+        }
+        let df_fe = (n_fe - fe_strata_count - 1) as f64;
+        let sse_within: f64 = fe_centered_pairs
+            .iter()
+            .map(|&(dx, dy)| (dy - beta_fe * dx).powi(2))
+            .sum();
+        let se_fe = (sse_within / (df_fe * fe_den)).max(0.0).sqrt();
+        Some(crate::student_t_crit_95(df_fe) * se_fe)
+    });
 
     IsoThermalReport {
         target_temp_c,
@@ -833,76 +958,156 @@ fn compute_iso_thermal_report(
         matched_rows,
         matched_span_hours,
         iso_endpoint_ppm_per_day,
-        iso_ols_ppm_per_day: iso_ols.map(|(_, s, _)| s),
-        iso_ols_r2: iso_ols.map(|(_, _, r2)| r2),
-        iso_residual_rms_ppm,
+        iso_ols_ppm_per_day: iso_ols.map(|(_, s, _, _, _, _, _, _, _)| s),
+        iso_ols_ci95_ppm_per_day: iso_ols.and_then(|(_, _, _, ci, _, _, _, _, _)| ci),
+        iso_ols_r2: iso_ols.map(|(_, _, r2, _, _, _, _, _, _)| r2),
+        iso_residual_rms_ppm: iso_ols.map(|(_, _, _, _, rms, _, _, _, _)| rms),
         recurring_bands,
         multi_band_consensus_ppm_per_day,
+        multi_band_ci95_ppm_per_day,
         multi_band_count: fe_strata_count,
     }
 }
 
-fn compute_theil_sen_slope(t_days: &[f64], y_ppm: &[f64], span_days: f64) -> Option<f64> {
-    let n = t_days.len();
+/// Computes exact all-pairs Theil-Sen median slope and Sen's non-parametric 95% confidence half-width
+/// across distinct timestamps (`k <= 400`), inflating Kendall variance under residual autocorrelation.
+fn compute_theil_sen_slope_with_ci95(
+    t_days: &[f64],
+    y_ppm: &[f64],
+    span_days: f64,
+) -> (Option<f64>, Option<f64>) {
+    let n = t_days.len().min(y_ppm.len());
     if n < 3 || span_days < (10.0 / 1440.0) {
-        return None;
+        return (None, None);
     }
-    // Subsample deterministically to <= 180 points so O(N^2) pairwise median stays instantaneous
-    let stride = (n / 180).max(1);
-    let idx: Vec<usize> = (0..n).step_by(stride).collect();
-    let min_dt = (span_days * 0.08).max(1.0 / 24.0).min(span_days * 0.5);
+    // Keep all points up to `n = 400` (avoiding diurnal stride aliasing); for huge multi-year logs,
+    // use non-integer Golden/linear index interpolation across the full span.
+    let idx: Vec<usize> = if n <= 400 {
+        (0..n).collect()
+    } else {
+        (0..400).map(|s| (s * (n - 1)) / 399).collect()
+    };
 
-    let mut slopes = Vec::new();
-    for a in 0..idx.len() {
-        for b in (a + 1)..idx.len() {
-            let i = idx[a];
-            let j = idx[b];
-            let dt = t_days[j] - t_days[i];
-            if dt >= min_dt {
-                slopes.push((y_ppm[j] - y_ppm[i]) / dt);
+    // Deduplicate identical timestamps so `m_len == k_eff * (k_eff - 1) / 2` holds strictly for Sen's rank CI!
+    let mut uniq_pts: Vec<(f64, f64)> = Vec::with_capacity(idx.len());
+    for &i in &idx {
+        let t = t_days[i];
+        let y = y_ppm[i];
+        if !t.is_finite() || !y.is_finite() {
+            continue;
+        }
+        if uniq_pts
+            .last()
+            .is_some_and(|&(prev_t, _)| (t - prev_t).abs() <= 1e-9)
+        {
+            continue;
+        }
+        uniq_pts.push((t, y));
+    }
+    let k_len = uniq_pts.len();
+    if k_len < 3 {
+        return (None, None);
+    }
+
+    let mut slopes = Vec::with_capacity(k_len * (k_len - 1) / 2);
+    for a in 0..k_len {
+        for b in (a + 1)..k_len {
+            let dt = uniq_pts[b].0 - uniq_pts[a].0;
+            if dt > 1e-9 {
+                slopes.push((uniq_pts[b].1 - uniq_pts[a].1) / dt);
             }
         }
     }
     if slopes.is_empty() {
-        return None;
+        return (None, None);
     }
-    slopes.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-    let mid = slopes.len() / 2;
-    if slopes.len() % 2 == 1 {
-        Some(slopes[mid])
+    slopes.sort_by(|x, y| x.total_cmp(y));
+    let m_len = slopes.len();
+    let mid = m_len / 2;
+    let med = if m_len % 2 == 1 {
+        slopes[mid]
     } else {
-        Some(0.5 * (slopes[mid - 1] + slopes[mid]))
-    }
+        0.5 * (slopes[mid - 1] + slopes[mid])
+    };
+
+    let ci95 = if k_len >= 4 && m_len >= 6 {
+        // Estimate residual autocorrelation around the Theil-Sen line to adjust Kendall variance
+        let ts_t: Vec<f64> = uniq_pts.iter().map(|p| p.0).collect();
+        let med_t = ts_t[k_len / 2];
+        let med_y = uniq_pts[k_len / 2].1;
+        let ts_res: Vec<f64> = uniq_pts
+            .iter()
+            .map(|&(t, y)| (y - med_y) - med * (t - med_t))
+            .collect();
+        let (_, _, hac_mult, _) = residual_autocorr_diagnostics(&ts_t, &ts_res);
+
+        let k = k_len as f64;
+        let var_kendall = (k * (k - 1.0) * (2.0 * k + 5.0) / 18.0) * (hac_mult * hac_mult);
+        let c_alpha = 1.959_964 * var_kendall.sqrt();
+        let lo_rank = (((m_len as f64 - c_alpha) * 0.5).floor().max(0.0) as usize).min(m_len - 1);
+        let hi_rank = (((m_len as f64 + c_alpha) * 0.5).ceil().max(0.0) as usize).min(m_len - 1);
+        Some(0.5 * (slopes[hi_rank] - slopes[lo_rank]).max(0.0))
+    } else {
+        None
+    };
+
+    (Some(med), ci95)
 }
 
-fn classify_window_verdict(
-    n: usize,
-    span_hours: f64,
-    any_hw_err: bool,
-    drift_ppm_per_day: Option<f64>,
-) -> U180HealthVerdict {
-    if any_hw_err {
-        return U180HealthVerdict::CriticalHardwareFault;
+/// Fits centered parabolic thermal curve `y_detrend - my = beta1 * (u - mu) + beta2 * (u^2 - mq)`,
+/// requiring `VIF <= 10.0` AND 95% Student-`t` significance on `beta2` before reporting curvature.
+fn fit_quadratic_tempco(
+    temps: &[f64],
+    detrended_ppms: &[f64],
+    ref_temp_c: f64,
+    pk_to_pk_c: f64,
+) -> Option<(f64, f64)> {
+    let n = temps.len().min(detrended_ppms.len());
+    if n < 5 || pk_to_pk_c < 0.60 {
+        return None;
     }
-    if n < 2 {
-        return U180HealthVerdict::CollectingBaseline;
+    let nf = n as f64;
+    let us: Vec<f64> = temps[..n].iter().map(|&t| t - ref_temp_c).collect();
+    let qs: Vec<f64> = us.iter().map(|&u| u * u).collect();
+    let mu = us.iter().sum::<f64>() / nf;
+    let mq = qs.iter().sum::<f64>() / nf;
+    let my = detrended_ppms[..n].iter().sum::<f64>() / nf;
+
+    let mut suu = 0.0;
+    let mut sqq = 0.0;
+    let mut suq = 0.0;
+    let mut suy = 0.0;
+    let mut sqy = 0.0;
+    for i in 0..n {
+        let du = us[i] - mu;
+        let dq = qs[i] - mq;
+        let dy = detrended_ppms[i] - my;
+        suu += du * du;
+        sqq += dq * dq;
+        suq += du * dq;
+        suy += du * dy;
+        sqy += dq * dy;
     }
-    let rate = drift_ppm_per_day.unwrap_or(0.0).abs();
-    if span_hours < 24.0 {
-        if rate > SN18A_MAX_DRIFT_PPM_PER_DAY * 1.5 {
-            U180HealthVerdict::MarginalWatch
-        } else {
-            U180HealthVerdict::WarmingUpNominal
-        }
-    } else if rate > SN18A_MAX_DRIFT_PPM_PER_DAY {
-        U180HealthVerdict::Sn18aDriftFail
-    } else if rate > WATCH_DRIFT_PPM_PER_DAY {
-        U180HealthVerdict::MarginalWatch
-    } else if rate <= 0.05 {
-        U180HealthVerdict::ReferenceGrade
-    } else {
-        U180HealthVerdict::HealthyPass
+    let det = suu * sqq - suq * suq;
+    // Enforce `VIF <= 10.0` (`r^2 <= 0.90`) AND 95% Student-t significance on `beta2` (`n >= 6`)
+    if n < 6 || suu <= 1e-8 || sqq <= 1e-8 || det <= 1e-10 || (suq * suq) > 0.90 * suu * sqq {
+        return None;
     }
+    let beta1 = (suy * sqq - sqy * suq) / det;
+    let beta2 = (sqy * suu - suy * suq) / det;
+    let sse_quad: f64 = (0..n)
+        .map(|i| {
+            let pred = my + beta1 * (us[i] - mu) + beta2 * (qs[i] - mq);
+            (detrended_ppms[i] - pred).powi(2)
+        })
+        .sum();
+    let df_q = (n - 3) as f64;
+    let s2 = sse_quad / df_q;
+    let se_b2 = ((s2 * suu) / det).max(0.0).sqrt();
+    if se_b2 > 1e-12 && (beta2.abs() / se_b2) < crate::student_t_crit_95(df_q) {
+        return None;
+    }
+    Some((beta1, beta2))
 }
 
 fn compute_temp_trends(
@@ -918,14 +1123,18 @@ fn compute_temp_trends(
     let min_c = temps.iter().copied().fold(f64::INFINITY, f64::min);
     let max_c = temps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mean_c = temps.iter().sum::<f64>() / (n.max(1) as f64);
-    let var_c = temps
-        .iter()
-        .map(|&t| {
-            let d = t - mean_c;
-            d * d
-        })
-        .sum::<f64>()
-        / (n.max(1) as f64);
+    let var_c = if n >= 2 {
+        temps
+            .iter()
+            .map(|&t| {
+                let d = t - mean_c;
+                d * d
+            })
+            .sum::<f64>()
+            / ((n - 1) as f64)
+    } else {
+        0.0
+    };
     let std_dev_c = var_c.sqrt();
     let pk_to_pk_c = (max_c - min_c).max(0.0);
 
@@ -972,6 +1181,8 @@ fn compute_temp_trends(
     } else {
         None
     };
+
+    let quad = fit_quadratic_tempco(temps, detrended_ppms, ref_temp_c, pk_to_pk_c);
 
     // 0.5 °C occupancy histogram with empirical detrended offset
     let mean_detrended = detrended_ppms.iter().sum::<f64>() / (n.max(1) as f64);
@@ -1021,6 +1232,8 @@ fn compute_temp_trends(
         lag_correlations,
         best_lag_samples: best_lag,
         hysteresis_gap_ppm,
+        quadratic_beta1_ppm_per_c: quad.map(|(b1, _)| b1),
+        quadratic_beta2_ppm_per_c2: quad.map(|(_, b2)| b2),
         histogram_bins,
     }
 }
@@ -1047,11 +1260,14 @@ fn pearson_r(x: &[f64], y: &[f64]) -> Option<f64> {
     (den > 1e-12).then_some((s_xy / den).clamp(-1.0, 1.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_drift_projections(
     baseline_cal72: f64,
     latest_norm_ppm: f64,
     alpha_ppm_per_day: f64,
     ci95_ppm_per_day: f64,
+    residual_rms_ppm: f64,
+    sample_count: usize,
     beta_ppm_per_c: f64,
     lab_temp_guard_c: f64,
 ) -> DriftProjectionReport {
@@ -1066,19 +1282,27 @@ fn compute_drift_projections(
     ];
 
     let thermal_guard_ppm = beta_ppm_per_c.abs() * lab_temp_guard_c;
+    let obs_pred_ci = if sample_count >= 3 && residual_rms_ppm > 0.0 {
+        let df = (sample_count.saturating_sub(3).max(1)) as f64;
+        crate::student_t_crit_95(df) * residual_rms_ppm * (1.0 + 1.0 / (sample_count as f64)).sqrt()
+    } else {
+        0.0
+    };
+
     let horizons = specs
         .into_iter()
         .map(|(lbl, days)| {
             let d_now = alpha_ppm_per_day * days;
             let tot = latest_norm_ppm + d_now;
-            let ci = ci95_ppm_per_day * days;
-            let worst = d_now.abs() + ci + thermal_guard_ppm;
+            let slope_ci = ci95_ppm_per_day * days;
+            let pred_ci = (slope_ci * slope_ci + obs_pred_ci * obs_pred_ci).sqrt();
+            let worst = d_now.abs() + pred_ci + thermal_guard_ppm;
             DriftHorizonRow {
                 label: lbl.to_string(),
                 horizon_days: days,
                 delta_from_now_ppm: d_now,
                 total_from_baseline_ppm: tot,
-                stat_ci95_ppm: ci,
+                stat_ci95_ppm: pred_ci,
                 worst_case_with_temp_guard_ppm: worst,
                 projected_cal72: baseline_cal72 * (1.0 + tot * 1e-6),
             }
@@ -1086,6 +1310,8 @@ fn compute_drift_projections(
         .collect();
 
     let abs_a = alpha_ppm_per_day.abs();
+    let rate_fast = abs_a + ci95_ppm_per_day.max(0.0);
+    let rate_slow = (abs_a - ci95_ppm_per_day.max(0.0)).max(0.0);
     let budget_defs = [
         (
             "0.50 ppm Sub-ppm Transfer Guard (run ACAL DCV before)",
@@ -1099,20 +1325,58 @@ fn compute_drift_projections(
     let budgets = budget_defs
         .into_iter()
         .map(|(name, lim)| {
-            let days_opt = (abs_a >= 1e-5).then_some(lim / abs_a);
-            let status_note = match days_opt {
-                None => "Negligible drift (> 100 yrs)".to_string(),
-                Some(d) if d < 2.0 => {
-                    format!("Consumed in {:.1} hours without ACAL DCV!", d * 24.0)
+            let cur_abs = latest_norm_ppm.abs();
+            let rem_ppm = (lim - cur_abs).max(0.0);
+            let full_days_after_acal = (abs_a >= 1e-5).then_some(lim / abs_a);
+            let days_opt = if cur_abs >= lim {
+                Some(0.0)
+            } else {
+                (abs_a >= 1e-5).then_some(rem_ppm / abs_a)
+            };
+            let days_ci_low = if cur_abs >= lim {
+                Some(0.0)
+            } else {
+                (rate_fast >= 1e-5).then_some(rem_ppm / rate_fast)
+            };
+            let days_ci_high = if cur_abs >= lim {
+                Some(0.0)
+            } else {
+                (rate_slow >= 1e-5).then_some(rem_ppm / rate_slow)
+            };
+            let status_note = if cur_abs >= lim {
+                match full_days_after_acal {
+                    Some(fd) if fd < 2.0 => format!(
+                        "Exceeded now ({latest_norm_ppm:+.2} ppm) — run ACAL DCV (holds {:.1} h)",
+                        fd * 24.0
+                    ),
+                    Some(fd) => format!(
+                        "Exceeded now ({latest_norm_ppm:+.2} ppm) — run ACAL DCV (holds {fd:.1} d)"
+                    ),
+                    None => format!("Exceeded now ({latest_norm_ppm:+.2} ppm) — run ACAL DCV"),
                 }
-                Some(d) if d < 30.0 => format!("Consumed in {d:.1} days without ACAL DCV"),
-                Some(d) if d <= 365.0 => format!("Holds for {d:.0} days between ACALs"),
-                Some(d) => format!("Holds > {:.1} years ({d:.0} d)", d / 365.25),
+            } else if abs_a < 1e-5 || (rate_slow <= 0.0 && abs_a < WATCH_DRIFT_PPM_PER_DAY) {
+                match days_opt {
+                    None => "Negligible drift (> 100 yrs)".to_string(),
+                    Some(d) if d > 365.0 => format!("Slope within noise (> {:.1} yrs)", d / 365.25),
+                    Some(d) => format!("~{d:.0} d remaining (slope CI includes 0)"),
+                }
+            } else {
+                match days_opt {
+                    None => "Negligible drift (> 100 yrs)".to_string(),
+                    Some(d) if d < 2.0 => {
+                        format!("Remaining: {:.1} hours before ACAL DCV!", d * 24.0)
+                    }
+                    Some(d) if d < 30.0 => format!("Remaining: {d:.1} days before ACAL DCV"),
+                    Some(d) if d <= 365.0 => format!("Remaining: {d:.0} days before ACAL DCV"),
+                    Some(d) => format!("Holds > {:.1} years ({d:.0} d)", d / 365.25),
+                }
             };
             ThresholdBudgetRow {
                 budget_name: name.to_string(),
                 limit_ppm: lim,
                 days_to_reach: days_opt,
+                days_ci_low,
+                days_ci_high,
                 status_note,
             }
         })
@@ -1128,13 +1392,33 @@ fn compute_drift_projections(
     }
 }
 
+/// Wilson-Hilferty cube-root approximation to `chi^2(edf, p)` (`z = -1.95996` for `0.025`, `+1.95996` for `0.975`).
+fn chi2_quantile_wh(edf: f64, z: f64) -> f64 {
+    let v = edf.max(1.0);
+    let h = 2.0 / (9.0 * v);
+    let cube = (1.0 - h + z * h.sqrt()).max(0.12).powi(3);
+    (v * cube).max(0.05)
+}
+
+fn allan_ci95_bounds(sigma_hat: f64, edf: f64) -> (f64, f64) {
+    if sigma_hat <= 0.0 || !sigma_hat.is_finite() {
+        return (0.0, 0.0);
+    }
+    let v = edf.max(1.0);
+    let chi_hi = chi2_quantile_wh(v, 1.959_963_984_540);
+    let chi_lo = chi2_quantile_wh(v, -1.959_963_984_540);
+    (
+        sigma_hat * (v / chi_hi).sqrt(),
+        sigma_hat * (v / chi_lo).sqrt(),
+    )
+}
+
 fn compute_stability_and_noise(
     sliced: &[(usize, &Cal72Sample)],
     points: &[WindowedPoint],
 ) -> StabilityAndNoiseReport {
     let n = points.len();
     let mut dt_list = Vec::new();
-    let mut adj_steps = Vec::new();
     let mut raw_steps = Vec::new();
 
     for i in 1..n {
@@ -1143,77 +1427,231 @@ fn compute_stability_and_noise(
             dt_list.push(dt_h);
         }
         raw_steps.push(points[i].raw_ppm - points[i - 1].raw_ppm);
-        adj_steps.push(points[i].temp_normalized_ppm - points[i - 1].temp_normalized_ppm);
     }
 
     let median_cadence_hours = median_of_slice(&dt_list);
-    let acal_repeatability_floor_ppm = if adj_steps.len() >= 2 {
-        let ss: f64 = adj_steps.iter().map(|&d| d * d).sum();
-        Some((ss / (2.0 * adj_steps.len() as f64)).sqrt())
+    let tau0_h = median_cadence_hours.unwrap_or(1.0).max(1.0 / 60.0);
+
+    // 1. Estimate preliminary median normal-cadence slope (`ppm/day`) so multi-day pauses or steep
+    //    secular aging never masquerade as discrete Heaviside step jumps or inflate ACAL noise floor.
+    let mut step_rates = Vec::new();
+    for i in 1..n {
+        let dt_h = points[i].hours - points[i - 1].hours;
+        if dt_h >= 0.20 * tau0_h && dt_h <= 2.2 * tau0_h && dt_h > 1e-4 {
+            let d_norm = points[i].temp_normalized_ppm - points[i - 1].temp_normalized_ppm;
+            step_rates.push(d_norm / (dt_h / 24.0));
+        }
+    }
+    let prelim_alpha_ppm_per_day = median_of_slice(&step_rates).unwrap_or(0.0);
+
+    let mut detrended_step_innovations = Vec::with_capacity(n.saturating_sub(1));
+    let mut normal_active_innovs = Vec::new();
+    for i in 1..n {
+        let dt_h = (points[i].hours - points[i - 1].hours).max(0.0);
+        let d_norm = points[i].temp_normalized_ppm - points[i - 1].temp_normalized_ppm;
+        let innov = d_norm - prelim_alpha_ppm_per_day * (dt_h / 24.0);
+        detrended_step_innovations.push((points[i].hours, innov));
+        let is_passive_repeat = (points[i].cal72 - points[i - 1].cal72).abs() < 1e-13;
+        if dt_h <= 2.2 * tau0_h && !is_passive_repeat {
+            normal_active_innovs.push(innov);
+        }
+    }
+    if normal_active_innovs.is_empty() {
+        for &(_, inv) in &detrended_step_innovations {
+            normal_active_innovs.push(inv);
+        }
+    }
+
+    let acal_repeatability_floor_ppm = if normal_active_innovs.len() >= 2 {
+        let ss: f64 = normal_active_innovs.iter().map(|&d| d * d).sum();
+        Some((ss / (2.0 * normal_active_innovs.len() as f64)).sqrt())
     } else {
         None
     };
 
-    // Robust MAD repeatability & step-jump detection
-    let (robust_acal_floor_ppm, step_jumps) = if adj_steps.len() >= 4 {
-        let med = median_of_slice(&adj_steps).unwrap_or(0.0);
-        let abs_devs: Vec<f64> = adj_steps.iter().map(|&d| (d - med).abs()).collect();
-        let mad = median_of_slice(&abs_devs).unwrap_or(0.0);
-        let sigma_rob = (1.4826 * mad).max(0.03);
-        let rob_floor = sigma_rob / std::f64::consts::SQRT_2;
+    // 2. `dt`-aware, persistence-verified step-jump detector
+    let (robust_acal_floor_ppm, step_threshold_ppm, step_jumps) =
+        if detrended_step_innovations.len() >= 4 {
+            let med = median_of_slice(&normal_active_innovs).unwrap_or(0.0);
+            let abs_devs: Vec<f64> = normal_active_innovs
+                .iter()
+                .map(|&d| (d - med).abs())
+                .collect();
+            let mad = median_of_slice(&abs_devs).unwrap_or(0.0);
+            let sigma_rob = (1.4826 * mad).max(0.03);
+            let rob_floor = sigma_rob / std::f64::consts::SQRT_2;
+            let thresh = (4.5 * sigma_rob).max(0.65);
 
-        let mut jumps = Vec::new();
-        for i in 1..n {
-            let step_adj = adj_steps[i - 1];
-            let z = (step_adj - med).abs() / sigma_rob;
-            if z >= 4.5 && step_adj.abs() >= 0.65 {
-                jumps.push(StepJumpEvent {
-                    original_index: points[i].original_index,
-                    timestamp_utc: points[i].timestamp_utc,
-                    elapsed_hours: points[i].hours,
-                    dt_hours: (points[i].hours - points[i - 1].hours).max(0.0),
-                    delta_temp_c: points[i].temp_c - points[i - 1].temp_c,
-                    raw_step_ppm: raw_steps[i - 1],
-                    temp_adjusted_step_ppm: step_adj,
-                    robust_z_score: z,
-                });
+            // Detrended level series `L[k] = norm[k] - prelim_alpha * (hours[k] - hours[0]) / 24`
+            let h0 = points.first().map(|p| p.hours).unwrap_or(0.0);
+            let detrended_levels: Vec<f64> = points
+                .iter()
+                .map(|p| p.temp_normalized_ppm - prelim_alpha_ppm_per_day * ((p.hours - h0) / 24.0))
+                .collect();
+
+            let mut jumps = Vec::new();
+            for i in 1..n {
+                let dt_h = (points[i].hours - points[i - 1].hours).max(0.0);
+                // Guard 1: never flag a multi-cycle logging pause as an instantaneous step jump!
+                if dt_h > 2.2 * tau0_h {
+                    continue;
+                }
+                let innov = detrended_step_innovations[i - 1].1;
+                let z = (innov - med).abs() / sigma_rob;
+                if z >= 4.5 && innov.abs() >= 0.65 {
+                    // Guard 2: require post-step persistence (`post_slice.len() >= 2`!) so neither a
+                    // single-cycle glitch NOR an unconfirmed final-sample reading is accepted as persistent.
+                    let pre_slice = &detrended_levels[i.saturating_sub(3)..i];
+                    let post_slice = &detrended_levels[i..(i + 3).min(n)];
+                    let persistent = if post_slice.len() >= 2 && !pre_slice.is_empty() {
+                        let med_pre = median_of_slice(pre_slice).unwrap_or(detrended_levels[i - 1]);
+                        let med_post = median_of_slice(post_slice).unwrap_or(detrended_levels[i]);
+                        (med_post - med_pre) * innov.signum() >= 0.45 * innov.abs()
+                    } else {
+                        false
+                    };
+                    if persistent {
+                        jumps.push(StepJumpEvent {
+                            original_index: points[i].original_index,
+                            timestamp_utc: points[i].timestamp_utc,
+                            elapsed_hours: points[i].hours,
+                            dt_hours: dt_h,
+                            delta_temp_c: points[i].temp_c - points[i - 1].temp_c,
+                            raw_step_ppm: raw_steps[i - 1],
+                            temp_adjusted_step_ppm: innov,
+                            robust_z_score: z,
+                        });
+                    }
+                }
             }
-        }
-        (Some(rob_floor), jumps)
+            (Some(rob_floor), Some(thresh), jumps)
+        } else {
+            (acal_repeatability_floor_ppm, None, Vec::new())
+        };
+
+    // Exclude verified step-jump innovations from `acal_repeatability_floor_ppm` so discrete steps
+    // do not inflate the reported ACAL cycle-to-cycle repeatability floor!
+    let clean_innovs: Vec<f64> = if let Some(th) = step_threshold_ppm {
+        normal_active_innovs
+            .iter()
+            .copied()
+            .filter(|&d| d.abs() < th)
+            .collect()
     } else {
-        (acal_repeatability_floor_ppm, Vec::new())
+        normal_active_innovs.clone()
+    };
+    let acal_repeatability_floor_ppm = if clean_innovs.len() >= 2 {
+        let ss: f64 = clean_innovs.iter().map(|&d| d * d).sum();
+        Some((ss / (2.0 * clean_innovs.len() as f64)).sqrt())
+    } else {
+        acal_repeatability_floor_ppm
     };
 
-    // Multi-stride overlapping Allan deviation `sigma_y(m * tau_0)` on fractional CAL? 72 ppm
-    let tau0_h = median_cadence_hours.unwrap_or(1.0).max(1.0 / 60.0);
+    // 3. True Block-Averaged Overlapping Allan Deviation `sigma_y(m * tau_0)` on fractional `CAL? 72` ppm:
+    //    `bar_y_k^{(m)} = (1 / m) * sum_{j=0}^{m-1} y_{k+j}`,
+    //    `sigma_y^2(m * tau_0) = 1 / (2 * M) * sum_k (bar_y_{k+m}^{(m)} - bar_y_k^{(m)})^2`,
+    //    filtering out any block pair straddling a cadence gap (`|dt - tau_0| > 0.45 * tau_0`).
+    let mut pref_raw = Vec::with_capacity(n + 1);
+    let mut pref_norm = Vec::with_capacity(n + 1);
+    let mut gap_prefix = Vec::with_capacity(n);
+    pref_raw.push(0.0);
+    pref_norm.push(0.0);
+    let mut cum_gaps = 0usize;
+    for i in 0..n {
+        pref_raw.push(pref_raw[i] + points[i].raw_ppm);
+        pref_norm.push(pref_norm[i] + points[i].temp_normalized_ppm);
+        if i > 0 {
+            let dt_h = points[i].hours - points[i - 1].hours;
+            if (dt_h - tau0_h).abs() > 0.45 * tau0_h {
+                cum_gaps += 1;
+            }
+        }
+        gap_prefix.push(cum_gaps);
+    }
+
     let mut allan_strides = Vec::new();
     for &m in &[1usize, 2, 4, 8, 16, 32, 64] {
-        if n < m + 2 {
+        if n < 2 * m {
             break;
         }
-        // Fractional frequency/gain step over stride `m`: `y_bar_k = x[k + m] - x[k]` (or point-to-point overlapping difference)
-        let pair_cnt = n - m - 1;
-        if pair_cnt < 1 {
-            break;
-        }
+        let mf = m as f64;
+        let expected_span_h = ((2 * m - 1) as f64) * tau0_h;
         let mut sum_raw = 0.0;
         let mut sum_norm = 0.0;
         let mut used = 0usize;
-        for k in 0..(n - m) {
-            let d_raw = points[k + m].raw_ppm - points[k].raw_ppm;
-            let d_norm = points[k + m].temp_normalized_ppm - points[k].temp_normalized_ppm;
+
+        for k in 0..=(n - 2 * m) {
+            let end_idx = k + 2 * m - 1;
+            if gap_prefix[end_idx] != gap_prefix[k] {
+                continue;
+            }
+            let actual_span_h = points[end_idx].hours - points[k].hours;
+            if (actual_span_h - expected_span_h).abs() > 0.35 * expected_span_h.max(tau0_h) {
+                continue;
+            }
+            let bar_raw_1 = (pref_raw[k + m] - pref_raw[k]) / mf;
+            let bar_raw_2 = (pref_raw[k + 2 * m] - pref_raw[k + m]) / mf;
+            let bar_norm_1 = (pref_norm[k + m] - pref_norm[k]) / mf;
+            let bar_norm_2 = (pref_norm[k + 2 * m] - pref_norm[k + m]) / mf;
+            let d_raw = bar_raw_2 - bar_raw_1;
+            let d_norm = bar_norm_2 - bar_norm_1;
             sum_raw += d_raw * d_raw;
             sum_norm += d_norm * d_norm;
             used += 1;
         }
+
         if used > 0 {
+            let raw_allan_ppm = (sum_raw / (2.0 * used as f64)).sqrt();
+            let temp_norm_allan_ppm = (sum_norm / (2.0 * used as f64)).sqrt();
+            let n_eff_pts = (used + 2 * m - 1) as f64;
+            // Greenhall/Riley White-FM overlapping Allan equivalent degrees of freedom (`4m^2/(4m^2+5)` factor for `m >= 2`)
+            let edf = if m == 1 {
+                let uf = used as f64;
+                (2.0 * uf * uf / (3.0 * uf - 1.0).max(1.0)).max(1.0)
+            } else {
+                let m2 = mf * mf;
+                let base =
+                    (3.0 * (n_eff_pts - 1.0) / (2.0 * mf)) - (2.0 * (n_eff_pts - 2.0) / n_eff_pts);
+                (base * (4.0 * m2 / (4.0 * m2 + 5.0))).max(1.0)
+            };
+            let (raw_ci_low_ppm, raw_ci_high_ppm) = allan_ci95_bounds(raw_allan_ppm, edf);
+            let (norm_ci_low_ppm, norm_ci_high_ppm) = allan_ci95_bounds(temp_norm_allan_ppm, edf);
             allan_strides.push(AllanStridePoint {
                 stride_m: m,
-                tau_hours: (m as f64) * tau0_h,
-                raw_allan_ppm: (sum_raw / (2.0 * used as f64)).sqrt(),
-                temp_norm_allan_ppm: (sum_norm / (2.0 * used as f64)).sqrt(),
+                tau_hours: mf * tau0_h,
+                raw_allan_ppm,
+                temp_norm_allan_ppm,
                 pair_count: used,
+                edf,
+                raw_ci_low_ppm,
+                raw_ci_high_ppm,
+                norm_ci_low_ppm,
+                norm_ci_high_ppm,
+                reliable: edf >= 4.5,
             });
+        }
+    }
+
+    // 4. Residual Autocorrelation Function (`ACF`, lags `1..=8`) across normal-cadence points
+    let mut residual_acf = Vec::new();
+    let res_vec: Vec<f64> = points.iter().map(|p| p.ols_residual_ppm).collect();
+    let res_sse: f64 = res_vec.iter().map(|&e| e * e).sum();
+    if n >= 5 && res_sse > 1e-18 {
+        for lag in 1..=8usize {
+            if n <= lag + 2 {
+                break;
+            }
+            let mut cov = 0.0;
+            let mut cnt = 0usize;
+            for i in lag..n {
+                if gap_prefix[i] == gap_prefix[i - lag] {
+                    cov += res_vec[i] * res_vec[i - lag];
+                    cnt += 1;
+                }
+            }
+            if cnt >= 2 {
+                residual_acf.push((lag, (cov / res_sse).clamp(-1.0, 1.0)));
+            }
         }
     }
 
@@ -1247,6 +1685,9 @@ fn compute_stability_and_noise(
         median_cadence_hours,
         acal_repeatability_floor_ppm,
         robust_acal_floor_ppm,
+        step_threshold_ppm,
+        detrended_step_innovations,
+        residual_acf,
         allan_strides,
         step_jumps,
         cal_40k_nominal_ohm,
@@ -1279,7 +1720,7 @@ fn median_of_slice(vals: &[f64]) -> Option<f64> {
         return None;
     }
     let mut sorted = vals.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| a.total_cmp(b));
     let m = sorted.len() / 2;
     if sorted.len() % 2 == 1 {
         Some(sorted[m])
@@ -1298,6 +1739,10 @@ fn build_expert_notes(
     let mut notes = Vec::new();
 
     if let Some(rec) = drift.recommended_ppm_per_day {
+        let ci_txt = drift
+            .recommended_ci95_ppm_per_day
+            .map(|c| format!(" ± {c:.4}"))
+            .unwrap_or_default();
         let sn_status = if rec.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY {
             "EXCEEDS Agilent Service Note 3458A-18A (±0.43 ppm/day) — A3 U180 drift confirmed"
         } else if rec.abs() > WATCH_DRIFT_PPM_PER_DAY {
@@ -1306,7 +1751,7 @@ fn build_expert_notes(
             "Comfortably within Service Note 3458A-18A (±0.43 ppm/day)"
         };
         notes.push(format!(
-            "Normalized U180 Drift: {rec:+.4} ppm/day ({}) — {sn_status}.",
+            "Normalized U180 Drift: {rec:+.4}{ci_txt} ppm/day ({}) — {sn_status}.",
             drift.recommendation_basis
         ));
     }
@@ -1332,7 +1777,7 @@ fn build_expert_notes(
         let gap = (ols_a - rob_a).abs();
         if gap > 0.25 && !stab.step_jumps.is_empty() {
             notes.push(format!(
-                "Step-Jump vs Smooth Aging Split: OLS slope ({ols_a:+.3} ppm/d) differs from step-immune Theil-Sen median slope ({rob_a:+.3} ppm/d) because {} discrete step jump(s) occurred in this window.",
+                "Step-Jump vs Smooth Aging Split: OLS slope ({ols_a:+.3} ppm/d) differs from de-stepped Theil-Sen continuous slope ({rob_a:+.3} ppm/d) because {} discrete step jump(s) occurred in this window.",
                 stab.step_jumps.len()
             ));
         }
@@ -1345,17 +1790,25 @@ fn build_expert_notes(
             .max_by(|a, b| {
                 a.temp_adjusted_step_ppm
                     .abs()
-                    .partial_cmp(&b.temp_adjusted_step_ppm.abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .total_cmp(&b.temp_adjusted_step_ppm.abs())
             })
             .unwrap();
         notes.push(format!(
-            "Discrete Step Discontinuity Detected: {} ACAL step jump(s) flagged (largest: {:+.2} ppm temp-adjusted over {:.2} h at t = {:.1} h). Inspect Tab 4 or analyze pre/post windows separately.",
+            "Discrete Step Discontinuity Detected: {} persistent ACAL step jump(s) flagged (largest: {:+.2} ppm detrended over {:.2} h at t = {:.1} h). Inspect Tab 4 or slice pre/post windows separately.",
             stab.step_jumps.len(),
             worst.temp_adjusted_step_ppm,
             worst.dt_hours,
             worst.elapsed_hours
         ));
+    }
+
+    if let Some(b2) = temp.quadratic_beta2_ppm_per_c2 {
+        if b2.abs() >= 0.03 {
+            notes.push(format!(
+                "Non-Linear Parabolic Tempco: quadratic curvature β₂ = {b2:+.3} ppm/°C² detected across {:.2} °C TEMP? swing.",
+                temp.pk_to_pk_c
+            ));
+        }
     }
 
     if temp.best_lag_samples > 0 {
@@ -1412,10 +1865,20 @@ fn empty_deep_analysis(
             tempco_ci95_ppm_per_c: None,
             bivariate_r2: None,
             bivariate_residual_rms_ppm: None,
+            r_time_temp: None,
+            collinearity_vif: None,
+            ar1_rho: None,
+            durbin_watson: None,
+            effective_n: None,
+            quadratic_tempco_ppm_per_c2: None,
             iso_single_band_ppm_per_day: None,
+            iso_single_band_ci95_ppm_per_day: None,
             iso_multi_band_ppm_per_day: None,
+            iso_multi_band_ci95_ppm_per_day: None,
             robust_theil_sen_ppm_per_day: None,
+            theil_sen_ci95_ppm_per_day: None,
             recommended_ppm_per_day: None,
+            recommended_ci95_ppm_per_day: None,
             recommendation_basis: "No samples in selected window".into(),
             window_verdict: U180HealthVerdict::CollectingBaseline,
         },
@@ -1426,10 +1889,12 @@ fn empty_deep_analysis(
             matched_span_hours: 0.0,
             iso_endpoint_ppm_per_day: None,
             iso_ols_ppm_per_day: None,
+            iso_ols_ci95_ppm_per_day: None,
             iso_ols_r2: None,
             iso_residual_rms_ppm: None,
             recurring_bands: Vec::new(),
             multi_band_consensus_ppm_per_day: None,
+            multi_band_ci95_ppm_per_day: None,
             multi_band_count: 0,
         },
         temp_trends: TempTrendReport {
@@ -1443,6 +1908,8 @@ fn empty_deep_analysis(
             lag_correlations: Vec::new(),
             best_lag_samples: 0,
             hysteresis_gap_ppm: None,
+            quadratic_beta1_ppm_per_c: None,
+            quadratic_beta2_ppm_per_c2: None,
             histogram_bins: Vec::new(),
         },
         projections: compute_drift_projections(
@@ -1451,12 +1918,17 @@ fn empty_deep_analysis(
             0.0,
             0.0,
             0.0,
+            0,
+            0.0,
             spec.lab_temp_guard_plus_minus_c.abs(),
         ),
         stability: StabilityAndNoiseReport {
             median_cadence_hours: None,
             acal_repeatability_floor_ppm: None,
             robust_acal_floor_ppm: None,
+            step_threshold_ppm: None,
+            detrended_step_innovations: Vec::new(),
+            residual_acf: Vec::new(),
             allan_strides: Vec::new(),
             step_jumps: Vec::new(),
             cal_40k_nominal_ohm: None,
@@ -1557,6 +2029,153 @@ mod tests {
         );
         assert!(clean.iso_thermal.matched_rows.len() >= 6);
         assert!(!clean.stability.allan_strides.is_empty());
+        assert!(clean.drift.recommended_ci95_ppm_per_day.is_some());
+    }
+
+    #[test]
+    fn block_averaged_allan_scales_as_tau_minus_half_on_white_noise_and_filters_gaps() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let c0 = 1.0_f64;
+        // Deterministic PRNG (`xorshift64` + Box-Muller-like 12-uniform sum) white Gaussian noise (`sigma ≈ 0.10 ppm`)
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next_norm = || -> f64 {
+            let mut s = -6.0_f64;
+            for _ in 0..12 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                s += (state as f64) / (u64::MAX as f64);
+            }
+            s
+        };
+
+        let mut samples = Vec::new();
+        let mut h = 0.0_f64;
+        for i in 0..256 {
+            // Inject a 48-hour logging pause in the middle to verify gap filtering!
+            if i == 128 {
+                h += 48.0;
+            } else if i > 0 {
+                h += 1.0;
+            }
+            let ppm = 0.10 * next_norm();
+            samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::minutes((h * 60.0) as i64),
+                elapsed_hours: h,
+                slot_id: "slot_wn".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c: 35.0,
+                cal72: c0 * (1.0 + ppm * 1e-6),
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(1),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+            });
+        }
+        renormalize_samples(&mut samples);
+        let deep = analyze_slot_deep("slot_wn", &samples, &AnalysisWindowSpec::default());
+        let s1 = deep
+            .stability
+            .allan_strides
+            .iter()
+            .find(|s| s.stride_m == 1)
+            .expect("m=1 stride");
+        let s4 = deep
+            .stability
+            .allan_strides
+            .iter()
+            .find(|s| s.stride_m == 4)
+            .expect("m=4 stride");
+        let s16 = deep
+            .stability
+            .allan_strides
+            .iter()
+            .find(|s| s.stride_m == 16)
+            .expect("m=16 stride");
+
+        // Block-averaged Allan deviation on white noise MUST decrease ~ 1/sqrt(m):
+        // `s4 / s1 ≈ 0.50` and `s16 / s1 ≈ 0.25` (whereas raw point-difference stayed ~ 1.00!).
+        let ratio_4_1 = s4.temp_norm_allan_ppm / s1.temp_norm_allan_ppm;
+        let ratio_16_1 = s16.temp_norm_allan_ppm / s1.temp_norm_allan_ppm;
+        assert!(
+            (0.35..=0.68).contains(&ratio_4_1),
+            "Expected m=4/m=1 Allan ratio ~0.50 on white noise, got {ratio_4_1:.3}"
+        );
+        assert!(
+            (0.14..=0.40).contains(&ratio_16_1),
+            "Expected m=16/m=1 Allan ratio ~0.25 on white noise, got {ratio_16_1:.3}"
+        );
+        // Verify 95% chi-squared bounds bracket the point estimate
+        assert!(s4.norm_ci_low_ppm < s4.temp_norm_allan_ppm);
+        assert!(s4.norm_ci_high_ppm > s4.temp_norm_allan_ppm);
+        // Verify the 48-hour gap was skipped (`pair_count < n - 2*m + 1`)
+        assert!(s1.pair_count < 255);
+    }
+
+    #[test]
+    fn step_detector_ignores_logging_gaps_and_single_point_glitches_but_catches_persistent_steps() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let c0 = 1.0_f64;
+        let alpha = 0.55_f64; // +0.55 ppm/day steady drift -> 3-day gap accumulates +1.65 ppm!
+        let mut samples = Vec::new();
+        let mut h = 0.0_f64;
+
+        for i in 0..40 {
+            if i == 15 {
+                // 3-day logging outage (+72 h -> +1.65 ppm raw jump across 1 index!)
+                h += 72.0;
+            } else if i > 0 {
+                h += 4.0;
+            }
+            let glitch = if i == 25 { 2.4 } else { 0.0 }; // 1-cycle transient spike (returns immediately at i=26!)
+            let persistent_step = if i >= 32 { -1.8 } else { 0.0 }; // True persistent Heaviside step at i=32!
+            let jitter = if i % 2 == 0 { 0.015 } else { -0.015 };
+            let ppm = alpha * (h / 24.0) + glitch + persistent_step + jitter;
+            samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::minutes((h * 60.0) as i64),
+                elapsed_hours: h,
+                slot_id: "slot_step".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c: 36.0,
+                cal72: c0 * (1.0 + ppm * 1e-6),
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(1),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: "1140:NON_A3_INFO".into(), // Must NOT false-match A3 fault 114!
+            });
+        }
+        renormalize_samples(&mut samples);
+        let deep = analyze_slot_deep("slot_step", &samples, &AnalysisWindowSpec::default());
+
+        assert_ne!(
+            deep.drift.window_verdict,
+            U180HealthVerdict::CriticalHardwareFault,
+            "`1140` must not false-trigger tokenized A3 `114` hardware fault"
+        );
+        // Must detect ONLY the persistent step at `i = 32` (neither the 72 h gap at `i = 15` nor the 1-point glitch at `i = 25`!)
+        assert_eq!(
+            deep.stability.step_jumps.len(),
+            1,
+            "Unexpected step jumps: {:?}",
+            deep.stability.step_jumps
+        );
+        assert_eq!(deep.stability.step_jumps[0].original_index, 32);
+        // Even with constant `TEMP? = 36.0 °C` (bivariate OLS disabled), fallback `recommended_ci95_ppm_per_day` MUST be populated!
+        assert!(deep.drift.recommended_ci95_ppm_per_day.unwrap_or(0.0) > 0.0);
     }
 
     #[test]
@@ -1579,5 +2198,108 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
         let iso_slope = deep.iso_thermal.iso_ols_ppm_per_day.unwrap();
         assert!((iso_slope - (-1.9967)).abs() < 0.02);
         assert_eq!(deep.projections.horizons.len(), 7);
+    }
+
+    #[test]
+    fn ar1_hac_ci_coverage_step_decontamination_and_ci_aware_verdicts_hold() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let c0 = 0.997_500_00_f64;
+
+        // 1. Monte Carlo coverage check on correlated AR(1) noise (`rho = 0.65`, `n = 48`, 200 trials):
+        //    HAC + Satterthwaite 95% CI must cover `true_alpha` far better than naive OLS (~60% -> >= 88%)!
+        let mut state: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next_norm = || -> f64 {
+            let mut sum = 0.0;
+            for _ in 0..12 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                sum += ((state >> 11) as f64) / ((1u64 << 53) as f64);
+            }
+            sum - 6.0
+        };
+
+        let true_a = 0.18_f64;
+        let true_b = -0.35_f64;
+        let rho = 0.65_f64;
+        let mut covered = 0usize;
+        let trials = 200usize;
+        for _ in 0..trials {
+            let mut t_d = Vec::with_capacity(48);
+            let mut temps = Vec::with_capacity(48);
+            let mut ys = Vec::with_capacity(48);
+            let mut ar_e = 0.0;
+            for k in 0..48 {
+                let d = (k as f64) * 0.25;
+                let tc = 36.0 + 1.2 * (2.0 * std::f64::consts::PI * d).sin() + 0.15 * next_norm();
+                ar_e = rho * ar_e + 0.05 * next_norm();
+                t_d.push(d);
+                temps.push(tc);
+                ys.push(true_a * d + true_b * (tc - 36.0) + ar_e);
+            }
+            let fit = fit_bivariate_time_temp_full(&t_d, &temps, &ys, 36.0).unwrap();
+            let ci = fit.ci95_alpha.unwrap();
+            if (fit.alpha_ppm_per_day - true_a).abs() <= ci {
+                covered += 1;
+            }
+        }
+        let cov_rate = (covered as f64) / (trials as f64);
+        assert!(
+            cov_rate >= 0.87,
+            "AR(1) HAC 95% CI empirical coverage too low: {cov_rate:.3}"
+        );
+
+        // 2. Step-jump decontamination: `+0.68 ppm/d` U180 drift + `-1.50 ppm` step jump at day 7:
+        //    `recommended_ppm_per_day` must recover `+0.68 ppm/d` (not `+0.49 ppm/d` net!) and match `analyze_slot`!
+        let mut step_samples = Vec::new();
+        for k in 0..=40 {
+            let h = (k as f64) * 6.0;
+            let d = h / 24.0;
+            let tc = 38.0 + 1.1 * (2.0 * std::f64::consts::PI * d).sin();
+            let step = if k >= 28 { -1.50 } else { 0.0 };
+            let ppm = 0.68 * d - 0.30 * (tc - 38.0) + step;
+            step_samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::hours(k * 6),
+                elapsed_hours: h,
+                slot_id: "u180_step".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c: tc,
+                cal72: c0 * (1.0 + ppm * 1e-6),
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(1),
+                dcv_mean_v: None,
+                rms_noise_ppm: Some(0.012),
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+            });
+        }
+        renormalize_samples(&mut step_samples);
+        let mon = crate::cal72_monitor::analyze_slot("u180_step", &step_samples);
+        let deep = analyze_slot_deep("u180_step", &step_samples, &AnalysisWindowSpec::default());
+        assert!((deep.drift.recommended_ppm_per_day.unwrap() - 0.68).abs() < 0.02);
+        assert_eq!(mon.verdict, U180HealthVerdict::Sn18aDriftFail);
+        assert_eq!(deep.drift.window_verdict, U180HealthVerdict::Sn18aDriftFail);
+
+        // 3. Borderline noisy rate `+0.46 ± 0.12 ppm/d` (`|rate| - ci <= 0.43`) MUST be `MarginalWatch`, NOT `Sn18aDriftFail`!
+        let borderline = classify_u180_verdict(
+            20,
+            120.0,
+            false,
+            Some(0.46),
+            Some(0.12),
+            Some(-0.25),
+            Some(0.010),
+            None,
+        );
+        assert_eq!(borderline, U180HealthVerdict::MarginalWatch);
+
+        // 4. Minimal 2-point dataset (`ci = None`) MUST NOT receive `ReferenceGrade` or `HealthyPass`!
+        let two_pt = classify_u180_verdict(2, 30.0, false, Some(0.01), None, None, None, None);
+        assert_eq!(two_pt, U180HealthVerdict::MarginalWatch);
     }
 }

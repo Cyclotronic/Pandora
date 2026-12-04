@@ -27,12 +27,12 @@ jobs:
         include:
           - os: windows-latest
             artifact_name: cal5700-windows
-            asset_name: cal5700-windows-amd64.exe
-            built_bin: target/release/cal5700.exe
+            ext: ".exe"
+            platform_suffix: windows-amd64.exe
           - os: ubuntu-latest
             artifact_name: cal5700-linux
-            asset_name: cal5700-linux-amd64
-            built_bin: target/release/cal5700
+            ext: ""
+            platform_suffix: linux-amd64
 
     steps:
       - name: Check out source
@@ -69,24 +69,32 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
 
-      - name: Build and smoke-check release binary
+      - name: Build and smoke-check release binaries
+        shell: bash
         run: |
-          cargo build --release --locked -p cal5700-gui
-          ./${{ matrix.built_bin }} --smoke
+          cargo build --release --locked -p cal5700-gui --bins
+          ./target/release/57xxCal${{ matrix.ext }} --smoke
+          ./target/release/3458aStudy${{ matrix.ext }} --smoke
 
-      - name: Stage release asset and SHA-256 checksum
+      - name: Stage release assets and SHA-256 checksums
         shell: bash
         run: |
           mkdir -p bin_out
-          cp "${{ matrix.built_bin }}" "bin_out/${{ matrix.asset_name }}"
-          cd bin_out
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256"
-          else
-            certutil -hashfile "${{ matrix.asset_name }}" SHA256 | sed -n '2p' \
-              | tr -d ' \r' | awk '{print $1"  ${{ matrix.asset_name }}"}' \
-              > "${{ matrix.asset_name }}.sha256"
-          fi
+          for bin in 57xxCal 3458aStudy; do
+            src="target/release/${bin}${{ matrix.ext }}"
+            asset="${bin}-${{ matrix.platform_suffix }}"
+            cp "$src" "bin_out/$asset"
+            (
+              cd bin_out
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum "$asset" > "${asset}.sha256"
+              else
+                certutil -hashfile "$asset" SHA256 | sed -n '2p' \
+                  | tr -d ' \r' | awk -v f="$asset" '{print $1"  "f}' \
+                  > "${asset}.sha256"
+              fi
+            )
+          done
 
       - name: Upload verified artifacts
         uses: actions/upload-artifact@v4
@@ -127,13 +135,15 @@ jobs:
             Each binary ships with a `.sha256` checksum file.
 
             ```powershell
-            Get-FileHash cal5700-windows-amd64.exe -Algorithm SHA256
+            Get-FileHash 57xxCal-windows-amd64.exe -Algorithm SHA256
+            Get-FileHash 3458aStudy-windows-amd64.exe -Algorithm SHA256
             ```
 
             ```sh
-            sha256sum -c cal5700-linux-amd64.sha256
+            sha256sum -c 57xxCal-linux-amd64.sha256
+            sha256sum -c 3458aStudy-linux-amd64.sha256
             ```
 
             Release binaries are unsigned, so Windows SmartScreen may warn on
             first run. Verify the checksum above, or build from source with
-            `cargo build --release --locked -p cal5700-gui`.
+            `cargo build --release --locked -p cal5700-gui --bins`.

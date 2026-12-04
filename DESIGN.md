@@ -56,6 +56,12 @@ when events arrive or a phase is running.
 
 ## 3. Workspace layout
 
+`crates/cal5700-gui` builds two standalone executables: `57xxCal` (`57xxCal.local.json`, default web bind `127.0.0.1:8750`) for Fluke 5700A/5720A/5730A calibration, verification, Cal Data Vault, and GPIB monitoring, and `3458aStudy` (`3458aStudy.local.json`, default web bind `127.0.0.1:8758`) for multi-unit HP 3458A `CAL? 72` and `U180` drift, temperature-coefficient, noise, and deep stability analysis. Because state files and default web ports are separate, both tools can run concurrently on the same host.
+
+On startup, each tool provides explicit Resume and New Fresh Session controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
+
+The following deck and workflow belong to `57xxCal`:
+
 - Persistent Top Deck: displays grouped engineering readouts for both
   instruments, status badges (`STANDBY`, `OPERATE`, `HV >100 V`, `ACAL OK`),
   `ENG` / `SCI` digit formatting, Light/Dark theme selection, `90%` to `125%`
@@ -66,9 +72,48 @@ when events arrive or a phase is running.
 - Operator Safety Modals: custom `egui::Painter` binding-post diagrams confirm
   physical lead changes while the calibrator is verified in `STBY`.
 
+### Desktop design language
+
+Both executables use the Obsidian Dark default theme and a High-Contrast Light scientific theme. Surfaces use crisp card borders with restrained fill contrast, and the color-vision-deficiency-safe status palette separates `Good` emerald from `Pass` sapphire blue so pass/fail verdicts and instrument states remain distinct.
+
+Design each screen around the decision the operator came to make. On a
+connection screen, put the source, reference and connection action together.
+On a results screen, put the setpoint, signed error, unit and applicable limit
+in the first reading group. Put acquisition settings and secondary analysis
+near the plots or actions they affect.
+
+| Screen | What the operator should see first | How to inspect further |
+| --- | --- | --- |
+| Calibration overview | Before- and after-trim means on one ppm scale, with zero and the specification band visible | Select a verification row to see the individual readings |
+| Sample detail | The selected point, acquisition phase and sample spread on a labeled sample scale | Choose another point in the rail or open burst analysis for overlays |
+| Meter stability | The meter with the largest absolute endpoint drift, its signed rate in ppm/day and its verdict | Inspect the meter or align drift, temperature and noise using the shared time cursor |
+| Empty monitor | Meter setup and log import | Show the measured trend once readings exist |
+
+#### Measurement graphics
+
+Use a common scale for magnitude comparisons. Give sample detail its own scale so residual scatter stays legible. Label each axis with its quantity and unit. Use sparse horizontal guides and give the primary trace more height than the supporting plots. Keep a meter's color consistent across synchronized plots. Use line style to distinguish raw readings, fitted traces and specification limits. Reserve prominent markers for discrete samples and events an operator can inspect. Keep an isolated reading visible.
+
+In `3458aStudy`, scientific plots include:
+
+- Log-log overlapping Allan deviation (`ADEV`) plots with chi-squared 95% confidence bars and `-1/2` (white noise) and `+1/2` (random walk) slope guides.
+- Shaded 95% confidence and prediction ribbons around linear and quadratic drift projections.
+- Ordinary least squares (OLS) residual diagnostic plots for checking non-linearity, outliers, and autocorrelation.
+- Time-colored thermal hysteresis loops (`drift` vs `TEMP?`) to separate reversible temperature-coefficient tracking from permanent thermal hysteresis.
+
+#### Type, surfaces and color
+
+Use proportional type for navigation and labels, and monospace for readings where signs and decimal places matter. Make the primary measurement larger than its supporting statistics. Group related controls with alignment, spacing and flat surfaces with crisp card borders. Use one highlight across the selected table row. Preserve the amber source and cyan reference readouts in both themes. Pair verdict colors with text, keep `Good` emerald distinct from `Pass` sapphire blue, and keep Emergency Standby visually distinct from routine actions.
+
+The desktop theme defines the exact fonts, spacing and palette in
+[`theme.rs`](crates/cal5700-gui/src/theme.rs). When reviewing a new screen,
+inspect both themes with an empty session and with measured data. On the
+10 V demo point, the overview should make the change from +22.10 to +0.07 ppm
+legible against the ±3.30 ppm limit. Sample detail should let the operator see
+the eight individual readings without adjusting the zoom.
+
 ## 4. Transport backends and shared-gateway multiplexing
 
-| **Backend** | **Default / Option** | **Implementation notes** |
+| Backend | Default / Option | Implementation notes |
 | :--- | :--- | :--- |
 | Host VISA (`Visa`) | Default (`GPIB0::4::INSTR`, `GPIB0::22::INSTR`) | Loads system `visa64.dll` (Windows, with worker-thread COM initialization) or `libvisa` (Linux/macOS) at runtime. Uses strict `EOI`-only reads on the 5700A/5720A/5730A for multi-line blocks (`CAL_CLST?`, `FATALITY?`), and enables `LF` (`0x0A`) plus `EOI` termination on the HP 3458A so cold power-on replies (`END OFF`) never stall waiting for `EOI`. |
 | Prologix Ethernet (`PrologixEthernet`) | TCP option (`host:1234`, `pad`, optional `sad`) | Direct TCP client for Prologix GPIB-ETHERNET controllers. Enforces `++mode 1`, `++auto 0`, `++eoi 1`, `++eos 3`, `++eot_enable 1`, `++eot_char 4`, and `++spoll`. |
@@ -132,7 +177,7 @@ immediately after `PRESET NORM`.
 
 ## 6. Metrology safeguards
 
-| **Safeguard** | **Implementation** |
+| Safeguard | Implementation |
 | :--- | :--- |
 | Full `1.0x` settling | Enforces full published settling times (up to 20 s on high-voltage and high-resistance ranges) with live UI countdowns. |
 | Lead-wiring and `ACAL` gates | Verifies `STBY` and waits for operator confirmation at every `WiringGroup` change; flags 3458A `ACAL` when `\|ΔT\| >= 1.0 °C`. |
