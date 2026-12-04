@@ -120,6 +120,7 @@ impl Palette {
                 }
             }
             BusDirection::Clear => self.weak,
+            BusDirection::Local => self.accent_fg(),
             BusDirection::AddrSwitch => self.text_muted,
             BusDirection::GateRefused => self.bad,
             BusDirection::Error => self.fail,

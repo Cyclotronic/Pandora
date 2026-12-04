@@ -160,6 +160,23 @@ impl SharedPrologixPool {
         map.insert(key, state.clone());
         Ok(state)
     }
+
+    pub fn disconnect_endpoint(&self, config: &EndpointConfig) {
+        let key = match config {
+            EndpointConfig::PrologixEthernet { host, port, .. } => {
+                format!("tcp://{}:{}", host, port)
+            }
+            EndpointConfig::PrologixUsb { port_name, .. } => {
+                format!("usb://{}", port_name.to_uppercase())
+            }
+            _ => return,
+        };
+        self.links.lock().remove(&key);
+    }
+
+    pub fn disconnect_all(&self) {
+        self.links.lock().clear();
+    }
 }
 
 impl Default for SharedPrologixPool {
@@ -505,6 +522,30 @@ impl GpibSession for PrologixSession {
             target: self.target_name.clone(),
             direction: BusDirection::Clear,
             payload: "".into(),
+            eoi: false,
+            stb: None,
+            elapsed_us: start.elapsed().as_micros() as u64,
+        });
+        Ok(())
+    }
+
+    fn go_local(&mut self) -> Result<(), TransportError> {
+        let mut link = self.link.lock();
+        self.ensure_addr(&mut link)?;
+
+        let start = Instant::now();
+        link.handle
+            .write_all(b"++loc\n")
+            .map_err(|e| TransportError::Io(format!("++loc write error: {}", e)))?;
+        link.handle.flush().unwrap_or(());
+
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "prologix".into(),
+            target: self.target_name.clone(),
+            direction: BusDirection::Local,
+            payload: "++loc".into(),
             eoi: false,
             stb: None,
             elapsed_us: start.elapsed().as_micros() as u64,

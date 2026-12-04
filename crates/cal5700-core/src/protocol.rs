@@ -2,8 +2,9 @@
 //! `cal5700-core` (`engine`, `vault`, `report`) and `cal5700-gui`.
 
 use crate::{
-    manual_specs::CalInterval, CalibrationPhase, CalibratorBackupManifest, SampleBurstStats,
-    SpecGrade, WiringGroup,
+    cal72_monitor::{Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis},
+    manual_specs::CalInterval,
+    CalibrationPhase, CalibratorBackupManifest, SampleBurstStats, SpecGrade, WiringGroup,
 };
 use cal5700_instruments::{
     hp3458a::Meter3458ABackup, CalFunction, CalibratorLiveState, CalibratorModel,
@@ -244,6 +245,9 @@ pub enum EngineCommand {
     ScanVisaResources,
     /// Connect and run non-invasive identification + status poll on both endpoints.
     ConnectAndPoll { config: RunConfiguration },
+    /// Safely place calibrator in `STBY`, return 3458A to `TARM AUTO`, send IEEE-488 `GTL`
+    /// (Go-To-Local) to unlock physical front panels, and close pooled gateway handles.
+    DisconnectBench { config: RunConfiguration },
     /// Immediately send `STBY` to the calibrator and abort any active sequence.
     EmergencyStandby,
     /// Run a single phase or an ordered multi-phase campaign.
@@ -298,6 +302,33 @@ pub enum EngineCommand {
     },
     /// Update `SimBench` knobs live during simulated runs.
     UpdateSimKnobs { knobs: SimKnobs },
+    /// Reload saved `CAL? 72` monitor checkpoint and CSV histories from `log_dir`, optionally
+    /// auto-resuming scheduled monitoring if active prior to app restart / OS patching.
+    LoadOrResumeCal72Session {
+        log_dir: PathBuf,
+        allow_auto_resume: bool,
+    },
+    /// Start or resume continuous multi-3458A `CAL? 72` / `U180` drift monitoring.
+    StartCal72Monitor {
+        config: Cal72MonitorConfig,
+        capture_immediately: bool,
+    },
+    /// Stop continuous `CAL? 72` monitoring, unlock front panels (`GTL`), and mark checkpoint inactive.
+    StopCal72Monitor,
+    /// Execute a single immediate `CAL? 72` capture cycle across enabled 3458A slots.
+    TriggerCal72PollNow { config: Cal72MonitorConfig },
+    /// Import an external CSV/DSV/TSV 3458A log into `slot_index` to analyze or seed live monitoring.
+    ImportExternalCal72Log {
+        config: Cal72MonitorConfig,
+        slot_index: usize,
+        external_path: PathBuf,
+        merge_with_existing: bool,
+    },
+    /// Archive and reset the tracked CSV baseline for `slot_index`.
+    ArchiveAndResetCal72Slot {
+        config: Cal72MonitorConfig,
+        slot_index: usize,
+    },
     /// Shut down the worker thread cleanly.
     Shutdown,
 }
@@ -314,6 +345,7 @@ pub enum EngineEvent {
     },
     CalibratorState(CalibratorLiveState),
     MeterState(Meter3458ALiveState),
+    BenchDisconnected,
     PhaseStatus {
         phase: Option<CalibrationPhase>,
         step_title: String,
@@ -356,6 +388,25 @@ pub enum EngineEvent {
     CampaignFinished {
         aborted: bool,
         summary: String,
+    },
+    Cal72SessionLoaded {
+        config: Option<Cal72MonitorConfig>,
+        active: bool,
+        next_due_utc: Option<DateTime<Utc>>,
+        slot_data: Vec<(String, PathBuf, Vec<Cal72Sample>, Cal72SlotAnalysis)>,
+    },
+    Cal72SlotUpdated {
+        slot_id: String,
+        csv_path: PathBuf,
+        samples: Vec<Cal72Sample>,
+        analysis: Cal72SlotAnalysis,
+    },
+    Cal72Status {
+        active: bool,
+        polling_now: bool,
+        status_text: String,
+        last_cycle_utc: Option<DateTime<Utc>>,
+        next_due_utc: Option<DateTime<Utc>>,
     },
     Error {
         context: String,

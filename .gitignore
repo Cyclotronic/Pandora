@@ -7,6 +7,8 @@
 /runs/
 /backups/
 /reports/
+/cal72_logs/
+/temp/
 *.cal5700.local.toml
 *.local.json
 

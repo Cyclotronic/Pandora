@@ -42,6 +42,23 @@ pub struct Meter3458ABackup {
     pub nvram_u132_sha256: Option<String>,
 }
 
+/// Result of a short-term DCV noise, Allan deviation, and `U180` NPLC aperture-ratio probe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DcvStabilityProbe {
+    pub range_v: f64,
+    pub primary_nplc: f64,
+    pub sample_count: usize,
+    pub mean_v: f64,
+    pub rms_noise_v: f64,
+    pub rms_noise_ppm: f64,
+    pub pp_noise_ppm: f64,
+    pub allan_dev_ppm: f64,
+    /// `(mean(NPLC 1) - mean(NPLC 100)) / range_v * 1e6` — probes `U180` switch charge-injection
+    /// and rundown offset consistency across integration apertures.
+    pub nplc1_vs_100_offset_ppm: Option<f64>,
+    pub hardware_errors: Vec<(i32, String)>,
+}
+
 pub struct Hp3458ADriver {
     session: Box<dyn GpibSession>,
     live_state: Meter3458ALiveState,
@@ -125,6 +142,14 @@ impl Hp3458ADriver {
             let _ = self.session.write("TARM AUTO", Duration::from_secs(3));
         }
         self.bus_prepared = false;
+    }
+
+    /// Restores free-running front-panel trigger arm (`TARM AUTO`) and issues IEEE-488 Go-To-Local
+    /// (`GTL`) so the 3458A exits `REM` and unlocks local keypad control.
+    pub fn disconnect_local(&mut self) -> Result<(), MeterError> {
+        self.release_to_free_run();
+        self.session.go_local()?;
+        Ok(())
     }
 
     /// Queries `ID?` after preparing bus framing, boundedly skipping up to 3 in-flight numeric
@@ -244,6 +269,139 @@ impl Hp3458ADriver {
         self.live_state.internal_temp_c = Some(temp);
         self.live_state.updated_at = Utc::now();
         Ok(temp)
+    }
+
+    pub fn query_opt(&mut self) -> Result<String, MeterError> {
+        self.prepare_for_queries()?;
+        let raw = self.session.query("OPT?", Duration::from_secs(5))?;
+        Ok(raw
+            .trim()
+            .strip_prefix("OPT ")
+            .unwrap_or(raw.trim())
+            .trim()
+            .to_string())
+    }
+
+    pub fn query_calnum(&mut self) -> Result<u32, MeterError> {
+        self.prepare_for_queries()?;
+        let raw = self.session.query("CALNUM?", Duration::from_secs(5))?;
+        let cleaned = raw
+            .trim()
+            .strip_prefix("CALNUM ")
+            .unwrap_or(raw.trim())
+            .trim();
+        cleaned
+            .parse::<u32>()
+            .map_err(|e| MeterError::Parse(format!("CALNUM? parse error ({raw:?}): {e}")))
+    }
+
+    /// Queries an indexed calibration constant in `U132` (`CAL? <item>` or `CAL? <item>,<sub_sel>`),
+    /// e.g. `query_cal_constant(72, None)` for the DCV 10 V A3 gain constant, `query_cal_constant(1, Some(1))`
+    /// for the 40 kOhm internal standard, or `query_cal_constant(2, Some(1))` for the 7 V LTZ1000 standard.
+    pub fn query_cal_constant(
+        &mut self,
+        item: u16,
+        sub_sel: Option<u8>,
+    ) -> Result<f64, MeterError> {
+        self.prepare_for_queries()?;
+        let cmd = match sub_sel {
+            Some(s) => format!("CAL? {item},{s}"),
+            None => format!("CAL? {item}"),
+        };
+        let reply = self.session.query(&cmd, Duration::from_secs(5))?;
+        let cleaned = reply
+            .trim()
+            .strip_prefix("CAL ")
+            .unwrap_or(reply.trim())
+            .trim();
+        cleaned
+            .parse::<f64>()
+            .map_err(|e| MeterError::Parse(format!("{cmd} parse error ({reply:?}): {e}")))
+    }
+
+    /// Measures short-term DCV noise (RMS, peak-to-peak, 1-step Allan deviation) and optional
+    /// `NPLC 1` vs `NPLC 100` aperture charge-injection offset on `range_v` (typically `10.0 V`
+    /// with a low-thermal 4-wire short or stable DC reference attached).
+    pub fn measure_dcv_noise_and_aperture_linearity(
+        &mut self,
+        range_v: f64,
+        primary_nplc: f64,
+        samples: usize,
+        check_aperture_linearity: bool,
+    ) -> Result<DcvStabilityProbe, MeterError> {
+        self.prepare_for_queries()?;
+        let t = Duration::from_secs(5);
+        let abs_r = range_v.abs().max(0.1);
+        let n = samples.clamp(3, 200);
+        let nplc = primary_nplc.clamp(0.1, 1000.0);
+
+        self.session.write("MEM OFF", t)?;
+        self.session.write("AZERO ON", t)?;
+        self.session.write("FIXEDZ OFF", t)?;
+        self.session.write("TRIG AUTO", t)?;
+        self.session.write("NRDGS 1,AUTO", t)?;
+        self.session.write(&format!("DCV {abs_r}"), t)?;
+        self.session.write("NDIG 9", t)?;
+        self.live_state.active_function = "DCV".to_string();
+        self.live_state.meter_range = abs_r;
+
+        let rdgs = self.read_burst_streaming(n, nplc, |_, _, _| {})?;
+        let cnt = rdgs.len() as f64;
+        let mean_v = rdgs.iter().sum::<f64>() / cnt;
+        let var_v = if rdgs.len() >= 2 {
+            rdgs.iter().map(|v| (v - mean_v).powi(2)).sum::<f64>() / (cnt - 1.0)
+        } else {
+            0.0
+        };
+        let rms_noise_v = var_v.sqrt();
+        let rms_noise_ppm = (rms_noise_v / abs_r) * 1e6;
+        let min_v = rdgs.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_v = rdgs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let pp_noise_ppm = ((max_v - min_v) / abs_r) * 1e6;
+
+        let allan_dev_ppm = if rdgs.len() >= 2 {
+            let pair_sum: f64 = rdgs
+                .windows(2)
+                .map(|w| {
+                    let dy_ppm = ((w[1] - w[0]) / abs_r) * 1e6;
+                    dy_ppm * dy_ppm
+                })
+                .sum();
+            (pair_sum / (2.0 * ((rdgs.len() - 1) as f64))).sqrt()
+        } else {
+            0.0
+        };
+
+        let nplc1_vs_100_offset_ppm = if check_aperture_linearity {
+            let ref_100_mean = if (nplc - 100.0).abs() <= 1.0 {
+                mean_v
+            } else {
+                let r100 = self.read_burst_streaming(3, 100.0, |_, _, _| {})?;
+                r100.iter().sum::<f64>() / (r100.len() as f64)
+            };
+            let r1 = self.read_burst_streaming(4, 1.0, |_, _, _| {})?;
+            let mean_1 = r1.iter().sum::<f64>() / (r1.len() as f64);
+            // Restore primary NPLC after probe
+            let _ = self.session.write(&format!("NPLC {nplc}"), t);
+            Some(((mean_1 - ref_100_mean) / abs_r) * 1e6)
+        } else {
+            None
+        };
+
+        let hardware_errors = self.drain_errors().unwrap_or_default();
+
+        Ok(DcvStabilityProbe {
+            range_v: abs_r,
+            primary_nplc: nplc,
+            sample_count: rdgs.len(),
+            mean_v,
+            rms_noise_v,
+            rms_noise_ppm,
+            pp_noise_ppm,
+            allan_dev_ppm,
+            nplc1_vs_100_offset_ppm,
+            hardware_errors,
+        })
     }
 
     pub fn run_acal(&mut self, kind: AcalKind) -> Result<f64, MeterError> {

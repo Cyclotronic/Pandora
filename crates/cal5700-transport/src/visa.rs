@@ -21,6 +21,9 @@ pub const VI_SUCCESS_MAX_CNT: i32 = 0x3FFF_0006_u32 as i32;
 pub const VI_SUCCESS_TERM_CHAR: i32 = 0x3FFF_0005_u32 as i32;
 pub const VI_ERROR_TMO: i32 = 0xBFFF_0015_u32 as i32;
 pub const VI_ERROR_RSRC_NFOUND: i32 = 0xBFFF_0011_u32 as i32;
+pub const VI_ERROR_NSUP_OPER: i32 = 0xBFFF_0067_u32 as i32;
+
+pub const VI_GPIB_REN_ADDRESS_GTL: u16 = 6;
 
 pub const VI_ATTR_TMO_VALUE: u32 = 0x3FFF_001A;
 pub const VI_ATTR_SEND_END_EN: u32 = 0x3FFF_0016;
@@ -71,6 +74,7 @@ type PfnViWrite = unsafe extern "system" fn(ViSession, *const u8, u32, *mut u32)
 type PfnViRead = unsafe extern "system" fn(ViSession, *mut u8, u32, *mut u32) -> ViStatus;
 type PfnViReadSTB = unsafe extern "system" fn(ViSession, *mut u16) -> ViStatus;
 type PfnViClear = unsafe extern "system" fn(ViSession) -> ViStatus;
+type PfnViGpibControlREN = unsafe extern "system" fn(ViSession, u16) -> ViStatus;
 type PfnViSetAttribute = unsafe extern "system" fn(ViSession, ViAttr, ViAttrState) -> ViStatus;
 type PfnViStatusDesc = unsafe extern "system" fn(ViObject, ViStatus, *mut i8) -> ViStatus;
 
@@ -101,6 +105,10 @@ pub trait VisaBackend: Send + Sync {
     unsafe fn viRead(&self, vi: ViSession, buf: *mut u8, cnt: u32, retCnt: *mut u32) -> ViStatus;
     unsafe fn viReadSTB(&self, vi: ViSession, status: *mut u16) -> ViStatus;
     unsafe fn viClear(&self, vi: ViSession) -> ViStatus;
+    unsafe fn viGpibControlREN(&self, vi: ViSession, mode: u16) -> ViStatus {
+        let _ = (vi, mode);
+        VI_SUCCESS
+    }
     unsafe fn viSetAttribute(
         &self,
         vi: ViSession,
@@ -124,6 +132,7 @@ pub struct VisaLibrary {
     p_viRead: PfnViRead,
     p_viReadSTB: PfnViReadSTB,
     p_viClear: PfnViClear,
+    p_viGpibControlREN: Option<PfnViGpibControlREN>,
     p_viSetAttribute: PfnViSetAttribute,
     p_viStatusDesc: PfnViStatusDesc,
 }
@@ -186,6 +195,10 @@ impl VisaLibrary {
             let p_viClear: libloading::Symbol<PfnViClear> = lib
                 .get(b"viClear\0")
                 .map_err(|e| TransportError::VisaUnavailable(e.to_string()))?;
+            let p_viGpibControlREN: Option<PfnViGpibControlREN> = lib
+                .get::<PfnViGpibControlREN>(b"viGpibControlREN\0")
+                .ok()
+                .map(|s| *s);
             let p_viSetAttribute: libloading::Symbol<PfnViSetAttribute> = lib
                 .get(b"viSetAttribute\0")
                 .map_err(|e| TransportError::VisaUnavailable(e.to_string()))?;
@@ -203,6 +216,7 @@ impl VisaLibrary {
                 p_viRead: *p_viRead,
                 p_viReadSTB: *p_viReadSTB,
                 p_viClear: *p_viClear,
+                p_viGpibControlREN,
                 p_viSetAttribute: *p_viSetAttribute,
                 p_viStatusDesc: *p_viStatusDesc,
                 _lib: lib,
@@ -258,6 +272,12 @@ impl VisaBackend for VisaLibrary {
     }
     unsafe fn viClear(&self, vi: ViSession) -> ViStatus {
         (self.p_viClear)(vi)
+    }
+    unsafe fn viGpibControlREN(&self, vi: ViSession, mode: u16) -> ViStatus {
+        match self.p_viGpibControlREN {
+            Some(f) => f(vi, mode),
+            None => VI_SUCCESS,
+        }
     }
     unsafe fn viSetAttribute(
         &self,
@@ -698,6 +718,35 @@ impl GpibSession for VisaSession {
         if status < 0 {
             Err(TransportError::Io(format!(
                 "viClear failed: {}",
+                self.backend.describe_status(self.vi, status)
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn go_local(&mut self) -> Result<(), TransportError> {
+        let start = Instant::now();
+        let status = unsafe {
+            self.backend
+                .viGpibControlREN(self.vi, VI_GPIB_REN_ADDRESS_GTL)
+        };
+        if let Some(m) = &self.monitor {
+            m.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "VISA".to_string(),
+                target: self.target_name().to_string(),
+                direction: BusDirection::Local,
+                payload: "GTL".to_string(),
+                eoi: false,
+                stb: None,
+                elapsed_us: start.elapsed().as_micros() as u64,
+            });
+        }
+        if status < 0 && status != VI_ERROR_NSUP_OPER {
+            Err(TransportError::Io(format!(
+                "viGpibControlREN(GTL) failed: {}",
                 self.backend.describe_status(self.vi, status)
             )))
         } else {

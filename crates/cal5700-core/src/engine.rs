@@ -1,6 +1,7 @@
 //! Background calibration, verification, GPIB monitor, and vault worker engine.
 
 use crate::{
+    cal72_monitor::{self, Cal72MonitorConfig, Cal72PollMode, Cal72Sample, Cal72SessionCheckpoint},
     manual_specs::{self, ManualVerificationRow},
     protocol::{
         EngineChannels, EngineCommand, EngineEvent, GateDecision, LiveSampleEvent, LogLevel,
@@ -44,11 +45,48 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
             }
         });
 
+    let (cal_cmd_tx, cal_cmd_rx) = crossbeam_channel::unbounded();
+    let (cal72_cmd_tx, cal72_cmd_rx) = crossbeam_channel::unbounded();
+    let cal72_stop_flag = Arc::new(AtomicBool::new(false));
+    let leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>> =
+        Arc::new(std::sync::Mutex::new(None));
+
+    let cal72_stop_router = cal72_stop_flag.clone();
+    let _ = thread::Builder::new()
+        .name("cal5700-cmd-router".into())
+        .spawn(move || {
+            while let Ok(cmd) = cmd_rx.recv() {
+                match cmd {
+                    EngineCommand::Shutdown => {
+                        let _ = cal_cmd_tx.send(EngineCommand::Shutdown);
+                        let _ = cal72_cmd_tx.send(EngineCommand::Shutdown);
+                        break;
+                    }
+                    EngineCommand::StopCal72Monitor => {
+                        cal72_stop_router.store(true, Ordering::SeqCst);
+                        let _ = cal72_cmd_tx.send(EngineCommand::StopCal72Monitor);
+                    }
+                    EngineCommand::LoadOrResumeCal72Session { .. }
+                    | EngineCommand::StartCal72Monitor { .. }
+                    | EngineCommand::TriggerCal72PollNow { .. }
+                    | EngineCommand::ImportExternalCal72Log { .. }
+                    | EngineCommand::ArchiveAndResetCal72Slot { .. } => {
+                        cal72_stop_router.store(false, Ordering::SeqCst);
+                        let _ = cal72_cmd_tx.send(cmd);
+                    }
+                    other => {
+                        let _ = cal_cmd_tx.send(other);
+                    }
+                }
+            }
+        });
+
     let worker = EngineWorker {
-        hub,
-        cmd_rx,
-        ev_tx,
+        hub: hub.clone(),
+        cmd_rx: cal_cmd_rx,
+        ev_tx: ev_tx.clone(),
         emergency_stop: emergency_stop.clone(),
+        leased_campaign_meter: leased_campaign_meter.clone(),
         active_wiring: None,
         last_calibrator_ep: None,
         last_config: RunConfiguration::default(),
@@ -60,6 +98,26 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
             worker.run();
         })
         .expect("failed to spawn cal5700-engine thread");
+
+    let cal72_worker = Cal72MonitorWorker {
+        hub,
+        cmd_rx: cal72_cmd_rx,
+        ev_tx,
+        stop_flag: cal72_stop_flag,
+        leased_campaign_meter,
+        active: false,
+        config: Cal72MonitorConfig::default(),
+        last_cycle_utc: None,
+        next_due_utc: None,
+        histories: std::collections::BTreeMap::new(),
+    };
+
+    thread::Builder::new()
+        .name("cal5700-cal72-mon".into())
+        .spawn(move || {
+            cal72_worker.run();
+        })
+        .expect("failed to spawn cal5700-cal72-mon thread");
 
     EngineChannels {
         cmd_tx,
@@ -73,9 +131,23 @@ struct EngineWorker {
     cmd_rx: Receiver<EngineCommand>,
     ev_tx: Sender<EngineEvent>,
     emergency_stop: Arc<AtomicBool>,
+    leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
     active_wiring: Option<WiringGroup>,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
+}
+
+struct Cal72MonitorWorker {
+    hub: TransportHub,
+    cmd_rx: Receiver<EngineCommand>,
+    ev_tx: Sender<EngineEvent>,
+    stop_flag: Arc<AtomicBool>,
+    leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
+    active: bool,
+    config: Cal72MonitorConfig,
+    last_cycle_utc: Option<chrono::DateTime<Utc>>,
+    next_due_utc: Option<chrono::DateTime<Utc>>,
+    histories: std::collections::BTreeMap<String, Vec<Cal72Sample>>,
 }
 
 #[derive(Debug)]
@@ -247,6 +319,31 @@ impl EngineWorker {
                     self.log(LogLevel::Success, format!("Connected: {f} + {m}"));
                 }
             }
+            EngineCommand::DisconnectBench { config } => {
+                if let Ok(sess) = self.hub.open_session(
+                    "fluke5700",
+                    config.calibrator_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                ) {
+                    let mut fluke = Fluke5700Driver::new(sess);
+                    let _ = fluke.disconnect_local();
+                }
+                if let Ok(sess) = self.hub.open_session(
+                    "hp3458a",
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                ) {
+                    let mut meter = Hp3458ADriver::new(sess);
+                    let _ = meter.disconnect_local();
+                }
+                self.hub.close_pooled_connections();
+                let _ = self.ev_tx.send(EngineEvent::BenchDisconnected);
+                self.log(
+                    LogLevel::Info,
+                    "Disconnected bench instruments (STBY, TARM AUTO, IEEE-488 GTL local control restored)"
+                        .to_string(),
+                );
+            }
             EngineCommand::ManualReadOnlyQuery {
                 config,
                 target_is_meter,
@@ -355,6 +452,11 @@ impl EngineWorker {
                 include_u132_nvram,
             } => {
                 self.last_config = config.clone();
+                if let Ok(mut lease) = self.leased_campaign_meter.lock() {
+                    *lease = Some(config.meter_endpoint.clone());
+                }
+                let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
+                let _bus_guard = bus_lock.lock();
                 match self.hub.open_session(
                     "hp3458a",
                     config.meter_endpoint.clone(),
@@ -401,6 +503,9 @@ impl EngineWorker {
                         meter.release_to_free_run();
                     }
                     Err(e) => self.emit_error("HP 3458A open", e.to_string()),
+                }
+                if let Ok(mut lease) = self.leased_campaign_meter.lock() {
+                    *lease = None;
                 }
                 self.emit_phase(None, "Idle", 1.0, false);
             }
@@ -602,7 +707,13 @@ impl EngineWorker {
             EngineCommand::StartCampaign { config, phases } => {
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 self.last_config = config.clone();
+                if let Ok(mut lease) = self.leased_campaign_meter.lock() {
+                    *lease = Some(config.meter_endpoint.clone());
+                }
                 let res = self.run_campaign(config, phases);
+                if let Ok(mut lease) = self.leased_campaign_meter.lock() {
+                    *lease = None;
+                }
                 let (aborted, summary) = match res {
                     Ok(msg) => (false, msg),
                     Err(CampaignAbort::EmergencyStop) => (
@@ -645,7 +756,7 @@ impl EngineWorker {
                 }
                 self.log(LogLevel::Warn, "Emergency STANDBY (STBY) executed".into());
             }
-            EngineCommand::ResolveGate { .. } | EngineCommand::Shutdown => {}
+            _ => {}
         }
     }
 
@@ -1744,6 +1855,615 @@ impl EngineWorker {
     }
 }
 
+// ============================================================================
+// Dedicated Concurrent Background Worker: Multi-Unit HP 3458A `CAL? 72` Monitor
+// ============================================================================
+
+impl Cal72MonitorWorker {
+    fn run(mut self) {
+        loop {
+            let next_cmd = if self.active {
+                match self.cmd_rx.recv_timeout(Duration::from_millis(400)) {
+                    Ok(cmd) => Some(cmd),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match self.cmd_rx.recv() {
+                    Ok(cmd) => Some(cmd),
+                    Err(_) => break,
+                }
+            };
+
+            if let Some(cmd) = next_cmd {
+                if matches!(cmd, EngineCommand::Shutdown) {
+                    // Preserve `monitoring_active` in the on-disk checkpoint across app close / OS reboot
+                    // so `LoadOrResumeCal72Session` resumes automatically on relaunch!
+                    break;
+                }
+                self.handle_command(cmd);
+            } else if self.active {
+                let due = self.next_due_utc.map(|t| Utc::now() >= t).unwrap_or(true);
+                if due {
+                    self.execute_cycle();
+                }
+            }
+        }
+    }
+
+    fn handle_command(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::LoadOrResumeCal72Session {
+                log_dir,
+                allow_auto_resume,
+            } => {
+                self.handle_load_or_resume(log_dir, allow_auto_resume);
+            }
+            EngineCommand::StartCal72Monitor {
+                config,
+                capture_immediately,
+            } => {
+                self.handle_start(config, capture_immediately);
+            }
+            EngineCommand::StopCal72Monitor => {
+                self.handle_stop();
+            }
+            EngineCommand::TriggerCal72PollNow { config } => {
+                self.reload_slot_histories(&config);
+                self.config = config;
+                self.execute_cycle();
+            }
+            EngineCommand::ImportExternalCal72Log {
+                config,
+                slot_index,
+                external_path,
+                merge_with_existing,
+            } => {
+                self.handle_import_external(config, slot_index, external_path, merge_with_existing);
+            }
+            EngineCommand::ArchiveAndResetCal72Slot { config, slot_index } => {
+                self.handle_archive_reset_slot(config, slot_index);
+            }
+            _ => {}
+        }
+    }
+
+    fn log(&self, level: LogLevel, message: String) {
+        let _ = self.ev_tx.send(EngineEvent::Log {
+            timestamp: Utc::now(),
+            level,
+            message,
+        });
+    }
+
+    fn emit_error(&self, context: &str, message: String) {
+        self.log(LogLevel::Error, format!("{context}: {message}"));
+        let _ = self.ev_tx.send(EngineEvent::Error {
+            context: context.to_string(),
+            message,
+        });
+    }
+
+    fn reload_slot_histories(&mut self, config: &Cal72MonitorConfig) {
+        for slot in &config.slots {
+            let csv_path = slot.resolved_csv_path(&config.log_dir);
+            if let Ok(samples) = cal72_monitor::load_slot_csv(&csv_path, &slot.slot_id) {
+                self.histories.insert(slot.slot_id.clone(), samples);
+            }
+        }
+    }
+
+    fn save_checkpoint(&self) {
+        let ckpt = Cal72SessionCheckpoint {
+            schema_version: 1,
+            updated_at_utc: Utc::now(),
+            monitoring_active: self.active,
+            last_cycle_utc: self.last_cycle_utc,
+            next_due_utc: self.next_due_utc,
+            config: self.config.clone(),
+        };
+        if let Err(e) = ckpt.save(&self.config.log_dir) {
+            self.log(
+                LogLevel::Warn,
+                format!("Failed to save CAL72 checkpoint: {e}"),
+            );
+        }
+    }
+
+    fn emit_status(&self, polling_now: bool, status_text: impl Into<String>) {
+        let _ = self.ev_tx.send(EngineEvent::Cal72Status {
+            active: self.active,
+            polling_now,
+            status_text: status_text.into(),
+            last_cycle_utc: self.last_cycle_utc,
+            next_due_utc: self.next_due_utc,
+        });
+    }
+
+    fn handle_load_or_resume(&mut self, log_dir: std::path::PathBuf, allow_auto_resume: bool) {
+        let loaded_ckpt = match Cal72SessionCheckpoint::load(&log_dir) {
+            Ok(c) => c,
+            Err(e) => {
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "Could not parse CAL72 checkpoint in {}: {e}",
+                        log_dir.display()
+                    ),
+                );
+                None
+            }
+        };
+
+        let effective_cfg = loaded_ckpt
+            .as_ref()
+            .map(|c| c.config.clone())
+            .unwrap_or_else(|| {
+                let mut c = self.config.clone();
+                c.log_dir = log_dir.clone();
+                c
+            });
+
+        self.config = effective_cfg.clone();
+        self.histories.clear();
+
+        let mut slot_data = Vec::new();
+        for slot in &effective_cfg.slots {
+            let csv_path = slot.resolved_csv_path(&effective_cfg.log_dir);
+            let samples =
+                cal72_monitor::load_slot_csv(&csv_path, &slot.slot_id).unwrap_or_default();
+            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &samples);
+            self.histories.insert(slot.slot_id.clone(), samples.clone());
+            slot_data.push((slot.slot_id.clone(), csv_path, samples, analysis));
+        }
+
+        let should_resume = allow_auto_resume
+            && loaded_ckpt
+                .as_ref()
+                .is_some_and(|c| c.monitoring_active && c.config.auto_resume_on_launch);
+
+        if let Some(ref ckpt) = loaded_ckpt {
+            self.last_cycle_utc = ckpt.last_cycle_utc;
+            self.next_due_utc = ckpt.next_due_utc;
+        }
+        self.active = should_resume;
+
+        let _ = self.ev_tx.send(EngineEvent::Cal72SessionLoaded {
+            config: loaded_ckpt.map(|c| c.config),
+            active: self.active,
+            next_due_utc: self.next_due_utc,
+            slot_data,
+        });
+
+        if should_resume {
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "Auto-resumed background 3458A CAL? 72 monitor from {}",
+                    effective_cfg.log_dir.display()
+                ),
+            );
+            self.emit_status(
+                false,
+                "Resumed active background CAL? 72 monitoring schedule",
+            );
+        } else {
+            self.emit_status(false, "Loaded saved CAL? 72 histories (Idle)");
+        }
+    }
+
+    fn handle_start(&mut self, config: Cal72MonitorConfig, capture_immediately: bool) {
+        self.stop_flag.store(false, Ordering::SeqCst);
+        self.reload_slot_histories(&config);
+        self.config = config;
+        self.active = true;
+
+        for slot in &self.config.slots {
+            let csv_path = slot.resolved_csv_path(&self.config.log_dir);
+            let samples = self
+                .histories
+                .get(&slot.slot_id)
+                .cloned()
+                .unwrap_or_default();
+            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &samples);
+            let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+                slot_id: slot.slot_id.clone(),
+                csv_path,
+                samples,
+                analysis,
+            });
+        }
+
+        if capture_immediately {
+            self.next_due_utc = Some(Utc::now());
+            self.save_checkpoint();
+            self.execute_cycle();
+        } else {
+            let secs = self.config.effective_interval_secs() as i64;
+            self.next_due_utc = Some(Utc::now() + chrono::Duration::seconds(secs));
+            self.save_checkpoint();
+            self.emit_status(
+                false,
+                "Background CAL? 72 monitoring active; waiting for next scheduled cycle",
+            );
+        }
+    }
+
+    fn handle_stop(&mut self) {
+        self.active = false;
+        self.next_due_utc = None;
+        self.save_checkpoint();
+
+        let leased = self
+            .leased_campaign_meter
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+
+        for slot in &self.config.slots {
+            if !slot.enabled || leased.as_ref() == Some(&slot.endpoint) {
+                continue;
+            }
+            let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
+            let _bus_guard = bus_lock.lock();
+            if let Ok(sess) = self.hub.open_session(
+                &format!("hp3458a_{}", slot.slot_id),
+                slot.endpoint.clone(),
+                WriteGateMode::ReadOnly,
+            ) {
+                let mut dmm = Hp3458ADriver::new(sess);
+                let _ = dmm.disconnect_local();
+            }
+        }
+        self.emit_status(false, "Monitoring stopped (idle 3458As returned to LOCAL)");
+        self.log(
+            LogLevel::Info,
+            "Stopped background CAL? 72 drift monitor and returned idle 3458As to local control"
+                .into(),
+        );
+    }
+
+    fn handle_import_external(
+        &mut self,
+        config: Cal72MonitorConfig,
+        slot_index: usize,
+        external_path: std::path::PathBuf,
+        merge_with_existing: bool,
+    ) {
+        self.reload_slot_histories(&config);
+        self.config = config;
+        let Some(slot) = self.config.slots.get(slot_index).cloned() else {
+            self.emit_error("CAL72 import", format!("Invalid slot index {slot_index}"));
+            return;
+        };
+
+        match cal72_monitor::ingest_external_log(&external_path, &slot.slot_id) {
+            Ok(mut imported) => {
+                let imported_cnt = imported.len();
+                let target_csv = slot.resolved_csv_path(&self.config.log_dir);
+                if merge_with_existing {
+                    if let Some(existing) = self.histories.get(&slot.slot_id) {
+                        imported.extend(existing.iter().cloned());
+                    }
+                }
+                cal72_monitor::renormalize_samples(&mut imported);
+                if let Err(e) = cal72_monitor::write_all_samples_csv(&target_csv, &imported) {
+                    self.emit_error("CAL72 CSV write", e.to_string());
+                    return;
+                }
+                let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &imported);
+                self.histories
+                    .insert(slot.slot_id.clone(), imported.clone());
+                self.save_checkpoint();
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+                    slot_id: slot.slot_id.clone(),
+                    csv_path: target_csv.clone(),
+                    samples: imported,
+                    analysis,
+                });
+                self.log(
+                    LogLevel::Success,
+                    format!(
+                        "Imported {imported_cnt} external log rows into {} -> {}",
+                        slot.label,
+                        target_csv.display()
+                    ),
+                );
+            }
+            Err(e) => self.emit_error("External CAL72 log import", e.to_string()),
+        }
+    }
+
+    fn handle_archive_reset_slot(&mut self, config: Cal72MonitorConfig, slot_index: usize) {
+        self.config = config;
+        let Some(slot) = self.config.slots.get(slot_index).cloned() else {
+            return;
+        };
+        let csv_path = slot.resolved_csv_path(&self.config.log_dir);
+        if csv_path.exists() {
+            let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+            let archived = csv_path.with_extension(format!("{stamp}.bak.csv"));
+            let _ = std::fs::rename(&csv_path, &archived);
+            self.log(
+                LogLevel::Info,
+                format!(
+                    "Archived prior {} CSV log -> {}",
+                    slot.label,
+                    archived.display()
+                ),
+            );
+        }
+        self.histories.insert(slot.slot_id.clone(), Vec::new());
+        let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &[]);
+        let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+            slot_id: slot.slot_id,
+            csv_path,
+            samples: Vec::new(),
+            analysis,
+        });
+    }
+
+    fn execute_cycle(&mut self) {
+        let enabled_slots: Vec<_> = self
+            .config
+            .slots
+            .iter()
+            .filter(|s| s.enabled)
+            .cloned()
+            .collect();
+        if enabled_slots.is_empty() {
+            self.emit_status(false, "No 3458A slots enabled");
+            return;
+        }
+
+        let poll_mode = self.config.poll_mode;
+        let run_noise = self.config.run_noise_probe;
+        let noise_nplc = self.config.noise_nplc;
+        let noise_samples = self.config.noise_samples;
+        let run_ap_lin = self.config.run_aperture_linearity_probe;
+        let log_dir = self.config.log_dir.clone();
+        let all_sim = self.config.all_enabled_are_simulated();
+
+        let gate_mode = if poll_mode.runs_acal() || run_noise {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            }
+        } else {
+            WriteGateMode::ReadOnly
+        };
+
+        let mut polled_count = 0usize;
+        let mut deferred_busy_count = 0usize;
+
+        for (idx, slot) in enabled_slots.iter().enumerate() {
+            if self.stop_flag.load(Ordering::SeqCst) {
+                self.active = false;
+                self.next_due_utc = None;
+                self.save_checkpoint();
+                self.emit_status(false, "Monitoring stopped");
+                return;
+            }
+
+            // If this exact 3458A is currently leased by an active foreground Calibration Campaign,
+            // defer just this meter so `ACAL DCV` never collides with `CAL_RNG`, while continuing to
+            // poll all other monitored 3458As uninterrupted! As soon as the campaign finishes, the
+            // lease clears and this meter resumes automatically on the next cycle.
+            let is_leased = self
+                .leased_campaign_meter
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .is_some_and(|leased_ep| leased_ep == slot.endpoint);
+            if is_leased {
+                deferred_busy_count += 1;
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "CAL72 monitor deferred {} during active calibration phase; will resume automatically when calibration finishes",
+                        slot.label
+                    ),
+                );
+                continue;
+            }
+
+            self.emit_status(
+                true,
+                format!(
+                    "Background polling {} ({}/{}) — {}...",
+                    slot.label,
+                    idx + 1,
+                    enabled_slots.len(),
+                    poll_mode.event_tag()
+                ),
+            );
+
+            // Serialize at the physical GPIB interface / gateway level so concurrent threads never
+            // interleave IEEE-488 commands on a shared cable.
+            let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
+            let _bus_guard = bus_lock.lock();
+
+            let target_name = format!("hp3458a_{}", slot.slot_id);
+            let sess = match self
+                .hub
+                .open_session(&target_name, slot.endpoint.clone(), gate_mode)
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    self.emit_error(&format!("{} connect", slot.label), e.to_string());
+                    continue;
+                }
+            };
+
+            let mut dmm = Hp3458ADriver::new(sess);
+            let (id_str, rev_str) = match dmm.identify() {
+                Ok(pair) => pair,
+                Err(e) => {
+                    self.emit_error(&format!("{} identify", slot.label), e.to_string());
+                    continue;
+                }
+            };
+
+            let mut collected_errs = dmm.drain_errors().unwrap_or_default();
+
+            let temp_res = match poll_mode {
+                Cal72PollMode::AcalDcvAndQuery => dmm.run_acal(AcalKind::DcVolts),
+                Cal72PollMode::AcalAllAndQuery => dmm.run_acal(AcalKind::All),
+                Cal72PollMode::PassiveReadOnly => dmm.query_temp_c(),
+            };
+            let temp_c = match temp_res {
+                Ok(t) => t,
+                Err(e) => {
+                    self.emit_error(&format!("{} ACAL/TEMP?", slot.label), e.to_string());
+                    dmm.release_to_free_run();
+                    continue;
+                }
+            };
+
+            let cal72 = match dmm.query_cal_constant(72, None) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.emit_error(&format!("{} CAL? 72", slot.label), e.to_string());
+                    dmm.release_to_free_run();
+                    continue;
+                }
+            };
+            let cal73 = dmm.query_cal_constant(73, None).ok();
+            let cal_40k_ohm = dmm.query_cal_constant(1, Some(1)).ok();
+            let cal_7v_ref = dmm.query_cal_constant(2, Some(1)).ok();
+            let calnum = dmm.query_calnum().ok();
+
+            let (dcv_mean_v, rms_noise_ppm, allan_dev_ppm, nplc1_vs_100_ppm) = if run_noise {
+                match dmm.measure_dcv_noise_and_aperture_linearity(
+                    10.0,
+                    noise_nplc,
+                    noise_samples,
+                    run_ap_lin,
+                ) {
+                    Ok(probe) => {
+                        collected_errs.extend(probe.hardware_errors);
+                        (
+                            Some(probe.mean_v),
+                            Some(probe.rms_noise_ppm),
+                            Some(probe.allan_dev_ppm),
+                            probe.nplc1_vs_100_offset_ppm,
+                        )
+                    }
+                    Err(e) => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!("{} noise/aperture probe warning: {e}", slot.label),
+                        );
+                        (None, None, None, None)
+                    }
+                }
+            } else {
+                (None, None, None, None)
+            };
+
+            if let Ok(post_errs) = dmm.drain_errors() {
+                collected_errs.extend(post_errs);
+            }
+            dmm.release_to_free_run();
+            drop(_bus_guard);
+
+            let err_codes = collected_errs
+                .iter()
+                .map(|(c, m)| format!("{c}:{m}"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+
+            let hist = self.histories.entry(slot.slot_id.clone()).or_default();
+
+            let sample_ts = if all_sim && matches!(slot.endpoint, EndpointConfig::Simulated { .. })
+            {
+                match hist.last() {
+                    Some(prev) => prev.timestamp_utc + chrono::Duration::hours(6),
+                    None => Utc::now(),
+                }
+            } else {
+                Utc::now()
+            };
+
+            let (elapsed_hours, cal72_ppm) = if let Some(first) = hist.first() {
+                let dt_h =
+                    ((sample_ts - first.timestamp_utc).num_milliseconds() as f64) / 3_600_000.0;
+                let c0 = if first.cal72.abs() > 1e-12 {
+                    first.cal72
+                } else {
+                    1.0
+                };
+                (dt_h.max(0.0), ((cal72 - c0) / c0) * 1e6)
+            } else {
+                (0.0, 0.0)
+            };
+
+            let sample = Cal72Sample {
+                timestamp_utc: sample_ts,
+                elapsed_hours,
+                slot_id: slot.slot_id.clone(),
+                meter_id: format!("{id_str} REV {rev_str}"),
+                event_kind: poll_mode.event_tag().to_string(),
+                temp_c,
+                cal72,
+                cal72_ppm,
+                cal73,
+                cal_40k_ohm,
+                cal_7v_ref,
+                calnum,
+                dcv_mean_v,
+                rms_noise_ppm,
+                allan_dev_ppm,
+                nplc1_vs_100_ppm,
+                err_codes,
+            };
+
+            let csv_path = slot.resolved_csv_path(&log_dir);
+            let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
+            hist.push(sample);
+            let samples_snapshot = hist.clone();
+            if let Err(e) = csv_res {
+                self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
+            }
+
+            polled_count += 1;
+            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &samples_snapshot);
+            let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+                slot_id: slot.slot_id.clone(),
+                csv_path,
+                samples: samples_snapshot,
+                analysis,
+            });
+        }
+
+        let now = Utc::now();
+        self.last_cycle_utc = Some(now);
+        let deferred_note = if deferred_busy_count > 0 {
+            format!(" ({deferred_busy_count} busy calibration meter deferred)")
+        } else {
+            String::new()
+        };
+        if self.active {
+            let secs = self.config.effective_interval_secs() as i64;
+            self.next_due_utc = Some(now + chrono::Duration::seconds(secs));
+            self.save_checkpoint();
+            self.emit_status(
+                false,
+                format!(
+                    "Background active — polled {polled_count} unit(s){deferred_note}; next cycle scheduled"
+                ),
+            );
+        } else {
+            self.save_checkpoint();
+            self.emit_status(
+                false,
+                format!(
+                    "Captured single CAL? 72 cycle across {polled_count} unit(s){deferred_note}"
+                ),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2101,5 +2821,209 @@ mod tests {
         assert_eq!(hub.sim_bench.lock().meter.tarm_mode, "AUTO");
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    #[test]
+    fn multi_3458a_cal72_monitor_flags_sn18a_u180_drift_persists_csv_and_auto_resumes() {
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub.clone());
+        let log_dir = std::env::temp_dir().join(format!(
+            "cal5700_multi_cal72_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(7)
+        ));
+        let _ = std::fs::remove_dir_all(&log_dir);
+
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = log_dir.clone();
+        cfg.sim_accelerated_secs = 3600; // manual trigger in deterministic test
+        cfg.noise_samples = 5;
+
+        // Run 8 cycles (= 42 simulated hours across 4 independent 3458A units!)
+        for _ in 0..8 {
+            ch.cmd_tx
+                .send(EngineCommand::TriggerCal72PollNow {
+                    config: cfg.clone(),
+                })
+                .unwrap();
+            let mut updated_slots = 0usize;
+            while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+                if let EngineEvent::Cal72SlotUpdated { .. } = ev {
+                    updated_slots += 1;
+                    if updated_slots == 4 {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(updated_slots, 4);
+        }
+
+        // Start scheduled monitor so checkpoint records `monitoring_active = true`, then simulate reboot!
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: cfg.clone(),
+                capture_immediately: false,
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        std::thread::sleep(Duration::from_millis(60));
+
+        // Spawn fresh engine after "system reboot" and verify auto-resume + SN18A verdicts!
+        let ch2 = spawn_engine_with_hub(hub);
+        ch2.cmd_tx
+            .send(EngineCommand::LoadOrResumeCal72Session {
+                log_dir: log_dir.clone(),
+                allow_auto_resume: true,
+            })
+            .unwrap();
+
+        let mut loaded_ok = false;
+        while let Ok(ev) = ch2.event_rx.recv_timeout(Duration::from_secs(5)) {
+            if let EngineEvent::Cal72SessionLoaded {
+                active, slot_data, ..
+            } = ev
+            {
+                assert!(active, "Monitor must auto-resume after simulated OS reboot");
+                assert_eq!(slot_data.len(), 4);
+                // Slot 1 (`hp3458a_ref`): ReferenceGrade / HealthyPass
+                assert!(matches!(
+                    slot_data[0].3.verdict,
+                    cal72_monitor::U180HealthVerdict::ReferenceGrade
+                        | cal72_monitor::U180HealthVerdict::HealthyPass
+                ));
+                // Slot 3 (`hp3458a_sn18a`): +0.68 ppm/day > 0.43 ppm/day -> Sn18aDriftFail!
+                assert_eq!(
+                    slot_data[2].3.verdict,
+                    cal72_monitor::U180HealthVerdict::Sn18aDriftFail
+                );
+                loaded_ok = true;
+                break;
+            }
+        }
+        assert!(loaded_ok);
+
+        ch2.cmd_tx.send(EngineCommand::StopCal72Monitor).unwrap();
+        let _ = ch2.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&log_dir);
+    }
+
+    #[test]
+    fn cal72_monitor_runs_concurrently_during_and_after_calibration_campaign() {
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub);
+        let log_dir = std::env::temp_dir().join(format!(
+            "cal5700_concurrent_cal72_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(99)
+        ));
+        let _ = std::fs::remove_dir_all(&log_dir);
+
+        // Configure Slot 1 to share the exact calibration 3458A (`hp3458a`, pad 22) while Slots 2..4
+        // monitor independent 3458As (`pad 23..25`).
+        let mut cal72_cfg = Cal72MonitorConfig::new_with_mode(true);
+        cal72_cfg.log_dir = log_dir.clone();
+        cal72_cfg.sim_accelerated_secs = 1;
+        cal72_cfg.noise_samples = 3;
+        cal72_cfg.slots[0].endpoint = EndpointConfig::Simulated {
+            profile: "hp3458a".into(),
+            pad: 22,
+        };
+
+        // Start a calibration campaign that PAUSES at an operator wiring gate (`auto_confirm_gates_in_sim = false`)!
+        let run_cfg = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            enabled_functions: vec!["DCV".into()],
+            perform_adjustment: false,
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: false, // Pauses `cal5700-engine` at WiringChange modal!
+            readings_per_point: 3,
+            output_dir: log_dir.join("reports"),
+            ..RunConfiguration::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: run_cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        let mut saw_gate = false;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(3)) {
+            if matches!(ev, EngineEvent::GatePending(_)) {
+                saw_gate = true;
+                break;
+            }
+        }
+        assert!(saw_gate, "Campaign should pause at operator wiring gate");
+
+        // While `cal5700-engine` is blocked waiting on operator confirmation, trigger background CAL72!
+        // Slots 2, 3, and 4 MUST poll right away on `cal5700-cal72-mon`, while Slot 1 (`pad 22`) is
+        // safely deferred because it is leased to the active calibration campaign!
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: cal72_cfg.clone(),
+                capture_immediately: true,
+            })
+            .unwrap();
+
+        let mut during_campaign_slots = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(EngineEvent::Cal72SlotUpdated {
+                slot_id, samples, ..
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(100))
+            {
+                if !samples.is_empty() {
+                    during_campaign_slots.push(slot_id);
+                    if during_campaign_slots.len() >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(during_campaign_slots.contains(&"slot_2".to_string()));
+        assert!(during_campaign_slots.contains(&"slot_3".to_string()));
+        assert!(during_campaign_slots.contains(&"slot_4".to_string()));
+        assert!(
+            !during_campaign_slots.contains(&"slot_1".to_string()),
+            "Leased campaign 3458A must not be interrupted with ACAL DCV mid-campaign"
+        );
+
+        // Now finish/abort the calibration campaign (`AbortToStandby`) -> lease releases, and
+        // continuous background CAL72 monitoring automatically picks up `slot_1` as well!
+        ch.cmd_tx
+            .send(EngineCommand::ResolveGate {
+                decision: GateDecision::AbortToStandby,
+            })
+            .unwrap();
+
+        let mut saw_slot1_after_campaign = false;
+        let deadline2 = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline2 {
+            if let Ok(EngineEvent::Cal72SlotUpdated {
+                slot_id, samples, ..
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(150))
+            {
+                if slot_id == "slot_1" && !samples.is_empty() {
+                    saw_slot1_after_campaign = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_slot1_after_campaign,
+            "Continuous background CAL72 monitor must automatically resume polling slot_1 once calibration finishes"
+        );
+
+        ch.cmd_tx.send(EngineCommand::StopCal72Monitor).unwrap();
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&log_dir);
     }
 }

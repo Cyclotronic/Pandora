@@ -322,7 +322,8 @@ fn parse_rom_quantity(text: &str) -> Result<(f64, Option<&'static str>), ()> {
 // 3. Shared SimBench & Sim5720AState
 // ============================================================================
 
-/// Shared virtual calibration bench connecting `Sim5720AState` (pad 9) and `Sim3458AState` (pad 25).
+/// Shared virtual calibration bench connecting `Sim5720AState` (pad 9), primary `Sim3458AState`
+/// (pad 22/25), and any number of auxiliary `Sim3458AState` units for multi-meter `CAL? 72` monitoring.
 pub struct SimBench {
     pub fast_settle: bool,
     pub inject_linear_drift_ppm_per_read: f64,
@@ -330,6 +331,7 @@ pub struct SimBench {
     pub ambient_temp_c: f64,
     pub calibrator: Sim5720AState,
     pub meter: Sim3458AState,
+    pub extra_meters: BTreeMap<String, Sim3458AState>,
 }
 
 impl Default for SimBench {
@@ -351,6 +353,21 @@ impl SimBench {
             ambient_temp_c: 23.0,
             calibrator: Sim5720AState::new(seed ^ 0x5720_AAAA_5555_0009),
             meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
+            extra_meters: BTreeMap::new(),
+        }
+    }
+
+    pub fn ensure_extra_meter(&mut self, key: &str, profile: &str, pad: u8) {
+        if !self.extra_meters.contains_key(key) {
+            let mut h = 0xCBF2_9CE4_8422_2325u64 ^ (pad as u64);
+            for b in key.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01B3);
+            }
+            self.extra_meters.insert(
+                key.to_string(),
+                Sim3458AState::from_profile(h, profile, pad),
+            );
         }
     }
 }
@@ -1649,8 +1666,20 @@ pub struct Sim3458AState {
     pub lfilter: bool,
     pub calnum: u32,
     pub calstr: String,
+    pub firmware_rev: String,
+    pub opt_string: String,
     pub internal_temp_base_c: f64,
     pub last_acal_temp_c: Option<f64>,
+    pub cal_40k_ohm: f64,
+    pub cal_7v_ref: f64,
+    pub cal72_base: f64,
+    pub cal72_active: f64,
+    pub u180_drift_ppm_per_day: f64,
+    pub tempco_ppm_per_c: f64,
+    pub zero_noise_nplc100_ppm: f64,
+    pub nplc1_aperture_offset_ppm: f64,
+    pub sim_hours_per_acal: f64,
+    pub sim_elapsed_hours: f64,
     pub read_count: usize,
     pub errors: VecDeque<(i32, String)>,
 
@@ -1676,13 +1705,99 @@ impl Sim3458AState {
             lfilter: false,
             calnum: 42,
             calstr: "2025-11-15 LAB STD".to_string(),
+            firmware_rev: "9,2".to_string(),
+            opt_string: "0,0".to_string(),
             internal_temp_base_c: 31.4,
             last_acal_temp_c: Some(31.4),
+            cal_40k_ohm: 39_999.871_45,
+            cal_7v_ref: 7.180_754_38,
+            cal72_base: 0.997_711_42,
+            cal72_active: 0.997_711_42,
+            u180_drift_ppm_per_day: 0.018,
+            tempco_ppm_per_c: -0.14,
+            zero_noise_nplc100_ppm: 0.008,
+            nplc1_aperture_offset_ppm: 0.0,
+            sim_hours_per_acal: 0.0,
+            sim_elapsed_hours: 0.0,
             read_count: 0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
         }
+    }
+
+    /// Creates a simulated 3458A personality tuned for multi-meter `CAL? 72` / `U180` evaluation:
+    /// - `hp3458a_ref` (or pad 22): Opt 002 reference grade (`+0.015 ppm/day`, `-0.11 ppm/°C`)
+    /// - `hp3458a_good` (or pad 23): Healthy standard A3 (`-0.042 ppm/day`, `-0.24 ppm/°C`)
+    /// - `hp3458a_sn18a` (or pad 24): Service Note 3458A-18A `U180` drift (`+0.68 ppm/day` > `0.43` limit, `+0.42 ppm` NPLC 1/100 charge-injection offset)
+    /// - `hp3458a_tempco` (or pad 25): Elevated thermal sensitivity (`-0.16 ppm/day`, `-0.62 ppm/°C`)
+    pub fn from_profile(seed: u64, profile: &str, pad: u8) -> Self {
+        let mut s = Self::new(seed);
+        let p = profile.to_ascii_lowercase();
+        s.sim_hours_per_acal = 6.0;
+        if p.contains("sn18") || p.contains("u180") || p.contains("drift") || pad == 24 {
+            s.calnum = 67;
+            s.calstr = "2023-05-19 BENCH C".to_string();
+            s.firmware_rev = "8,2".to_string();
+            s.internal_temp_base_c = 38.2;
+            s.last_acal_temp_c = Some(38.2);
+            s.cal_40k_ohm = 39_998.912_10;
+            s.cal_7v_ref = 7.142_318_90;
+            s.cal72_base = 0.996_892_30;
+            s.cal72_active = 0.996_892_30;
+            s.u180_drift_ppm_per_day = 0.68;
+            s.tempco_ppm_per_c = -0.31;
+            s.zero_noise_nplc100_ppm = 0.029;
+            s.nplc1_aperture_offset_ppm = 0.42;
+        } else if p.contains("tempco") || p.contains("warm") || pad == 25 {
+            s.calnum = 51;
+            s.calstr = "2024-02-10 BENCH D".to_string();
+            s.internal_temp_base_c = 40.6;
+            s.last_acal_temp_c = Some(40.6);
+            s.cal_40k_ohm = 40_000.310_40;
+            s.cal_7v_ref = 7.195_104_22;
+            s.cal72_base = 0.997_340_88;
+            s.cal72_active = 0.997_340_88;
+            s.u180_drift_ppm_per_day = -0.15;
+            s.tempco_ppm_per_c = -0.62;
+            s.zero_noise_nplc100_ppm = 0.014;
+            s.nplc1_aperture_offset_ppm = 0.09;
+        } else if p.contains("good") || p.contains("unit2") || pad == 23 {
+            s.calnum = 38;
+            s.calstr = "2025-06-04 BENCH B".to_string();
+            s.internal_temp_base_c = 36.8;
+            s.last_acal_temp_c = Some(36.8);
+            s.cal_40k_ohm = 40_000.118_50;
+            s.cal_7v_ref = 7.163_892_11;
+            s.cal72_base = 0.998_104_15;
+            s.cal72_active = 0.998_104_15;
+            s.u180_drift_ppm_per_day = -0.042;
+            s.tempco_ppm_per_c = -0.24;
+            s.zero_noise_nplc100_ppm = 0.010;
+            s.nplc1_aperture_offset_ppm = -0.04;
+        } else {
+            s.calnum = 29;
+            s.calstr = "2025-11-15 OPT002 REF".to_string();
+            s.opt_string = "0,002".to_string();
+            s.internal_temp_base_c = 34.9;
+            s.last_acal_temp_c = Some(34.9);
+            s.u180_drift_ppm_per_day = 0.015;
+            s.tempco_ppm_per_c = -0.11;
+            s.zero_noise_nplc100_ppm = 0.007;
+            s.nplc1_aperture_offset_ppm = 0.02;
+        }
+        s
+    }
+
+    fn current_simulated_temp_c(&mut self, ambient_temp_c: f64) -> f64 {
+        let ambient_delta = ambient_temp_c - 23.0;
+        let diurnal = if self.sim_hours_per_acal > 0.0 {
+            let phase = (self.sim_elapsed_hours / 24.0) * 2.0 * std::f64::consts::PI;
+            1.35 * phase.sin() + 0.45 * (phase * 0.37).cos()
+        } else {
+            0.0
+        };
+        self.internal_temp_base_c + ambient_delta + diurnal + self.rng.gauss(0.0, 0.02)
     }
 
     /// Configures the simulated 3458A to match a cold power-on bench instrument:
@@ -1791,15 +1906,14 @@ impl Sim3458AState {
                 self.push_meter_reply("HP3458A".to_string());
             }
             "REV?" => {
-                let s = self.format_q("REV", "9,2".to_string());
+                let s = self.format_q("REV", self.firmware_rev.clone());
                 self.push_meter_reply(s);
             }
             "OPT?" => {
-                self.push_meter_reply("0,0".to_string());
+                self.push_meter_reply(self.opt_string.clone());
             }
             "TEMP?" => {
-                let ambient_delta = ambient_temp_c - 23.0;
-                let t = self.internal_temp_base_c + ambient_delta + self.rng.gauss(0.0, 0.015);
+                let t = self.current_simulated_temp_c(ambient_temp_c);
                 let s = self.format_q("TEMP", format!("{t:.2}"));
                 self.push_meter_reply(s);
             }
@@ -1824,11 +1938,19 @@ impl Sim3458AState {
                 self.push_meter_reply(s);
             }
             "CAL?" => {
-                if let Ok(idx) = arg_raw.parse::<u16>() {
-                    if (1..=75).contains(&idx) {
-                        let val = match idx {
-                            1 => 7.1512384,  // LTZ1000 7V DC reference
-                            2 => 10000.0485, // 10 kOhm reference resistor
+                let mut parts = arg_raw.split(',').map(str::trim);
+                let first = parts.next().unwrap_or("");
+                let sub_sel = parts.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
+                if let Ok(idx) = first.parse::<u16>() {
+                    if (1..=255).contains(&idx) {
+                        let val = match (idx, sub_sel) {
+                            (1, 0) => 40_000.0,
+                            (1, _) => self.cal_40k_ohm,
+                            (2, 0) => 7.200_000_0,
+                            (2, _) => self.cal_7v_ref,
+                            (72, 0) => 1.0,
+                            (72, _) => self.cal72_active,
+                            (73, _) => self.cal72_active * 1.000_142_3,
                             _ => 1.0 + ((idx as f64) * 1.37e-6),
                         };
                         let s = self.format_q("CAL", format!("{val:+.8E}"));
@@ -1879,10 +2001,24 @@ impl Sim3458AState {
                 let up = arg_raw.to_uppercase();
                 if matches!(
                     up.as_str(),
-                    "ALL" | "DCV" | "OHMS" | "AC" | "1" | "2" | "3" | "0"
+                    "ALL" | "DCV" | "OHMS" | "AC" | "1" | "2" | "3" | "0" | "4"
                 ) {
-                    let ambient_delta = ambient_temp_c - 23.0;
-                    self.last_acal_temp_c = Some(self.internal_temp_base_c + ambient_delta);
+                    if self.sim_hours_per_acal > 0.0 {
+                        self.sim_elapsed_hours += self.sim_hours_per_acal;
+                    }
+                    let acal_temp = self.current_simulated_temp_c(ambient_temp_c);
+                    self.last_acal_temp_c = Some(acal_temp);
+                    // On real 3458A hardware, `CAL? 72` updates in CalRAM only when `ACAL DCV`
+                    // (`1`) or `ACAL ALL` (`0`) executes.
+                    if matches!(up.as_str(), "ALL" | "DCV" | "0" | "1") {
+                        let days = self.sim_elapsed_hours / 24.0;
+                        let dt_c = acal_temp - self.internal_temp_base_c;
+                        let acal_noise_ppm = self.rng.gauss(0.0, 0.025);
+                        let total_ppm = self.u180_drift_ppm_per_day * days
+                            + self.tempco_ppm_per_c * dt_c
+                            + acal_noise_ppm;
+                        self.cal72_active = self.cal72_base * (1.0 + total_ppm * 1e-6);
+                    }
                 } else {
                     self.push_error(105, "INVALID ACAL PARAMETER");
                 }
@@ -2062,11 +2198,20 @@ impl Sim3458AState {
 
         let f = self.active_function.as_str();
         let Some(term_val) = calibrator.terminal_output() else {
-            // Calibrator in STBY (open output relays): Ohms sees open-circuit overload!
+            // Calibrator in STBY (open output relays / shorted DMM zero check): Ohms sees overload!
             if f == "OHM" || f == "OHMF" {
                 return OVERLOAD_STR.to_string();
             }
-            let open_noise = self.rng.gauss(0.0, 1.5e-8);
+            let nplc_scale = (100.0 / self.nplc.max(0.01)).sqrt();
+            let sigma_v = self.meter_range * (self.zero_noise_nplc100_ppm * 1e-6) * nplc_scale;
+            let aperture_bias_v = if self.nplc <= 2.0 {
+                self.meter_range * (self.nplc1_aperture_offset_ppm * 1e-6)
+            } else if self.nplc <= 15.0 {
+                self.meter_range * (self.nplc1_aperture_offset_ppm * 0.18 * 1e-6)
+            } else {
+                0.0
+            };
+            let open_noise = self.rng.gauss(aperture_bias_v, sigma_v.max(1.5e-8));
             return fmt_sci_c(open_noise, 9, true);
         };
 
@@ -2234,6 +2379,21 @@ impl SimSession {
             || (self.pad != 4 && self.pad != 9 && self.target_name.to_uppercase().contains("3458"))
     }
 
+    fn extra_meter_key(&self) -> Option<(String, String, u8)> {
+        if !self.is_meter() {
+            return None;
+        }
+        if let EndpointConfig::Simulated { ref profile, pad } = self.endpoint {
+            let p = profile.trim();
+            let pl = p.to_ascii_lowercase();
+            let is_default_single = (pl == "3458a" || pl == "hp3458a") && (pad == 22 || pad == 25);
+            if !is_default_single {
+                return Some((format!("{pl}@{pad}"), p.to_string(), pad));
+            }
+        }
+        None
+    }
+
     fn emit(
         &self,
         direction: BusDirection,
@@ -2298,21 +2458,42 @@ impl GpibSession for SimSession {
                 std::thread::sleep(Duration::from_millis(2));
             }
             if self.is_meter() {
-                let SimBench {
-                    ambient_temp_c,
-                    inject_linear_drift_ppm_per_read,
-                    inject_outlier_every_n,
-                    ref calibrator,
-                    ref mut meter,
-                    ..
-                } = *b;
-                meter.handle_command_chain(
-                    cmd,
-                    calibrator,
-                    ambient_temp_c,
-                    inject_linear_drift_ppm_per_read,
-                    inject_outlier_every_n,
-                );
+                if let Some((key, profile, pad)) = self.extra_meter_key() {
+                    b.ensure_extra_meter(&key, &profile, pad);
+                    let SimBench {
+                        ambient_temp_c,
+                        inject_linear_drift_ppm_per_read,
+                        inject_outlier_every_n,
+                        ref calibrator,
+                        ref mut extra_meters,
+                        ..
+                    } = *b;
+                    if let Some(m) = extra_meters.get_mut(&key) {
+                        m.handle_command_chain(
+                            cmd,
+                            calibrator,
+                            ambient_temp_c,
+                            inject_linear_drift_ppm_per_read,
+                            inject_outlier_every_n,
+                        );
+                    }
+                } else {
+                    let SimBench {
+                        ambient_temp_c,
+                        inject_linear_drift_ppm_per_read,
+                        inject_outlier_every_n,
+                        ref calibrator,
+                        ref mut meter,
+                        ..
+                    } = *b;
+                    meter.handle_command_chain(
+                        cmd,
+                        calibrator,
+                        ambient_temp_c,
+                        inject_linear_drift_ppm_per_read,
+                        inject_outlier_every_n,
+                    );
+                }
             } else {
                 b.calibrator.handle_command_chain(cmd);
             }
@@ -2337,7 +2518,14 @@ impl GpibSession for SimSession {
         let next_reply = {
             let mut b = self.bench.lock();
             if self.is_meter() {
-                b.meter.tx_queue.pop_front()
+                if let Some((key, profile, pad)) = self.extra_meter_key() {
+                    b.ensure_extra_meter(&key, &profile, pad);
+                    b.extra_meters
+                        .get_mut(&key)
+                        .and_then(|m| m.tx_queue.pop_front())
+                } else {
+                    b.meter.tx_queue.pop_front()
+                }
             } else {
                 b.calibrator.tx_queue.pop_front()
             }
@@ -2376,9 +2564,14 @@ impl GpibSession for SimSession {
     fn read_stb(&mut self) -> Result<u8, TransportError> {
         let start = Instant::now();
         let stb = {
-            let b = self.bench.lock();
+            let mut b = self.bench.lock();
             if self.is_meter() {
-                b.meter.stb_byte()
+                if let Some((key, profile, pad)) = self.extra_meter_key() {
+                    b.ensure_extra_meter(&key, &profile, pad);
+                    b.extra_meters.get(&key).map(|m| m.stb_byte()).unwrap_or(0)
+                } else {
+                    b.meter.stb_byte()
+                }
             } else {
                 b.calibrator.stb_byte()
             }
@@ -2398,7 +2591,14 @@ impl GpibSession for SimSession {
         {
             let mut b = self.bench.lock();
             if self.is_meter() {
-                b.meter.clear_io();
+                if let Some((key, profile, pad)) = self.extra_meter_key() {
+                    b.ensure_extra_meter(&key, &profile, pad);
+                    if let Some(m) = b.extra_meters.get_mut(&key) {
+                        m.clear_io();
+                    }
+                } else {
+                    b.meter.clear_io();
+                }
             } else {
                 b.calibrator.clear_io();
             }
@@ -2410,6 +2610,17 @@ impl GpibSession for SimSession {
             false,
             None,
             start.elapsed(),
+        );
+        Ok(())
+    }
+
+    fn go_local(&mut self) -> Result<(), TransportError> {
+        self.emit(
+            BusDirection::Local,
+            "GTL".to_string(),
+            false,
+            None,
+            Duration::ZERO,
         );
         Ok(())
     }
@@ -2894,9 +3105,13 @@ mod tests {
         assert!((diff_2_0_ppm - 4.0).abs() < 0.5, "got {diff_2_0_ppm}");
         assert!(spike_3_2_ppm > 20.0, "got {spike_3_2_ppm}");
 
-        // CAL? 1..75 and signed 16-bit MREAD across 0x60000..=0x60FFF
-        let c1: f64 = dmm.query("CAL? 1", t).unwrap().parse().unwrap();
-        assert!((c1 - 7.1512384).abs() < 1e-6);
+        // CAL? 1 (40 kOhm ref), CAL? 2 (7.2V LTZ1000 ref), CAL? 72 (DCV 10V A3 gain), and signed 16-bit MREAD
+        let c1: f64 = dmm.query("CAL? 1,1", t).unwrap().parse().unwrap();
+        let c2: f64 = dmm.query("CAL? 2,1", t).unwrap().parse().unwrap();
+        let c72: f64 = dmm.query("CAL? 72", t).unwrap().parse().unwrap();
+        assert!((c1 - 39_999.871_45).abs() < 1e-3);
+        assert!((c2 - 7.180_754_38).abs() < 1e-6);
+        assert!((c72 - 0.997_711_42).abs() < 1e-6);
 
         let w0: i32 = dmm
             .query(&format!("MREAD {}", 0x60000), t)

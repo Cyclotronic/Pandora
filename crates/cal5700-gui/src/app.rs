@@ -2,18 +2,20 @@
 //! non-blocking `EngineEvent` pump, and automated OpenGL screenshot review driver.
 
 use crate::panels::{
-    connection::ConnectionPanel, gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
-    plots::PlotsPanel, results::ResultsPanel, sequencer::SequencerPanel, vault::VaultPanel,
+    cal72_monitor::Cal72MonitorPanel, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
+    header::HeaderPanel, modals::Modals, plots::PlotsPanel, results::ResultsPanel,
+    sequencer::SequencerPanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
 use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
 use cal5700_core::{
-    CalibrationPhase, ConstantCategory, ConstantDiffRow, EngineChannels, EngineCommand,
-    EngineEvent, LiveSampleEvent, LogLevel, OperatorGate, RangePointResult, RestoreSummary,
-    RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison,
-    WiringGroup,
+    analyze_slot, renormalize_samples, Cal72MonitorConfig, Cal72PollMode, Cal72Sample,
+    Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase, ConstantCategory, ConstantDiffRow,
+    EngineChannels, EngineCommand, EngineEvent, LiveSampleEvent, LogLevel, OperatorGate,
+    RangePointResult, RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs,
+    SpecGrade, VaultComparison, WiringGroup,
 };
 use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
 use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
@@ -30,6 +32,7 @@ pub enum WorkspaceTab {
     GraphAndResults = 2,
     Vault = 3,
     GpibMonitor = 4,
+    Cal72Monitor = 5,
 }
 
 /// Guided workflow procedure preset cards.
@@ -141,6 +144,70 @@ impl EndpointFormState {
             },
         }
     }
+
+    pub fn from_endpoint(ep: &EndpointConfig) -> Self {
+        let mut s = Self::default_meter(false);
+        match ep {
+            EndpointConfig::Visa { resource } => {
+                s.backend_idx = 0;
+                s.visa_resource = resource.clone();
+            }
+            EndpointConfig::PrologixEthernet {
+                host,
+                port,
+                pad,
+                sad,
+            } => {
+                s.backend_idx = 1;
+                s.prologix_host = host.clone();
+                s.prologix_port = *port;
+                s.prologix_pad = *pad;
+                s.prologix_sad_enabled = sad.is_some();
+                s.prologix_sad = sad.unwrap_or(0);
+            }
+            EndpointConfig::PrologixUsb {
+                port_name,
+                baud_rate,
+                pad,
+                ..
+            } => {
+                s.backend_idx = 2;
+                s.usb_port_name = port_name.clone();
+                s.usb_baud_rate = *baud_rate;
+                s.usb_pad = *pad;
+            }
+            EndpointConfig::Vxi11Lan {
+                host,
+                interface,
+                pad,
+            } => {
+                s.backend_idx = 3;
+                s.vxi11_host = host.clone();
+                s.vxi11_interface = interface.clone();
+                s.vxi11_pad = *pad;
+            }
+            EndpointConfig::Simulated { profile, pad } => {
+                s.backend_idx = 4;
+                s.sim_profile = profile.clone();
+                s.sim_pad = *pad;
+            }
+        }
+        s
+    }
+}
+
+/// UI state for one monitored HP/Agilent/Keysight 3458A unit in the `CAL72` Monitor workspace.
+#[derive(Debug, Clone)]
+pub struct Cal72SlotUiState {
+    pub slot_id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub visible_on_plot: bool,
+    pub ep_form: EndpointFormState,
+    pub csv_path: Option<PathBuf>,
+    pub samples: Vec<Cal72Sample>,
+    pub analysis: Cal72SlotAnalysis,
+    pub confirm_reset_armed: bool,
 }
 
 /// Optional automated screenshot-tour state (`--capture-screenshots <dir>`).
@@ -251,6 +318,34 @@ pub struct Cal5700App {
     pub workflow_preset_name_input: String,
     pub preset_status_note: Option<String>,
 
+    // Multi-Unit 3458A CAL? 72 & U180 Background Monitor State
+    pub cal72_slots: Vec<Cal72SlotUiState>,
+    pub cal72_poll_mode: Cal72PollMode,
+    pub cal72_interval_minutes: u32,
+    pub cal72_sim_accel_secs: u32,
+    pub cal72_run_noise_probe: bool,
+    pub cal72_noise_nplc: f64,
+    pub cal72_noise_samples: usize,
+    pub cal72_run_aperture_probe: bool,
+    pub cal72_auto_resume_on_launch: bool,
+    pub cal72_log_dir_text: String,
+    pub cal72_active: bool,
+    pub cal72_polling_now: bool,
+    pub cal72_status_text: String,
+    pub cal72_last_cycle_utc: Option<DateTime<Utc>>,
+    pub cal72_next_due_utc: Option<DateTime<Utc>>,
+    pub cal72_setup_open: bool,
+    pub cal72_show_temp_decoupled: bool,
+    pub cal72_show_sn18a_cone: bool,
+    pub cal72_plot_x_days: bool,
+    pub cal72_show_tempco_scatter: bool,
+    pub cal72_noise_submode: usize,
+    pub cal72_table_subtab: usize,
+    pub cal72_selected_slot_idx: usize,
+    pub cal72_import_slot_idx: usize,
+    pub cal72_import_path_text: String,
+    pub cal72_import_merge: bool,
+
     // Automated Visual QA Tour
     pub screenshot_tour: Option<ScreenshotTour>,
 }
@@ -275,6 +370,23 @@ impl Cal5700App {
             perform_adjustment: false,
             ..Default::default()
         };
+
+        let default_c72 = Cal72MonitorConfig::new_with_mode(start_in_sim);
+        let cal72_slots = default_c72
+            .slots
+            .iter()
+            .map(|sc| Cal72SlotUiState {
+                slot_id: sc.slot_id.clone(),
+                label: sc.label.clone(),
+                enabled: sc.enabled,
+                visible_on_plot: true,
+                ep_form: EndpointFormState::from_endpoint(&sc.endpoint),
+                csv_path: sc.csv_override.clone(),
+                samples: Vec::new(),
+                analysis: analyze_slot(&sc.slot_id, &[]),
+                confirm_reset_armed: false,
+            })
+            .collect();
 
         Self {
             channels,
@@ -359,7 +471,58 @@ impl Cal5700App {
             bench_preset_name_input: String::new(),
             workflow_preset_name_input: String::new(),
             preset_status_note: None,
+            cal72_slots,
+            cal72_poll_mode: default_c72.poll_mode,
+            cal72_interval_minutes: default_c72.interval_minutes,
+            cal72_sim_accel_secs: default_c72.sim_accelerated_secs,
+            cal72_run_noise_probe: default_c72.run_noise_probe,
+            cal72_noise_nplc: default_c72.noise_nplc,
+            cal72_noise_samples: default_c72.noise_samples,
+            cal72_run_aperture_probe: default_c72.run_aperture_linearity_probe,
+            cal72_auto_resume_on_launch: default_c72.auto_resume_on_launch,
+            cal72_log_dir_text: "cal72_logs".to_string(),
+            cal72_active: false,
+            cal72_polling_now: false,
+            cal72_status_text: "Idle — select up to 4 (or more) 3458As and click Start".into(),
+            cal72_last_cycle_utc: None,
+            cal72_next_due_utc: None,
+            cal72_setup_open: true,
+            cal72_show_temp_decoupled: true,
+            cal72_show_sn18a_cone: true,
+            cal72_plot_x_days: true,
+            cal72_show_tempco_scatter: false,
+            cal72_noise_submode: 0,
+            cal72_table_subtab: 0,
+            cal72_selected_slot_idx: 0,
+            cal72_import_slot_idx: 0,
+            cal72_import_path_text: String::new(),
+            cal72_import_merge: true,
             screenshot_tour: None,
+        }
+    }
+
+    pub fn build_cal72_config(&self) -> Cal72MonitorConfig {
+        Cal72MonitorConfig {
+            slots: self
+                .cal72_slots
+                .iter()
+                .map(|s| Cal72SlotConfig {
+                    slot_id: s.slot_id.clone(),
+                    label: s.label.clone(),
+                    enabled: s.enabled,
+                    endpoint: s.ep_form.to_endpoint(),
+                    csv_override: None,
+                })
+                .collect(),
+            poll_mode: self.cal72_poll_mode,
+            interval_minutes: self.cal72_interval_minutes.max(1),
+            sim_accelerated_secs: self.cal72_sim_accel_secs,
+            run_noise_probe: self.cal72_run_noise_probe,
+            noise_nplc: self.cal72_noise_nplc,
+            noise_samples: self.cal72_noise_samples.clamp(3, 200),
+            run_aperture_linearity_probe: self.cal72_run_aperture_probe,
+            log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
+            auto_resume_on_launch: self.cal72_auto_resume_on_launch,
         }
     }
 
@@ -391,10 +554,23 @@ impl Cal5700App {
             self.config.ambient_temp_c = snap.ambient_temp_c;
             self.config.ref_spec_interval = snap.ref_spec_interval;
             self.output_dir_text = snap.output_dir_text.clone();
+            if !snap.cal72_log_dir_text.trim().is_empty() {
+                self.cal72_log_dir_text = snap.cal72_log_dir_text.clone();
+            }
             self.sync_config_from_forms();
         }
         self.profiles_store = store;
         self.profiles_path = Some(path);
+
+        // Reload any saved CAL? 72 checkpoint & CSV logs on startup, and automatically resume
+        // background polling if `monitoring_active && auto_resume_on_launch` was set prior to exit/reboot!
+        let _ = self
+            .channels
+            .cmd_tx
+            .send(EngineCommand::LoadOrResumeCal72Session {
+                log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
+                allow_auto_resume: true,
+            });
     }
 
     pub fn persist_local_state(&mut self) {
@@ -425,6 +601,7 @@ impl Cal5700App {
             ambient_temp_c: self.config.ambient_temp_c,
             ref_spec_interval: self.config.ref_spec_interval,
             output_dir_text: self.output_dir_text.clone(),
+            cal72_log_dir_text: self.cal72_log_dir_text.clone(),
         });
 
         if self.profiles_store.save_to(&path).is_err() {
@@ -959,6 +1136,98 @@ impl Cal5700App {
             "Saved mandatory pre-campaign backup -> reports/0000100_20261203T120000Z.cal5700.json"
                 .into(),
         );
+
+        // Populate 10 days (40 cycles @ 6h) across 4 simulated 3458A units so `--smoke` and
+        // `--capture-screenshots` exercise stacked drift/temp/noise/tempco plots and SN18A tables.
+        let t0 = Utc::now() - chrono::Duration::days(10);
+        let specs = [
+            (
+                0usize,
+                "3458A #1 (Opt 002 Ref)",
+                0.997_711_42,
+                34.9,
+                0.015,
+                -0.11,
+                0.0075,
+                0.020,
+            ),
+            (
+                1usize,
+                "3458A #2 (Bench Std)",
+                0.998_104_15,
+                36.8,
+                -0.042,
+                -0.24,
+                0.0102,
+                -0.045,
+            ),
+            (
+                2usize,
+                "3458A #3 (U180 SN18A)",
+                0.996_892_30,
+                38.2,
+                0.680,
+                -0.31,
+                0.0285,
+                0.410,
+            ),
+            (
+                3usize,
+                "3458A #4 (Warm Tempco)",
+                0.997_340_88,
+                40.6,
+                -0.150,
+                -0.62,
+                0.0138,
+                0.085,
+            ),
+        ];
+        for (idx, lbl, c0, base_t, alpha, beta, noise_base, ap_off) in specs {
+            if let Some(slot) = self.cal72_slots.get_mut(idx) {
+                slot.label = lbl.to_string();
+                slot.enabled = true;
+                slot.visible_on_plot = true;
+                let mut samples = Vec::with_capacity(41);
+                for k in 0..=40 {
+                    let h = (k as f64) * 6.0;
+                    let d = h / 24.0;
+                    let phase = d * 2.0 * std::f64::consts::PI;
+                    let dt = 1.35 * phase.sin() + 0.45 * (phase * 0.37).cos();
+                    let jitter = (((k * 17 + idx * 7) % 11) as f64 - 5.0) * 0.006;
+                    let temp_c = base_t + dt;
+                    let ppm = alpha * d + beta * dt + jitter;
+                    let cal72 = c0 * (1.0 + ppm * 1e-6);
+                    let n_jit = 1.0 + (((k * 13 + idx * 5) % 7) as f64 - 3.0) * 0.04;
+                    samples.push(Cal72Sample {
+                        timestamp_utc: t0 + chrono::Duration::hours((k as i64) * 6),
+                        elapsed_hours: h,
+                        slot_id: slot.slot_id.clone(),
+                        meter_id: "HP3458A REV 9,2".into(),
+                        event_kind: "ACAL_DCV".into(),
+                        temp_c,
+                        cal72,
+                        cal72_ppm: 0.0,
+                        cal73: Some(cal72 * 1.000_142),
+                        cal_40k_ohm: Some(39_999.871_4),
+                        cal_7v_ref: Some(7.180_754_4),
+                        calnum: Some(42),
+                        dcv_mean_v: Some(1.1e-8),
+                        rms_noise_ppm: Some(noise_base * n_jit),
+                        allan_dev_ppm: Some(noise_base * 0.72 * n_jit),
+                        nplc1_vs_100_ppm: Some(ap_off + jitter * 1.5),
+                        err_codes: String::new(),
+                    });
+                }
+                renormalize_samples(&mut samples);
+                slot.analysis = analyze_slot(&slot.slot_id, &samples);
+                slot.samples = samples;
+            }
+        }
+        self.cal72_active = true;
+        self.cal72_setup_open = false;
+        self.cal72_selected_slot_idx = 2; // Focus SN18A U180 unit in findings/projections
+        self.cal72_next_due_utc = Some(Utc::now() + chrono::Duration::minutes(214));
+        self.cal72_status_text = "Background active — polled 4 units (10.0 d span)".into();
     }
 
     fn drive_screenshot_tour(&mut self, ctx: &egui::Context) {
@@ -1023,6 +1292,18 @@ impl Cal5700App {
                 WorkspaceTab::GraphAndResults,
                 false,
                 "08_graph_results_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Cal72Monitor,
+                false,
+                "09_cal72_monitor_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Cal72Monitor,
+                false,
+                "10_cal72_monitor_dark.png",
             ),
         ];
 
@@ -1091,7 +1372,15 @@ impl Cal5700App {
         ui.add_space(4.0);
 
         let both_connected = self.calibrator_state.is_some() && self.meter_state.is_some();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 5] = [
+        let cal72_badge = if self.cal72_polling_now {
+            Some("ACAL".to_string())
+        } else if self.cal72_active {
+            Some("LIVE".to_string())
+        } else {
+            let total_c72: usize = self.cal72_slots.iter().map(|s| s.samples.len()).sum();
+            (total_c72 > 0).then(|| format!("{total_c72} pts"))
+        };
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 6] = [
             (
                 WorkspaceTab::Connect,
                 "1. Bench Connection",
@@ -1125,6 +1414,11 @@ impl Cal5700App {
                 WorkspaceTab::GpibMonitor,
                 "5. GPIB Bus Monitor",
                 (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len())),
+            ),
+            (
+                WorkspaceTab::Cal72Monitor,
+                "6. 3458A CAL72 Drift",
+                cal72_badge,
             ),
         ];
 
@@ -1235,6 +1529,15 @@ impl Cal5700App {
                             .strong()
                             .color(pal.text_muted),
                     );
+                    if self.cal72_active {
+                        let en_cnt = self.cal72_slots.iter().filter(|s| s.enabled).count();
+                        ui.label(
+                            RichText::new(format!("CAL72 Monitor: LIVE ({en_cnt} units)"))
+                                .size(11.5)
+                                .strong()
+                                .color(pal.good),
+                        );
+                    }
                 });
         });
     }
@@ -1254,6 +1557,8 @@ impl Cal5700App {
         }
         if received_any || self.phase_status.3 {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else if self.cal72_active {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1282,7 +1587,7 @@ impl Cal5700App {
         // 2. Clean Left Navigation Rail
         egui::SidePanel::left("workspace_rail")
             .resizable(false)
-            .exact_width(236.0)
+            .exact_width(248.0)
             .frame(
                 Frame::NONE
                     .fill(pal.rail_bg)
@@ -1316,6 +1621,7 @@ impl Cal5700App {
                 }
                 WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
                 WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
+                WorkspaceTab::Cal72Monitor => Cal72MonitorPanel::show(self, ui, &pal),
             });
 
         // 4. Interactive Vector Wiring & Safety Modals
@@ -1358,6 +1664,12 @@ impl Cal5700App {
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s),
             EngineEvent::MeterState(s) => self.meter_state = Some(s),
+            EngineEvent::BenchDisconnected => {
+                self.calibrator_state = None;
+                self.meter_state = None;
+                self.settling_countdown = None;
+                self.phase_status = (None, "Disconnected (Local)".into(), 0.0, false);
+            }
             EngineEvent::PhaseStatus {
                 phase,
                 step_title,
@@ -1460,6 +1772,83 @@ impl Cal5700App {
                 self.phase_status.1 = summary;
                 self.settling_countdown = None;
             }
+            EngineEvent::Cal72SessionLoaded {
+                config,
+                active,
+                next_due_utc,
+                slot_data,
+            } => {
+                if let Some(cfg) = config {
+                    self.cal72_poll_mode = cfg.poll_mode;
+                    self.cal72_interval_minutes = cfg.interval_minutes;
+                    self.cal72_sim_accel_secs = cfg.sim_accelerated_secs;
+                    self.cal72_run_noise_probe = cfg.run_noise_probe;
+                    self.cal72_noise_nplc = cfg.noise_nplc;
+                    self.cal72_noise_samples = cfg.noise_samples;
+                    self.cal72_run_aperture_probe = cfg.run_aperture_linearity_probe;
+                    self.cal72_auto_resume_on_launch = cfg.auto_resume_on_launch;
+                    self.cal72_log_dir_text = cfg.log_dir.display().to_string();
+                    self.cal72_slots = cfg
+                        .slots
+                        .iter()
+                        .map(|sc| Cal72SlotUiState {
+                            slot_id: sc.slot_id.clone(),
+                            label: sc.label.clone(),
+                            enabled: sc.enabled,
+                            visible_on_plot: true,
+                            ep_form: EndpointFormState::from_endpoint(&sc.endpoint),
+                            csv_path: sc.csv_override.clone(),
+                            samples: Vec::new(),
+                            analysis: analyze_slot(&sc.slot_id, &[]),
+                            confirm_reset_armed: false,
+                        })
+                        .collect();
+                }
+                let mut any_samples = false;
+                for (slot_id, csv_path, samples, analysis) in slot_data {
+                    if !samples.is_empty() {
+                        any_samples = true;
+                    }
+                    if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
+                        s.csv_path = Some(csv_path);
+                        s.samples = samples;
+                        s.analysis = analysis;
+                    }
+                }
+                if any_samples {
+                    self.cal72_setup_open = false;
+                }
+                self.cal72_active = active;
+                self.cal72_next_due_utc = next_due_utc;
+            }
+            EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                csv_path,
+                samples,
+                analysis,
+            } => {
+                if !samples.is_empty() {
+                    self.cal72_setup_open = false;
+                }
+                if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
+                    s.csv_path = Some(csv_path);
+                    s.samples = samples;
+                    s.analysis = analysis;
+                }
+            }
+            EngineEvent::Cal72Status {
+                active,
+                polling_now,
+                status_text,
+                last_cycle_utc,
+                next_due_utc,
+            } => {
+                self.cal72_active = active;
+                self.cal72_polling_now = polling_now;
+                self.cal72_status_text = status_text;
+                self.cal72_last_cycle_utc = last_cycle_utc;
+                self.cal72_next_due_utc = next_due_utc;
+            }
             EngineEvent::Error { context, message } => {
                 self.push_log(LogLevel::Error, format!("{context}: {message}"));
             }
@@ -1487,6 +1876,7 @@ mod tests {
                 WorkspaceTab::GraphAndResults,
                 WorkspaceTab::Vault,
                 WorkspaceTab::GpibMonitor,
+                WorkspaceTab::Cal72Monitor,
             ] {
                 app.active_workspace = ws;
                 let _ = ctx.run(egui::RawInput::default(), |ctx| {

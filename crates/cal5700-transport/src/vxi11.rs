@@ -18,6 +18,7 @@ const DEVICE_WRITE: u32 = 11;
 const DEVICE_READ: u32 = 12;
 const DEVICE_READSTB: u32 = 13;
 const DEVICE_CLEAR: u32 = 15;
+const DEVICE_LOCAL: u32 = 17;
 const DESTROY_LINK: u32 = 23;
 
 fn xdr_string(data: &[u8]) -> Vec<u8> {
@@ -600,6 +601,27 @@ impl GpibSession for Vxi11Session {
 
         self.desync_suspected = false;
         self.emit(BusDirection::Clear, "", start.elapsed());
+        Ok(())
+    }
+
+    fn go_local(&mut self) -> Result<(), TransportError> {
+        let start = Instant::now();
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.lid.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes()); // flags
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+        args.extend_from_slice(&3000u32.to_be_bytes()); // io_timeout
+
+        let reply = self.rpc_call(DEVICE_LOCAL, &args)?;
+        if reply.len() >= 4 {
+            let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+            // VXI-11 error 8 == "operation not supported"; ignore cleanly if gateway omits GTL.
+            if error != 0 && error != 8 {
+                self.emit(BusDirection::Error, "go_local", start.elapsed());
+                return Err(TransportError::Io(format!("device_local error {}", error)));
+            }
+        }
+        self.emit(BusDirection::Local, "GTL", start.elapsed());
         Ok(())
     }
 }

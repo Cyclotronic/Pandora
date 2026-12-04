@@ -1,11 +1,13 @@
 //! Calibration sequencer, live point statistics, backup/diff/restore vault, and reporting.
 
+pub mod cal72_monitor;
 pub mod engine;
 pub mod manual_specs;
 pub mod protocol;
 pub mod report;
 pub mod vault;
 
+pub use cal72_monitor::*;
 pub use protocol::*;
 
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.

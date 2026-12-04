@@ -14,7 +14,7 @@ impl HeaderPanel {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let total_w = ui.available_width();
         let spacing = ui.spacing().item_spacing.x;
-        let ctrl_w = 272.0_f32;
+        let ctrl_w = 340.0_f32;
         let inst_w = ((total_w - ctrl_w - spacing * 2.0) * 0.5).max(260.0);
         let card_h = 92.0_f32;
 
@@ -379,6 +379,26 @@ impl HeaderPanel {
                                     }
                                 }
                             });
+
+                        let any_connected =
+                            app.calibrator_state.is_some() || app.meter_state.is_some();
+                        if ui
+                            .add_enabled(
+                                any_connected,
+                                egui::Button::new(RichText::new("Local").size(12.5)),
+                            )
+                            .on_hover_text(
+                                "Disconnect bench instruments (STBY, TARM AUTO, IEEE-488 GTL local control)",
+                            )
+                            .clicked()
+                        {
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(
+                                cal5700_core::EngineCommand::DisconnectBench {
+                                    config: app.config.clone(),
+                                },
+                            );
+                        }
                     });
 
                     ui.add_space(4.0);

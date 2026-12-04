@@ -378,6 +378,32 @@ impl ConnectionPanel {
                             });
                         }
 
+                        let any_connected =
+                            app.calibrator_state.is_some() || app.meter_state.is_some();
+                        let disc_btn = egui::Button::new(
+                            RichText::new("Disconnect (Local)")
+                                .size(14.5)
+                                .strong()
+                                .color(if any_connected {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_muted
+                                }),
+                        )
+                        .min_size(egui::vec2(170.0, 42.0));
+                        if ui
+                            .add_enabled(any_connected, disc_btn)
+                            .on_hover_text(
+                                "Places calibrator in STBY, restores 3458A TARM AUTO, sends IEEE-488 GTL to unlock front panels, and closes pooled gateway handles",
+                            )
+                            .clicked()
+                        {
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(EngineCommand::DisconnectBench {
+                                config: app.config.clone(),
+                            });
+                        }
+
                         if app.calibrator_state.is_some() && app.meter_state.is_some() {
                             let next_btn = egui::Button::new(
                                 RichText::new("Continue to 2. Calibrate & Verify  ->")

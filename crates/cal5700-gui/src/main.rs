@@ -28,10 +28,13 @@ fn run_headless_smoke() {
             WorkspaceTab::GraphAndResults,
             WorkspaceTab::Vault,
             WorkspaceTab::GpibMonitor,
+            WorkspaceTab::Cal72Monitor,
         ] {
             app.active_workspace = ws;
             for p_tab in 0..3 {
                 app.plot_tab = p_tab;
+                app.cal72_table_subtab = p_tab;
+                app.cal72_noise_submode = p_tab;
                 let _ = ctx.run(egui::RawInput::default(), |ctx| {
                     app.update_ui(ctx);
                 });

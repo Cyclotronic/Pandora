@@ -88,6 +88,7 @@ pub enum BusDirection {
     Rx,
     Spoll,
     Clear,
+    Local,
     AddrSwitch,
     GateRefused,
     Error,
@@ -158,4 +159,8 @@ pub trait GpibSession: Send {
     }
     fn read_stb(&mut self) -> Result<u8, TransportError>;
     fn clear(&mut self) -> Result<(), TransportError>;
+    /// Issues IEEE-488 Go-To-Local (`GTL`) so the physical front panel unlocks from `REM`.
+    fn go_local(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
 }

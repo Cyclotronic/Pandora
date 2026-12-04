@@ -1,0 +1,1941 @@
+//! Multi-unit HP/Agilent/Keysight 3458A `CAL? 72` (`U180` A3 ADC) long-term drift,
+//! internal temperature coefficient (`TEMP?`), short-term noise, and NPLC aperture-linearity
+//! monitoring, crash-safe CSV persistence, external log ingestion, and metrology analytics.
+
+use cal5700_transport::EndpointConfig;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+/// Agilent Service Note `3458A-18A` maximum permissible A3 `CAL? 72` time-drift rate (`ppm/day`).
+/// Equivalent to `0.018 ppm/hour` (`0.432 ppm/day`). Units exceeding `0.43 ppm/day` continuously
+/// after thermal stabilization fail SN18A and indicate secular drift in the A3 `U180` hybrid.
+pub const SN18A_MAX_DRIFT_PPM_PER_DAY: f64 = 0.43;
+
+/// Reference-grade daily `CAL? 72` stability threshold (`ppm/day`, thermally decoupled).
+pub const REFERENCE_GRADE_PPM_PER_DAY: f64 = 0.05;
+
+/// Watch threshold (`ppm/day`) between healthy aging (`<= 0.20`) and the SN18A failure limit (`0.43`).
+pub const WATCH_DRIFT_PPM_PER_DAY: f64 = 0.20;
+
+/// Nominal 3458A 10 V DCV shorted-input RMS noise watch threshold at `NPLC 100` (`ppm` of 10 V).
+/// Factory specification at `NPLC 100` is `~0.01 ppm` RMS (`100 nV`); `> 0.025 ppm` (`250 nV`) warrants inspection.
+pub const NOISE_WATCH_NPLC100_PPM: f64 = 0.025;
+
+/// `NPLC 1` vs `NPLC 100` aperture offset watch threshold (`ppm` of 10 V range).
+pub const APERTURE_OFFSET_WATCH_PPM: f64 = 0.25;
+
+#[derive(Debug, Error)]
+pub enum Cal72Error {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("CSV parse error: {0}")]
+    Parse(String),
+}
+
+/// How each scheduled `CAL? 72` capture cycle interacts with the 3458A.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Cal72PollMode {
+    /// Executes `ACAL DCV` (~2.5 min on hardware) before reading `CAL? 72` and `TEMP?`.
+    /// Required on physical 3458As because `CAL? 72` in `U132` CalRAM only updates during `ACAL DCV` or `ACAL ALL`.
+    AcalDcvAndQuery,
+    /// Executes full `ACAL ALL` (~14 min on hardware) before reading `CAL? 72`, `CAL? 1,1`, `CAL? 2,1`, and `TEMP?`.
+    AcalAllAndQuery,
+    /// Passive read-only query (`TEMP?`, `CAL? 72`, `CALNUM?`, `ERRSTR?`) without running `ACAL`.
+    PassiveReadOnly,
+}
+
+impl Cal72PollMode {
+    pub fn event_tag(self) -> &'static str {
+        match self {
+            Self::AcalDcvAndQuery => "ACAL_DCV",
+            Self::AcalAllAndQuery => "ACAL_ALL",
+            Self::PassiveReadOnly => "PASSIVE",
+        }
+    }
+
+    pub fn runs_acal(self) -> bool {
+        matches!(self, Self::AcalDcvAndQuery | Self::AcalAllAndQuery)
+    }
+}
+
+/// Configuration for one monitored HP/Agilent/Keysight 3458A unit.
+/// The GUI displays 4 quick-select slots by default and supports adding arbitrary `N` units.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Cal72SlotConfig {
+    pub slot_id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub endpoint: EndpointConfig,
+    /// Optional explicit CSV path; when `None`, writes to `<log_dir>/<slot_id>_cal72.csv`.
+    pub csv_override: Option<PathBuf>,
+}
+
+impl Cal72SlotConfig {
+    pub fn default_four(sim: bool) -> Vec<Self> {
+        let profiles = [
+            ("slot_1", "3458A #1 (Primary)", true, 22u8, "hp3458a_ref"),
+            ("slot_2", "3458A #2", sim, 23u8, "hp3458a_good"),
+            ("slot_3", "3458A #3", sim, 24u8, "hp3458a_sn18a"),
+            ("slot_4", "3458A #4", sim, 25u8, "hp3458a_tempco"),
+        ];
+        profiles
+            .into_iter()
+            .map(|(id, label, enabled, pad, sim_prof)| Self {
+                slot_id: id.to_string(),
+                label: label.to_string(),
+                enabled,
+                endpoint: if sim {
+                    EndpointConfig::Simulated {
+                        profile: sim_prof.to_string(),
+                        pad,
+                    }
+                } else {
+                    EndpointConfig::Visa {
+                        resource: format!("GPIB0::{pad}::INSTR"),
+                    }
+                },
+                csv_override: None,
+            })
+            .collect()
+    }
+
+    pub fn resolved_csv_path(&self, log_dir: &Path) -> PathBuf {
+        if let Some(ref p) = self.csv_override {
+            if !p.as_os_str().is_empty() {
+                return p.clone();
+            }
+        }
+        let clean: String = self
+            .slot_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stem = if clean.is_empty() { "meter" } else { &clean };
+        log_dir.join(format!("{stem}_cal72.csv"))
+    }
+}
+
+/// Complete configuration for a multi-3458A `CAL? 72` monitoring campaign.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Cal72MonitorConfig {
+    pub slots: Vec<Cal72SlotConfig>,
+    pub poll_mode: Cal72PollMode,
+    /// Scheduled interval between `ACAL DCV` + `CAL? 72` captures (minutes, e.g. `240` = 4 h).
+    pub interval_minutes: u32,
+    /// When all enabled slots use `EndpointConfig::Simulated` and `sim_accelerated_secs > 0`,
+    /// ticks every `sim_accelerated_secs` wall-clock seconds so offline testing builds multi-day
+    /// curves interactively without waiting hours.
+    pub sim_accelerated_secs: u32,
+    /// Capture short-term `10 V` DCV RMS noise and 1-step Allan deviation on each cycle.
+    pub run_noise_probe: bool,
+    pub noise_nplc: f64,
+    pub noise_samples: usize,
+    /// Capture `NPLC 1` vs `NPLC 100` offset (`ppm`) to check `U180` switch charge-injection linearity.
+    pub run_aperture_linearity_probe: bool,
+    pub log_dir: PathBuf,
+    /// Automatically reload CSV history and resume active scheduled polling if `cal5700` restarts
+    /// (e.g. after OS patching or power interruption).
+    pub auto_resume_on_launch: bool,
+}
+
+impl Default for Cal72MonitorConfig {
+    fn default() -> Self {
+        Self::new_with_mode(false)
+    }
+}
+
+impl Cal72MonitorConfig {
+    pub fn new_with_mode(sim: bool) -> Self {
+        Self {
+            slots: Cal72SlotConfig::default_four(sim),
+            poll_mode: Cal72PollMode::AcalDcvAndQuery,
+            interval_minutes: 240, // 4 hours (6 points/day for clean diurnal tempco separation)
+            sim_accelerated_secs: 4,
+            run_noise_probe: true,
+            noise_nplc: if sim { 10.0 } else { 100.0 },
+            noise_samples: if sim { 8 } else { 10 },
+            run_aperture_linearity_probe: true,
+            log_dir: PathBuf::from("cal72_logs"),
+            auto_resume_on_launch: true,
+        }
+    }
+
+    pub fn all_enabled_are_simulated(&self) -> bool {
+        let mut any_enabled = false;
+        for s in &self.slots {
+            if s.enabled {
+                any_enabled = true;
+                if !matches!(s.endpoint, EndpointConfig::Simulated { .. }) {
+                    return false;
+                }
+            }
+        }
+        any_enabled
+    }
+
+    pub fn effective_interval_secs(&self) -> u64 {
+        if self.all_enabled_are_simulated() && self.sim_accelerated_secs > 0 {
+            u64::from(self.sim_accelerated_secs.max(1))
+        } else {
+            u64::from(self.interval_minutes.max(1)) * 60
+        }
+    }
+}
+
+/// Persistent checkpoint file written on every configuration change and completed poll so an
+/// interrupted session (system patching, reboot, app close) resumes cleanly from disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cal72SessionCheckpoint {
+    pub schema_version: u32,
+    pub updated_at_utc: DateTime<Utc>,
+    pub monitoring_active: bool,
+    pub last_cycle_utc: Option<DateTime<Utc>>,
+    pub next_due_utc: Option<DateTime<Utc>>,
+    pub config: Cal72MonitorConfig,
+}
+
+impl Cal72SessionCheckpoint {
+    pub fn state_file_path(log_dir: &Path) -> PathBuf {
+        log_dir.join("cal72_monitor_checkpoint.json")
+    }
+
+    pub fn save(&self, log_dir: &Path) -> Result<PathBuf, Cal72Error> {
+        fs::create_dir_all(log_dir)?;
+        let path = Self::state_file_path(log_dir);
+        let tmp = log_dir.join("cal72_monitor_checkpoint.json.tmp");
+        let payload = serde_json::to_string_pretty(self)?;
+        {
+            let mut f = File::create(&tmp)?;
+            f.write_all(payload.as_bytes())?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(path)
+    }
+
+    pub fn load(log_dir: &Path) -> Result<Option<Self>, Cal72Error> {
+        let path = Self::state_file_path(log_dir);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = fs::read_to_string(&path)?;
+        let parsed: Self = serde_json::from_str(&raw)?;
+        Ok(Some(parsed))
+    }
+}
+
+/// One immutable time-series observation for a monitored 3458A unit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cal72Sample {
+    pub timestamp_utc: DateTime<Utc>,
+    /// Elapsed hours from the slot's initial baseline sample (`t0`).
+    pub elapsed_hours: f64,
+    pub slot_id: String,
+    pub meter_id: String,
+    /// `"ACAL_DCV"`, `"ACAL_ALL"`, `"PASSIVE"`, or `"IMPORTED"`.
+    pub event_kind: String,
+    /// Internal temperature (`TEMP?`) in `°C`.
+    pub temp_c: f64,
+    /// Active `CAL? 72` DCV 10 V A3 gain transfer constant (~`0.9977`).
+    pub cal72: f64,
+    /// Relative deviation from the slot's first baseline `cal72_0` in `ppm`: `((cal72 - c0) / c0) * 1e6`.
+    pub cal72_ppm: f64,
+    pub cal73: Option<f64>,
+    /// Internal `40 kOhm` reference standard (`CAL? 1,1`).
+    pub cal_40k_ohm: Option<f64>,
+    /// Internal `~7.15 V` LTZ1000 reference standard (`CAL? 2,1`).
+    pub cal_7v_ref: Option<f64>,
+    pub calnum: Option<u32>,
+    pub dcv_mean_v: Option<f64>,
+    /// Short-term `10 V` DCV RMS noise in `ppm` of `10 V` (`0.01 ppm` = `100 nV`).
+    pub rms_noise_ppm: Option<f64>,
+    /// 1-step overlapping Allan deviation (`ppm` of `10 V`).
+    pub allan_dev_ppm: Option<f64>,
+    /// `(mean(NPLC 1) - mean(NPLC 100)) / 10 V * 1e6` (`U180` aperture charge-injection offset).
+    pub nplc1_vs_100_ppm: Option<f64>,
+    /// Semicolon/pipe-separated HPL hardware error codes (`114`, `205`, `209`, etc.), empty if clean.
+    pub err_codes: String,
+}
+
+pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes";
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn fmt_opt_f64(v: Option<f64>, prec: usize) -> String {
+    match v {
+        Some(x) if x.is_finite() => format!("{x:.prec$}"),
+        _ => String::new(),
+    }
+}
+
+fn fmt_opt_sci(v: Option<f64>, prec: usize) -> String {
+    match v {
+        Some(x) if x.is_finite() => format!("{x:+.prec$E}"),
+        _ => String::new(),
+    }
+}
+
+impl Cal72Sample {
+    pub fn to_csv_line(&self) -> String {
+        format!(
+            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{}",
+            self.timestamp_utc.to_rfc3339(),
+            self.elapsed_hours,
+            csv_escape(&self.slot_id),
+            csv_escape(&self.meter_id),
+            csv_escape(&self.event_kind),
+            self.temp_c,
+            self.cal72,
+            self.cal72_ppm,
+            fmt_opt_sci(self.cal73, 9),
+            fmt_opt_sci(self.cal_40k_ohm, 8),
+            fmt_opt_sci(self.cal_7v_ref, 8),
+            self.calnum.map(|n| n.to_string()).unwrap_or_default(),
+            fmt_opt_sci(self.dcv_mean_v, 9),
+            fmt_opt_f64(self.rms_noise_ppm, 5),
+            fmt_opt_f64(self.allan_dev_ppm, 5),
+            fmt_opt_f64(self.nplc1_vs_100_ppm, 4),
+            csv_escape(&self.err_codes),
+        )
+    }
+
+    pub fn has_a3_hardware_fault(&self) -> bool {
+        let up = self.err_codes.to_ascii_uppercase();
+        up.contains("114") || up.contains("205") || up.contains("209") || up.contains("204")
+    }
+}
+
+/// Appends one `Cal72Sample` to `csv_path`, creating parent directories and writing the CSV header
+/// when the file is new or empty, and flushing + `sync_data()` immediately for crash resilience.
+pub fn append_sample_csv(csv_path: &Path, sample: &Cal72Sample) -> Result<(), Cal72Error> {
+    if let Some(parent) = csv_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let write_header = !csv_path.exists() || fs::metadata(csv_path)?.len() == 0;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(csv_path)?;
+    if write_header {
+        writeln!(f, "{CAL72_CSV_HEADER}")?;
+    }
+    writeln!(f, "{}", sample.to_csv_line())?;
+    f.flush()?;
+    f.sync_data()?;
+    Ok(())
+}
+
+/// Overwrites `csv_path` atomically with a normalized, chronologically sorted sequence of samples
+/// (used when seeding/merging an imported external tool log into a tracked slot CSV).
+pub fn write_all_samples_csv(csv_path: &Path, samples: &[Cal72Sample]) -> Result<(), Cal72Error> {
+    if let Some(parent) = csv_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = csv_path.with_extension("csv.tmp");
+    {
+        let mut f = File::create(&tmp)?;
+        writeln!(f, "{CAL72_CSV_HEADER}")?;
+        for s in samples {
+            writeln!(f, "{}", s.to_csv_line())?;
+        }
+        f.flush()?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, csv_path)?;
+    Ok(())
+}
+
+/// Splits a delimited CSV/DSV line honoring RFC-4180 double-quoted fields.
+fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    let _ = chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_quotes = true;
+        } else if c == delim {
+            out.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur.trim().to_string());
+    out
+}
+
+/// Loads native `cal5700` `CAL72` CSV rows (or transparently falls back to `ingest_external_log`
+/// if the file uses an external tool's column layout).
+pub fn load_slot_csv(
+    csv_path: &Path,
+    slot_id_fallback: &str,
+) -> Result<Vec<Cal72Sample>, Cal72Error> {
+    if !csv_path.exists() {
+        return Ok(Vec::new());
+    }
+    let f = File::open(csv_path)?;
+    let reader = BufReader::new(f);
+    let mut first_non_empty = None;
+    let mut raw_lines = Vec::new();
+    for line_res in reader.lines() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if first_non_empty.is_none() && !trimmed.starts_with('#') {
+            first_non_empty = Some(trimmed.to_string());
+        }
+        raw_lines.push(line);
+    }
+
+    let Some(header) = first_non_empty else {
+        return Ok(Vec::new());
+    };
+
+    if header.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
+        let mut out = Vec::new();
+        for (idx, line) in raw_lines.iter().enumerate() {
+            let t = line.trim();
+            if idx == 0 || t.is_empty() || t.starts_with('#') || t.starts_with("timestamp_utc,") {
+                continue;
+            }
+            let cols = split_delimited_line(t, ',');
+            if cols.len() < 8 {
+                continue;
+            }
+            let Ok(ts) = DateTime::parse_from_rfc3339(&cols[0]).map(|d| d.with_timezone(&Utc))
+            else {
+                continue;
+            };
+            let Ok(temp_c) = cols[5].parse::<f64>() else {
+                continue;
+            };
+            let Ok(cal72) = cols[6].parse::<f64>() else {
+                continue;
+            };
+            let elapsed_hours = cols[1].parse::<f64>().unwrap_or(0.0);
+            let cal72_ppm = cols[7].parse::<f64>().unwrap_or(0.0);
+            let parse_opt = |i: usize| -> Option<f64> {
+                cols.get(i)
+                    .and_then(|s| (!s.is_empty()).then(|| s.parse::<f64>().ok()).flatten())
+            };
+            out.push(Cal72Sample {
+                timestamp_utc: ts,
+                elapsed_hours,
+                slot_id: if cols[2].is_empty() {
+                    slot_id_fallback.to_string()
+                } else {
+                    cols[2].clone()
+                },
+                meter_id: cols[3].clone(),
+                event_kind: cols[4].clone(),
+                temp_c,
+                cal72,
+                cal72_ppm,
+                cal73: parse_opt(8),
+                cal_40k_ohm: parse_opt(9),
+                cal_7v_ref: parse_opt(10),
+                calnum: cols.get(11).and_then(|s| s.parse::<u32>().ok()),
+                dcv_mean_v: parse_opt(12),
+                rms_noise_ppm: parse_opt(13),
+                allan_dev_ppm: parse_opt(14),
+                nplc1_vs_100_ppm: parse_opt(15),
+                err_codes: cols.get(16).cloned().unwrap_or_default(),
+            });
+        }
+        renormalize_samples(&mut out);
+        return Ok(out);
+    }
+
+    ingest_external_log(csv_path, slot_id_fallback)
+}
+
+/// Re-sorts samples chronologically and recomputes `elapsed_hours` and `cal72_ppm` relative to
+/// the first sample (`t0`, `cal72_0`) so merged/resumed logs share a single consistent baseline.
+pub fn renormalize_samples(samples: &mut [Cal72Sample]) {
+    samples.sort_by_key(|s| s.timestamp_utc);
+    let Some(first) = samples.first() else {
+        return;
+    };
+    let t0 = first.timestamp_utc;
+    let c0 = if first.cal72.abs() > 1e-12 {
+        first.cal72
+    } else {
+        1.0
+    };
+    for s in samples.iter_mut() {
+        let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
+        s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
+        s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlashDateOrder {
+    MonthDayYear,
+    DayMonthYear,
+}
+
+fn parse_clock_hms(raw_time: &str) -> Option<(u32, u32, u32, u32)> {
+    let t = raw_time.trim().trim_matches('"');
+    if t.is_empty() {
+        return None;
+    }
+    let upper = t.to_ascii_uppercase();
+    let (core, is_pm, is_am) = if let Some(s) = upper.strip_suffix("PM") {
+        (s.trim(), true, false)
+    } else if let Some(s) = upper.strip_suffix("AM") {
+        (s.trim(), false, true)
+    } else {
+        (upper.as_str(), false, false)
+    };
+    let parts: Vec<&str> = core.split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let mut hh: u32 = parts[0].trim().parse().ok()?;
+    let mm: u32 = parts[1].trim().parse().ok()?;
+    let (ss, nanos) = if let Some(sec_str) = parts.get(2) {
+        let sec_f: f64 = sec_str.trim().parse().ok()?;
+        let s_whole = sec_f.trunc() as u32;
+        let ns = ((sec_f.fract().abs()) * 1e9).round() as u32;
+        (s_whole, ns.min(999_999_999))
+    } else {
+        (0, 0)
+    };
+    if is_pm && hh < 12 {
+        hh += 12;
+    } else if is_am && hh == 12 {
+        hh = 0;
+    }
+    if hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
+    Some((hh, mm, ss, nanos))
+}
+
+fn parse_calendar_date(raw_date: &str, order: SlashDateOrder) -> Option<NaiveDate> {
+    let d = raw_date.trim().trim_matches('"');
+    if d.is_empty() {
+        return None;
+    }
+    if let Ok(nd) = NaiveDate::parse_from_str(d, "%Y-%m-%d") {
+        return Some(nd);
+    }
+    if let Ok(nd) = NaiveDate::parse_from_str(d, "%d %b %Y") {
+        return Some(nd);
+    }
+    let sep = if d.contains('/') {
+        '/'
+    } else if d.contains('-') {
+        '-'
+    } else {
+        return None;
+    };
+    let parts: Vec<&str> = d.split(sep).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let a: i32 = parts[0].trim().parse().ok()?;
+    let b: u32 = parts[1].trim().parse().ok()?;
+    let c: i32 = parts[2].trim().parse().ok()?;
+    if parts[0].trim().len() == 4 {
+        return NaiveDate::from_ymd_opt(a, b, c as u32);
+    }
+    let year = if (0..100).contains(&c) { 2000 + c } else { c };
+    let (month, day) = match order {
+        SlashDateOrder::MonthDayYear => {
+            if a > 12 && b <= 12 {
+                (b, a as u32)
+            } else {
+                (a as u32, b)
+            }
+        }
+        SlashDateOrder::DayMonthYear => {
+            if b > 12 && a <= 12 {
+                (a as u32, b)
+            } else {
+                (b, a as u32)
+            }
+        }
+    };
+    NaiveDate::from_ymd_opt(year, month, day)
+}
+
+/// Parses timestamps across ISO-8601, `YYYY-MM-DD HH:MM:SS`, xDevs `DD/MM/YYYY-HH:MM:SS`,
+/// US/EU slash dates (`M/D/YY H:MM`, `DD/MM/YYYY HH:MM:SS`), `DD Mon YYYY [HH:MM[:SS]]`,
+/// and Unix epoch seconds.
+fn parse_flexible_timestamp_ordered(
+    raw: &str,
+    base_epoch: DateTime<Utc>,
+    slash_order: SlashDateOrder,
+) -> Option<DateTime<Utc>> {
+    let s = raw.trim().trim_matches('"');
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    // Unix epoch seconds (e.g. `1705600000` or `1705600000.25`) or relative elapsed seconds
+    if let Ok(num) = s.parse::<f64>() {
+        if num > 1_000_000_000.0 && num < 5_000_000_000.0 {
+            let secs = num.trunc() as i64;
+            let nsecs = ((num.fract().abs()) * 1e9) as u32;
+            return Utc.timestamp_opt(secs, nsecs).single();
+        }
+        if (0.0..1.0e8).contains(&num) {
+            let ms = (num * 1000.0).round() as i64;
+            return Some(base_epoch + chrono::Duration::milliseconds(ms));
+        }
+    }
+
+    // Combined xDevs `DD/MM/YYYY-HH:MM:SS`
+    if let Some((d_part, t_part)) = s.split_once('-') {
+        if d_part.contains('/') && t_part.contains(':') {
+            if let (Some(nd), Some((hh, mm, ss, ns))) = (
+                parse_calendar_date(d_part, SlashDateOrder::DayMonthYear),
+                parse_clock_hms(t_part),
+            ) {
+                if let Some(ndt) = nd.and_hms_nano_opt(hh, mm, ss, ns) {
+                    return Some(Utc.from_utc_datetime(&ndt));
+                }
+            }
+        }
+    }
+
+    // Space-separated `<date> <time>` (including AM/PM)
+    if let Some((d_part, t_part)) = s.split_once(' ') {
+        if let (Some(nd), Some((hh, mm, ss, ns))) = (
+            parse_calendar_date(d_part, slash_order),
+            parse_clock_hms(t_part),
+        ) {
+            if let Some(ndt) = nd.and_hms_nano_opt(hh, mm, ss, ns) {
+                return Some(Utc.from_utc_datetime(&ndt));
+            }
+        }
+    }
+
+    let dt_formats = [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d %b %Y %H:%M:%S",
+        "%d %b %Y %H:%M",
+    ];
+    for fmt in dt_formats {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
+            return Some(Utc.from_utc_datetime(&ndt));
+        }
+    }
+
+    if let Some(nd) = parse_calendar_date(s, slash_order) {
+        if let Some(ndt) = nd.and_hms_opt(0, 0, 0) {
+            return Some(Utc.from_utc_datetime(&ndt));
+        }
+    }
+    None
+}
+
+/// Coalesces unquoted HPL sub-index commas in CSV header rows (for example,
+/// `...,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,...` where `CAL? 1,1` was
+/// written without CSV quotes, shifting subsequent header columns relative to data columns).
+fn coalesce_unquoted_hpl_header_tokens(raw_headers: &[String], delim: char) -> Vec<String> {
+    if delim != ',' {
+        return raw_headers.to_vec();
+    }
+    let mut out = Vec::with_capacity(raw_headers.len());
+    let mut i = 0;
+    while i < raw_headers.len() {
+        let cur = raw_headers[i].trim();
+        let cur_low = cur.to_ascii_lowercase();
+        if i + 1 < raw_headers.len()
+            && (cur_low == "cal? 1"
+                || cur_low == "cal? 2"
+                || cur_low == "cal?1"
+                || cur_low == "cal?2")
+        {
+            let nxt = raw_headers[i + 1].trim();
+            if nxt == "1" || nxt.starts_with("1 ") || nxt.starts_with("1_") {
+                out.push(format!("{cur},{nxt}"));
+                i += 2;
+                continue;
+            }
+        }
+        out.push(cur.to_string());
+        i += 1;
+    }
+    out
+}
+
+fn header_recognition_score(cols: &[String]) -> usize {
+    let mut score = 0;
+    for raw in cols {
+        let h = raw.trim().to_ascii_lowercase();
+        if h.is_empty() {
+            continue;
+        }
+        if h == "date"
+            || h == "time"
+            || h.contains("timestamp")
+            || h.contains("datetime")
+            || h.contains("cal72")
+            || h.contains("cal_72")
+            || h.contains("cal? 72")
+            || h.contains("cal?72")
+            || h.contains("temp")
+            || h.contains("3458")
+            || h.contains("volt_dc")
+            || h.contains("ppm")
+        {
+            score += 1;
+        }
+    }
+    score
+}
+
+fn infer_slash_date_order(rows: &[Vec<String>], col_idx: usize, delim: char) -> SlashDateOrder {
+    for cols in rows {
+        let Some(cell) = cols.get(col_idx) else {
+            continue;
+        };
+        let d_part = cell
+            .trim()
+            .trim_matches('"')
+            .split([' ', '-'])
+            .next()
+            .unwrap_or("");
+        if d_part.contains('/') {
+            let parts: Vec<&str> = d_part.split('/').collect();
+            if parts.len() == 3 && parts[0].len() <= 2 {
+                if let (Ok(a), Ok(b)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                    if b > 12 && a <= 12 {
+                        return SlashDateOrder::MonthDayYear;
+                    }
+                    if a > 12 && b <= 12 {
+                        return SlashDateOrder::DayMonthYear;
+                    }
+                }
+            }
+        }
+    }
+    if delim == ';' {
+        SlashDateOrder::DayMonthYear
+    } else {
+        SlashDateOrder::MonthDayYear
+    }
+}
+
+/// Clean-room importer for third-party 3458A CSV/DSV/TSV logs:
+/// - Python / PyVISA / linux-gpib / Excel `CAL? 72` + `TEMP?` logs (including multi-row preambles,
+///   split `Date,Time` `M/D/YY,H:MM` columns, unquoted `CAL? 1,1` headers, and trailing blank rows),
+/// - xDevs semicolon-delimited DSV logs (`date;hp3458a;level;...;temp;ppm;...` or `Date;CAL72;TEMP`),
+/// - TestController exported CSV/TAB logs (`dateTime` / `Time` + `Volt_DC` / `3458A_Temperature` / `CAL72`).
+///
+/// Normalizes imported records into `Cal72Sample` items so the operator can both analyze legacy
+/// captures and seamlessly seed/continue live monitoring from where the external log stopped.
+pub fn ingest_external_log(path: &Path, slot_id: &str) -> Result<Vec<Cal72Sample>, Cal72Error> {
+    let raw = fs::read_to_string(path)?;
+    ingest_external_log_str(&raw, slot_id)
+}
+
+pub fn ingest_external_log_str(raw: &str, slot_id: &str) -> Result<Vec<Cal72Sample>, Cal72Error> {
+    let candidate_lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
+        .collect();
+    if candidate_lines.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Auto-detect delimiter from first 6 non-comment lines (`;`, `\t`, `,`).
+    let sample_probe = candidate_lines[..candidate_lines.len().min(6)].join("\n");
+    let semi_cnt = sample_probe.matches(';').count();
+    let tab_cnt = sample_probe.matches('\t').count();
+    let comma_cnt = sample_probe.matches(',').count();
+    let delim = if semi_cnt >= comma_cnt && semi_cnt >= tab_cnt && semi_cnt > 0 {
+        ';'
+    } else if tab_cnt >= comma_cnt && tab_cnt > 0 {
+        '\t'
+    } else {
+        ','
+    };
+
+    // Split all rows and drop empty spreadsheet padding rows (`,,,,,,,,,,,,,,,,,,`).
+    let mut split_rows: Vec<Vec<String>> = Vec::new();
+    for line in candidate_lines {
+        let cols = split_delimited_line(line, delim);
+        if cols.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        split_rows.push(cols);
+    }
+    if split_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Scan the first up-to-10 rows for optional metadata (`SerialNumber,<sn>`) and the real header row.
+    let mut imported_meter_id = String::from("Imported 3458A Log");
+    let mut best_header_row: Option<(usize, usize)> = None;
+    for (r_idx, row) in split_rows.iter().enumerate().take(10) {
+        let c0_low = row
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if c0_low.contains("serial") {
+            if let Some(sn_val) = row.iter().skip(1).find(|v| !v.trim().is_empty()) {
+                imported_meter_id = format!("HP3458A ({})", sn_val.trim());
+            }
+        }
+        let coalesced = coalesce_unquoted_hpl_header_tokens(row, delim);
+        let score = header_recognition_score(&coalesced);
+        if score >= 2 && best_header_row.map_or(true, |(_, best_s)| score > best_s) {
+            best_header_row = Some((r_idx, score));
+        }
+    }
+
+    let base_epoch = Utc::now() - chrono::Duration::days(7);
+    let mut ts_col: Option<usize> = None;
+    let mut date_only_col: Option<usize> = None;
+    let mut time_only_col: Option<usize> = None;
+    let mut cal72_col: Option<usize> = None;
+    let mut ppm_col: Option<usize> = None;
+    let mut dcv_col: Option<usize> = None;
+    let mut temp_col: Option<usize> = None;
+    let mut noise_col: Option<usize> = None;
+    let mut c40k_col: Option<usize> = None;
+    let mut c7v_col: Option<usize> = None;
+    let mut notes_col: Option<usize> = None;
+    let mut timestamp_is_hours = false;
+    let mut timestamp_is_days = false;
+
+    let data_start_idx = if let Some((hdr_idx, _)) = best_header_row {
+        let headers = coalesce_unquoted_hpl_header_tokens(&split_rows[hdr_idx], delim);
+        for (idx, h_raw) in headers.iter().enumerate() {
+            let h = h_raw.trim().to_ascii_lowercase();
+            if h.is_empty() {
+                continue;
+            }
+            if h == "date" && date_only_col.is_none() {
+                date_only_col = Some(idx);
+            } else if h == "time" && date_only_col.is_some() && time_only_col.is_none() {
+                time_only_col = Some(idx);
+            } else if ts_col.is_none()
+                && !h.contains("days from")
+                && (h.contains("timestamp")
+                    || h.contains("datetime")
+                    || h == "time"
+                    || h.contains("date")
+                    || h == "ts"
+                    || h.contains("utc")
+                    || h.contains("hour"))
+            {
+                ts_col = Some(idx);
+                if h.contains("hour") || h == "elapsed_h" {
+                    timestamp_is_hours = true;
+                }
+            } else if cal72_col.is_none()
+                && (h.contains("cal72")
+                    || h.contains("cal_72")
+                    || h.contains("cal? 72")
+                    || h.contains("cal?72")
+                    || h == "c72"
+                    || h == "cal 72")
+            {
+                cal72_col = Some(idx);
+            } else if c40k_col.is_none()
+                && !h.contains("dev")
+                && (h.contains("40k")
+                    || h.contains("cal1")
+                    || h.contains("cal_1")
+                    || h.contains("cal? 1")
+                    || h.contains("cal?1"))
+            {
+                c40k_col = Some(idx);
+            } else if c7v_col.is_none()
+                && !h.contains("dev")
+                && (h.contains("7v")
+                    || h.contains("vref")
+                    || h.contains("ltz")
+                    || h.contains("cal2")
+                    || h.contains("cal_2")
+                    || h.contains("cal? 2")
+                    || h.contains("cal?2"))
+            {
+                c7v_col = Some(idx);
+            } else if temp_col.is_none() && (h.contains("temp") || h == "t_c" || h.ends_with("_c"))
+            {
+                temp_col = Some(idx);
+            } else if noise_col.is_none()
+                && (h.contains("noise") || h.contains("stdev") || h.contains("rms"))
+            {
+                noise_col = Some(idx);
+            } else if ppm_col.is_none()
+                && h.contains("ppm")
+                && !h.contains("last")
+                && !h.contains("/day")
+            {
+                ppm_col = Some(idx);
+            } else if dcv_col.is_none()
+                && (h.contains("3458")
+                    || h.contains("volt_dc")
+                    || h.contains("dcv")
+                    || h.contains("reading")
+                    || h == "v")
+            {
+                dcv_col = Some(idx);
+            } else if notes_col.is_none() && (h == "notes" || h == "note" || h == "event") {
+                notes_col = Some(idx);
+            } else if ts_col.is_none() && date_only_col.is_none() && h.contains("days from day 1") {
+                ts_col = Some(idx);
+                timestamp_is_days = true;
+            }
+        }
+        hdr_idx + 1
+    } else {
+        let first_cols = &split_rows[0];
+        let order0 = infer_slash_date_order(&split_rows, 0, delim);
+        let first_looks_like_data =
+            parse_flexible_timestamp_ordered(&first_cols[0], base_epoch, order0).is_some();
+        if first_looks_like_data {
+            ts_col = Some(0);
+            for (idx, tok) in first_cols.iter().enumerate().skip(1) {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if (0.90..=1.10).contains(&v) && cal72_col.is_none() {
+                        cal72_col = Some(idx);
+                    } else if (20.0..=62.0).contains(&v) && temp_col.is_none() {
+                        temp_col = Some(idx);
+                    } else if (9.5..=10.5).contains(&v.abs()) && dcv_col.is_none() {
+                        dcv_col = Some(idx);
+                    }
+                }
+            }
+            0
+        } else {
+            1
+        }
+    };
+
+    let date_probe_col = date_only_col.or(ts_col).unwrap_or(0);
+    let slash_order = infer_slash_date_order(&split_rows[data_start_idx..], date_probe_col, delim);
+    let ts_idx = ts_col.unwrap_or(0);
+    let mut samples = Vec::new();
+    let mut synthetic_step = 0i64;
+
+    for cols in split_rows.iter().skip(data_start_idx) {
+        if cols.len() < 2 {
+            continue;
+        }
+
+        let ts = if let Some(d_col) = date_only_col {
+            let d_str = cols.get(d_col).map(String::as_str).unwrap_or("");
+            let t_str = time_only_col
+                .and_then(|tc| cols.get(tc))
+                .map(String::as_str)
+                .unwrap_or("");
+            if !t_str.trim().is_empty() {
+                parse_calendar_date(d_str, slash_order).and_then(|nd| {
+                    let (hh, mm, ss, ns) = parse_clock_hms(t_str).unwrap_or((0, 0, 0, 0));
+                    nd.and_hms_nano_opt(hh, mm, ss, ns)
+                        .map(|ndt| Utc.from_utc_datetime(&ndt))
+                })
+            } else {
+                parse_flexible_timestamp_ordered(d_str, base_epoch, slash_order)
+            }
+        } else if timestamp_is_hours {
+            cols.get(ts_idx)
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|hrs| base_epoch + chrono::Duration::milliseconds((hrs * 3_600_000.0) as i64))
+        } else if timestamp_is_days {
+            cols.get(ts_idx)
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|days| {
+                    base_epoch + chrono::Duration::milliseconds((days * 86_400_000.0) as i64)
+                })
+        } else {
+            cols.get(ts_idx)
+                .and_then(|s| parse_flexible_timestamp_ordered(s, base_epoch, slash_order))
+        }
+        .unwrap_or_else(|| {
+            synthetic_step += 1;
+            base_epoch + chrono::Duration::hours(synthetic_step)
+        });
+
+        let parse_at = |opt_i: Option<usize>| -> Option<f64> {
+            let s = cols.get(opt_i?)?.trim();
+            if s.is_empty() {
+                return None;
+            }
+            let num_prefix: String = s
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))
+                .collect();
+            num_prefix.parse::<f64>().ok().filter(|v| v.is_finite())
+        };
+
+        let raw_cal72 = parse_at(cal72_col);
+        let raw_dcv = parse_at(dcv_col);
+        let raw_ppm = parse_at(ppm_col);
+
+        let cal72_val = if let Some(c72) = raw_cal72 {
+            c72
+        } else if let Some(v) = raw_dcv {
+            if v.abs() > 1e-9 {
+                v
+            } else {
+                continue;
+            }
+        } else if let Some(ppm) = raw_ppm {
+            1.0 + ppm * 1e-6
+        } else {
+            continue;
+        };
+
+        let temp_c = parse_at(temp_col).unwrap_or(35.0);
+        let rms_noise_ppm = parse_at(noise_col);
+        let cal_40k_ohm = parse_at(c40k_col);
+        let cal_7v_ref = parse_at(c7v_col);
+        let ev_kind = notes_col
+            .and_then(|ni| cols.get(ni))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("IMPORTED")
+            .to_string();
+
+        samples.push(Cal72Sample {
+            timestamp_utc: ts,
+            elapsed_hours: 0.0,
+            slot_id: slot_id.to_string(),
+            meter_id: imported_meter_id.clone(),
+            event_kind: ev_kind,
+            temp_c,
+            cal72: cal72_val,
+            cal72_ppm: 0.0,
+            cal73: None,
+            cal_40k_ohm,
+            cal_7v_ref,
+            calnum: None,
+            dcv_mean_v: raw_dcv,
+            rms_noise_ppm,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+        });
+    }
+
+    if samples.is_empty() {
+        return Err(Cal72Error::Parse(
+            "No valid timestamp + CAL? 72 / DCV / ppm rows recognized in external file".into(),
+        ));
+    }
+
+    renormalize_samples(&mut samples);
+    Ok(samples)
+}
+
+// ============================================================================
+// Metrology Regression, Modal Tempco Projection & SN18A / U180 Health Verdict
+// ============================================================================
+
+/// Overall engineering health classification for a monitored 3458A's `U180` / A3 ADC assembly.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum U180HealthVerdict {
+    /// `< 2` ACAL samples collected so far.
+    CollectingBaseline,
+    /// `< 24 h` span so far, zero hardware errors, initial slope within normal bounds.
+    WarmingUpNominal,
+    /// `>= 24 h` span, thermally decoupled drift `<= 0.05 ppm/day`, low noise, zero errors.
+    ReferenceGrade,
+    /// `>= 24 h` span, passes Service Note `3458A-18A` (`<= 0.43 ppm/day`) and `<= 0.20 ppm/day` watch limit.
+    HealthyPass,
+    /// Within `0.43 ppm/day` SN18A ceiling, or short span, but exhibits elevated drift (`0.20..0.43 ppm/day`),
+    /// elevated tempco (`> 0.50 ppm/°C`), elevated noise (`> 0.025 ppm`), or NPLC 1/100 offset (`> 0.25 ppm`).
+    MarginalWatch,
+    /// Exceeds Agilent Service Note `3458A-18A` `0.43 ppm/day` continuous A3 `CAL? 72` drift limit!
+    Sn18aDriftFail,
+    /// Hardware error `114` (multislope rundown convergence), `205` (cal 72 out of range), or `209` detected.
+    CriticalHardwareFault,
+}
+
+impl U180HealthVerdict {
+    pub fn badge_text(self) -> &'static str {
+        match self {
+            Self::CollectingBaseline => "BASELINE",
+            Self::WarmingUpNominal => "WARMING UP",
+            Self::ReferenceGrade => "REF GRADE",
+            Self::HealthyPass => "SN18A PASS",
+            Self::MarginalWatch => "WATCH",
+            Self::Sn18aDriftFail => "SN18A FAIL (U180)",
+            Self::CriticalHardwareFault => "A3 FAULT (114/205)",
+        }
+    }
+}
+
+/// Projected `CAL? 72` behavior at one common operating temperature (from the unit's observed
+/// `TEMP?` histogram + standard `±1 °C` ACAL boundary steps).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempProjectionRow {
+    pub bucket_label: String,
+    pub temp_c: f64,
+    /// Share of recorded samples falling inside this `0.5 °C` bin (`0.0..=100.0`), `None` for synthetic step rows.
+    pub observed_share_pct: Option<f64>,
+    pub observed_hits: usize,
+    /// Mean empirical `cal72_ppm` observed while inside this temperature bin (if `observed_hits > 0`).
+    pub empirical_mean_ppm: Option<f64>,
+    /// Thermal shift `beta * (temp_c - modal_temp_c)` relative to the unit's primary operating temperature.
+    pub thermal_offset_vs_modal_ppm: f64,
+    /// Model-projected `CAL? 72` constant at `temp_c` at the current elapsed day.
+    pub projected_cal72_now: f64,
+    /// Model-projected `cal72_ppm` at `temp_c` in `+30 days` given `alpha` (`ppm/day`) and `beta` (`ppm/°C`).
+    pub projected_ppm_in_30d: f64,
+}
+
+/// Rolling / multi-horizon regression summary showing how drift (`ppm/day`) and tempco (`ppm/°C`)
+/// behave over different time windows (`24 h`, `7 d`, `10 d SN18A`, `30 d`, `Full Run`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowRegressionSummary {
+    pub window_label: String,
+    pub sample_count: usize,
+    pub span_days: f64,
+    pub modal_temp_c: f64,
+    pub temp_span_pp_c: f64,
+    pub raw_drift_ppm_per_day: Option<f64>,
+    pub temp_decoupled_ppm_per_day: Option<f64>,
+    pub tempco_ppm_per_c: Option<f64>,
+    pub fit_r2: Option<f64>,
+}
+
+/// Complete statistical, thermal, noise, linearity, and `U180` health analysis for one 3458A slot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cal72SlotAnalysis {
+    pub slot_id: String,
+    pub sample_count: usize,
+    pub elapsed_days: f64,
+    pub baseline_cal72: Option<f64>,
+    pub latest_cal72: Option<f64>,
+    pub net_delta_ppm: Option<f64>,
+    pub pp_span_ppm: Option<f64>,
+
+    /// Exact Agilent Service Note `3458A-18A` endpoint drift rate: `((c_last - c_0) / c_0 * 1e6) / days`.
+    pub sn18a_endpoint_ppm_per_day: Option<f64>,
+    /// Ordinary least-squares linear drift rate (`ppm/day`) without temperature compensation.
+    pub raw_ols_ppm_per_day: Option<f64>,
+    /// Bivariate temperature-decoupled secular `U180` aging rate `alpha` (`ppm/day`).
+    pub temp_decoupled_ppm_per_day: Option<f64>,
+    /// Estimated internal `CAL? 72` temperature coefficient `beta` (`ppm/°C`).
+    pub tempco_ppm_per_c: Option<f64>,
+    /// Pure univariate slope of `cal72_ppm` vs `TEMP?` (`ppm/°C`).
+    pub univariate_tempco_ppm_per_c: Option<f64>,
+    /// Coefficient of determination `R^2` (`0.0..=1.0`) of the bivariate `(time + temp)` model.
+    pub bivariate_r2: Option<f64>,
+    /// Residual RMS scatter (`ppm`) after removing linear time drift and linear tempco.
+    pub fit_residual_rms_ppm: Option<f64>,
+    /// Whether `TEMP?` spanned at least `0.4 °C` across `>= 4` samples so `tempco_ppm_per_c` is well-conditioned.
+    pub tempco_well_conditioned: bool,
+
+    pub latest_temp_c: Option<f64>,
+    pub modal_temp_c: Option<f64>,
+    pub min_temp_c: Option<f64>,
+    pub max_temp_c: Option<f64>,
+    pub temp_span_pp_c: f64,
+
+    pub mean_rms_noise_ppm: Option<f64>,
+    pub latest_rms_noise_ppm: Option<f64>,
+    pub latest_allan_dev_ppm: Option<f64>,
+    pub mean_aperture_offset_ppm: Option<f64>,
+    pub latest_aperture_offset_ppm: Option<f64>,
+    pub calnum_changed_count: usize,
+    pub hardware_fault_count: usize,
+
+    /// Per-sample `(elapsed_hours, temp_compensated_ppm)` trace normalized to `modal_temp_c`.
+    pub temp_compensated_trace: Vec<(f64, f64)>,
+    /// Projections at the most common `TEMP?` values observed in the data + `±1 °C` ACAL step.
+    pub temp_projections: Vec<TempProjectionRow>,
+    /// Multi-window evolution (`Last 24h`, `Last 7d`, `Last 10d (SN18A)`, `Last 30d`, `Full Run`).
+    pub window_summaries: Vec<WindowRegressionSummary>,
+
+    pub verdict: U180HealthVerdict,
+    pub findings: Vec<String>,
+}
+
+/// Solves univariate OLS `y = a + b * x`, returning `(intercept_a, slope_b, r2)`.
+fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f64)> {
+    let n = xs.len().min(ys.len());
+    if n < 2 {
+        return None;
+    }
+    let nf = n as f64;
+    let mx = xs[..n].iter().sum::<f64>() / nf;
+    let my = ys[..n].iter().sum::<f64>() / nf;
+    let mut sxx = 0.0;
+    let mut sxy = 0.0;
+    let mut syy = 0.0;
+    for i in 0..n {
+        let dx = xs[i] - mx;
+        let dy = ys[i] - my;
+        sxx += dx * dx;
+        sxy += dx * dy;
+        syy += dy * dy;
+    }
+    if sxx <= 1e-15 {
+        return None;
+    }
+    let b = sxy / sxx;
+    let a = my - b * mx;
+    let r2 = if syy > 1e-15 {
+        ((b * sxy) / syy).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Some((a, b, r2))
+}
+
+/// Solves centered bivariate OLS `y - my = alpha * (t - mt) + beta * (T - mT)`
+/// (`y` in ppm, `t` in days, `T` in °C). Falls back cleanly if time or temperature is constant.
+fn fit_bivariate_time_temp(
+    t_days: &[f64],
+    temps_c: &[f64],
+    y_ppm: &[f64],
+    t_ref_c: f64,
+) -> Option<(f64, f64, f64, f64, f64)> {
+    let n = t_days.len();
+    if n < 3 {
+        return None;
+    }
+    let nf = n as f64;
+    let mt = t_days.iter().sum::<f64>() / nf;
+    let mtemp = temps_c.iter().sum::<f64>() / nf;
+    let my = y_ppm.iter().sum::<f64>() / nf;
+
+    let mut stt = 0.0;
+    let mut scc = 0.0;
+    let mut stc = 0.0;
+    let mut sty = 0.0;
+    let mut scy = 0.0;
+    let mut syy = 0.0;
+
+    for i in 0..n {
+        let dt = t_days[i] - mt;
+        let dc = temps_c[i] - mtemp;
+        let dy = y_ppm[i] - my;
+        stt += dt * dt;
+        scc += dc * dc;
+        stc += dt * dc;
+        sty += dt * dy;
+        scy += dc * dy;
+        syy += dy * dy;
+    }
+
+    let det = stt * scc - stc * stc;
+    // Require genuine variance in both time and temperature AND non-collinear determinant
+    // (`r^2_tc < 0.985`) before trusting joint separation.
+    if stt <= 1e-10 || scc <= 1e-6 || det <= 1e-12 || (stc * stc) > 0.985 * stt * scc {
+        return None;
+    }
+
+    let alpha = (sty * scc - scy * stc) / det;
+    let beta = (scy * stt - sty * stc) / det;
+    let intercept_at_t0_tref = my - alpha * mt - beta * (mtemp - t_ref_c);
+
+    let mut sse = 0.0;
+    for i in 0..n {
+        let pred = intercept_at_t0_tref + alpha * t_days[i] + beta * (temps_c[i] - t_ref_c);
+        let err = y_ppm[i] - pred;
+        sse += err * err;
+    }
+    let r2 = if syy > 1e-15 {
+        (1.0 - sse / syy).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let rms_resid = (sse / ((n.saturating_sub(3).max(1)) as f64)).sqrt();
+    Some((intercept_at_t0_tref, alpha, beta, r2, rms_resid))
+}
+
+/// Finds the modal (`0.5 °C` bin center) internal temperature and sorted top histogram bins.
+fn compute_temp_histogram(samples: &[Cal72Sample]) -> (Option<f64>, Vec<(i32, usize, f64)>) {
+    if samples.is_empty() {
+        return (None, Vec::new());
+    }
+    let mut bins: std::collections::BTreeMap<i32, (usize, f64)> = std::collections::BTreeMap::new();
+    for s in samples {
+        let bin_key = (s.temp_c * 2.0).round() as i32; // 0.5 °C resolution
+        let entry = bins.entry(bin_key).or_insert((0, 0.0));
+        entry.0 += 1;
+        entry.1 += s.cal72_ppm;
+    }
+    let mut ranked: Vec<(i32, usize, f64)> = bins
+        .into_iter()
+        .map(|(k, (cnt, sum_ppm))| (k, cnt, sum_ppm / (cnt as f64)))
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let modal = ranked.first().map(|(k, _, _)| (*k as f64) * 0.5);
+    (modal, ranked)
+}
+
+fn summarize_window(label: &str, slice: &[Cal72Sample]) -> WindowRegressionSummary {
+    let n = slice.len();
+    if n == 0 {
+        return WindowRegressionSummary {
+            window_label: label.to_string(),
+            sample_count: 0,
+            span_days: 0.0,
+            modal_temp_c: 0.0,
+            temp_span_pp_c: 0.0,
+            raw_drift_ppm_per_day: None,
+            temp_decoupled_ppm_per_day: None,
+            tempco_ppm_per_c: None,
+            fit_r2: None,
+        };
+    }
+    let t0_h = slice.first().map(|s| s.elapsed_hours).unwrap_or(0.0);
+    let t_days: Vec<f64> = slice
+        .iter()
+        .map(|s| (s.elapsed_hours - t0_h) / 24.0)
+        .collect();
+    let temps: Vec<f64> = slice.iter().map(|s| s.temp_c).collect();
+    let c0 = slice[0].cal72.max(1e-12);
+    let y_ppm: Vec<f64> = slice.iter().map(|s| ((s.cal72 - c0) / c0) * 1e6).collect();
+    let span_days = t_days.last().copied().unwrap_or(0.0);
+    let min_t = temps.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_t = temps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let temp_span_pp_c = (max_t - min_t).max(0.0);
+    let (modal_opt, _) = compute_temp_histogram(slice);
+    let modal_temp_c = modal_opt.unwrap_or(slice[0].temp_c);
+
+    let raw_drift = if span_days >= 0.02 {
+        fit_univariate_ols(&t_days, &y_ppm).map(|(_, b, _)| b)
+    } else {
+        None
+    };
+
+    let biv = if span_days >= 0.02 && temp_span_pp_c >= 0.25 && n >= 4 {
+        fit_bivariate_time_temp(&t_days, &temps, &y_ppm, modal_temp_c)
+    } else {
+        None
+    };
+
+    let uni_tc = if temp_span_pp_c >= 0.25 && n >= 3 {
+        fit_univariate_ols(&temps, &y_ppm)
+    } else {
+        None
+    };
+
+    WindowRegressionSummary {
+        window_label: label.to_string(),
+        sample_count: n,
+        span_days,
+        modal_temp_c,
+        temp_span_pp_c,
+        raw_drift_ppm_per_day: raw_drift,
+        temp_decoupled_ppm_per_day: biv.map(|(_, a, _, _, _)| a).or(raw_drift),
+        tempco_ppm_per_c: biv
+            .map(|(_, _, b, _, _)| b)
+            .or_else(|| uni_tc.map(|(_, b, _)| b)),
+        fit_r2: biv
+            .map(|(_, _, _, r2, _)| r2)
+            .or_else(|| uni_tc.map(|(_, _, r2)| r2)),
+    }
+}
+
+/// Computes the complete `Cal72SlotAnalysis` for a monitored 3458A unit.
+pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis {
+    let n = samples.len();
+    if n == 0 {
+        return Cal72SlotAnalysis {
+            slot_id: slot_id.to_string(),
+            sample_count: 0,
+            elapsed_days: 0.0,
+            baseline_cal72: None,
+            latest_cal72: None,
+            net_delta_ppm: None,
+            pp_span_ppm: None,
+            sn18a_endpoint_ppm_per_day: None,
+            raw_ols_ppm_per_day: None,
+            temp_decoupled_ppm_per_day: None,
+            tempco_ppm_per_c: None,
+            univariate_tempco_ppm_per_c: None,
+            bivariate_r2: None,
+            fit_residual_rms_ppm: None,
+            tempco_well_conditioned: false,
+            latest_temp_c: None,
+            modal_temp_c: None,
+            min_temp_c: None,
+            max_temp_c: None,
+            temp_span_pp_c: 0.0,
+            mean_rms_noise_ppm: None,
+            latest_rms_noise_ppm: None,
+            latest_allan_dev_ppm: None,
+            mean_aperture_offset_ppm: None,
+            latest_aperture_offset_ppm: None,
+            calnum_changed_count: 0,
+            hardware_fault_count: 0,
+            temp_compensated_trace: Vec::new(),
+            temp_projections: Vec::new(),
+            window_summaries: Vec::new(),
+            verdict: U180HealthVerdict::CollectingBaseline,
+            findings: vec![
+                "No samples recorded yet. Start monitoring or import an existing CSV/DSV log."
+                    .into(),
+            ],
+        };
+    }
+
+    let first = &samples[0];
+    let last = &samples[n - 1];
+    let elapsed_days = (last.elapsed_hours / 24.0).max(0.0);
+    let c0 = first.cal72;
+    let c_last = last.cal72;
+    let net_delta_ppm = last.cal72_ppm;
+
+    let min_ppm = samples
+        .iter()
+        .map(|s| s.cal72_ppm)
+        .fold(f64::INFINITY, f64::min);
+    let max_ppm = samples
+        .iter()
+        .map(|s| s.cal72_ppm)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let pp_span_ppm = (max_ppm - min_ppm).max(0.0);
+
+    let min_t = samples
+        .iter()
+        .map(|s| s.temp_c)
+        .fold(f64::INFINITY, f64::min);
+    let max_t = samples
+        .iter()
+        .map(|s| s.temp_c)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let temp_span_pp_c = (max_t - min_t).max(0.0);
+    let (modal_temp_opt, ranked_bins) = compute_temp_histogram(samples);
+    let modal_temp_c = modal_temp_opt.unwrap_or(first.temp_c);
+
+    let t_days: Vec<f64> = samples.iter().map(|s| s.elapsed_hours / 24.0).collect();
+    let temps: Vec<f64> = samples.iter().map(|s| s.temp_c).collect();
+    let y_ppm: Vec<f64> = samples.iter().map(|s| s.cal72_ppm).collect();
+
+    let sn18a_endpoint_ppm_per_day = if elapsed_days >= 0.04 {
+        Some(net_delta_ppm / elapsed_days)
+    } else {
+        None
+    };
+
+    let raw_ols = if elapsed_days >= 0.02 && n >= 2 {
+        fit_univariate_ols(&t_days, &y_ppm)
+    } else {
+        None
+    };
+    let raw_ols_ppm_per_day = raw_ols.map(|(_, b, _)| b);
+
+    let uni_tc = if temp_span_pp_c >= 0.20 && n >= 3 {
+        fit_univariate_ols(&temps, &y_ppm)
+    } else {
+        None
+    };
+    let univariate_tempco_ppm_per_c = uni_tc.map(|(_, b, _)| b);
+
+    let tempco_well_conditioned = temp_span_pp_c >= 0.40 && n >= 4 && elapsed_days >= 0.05;
+    let biv = if n >= 4 && temp_span_pp_c >= 0.20 && elapsed_days >= 0.02 {
+        fit_bivariate_time_temp(&t_days, &temps, &y_ppm, modal_temp_c)
+    } else {
+        None
+    };
+
+    let (intercept0, eff_alpha, eff_beta, eff_r2, resid_rms) = match biv {
+        Some((c_int, a, b, r2, rms)) => (c_int, Some(a), Some(b), Some(r2), Some(rms)),
+        None => (
+            0.0,
+            raw_ols_ppm_per_day,
+            univariate_tempco_ppm_per_c,
+            raw_ols.map(|(_, _, r2)| r2),
+            None,
+        ),
+    };
+
+    let beta_for_comp = eff_beta.unwrap_or(0.0);
+    let temp_compensated_trace: Vec<(f64, f64)> = samples
+        .iter()
+        .map(|s| {
+            let comp = s.cal72_ppm - beta_for_comp * (s.temp_c - modal_temp_c);
+            (s.elapsed_hours, comp)
+        })
+        .collect();
+
+    // Build Tempco Projection rows: Top 4 most common observed 0.5 °C bins + `Modal - 1°C` & `Modal + 1°C` ACAL guard steps
+    let mut temp_projections = Vec::new();
+    let alpha_val = eff_alpha.unwrap_or(0.0);
+    for (rank_idx, &(bin_key, hits, emp_mean)) in ranked_bins.iter().take(4).enumerate() {
+        let tc = (bin_key as f64) * 0.5;
+        let share = (hits as f64 / n as f64) * 100.0;
+        let dt_modal = tc - modal_temp_c;
+        let proj_ppm_now = intercept0 + alpha_val * elapsed_days + beta_for_comp * dt_modal;
+        let proj_ppm_30d =
+            intercept0 + alpha_val * (elapsed_days + 30.0) + beta_for_comp * dt_modal;
+        temp_projections.push(TempProjectionRow {
+            bucket_label: if rank_idx == 0 {
+                format!("Modal #{}: {:.1} °C", rank_idx + 1, tc)
+            } else {
+                format!("Common #{}: {:.1} °C", rank_idx + 1, tc)
+            },
+            temp_c: tc,
+            observed_share_pct: Some(share),
+            observed_hits: hits,
+            empirical_mean_ppm: Some(emp_mean),
+            thermal_offset_vs_modal_ppm: beta_for_comp * dt_modal,
+            projected_cal72_now: c0 * (1.0 + proj_ppm_now * 1e-6),
+            projected_ppm_in_30d: proj_ppm_30d,
+        });
+    }
+    if eff_beta.is_some() {
+        for &(lbl, delta_c) in &[
+            ("Modal - 1.0 °C (ACAL step)", -1.0_f64),
+            ("Modal + 1.0 °C (ACAL step)", 1.0_f64),
+            ("Modal + 3.0 °C (Warm lab)", 3.0_f64),
+        ] {
+            let tc = modal_temp_c + delta_c;
+            let proj_ppm_now = intercept0 + alpha_val * elapsed_days + beta_for_comp * delta_c;
+            let proj_ppm_30d =
+                intercept0 + alpha_val * (elapsed_days + 30.0) + beta_for_comp * delta_c;
+            temp_projections.push(TempProjectionRow {
+                bucket_label: lbl.to_string(),
+                temp_c: tc,
+                observed_share_pct: None,
+                observed_hits: 0,
+                empirical_mean_ppm: None,
+                thermal_offset_vs_modal_ppm: beta_for_comp * delta_c,
+                projected_cal72_now: c0 * (1.0 + proj_ppm_now * 1e-6),
+                projected_ppm_in_30d: proj_ppm_30d,
+            });
+        }
+    }
+
+    // Multi-window evolution summaries (`24h`, `7d`, `10d SN18A`, `30d`, `All Data`)
+    let end_h = last.elapsed_hours;
+    let mut window_summaries = Vec::new();
+    for &(w_lbl, w_hours) in &[
+        ("Last 24 Hours", 24.0_f64),
+        ("Last 7 Days", 24.0 * 7.0),
+        ("Last 10 Days (SN18A)", 24.0 * 10.0),
+        ("Last 30 Days", 24.0 * 30.0),
+    ] {
+        if end_h >= w_hours * 0.5 {
+            let start_idx = samples
+                .iter()
+                .position(|s| s.elapsed_hours >= (end_h - w_hours))
+                .unwrap_or(0);
+            if n - start_idx >= 3 {
+                window_summaries.push(summarize_window(w_lbl, &samples[start_idx..]));
+            }
+        }
+    }
+    window_summaries.push(summarize_window("Full Dataset", samples));
+
+    // Noise, Aperture Linearity, CALNUM changes & Hardware Faults
+    let noise_vals: Vec<f64> = samples.iter().filter_map(|s| s.rms_noise_ppm).collect();
+    let mean_rms_noise_ppm = (!noise_vals.is_empty())
+        .then(|| noise_vals.iter().sum::<f64>() / (noise_vals.len() as f64));
+    let latest_rms_noise_ppm = samples.iter().rev().find_map(|s| s.rms_noise_ppm);
+    let latest_allan_dev_ppm = samples.iter().rev().find_map(|s| s.allan_dev_ppm);
+
+    let ap_vals: Vec<f64> = samples
+        .iter()
+        .filter_map(|s| s.nplc1_vs_100_ppm.map(f64::abs))
+        .collect();
+    let mean_aperture_offset_ppm =
+        (!ap_vals.is_empty()).then(|| ap_vals.iter().sum::<f64>() / (ap_vals.len() as f64));
+    let latest_aperture_offset_ppm = samples.iter().rev().find_map(|s| s.nplc1_vs_100_ppm);
+
+    let mut calnum_changed_count = 0usize;
+    let mut prev_calnum = None;
+    for cn in samples.iter().filter_map(|s| s.calnum) {
+        if let Some(p) = prev_calnum {
+            if cn != p {
+                calnum_changed_count += 1;
+            }
+        }
+        prev_calnum = Some(cn);
+    }
+    let hardware_fault_count = samples.iter().filter(|s| s.has_a3_hardware_fault()).count();
+
+    // Verdict & Plain-English Metrology Findings
+    let mut findings = Vec::new();
+    let primary_rate = eff_alpha.or(sn18a_endpoint_ppm_per_day).unwrap_or(0.0);
+    let sn18_rate = sn18a_endpoint_ppm_per_day.unwrap_or(primary_rate);
+
+    if calnum_changed_count > 0 {
+        findings.push(format!(
+            "CALNUM? incremented {calnum_changed_count} time(s) during this log; external CAL resets baseline continuity."
+        ));
+    }
+
+    let verdict = if hardware_fault_count > 0 {
+        findings.push(format!(
+            "Detected {hardware_fault_count} A3 hardware fault event(s) (ERR 114/204/205/209). Multislope rundown or CAL 72 range is failing."
+        ));
+        U180HealthVerdict::CriticalHardwareFault
+    } else if n < 2 {
+        findings.push(
+            "Initial baseline captured; waiting for subsequent ACAL DCV cycles to compute drift slope."
+                .into(),
+        );
+        U180HealthVerdict::CollectingBaseline
+    } else if elapsed_days >= 0.95
+        && (primary_rate.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY
+            || (sn18_rate.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY && !tempco_well_conditioned))
+    {
+        findings.push(format!(
+            "Thermally decoupled drift ({primary_rate:+.3} ppm/day; SN18A endpoint {sn18_rate:+.3} ppm/day) exceeds the ±0.43 ppm/day Service Note 3458A-18A limit, indicating A3 U180 hybrid time drift."
+        ));
+        U180HealthVerdict::Sn18aDriftFail
+    } else if elapsed_days < 0.95 {
+        if primary_rate.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY {
+            findings.push(format!(
+                "Early slope ({primary_rate:+.3} ppm/day over {:.1} h) exceeds ±0.43 ppm/day; continue past 24 h warm-up (7-10 days for SN18A) to separate initial thermal soak from U180 drift.",
+                elapsed_days * 24.0
+            ));
+            U180HealthVerdict::MarginalWatch
+        } else {
+            findings.push(format!(
+                "Span is {:.1} h (< 24 h); early slope is {primary_rate:+.3} ppm/day. Service Note 3458A-18A recommends 7-10 days of continuous operation after warm-up.",
+                elapsed_days * 24.0
+            ));
+            U180HealthVerdict::WarmingUpNominal
+        }
+    } else {
+        let noisy = mean_rms_noise_ppm.is_some_and(|v| v > NOISE_WATCH_NPLC100_PPM);
+        let ap_high = mean_aperture_offset_ppm.is_some_and(|v| v > APERTURE_OFFSET_WATCH_PPM);
+        let tc_high = eff_beta.is_some_and(|b| b.abs() > 0.50);
+
+        if primary_rate.abs() > WATCH_DRIFT_PPM_PER_DAY || noisy || ap_high || tc_high {
+            if primary_rate.abs() > WATCH_DRIFT_PPM_PER_DAY {
+                findings.push(format!(
+                    "Drift rate ({primary_rate:+.3} ppm/day) passes ±0.43 ppm/day SN18A but exceeds ±0.20 ppm/day watch band."
+                ));
+            }
+            if tc_high {
+                findings.push(format!(
+                    "Internal CAL? 72 tempco ({:+.3} ppm/°C) exceeds ±0.50 ppm/°C; run ACAL DCV whenever TEMP? shifts >= 0.5 °C.",
+                    eff_beta.unwrap_or(0.0)
+                ));
+            }
+            if noisy {
+                findings.push(format!(
+                    "Shorted/DCV 10 V RMS noise ({:.3} ppm) is above the 0.025 ppm watch threshold.",
+                    mean_rms_noise_ppm.unwrap_or(0.0)
+                ));
+            }
+            if ap_high {
+                findings.push(format!(
+                    "NPLC 1 vs NPLC 100 aperture offset ({:+.3} ppm) exceeds ±0.25 ppm; inspect U180 charge-injection / rundown switching.",
+                    latest_aperture_offset_ppm.unwrap_or(0.0)
+                ));
+            }
+            U180HealthVerdict::MarginalWatch
+        } else if primary_rate.abs() <= REFERENCE_GRADE_PPM_PER_DAY
+            && mean_rms_noise_ppm.unwrap_or(0.010) <= 0.015
+        {
+            findings.push(format!(
+                "Reference-grade A3 stability: thermally decoupled drift is {primary_rate:+.4} ppm/day (well within ±0.43 ppm/day SN18A)."
+            ));
+            U180HealthVerdict::ReferenceGrade
+        } else {
+            findings.push(format!(
+                "Passes Service Note 3458A-18A: thermally decoupled drift is {primary_rate:+.3} ppm/day (SN18A limit ±0.43 ppm/day)."
+            ));
+            U180HealthVerdict::HealthyPass
+        }
+    };
+
+    if let Some(tc) = eff_beta {
+        if tempco_well_conditioned {
+            findings.push(format!(
+                "Estimated internal tempco: {tc:+.3} ppm/°C across {:.2} °C TEMP? span (modal {:.1} °C, R² = {:.2}).",
+                temp_span_pp_c,
+                modal_temp_c,
+                eff_r2.unwrap_or(0.0)
+            ));
+        } else {
+            findings.push(format!(
+                "Preliminary tempco: {tc:+.3} ppm/°C (TEMP? span so far is {:.2} °C; >= 0.4 °C diurnal swing improves tempco confidence).",
+                temp_span_pp_c
+            ));
+        }
+    }
+
+    Cal72SlotAnalysis {
+        slot_id: slot_id.to_string(),
+        sample_count: n,
+        elapsed_days,
+        baseline_cal72: Some(c0),
+        latest_cal72: Some(c_last),
+        net_delta_ppm: Some(net_delta_ppm),
+        pp_span_ppm: Some(pp_span_ppm),
+        sn18a_endpoint_ppm_per_day,
+        raw_ols_ppm_per_day,
+        temp_decoupled_ppm_per_day: eff_alpha,
+        tempco_ppm_per_c: eff_beta,
+        univariate_tempco_ppm_per_c,
+        bivariate_r2: eff_r2,
+        fit_residual_rms_ppm: resid_rms,
+        tempco_well_conditioned,
+        latest_temp_c: Some(last.temp_c),
+        modal_temp_c: Some(modal_temp_c),
+        min_temp_c: Some(min_t),
+        max_temp_c: Some(max_t),
+        temp_span_pp_c,
+        mean_rms_noise_ppm,
+        latest_rms_noise_ppm,
+        latest_allan_dev_ppm,
+        mean_aperture_offset_ppm,
+        latest_aperture_offset_ppm,
+        calnum_changed_count,
+        hardware_fault_count,
+        temp_compensated_trace,
+        temp_projections,
+        window_summaries,
+        verdict,
+        findings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bivariate_regression_separates_u180_drift_from_diurnal_tempco() {
+        let t0 = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap();
+        let c0 = 0.997_711_42_f64;
+        let true_alpha_ppm_day = 0.68_f64; // SN18A failing U180 drift (> 0.43 ppm/day)
+        let true_beta_ppm_c = -0.32_f64;
+        let base_temp = 36.0_f64;
+
+        let mut samples = Vec::new();
+        for step in 0..40 {
+            let hours = (step as f64) * 6.0; // 10 days at 4 samples/day
+            let days = hours / 24.0;
+            let diurnal_c = 1.8 * ((hours / 24.0) * 2.0 * std::f64::consts::PI).sin()
+                + 0.4 * ((hours / 84.0) * 2.0 * std::f64::consts::PI).cos();
+            let temp_c = base_temp + diurnal_c;
+            let ppm = true_alpha_ppm_day * days + true_beta_ppm_c * (temp_c - base_temp);
+            let cal72 = c0 * (1.0 + ppm * 1e-6);
+            samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::hours(step * 6),
+                elapsed_hours: hours,
+                slot_id: "slot_3".into(),
+                meter_id: "HP3458A REV 8,2".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c,
+                cal72,
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: Some(39_999.1),
+                cal_7v_ref: Some(7.152),
+                calnum: Some(42),
+                dcv_mean_v: Some(0.0),
+                rms_noise_ppm: Some(0.028),
+                allan_dev_ppm: Some(0.020),
+                nplc1_vs_100_ppm: Some(0.38),
+                err_codes: String::new(),
+            });
+        }
+        renormalize_samples(&mut samples);
+        let analysis = analyze_slot("slot_3", &samples);
+        assert_eq!(analysis.verdict, U180HealthVerdict::Sn18aDriftFail);
+        let est_alpha = analysis.temp_decoupled_ppm_per_day.unwrap();
+        let est_beta = analysis.tempco_ppm_per_c.unwrap();
+        assert!((est_alpha - true_alpha_ppm_day).abs() < 0.01);
+        assert!((est_beta - true_beta_ppm_c).abs() < 0.01);
+        assert!(analysis.bivariate_r2.unwrap() > 0.99);
+        assert!(!analysis.temp_projections.is_empty());
+        assert!(analysis.window_summaries.len() >= 3);
+    }
+
+    #[test]
+    fn healthy_unit_with_large_room_temp_step_is_not_misdiagnosed_as_sn18a_fail() {
+        let t0 = Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap();
+        let c0 = 0.998_100_00_f64;
+        // True U180 aging is tiny (+0.02 ppm/day), while HVAC drifted +3 °C across 2 days
+        // with a normal -0.35 ppm/°C tempco (-1.05 ppm raw shift / 2 days = -0.525 ppm/day naive!).
+        let mut samples = Vec::new();
+        let temps = [34.0, 34.5, 33.8, 35.2, 36.0, 35.4, 36.8, 37.2, 37.0];
+        for (i, &tc) in temps.iter().enumerate() {
+            let hours = (i as f64) * 6.0;
+            let days = hours / 24.0;
+            let ppm = 0.02 * days + (-0.35) * (tc - 34.0);
+            samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::hours((i as i64) * 6),
+                elapsed_hours: hours,
+                slot_id: "slot_1".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c: tc,
+                cal72: c0 * (1.0 + ppm * 1e-6),
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(12),
+                dcv_mean_v: None,
+                rms_noise_ppm: Some(0.009),
+                allan_dev_ppm: Some(0.007),
+                nplc1_vs_100_ppm: Some(0.03),
+                err_codes: String::new(),
+            });
+        }
+        renormalize_samples(&mut samples);
+        let analysis = analyze_slot("slot_1", &samples);
+        // Naive endpoint rate exceeded -0.43 ppm/day due to +3 °C HVAC shift, but bivariate
+        // temperature decoupling recovers +0.02 ppm/day and classifies the meter as ReferenceGrade!
+        assert!(analysis.sn18a_endpoint_ppm_per_day.unwrap().abs() > 0.43);
+        assert!((analysis.temp_decoupled_ppm_per_day.unwrap() - 0.02).abs() < 0.01);
+        assert_eq!(analysis.verdict, U180HealthVerdict::ReferenceGrade);
+    }
+
+    #[test]
+    fn csv_append_reload_and_checkpoint_roundtrip_preserve_baseline_on_resume() {
+        let dir = std::env::temp_dir().join(format!(
+            "cal5700_cal72_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let csv_path = dir.join("slot_1_cal72.csv");
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let s1 = Cal72Sample {
+            timestamp_utc: t0,
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A REV 9,2".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 35.2,
+            cal72: 0.997_711_00,
+            cal72_ppm: 0.0,
+            cal73: Some(0.997_850_00),
+            cal_40k_ohm: Some(39_999.87),
+            cal_7v_ref: Some(7.180_75),
+            calnum: Some(42),
+            dcv_mean_v: Some(1.2e-8),
+            rms_noise_ppm: Some(0.0085),
+            allan_dev_ppm: Some(0.0062),
+            nplc1_vs_100_ppm: Some(0.025),
+            err_codes: String::new(),
+        };
+        let s2 = Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::hours(12),
+            elapsed_hours: 12.0,
+            cal72: 0.997_711_00 * (1.0 + 0.15e-6),
+            cal72_ppm: 0.15,
+            temp_c: 34.7,
+            ..s1.clone()
+        };
+        append_sample_csv(&csv_path, &s1).unwrap();
+        append_sample_csv(&csv_path, &s2).unwrap();
+
+        let ckpt = Cal72SessionCheckpoint {
+            schema_version: 1,
+            updated_at_utc: Utc::now(),
+            monitoring_active: true,
+            last_cycle_utc: Some(s2.timestamp_utc),
+            next_due_utc: Some(s2.timestamp_utc + chrono::Duration::hours(4)),
+            config: Cal72MonitorConfig::new_with_mode(true),
+        };
+        ckpt.save(&dir).unwrap();
+        let loaded_ckpt = Cal72SessionCheckpoint::load(&dir).unwrap().unwrap();
+        assert!(loaded_ckpt.monitoring_active);
+
+        let reloaded = load_slot_csv(&csv_path, "slot_1").unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert!((reloaded[1].elapsed_hours - 12.0).abs() < 1e-4);
+        assert!((reloaded[1].cal72_ppm - 0.15).abs() < 1e-3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_log_importer_parses_semicolon_xdevs_and_comma_python_logs() {
+        let xdevs_dsv = "\
+date;hp3458a;level;kei2001;temp;ppm_level;kppm
+18/01/2016-12:00:00;10.00001000;10.00000000;10.00000500;34.5;+1.000;+0.500
+19/01/2016-12:00:00;10.00001250;10.00000000;10.00000510;35.1;+1.250;+0.510
+20/01/2016-12:00:00;10.00001500;10.00000000;10.00000505;34.8;+1.500;+0.505
+";
+        let imported_dsv = ingest_external_log_str(xdevs_dsv, "slot_1").unwrap();
+        assert_eq!(imported_dsv.len(), 3);
+        assert!((imported_dsv[2].elapsed_hours - 48.0).abs() < 1e-4);
+        assert!((imported_dsv[2].cal72_ppm - 0.50).abs() < 0.01);
+        assert!((imported_dsv[1].temp_c - 35.1).abs() < 1e-4);
+
+        let py_csv = "\
+Timestamp,Temp (C),CAL? 72,Noise_ppm
+2026-10-01T00:00:00Z,36.2,997.706500E-03,0.009
+2026-10-02T00:00:00Z,35.8,997.706600E-03,0.010
+";
+        let imported_py = ingest_external_log_str(py_csv, "slot_2").unwrap();
+        assert_eq!(imported_py.len(), 2);
+        assert!((imported_py[1].elapsed_hours - 24.0).abs() < 1e-4);
+        assert!(imported_py[1].cal72_ppm > 0.09 && imported_py[1].cal72_ppm < 0.11);
+        assert_eq!(imported_py[0].rms_noise_ppm, Some(0.009));
+
+        // Spreadsheet-saved community CAL? 72 log with preamble rows, unquoted `CAL? 1,1` commas
+        // in the header, split US `Date,Time` (`M/D/YY,H:MM`) crossing month boundary (`11/30/26`
+        // -> `12/1/26`), mid-run `Days From Day 1 = 0` reset, and trailing empty comma rows:
+        let sheet_csv = "\
+SerialNumber,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,
+Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,Days From Day 1,Days From Last,Drift ppm Day 1,Avg ppm/day,Drift ppm Last,Notes
+1,11/25/26,7:36,39.1,1.00168448,39.9994224E+03,7.19786417E+00,0,0,0,0,0,0,0,[AUTO] ACAL DCV,,,,
+5,11/29/26,10:15,40.9,1.00167398,39999.4224,7.19786417,0,0,0,0,0,0,0,[AUTO] ACAL DCV,,,,
+7,12/1/26,1:02,40.4,1.00166196,39999.4224,7.19786417,0,0,1.61597222,0.04375,-11.999912,7.425816,0.456384,[AUTO] ACAL DCV,,,,
+8,12/2/26,20:57,39.7,1.00165171,39999.4224,7.19786417,0,0,3.44583333,0.04375,-22.232783,6.452077,-2.510139,[AUTO] ACAL DCV,,,,
+,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,
+";
+        let imported_sheet = ingest_external_log_str(sheet_csv, "slot_3").unwrap();
+        assert_eq!(imported_sheet.len(), 4);
+        assert!((imported_sheet[0].cal_40k_ohm.unwrap() - 39_999.422_4).abs() < 1e-3);
+        assert!((imported_sheet[0].cal_7v_ref.unwrap() - 7.197_864_17).abs() < 1e-6);
+        assert_eq!(imported_sheet[0].event_kind, "[AUTO] ACAL DCV");
+        // Continuous `Date + Time` span from 11/25/26 07:36 to 12/02/26 20:57 = 181.35 hours (~7.556 days)
+        assert!((imported_sheet[3].elapsed_hours - 181.35).abs() < 0.02);
+        // True baseline-referenced shift is ~ -32.71 ppm (not reset to 0 on Day 5!)
+        assert!((imported_sheet[3].cal72_ppm - (-32.7149)).abs() < 0.05);
+        let sheet_analysis = analyze_slot("slot_3", &imported_sheet);
+        assert_eq!(sheet_analysis.verdict, U180HealthVerdict::Sn18aDriftFail);
+    }
+}

@@ -25,20 +25,30 @@ amplifier) using an HP, Agilent, or Keysight 3458A multimeter.
 - [`crates/cal5700-gui/`](crates/cal5700-gui/) provides the native `eframe` /
   `egui` desktop interface (`cal5700` binary).
 
-See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design, and
+See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
 [CALIBRATION-PROCEDURES.md](CALIBRATION-PROCEDURES.md) for the ordered Chapter 3
-calibration sequence and protocol safeguards.
+calibration sequence and protocol safeguards, and
+[docs/HP3458A-U180-CAL72-MONITORING.md](docs/HP3458A-U180-CAL72-MONITORING.md)
+for the 3458A `U180` drift, temperature-coefficient, noise, and aperture
+linearity methodology.
 
 ## Capabilities
 
 - Dual live instrument bezels in a persistent top deck showing grouped
   engineering readouts (`+10.000 001 4 V`, `19.000 12 kΩ`, `+100.000 4 µA`), a
   scientific-notation toggle, Light and Dark themes, `90%` to `125%` UI zoom,
-  and an `Esc` / Emergency Standby (`STBY`) button.
-- Five left-rail workspaces (Bench Connection, Calibrate & Verify, Graph &
-  Results, Cal Data Vault, and GPIB Bus Monitor), with user-saved named bench
-  and workflow presets persisted locally in a gitignored `cal5700.local.json`
-  profile.
+  one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
+  disconnect, and an `Esc` / Emergency Standby (`STBY`) button.
+- Six left-rail workspaces (Bench Connection, Calibrate & Verify, Graph &
+  Results, Cal Data Vault, GPIB Bus Monitor, and 3458A CAL72 Monitor), with
+  user-saved named bench and workflow presets persisted locally in a gitignored
+  `cal5700.local.json` profile.
+- Continuous background multi-3458A `CAL? 72` and `U180` drift monitor
+  supporting four primary slots (expandable to any number of units), stacked
+  synchronized drift/temperature/noise/tempco graphs, bivariate thermal
+  decoupling ($\alpha$ in `ppm/day` and $\beta$ in `ppm/°C`), modal-temperature
+  projections, `NPLC 1` vs `NPLC 100` aperture-linearity probes, external
+  CSV/DSV log ingestion, and crash- or reboot-resilient CSV auto-resume.
 - Vector binding-post wiring diagrams (`egui::Painter`) that pause execution in
   verified `STBY` whenever physical 2-wire, 4-wire Kelvin, reversed-polarity
   10 V, or external current-shunt connections change.
@@ -95,7 +105,7 @@ cargo run --release --locked -p cal5700-gui -- --sim
 
 ## Verification status
 
-Version 0.1.0 passes 52 automated unit and integration tests covering the
+Version 0.1.0 passes 58 automated unit and integration tests covering the
 transport framing and write gates, HPL and Series II command parsers, 40-range
 closed-loop adjustment and 104-point verification tables, SHA-256 backup tamper
 detection and guarded `SETCCO` restore, vector PDF generation, and headless UI

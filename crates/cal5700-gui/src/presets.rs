@@ -68,6 +68,12 @@ pub struct LastSessionSnapshot {
     pub ambient_temp_c: f64,
     pub ref_spec_interval: CalInterval,
     pub output_dir_text: String,
+    #[serde(default = "default_cal72_log_dir")]
+    pub cal72_log_dir_text: String,
+}
+
+fn default_cal72_log_dir() -> String {
+    "cal72_logs".to_string()
 }
 
 impl LastSessionSnapshot {

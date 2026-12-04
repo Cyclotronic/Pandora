@@ -94,6 +94,14 @@ impl Fluke5700Driver {
             .expect("Fluke5700Driver session still owned")
     }
 
+    /// Places the calibrator in `STBY` and issues IEEE-488 `GTL` so the front panel unlocks.
+    pub fn disconnect_local(&mut self) -> Result<(), FlukeError> {
+        let _ = self.sess_mut()?.write("STBY", Duration::from_secs(3));
+        self.armed_by_session = false;
+        self.sess_mut()?.go_local()?;
+        Ok(())
+    }
+
     pub fn identify(&mut self) -> Result<CalibratorLiveState, FlukeError> {
         let idn_str = self.sess_mut()?.query("*IDN?", Duration::from_secs(3))?;
         let (model, serial, firmware) = parse_idn(&idn_str).map_err(FlukeError::Parse)?;
