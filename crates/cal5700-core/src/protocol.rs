@@ -317,12 +317,15 @@ pub enum EngineCommand {
     StopCal72Monitor,
     /// Execute a single immediate `CAL? 72` capture cycle across enabled 3458A slots.
     TriggerCal72PollNow { config: Cal72MonitorConfig },
-    /// Import an external CSV/DSV/TSV 3458A log into `slot_index` to analyze or seed live monitoring.
+    /// Import an external CSV/DSV/TSV/LOG 3458A file (e.g. Ian Johnston WinGPIB, `tin-/3458a_diag`,
+    /// xDevs X18, Python, or TestController) into `slot_index` to analyze or start a live session.
     ImportExternalCal72Log {
         config: Cal72MonitorConfig,
         slot_index: usize,
         external_path: PathBuf,
+        format: crate::cal72_monitor::ExternalLogFormat,
         merge_with_existing: bool,
+        start_session_after_import: bool,
     },
     /// Archive and reset the tracked CSV baseline for `slot_index`.
     ArchiveAndResetCal72Slot {

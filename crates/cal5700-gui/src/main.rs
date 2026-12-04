@@ -7,7 +7,7 @@ mod presets;
 mod screenshot;
 mod theme;
 
-use crate::app::{Cal5700App, ScreenshotTour, WorkspaceTab};
+use crate::app::{Cal5700App, DriftLabSubView, ScreenshotTour, TopFunctionalArea, WorkspaceTab};
 use crate::theme::ThemeMode;
 use cal5700_core::EngineChannels;
 use eframe::egui;
@@ -22,19 +22,34 @@ fn run_headless_smoke() {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         app.theme_mode = mode;
         app.style_dirty = true;
+        app.top_area = TopFunctionalArea::Calibration;
         for ws in [
             WorkspaceTab::Connect,
             WorkspaceTab::Workflow,
             WorkspaceTab::GraphAndResults,
             WorkspaceTab::Vault,
             WorkspaceTab::GpibMonitor,
-            WorkspaceTab::Cal72Monitor,
         ] {
             app.active_workspace = ws;
             for p_tab in 0..3 {
                 app.plot_tab = p_tab;
-                app.cal72_table_subtab = p_tab;
-                app.cal72_noise_submode = p_tab;
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    app.update_ui(ctx);
+                });
+            }
+        }
+        app.top_area = TopFunctionalArea::DriftLab;
+        for d_sub in [
+            DriftLabSubView::StackedMonitor,
+            DriftLabSubView::SetupAndSchedule,
+            DriftLabSubView::TempcoAndTables,
+            DriftLabSubView::UnitAnalyzer(2),
+        ] {
+            app.drift_subview = d_sub;
+            for sub in 0..4 {
+                app.cal72_table_subtab = sub % 3;
+                app.cal72_noise_submode = sub % 3;
+                app.cal72_analyzer_subtab = sub;
                 let _ = ctx.run(egui::RawInput::default(), |ctx| {
                     app.update_ui(ctx);
                 });

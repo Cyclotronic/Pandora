@@ -1,3 +1,4 @@
+pub mod cal72_analyzer_ui;
 pub mod cal72_monitor;
 pub mod connection;
 pub mod gpib_monitor;

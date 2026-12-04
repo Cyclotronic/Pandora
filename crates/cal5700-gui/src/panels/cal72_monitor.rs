@@ -3,11 +3,12 @@
 //! Runs continuously in the background on a dedicated worker thread before, during, and after
 //! calibration campaigns, with crash/reboot-resilient CSV logging and external log ingestion.
 
-use crate::app::{Cal5700App, Cal72SlotUiState, EndpointFormState};
+use crate::app::{Cal5700App, Cal72SlotUiState, DriftLabSubView, EndpointFormState};
+use crate::panels::cal72_analyzer_ui::Cal72AnalyzerPanel;
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{
-    Cal72PollMode, Cal72SlotAnalysis, EngineCommand, U180HealthVerdict, APERTURE_OFFSET_WATCH_PPM,
-    NOISE_WATCH_NPLC100_PPM, SN18A_MAX_DRIFT_PPM_PER_DAY,
+    Cal72PollMode, Cal72SlotAnalysis, EngineCommand, ExternalLogFormat, U180HealthVerdict,
+    APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM, SN18A_MAX_DRIFT_PPM_PER_DAY,
 };
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
 use chrono::Utc;
@@ -78,22 +79,33 @@ impl Cal72MonitorPanel {
     }
 
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if let DriftLabSubView::UnitAnalyzer(open_idx) = app.drift_subview {
+            Cal72AnalyzerPanel::show(app, ui, pal, open_idx);
+            return;
+        }
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Self::show_top_control_bar(app, ui, pal);
-                ui.add_space(10.0);
-
-                if app.cal72_setup_open {
-                    Self::show_setup_and_import_drawer(app, ui, pal);
+            .show(ui, |ui| match app.drift_subview {
+                DriftLabSubView::StackedMonitor => {
+                    Self::show_stacked_graphs_card(app, ui, pal);
                     ui.add_space(10.0);
+                    Self::show_tables_and_projections_card(app, ui, pal);
                 }
-
-                Self::show_stacked_graphs_card(app, ui, pal);
-                ui.add_space(10.0);
-
-                Self::show_tables_and_projections_card(app, ui, pal);
+                DriftLabSubView::SetupAndSchedule => {
+                    Self::show_top_control_bar(app, ui, pal);
+                    ui.add_space(10.0);
+                    Self::show_setup_and_import_drawer(app, ui, pal);
+                }
+                DriftLabSubView::TempcoAndTables => {
+                    Self::show_tables_and_projections_card(app, ui, pal);
+                }
+                DriftLabSubView::UnitAnalyzer(idx) => {
+                    Cal72AnalyzerPanel::show(app, ui, pal, idx);
+                }
             });
+
+        Cal72AnalyzerPanel::show_file_browser_modal(app, ui.ctx(), pal);
     }
 
     fn show_top_control_bar(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -365,6 +377,7 @@ impl Cal72MonitorPanel {
             let discovered = app.discovered_visa.clone();
             let mut remove_idx: Option<usize> = None;
             let mut reset_idx: Option<usize> = None;
+            let mut open_deep_idx: Option<usize> = None;
 
             let slot_count = app.cal72_slots.len();
             let row_pairs = slot_count.div_ceil(2);
@@ -388,12 +401,17 @@ impl Cal72MonitorPanel {
                             &discovered,
                             &mut remove_idx,
                             &mut reset_idx,
+                            &mut open_deep_idx,
                         );
                     }
                 });
                 if pair_r + 1 < row_pairs {
                     ui.add_space(6.0);
                 }
+            }
+
+            if let Some(di) = open_deep_idx {
+                app.open_deep_analyzer(di);
             }
 
             if let Some(ri) = reset_idx {
@@ -436,14 +454,40 @@ impl Cal72MonitorPanel {
                         }
                     });
 
+                egui::ComboBox::from_id_salt("cal72_imp_fmt_drawer")
+                    .selected_text(app.cal72_import_format.menu_label())
+                    .width(235.0)
+                    .show_ui(ui, |ui| {
+                        for fmt in [
+                            ExternalLogFormat::AutoDetect,
+                            ExternalLogFormat::IanJohnstonWinGpib,
+                            ExternalLogFormat::Tin3458aDiag,
+                            ExternalLogFormat::XdevsX18Dsv,
+                            ExternalLogFormat::TestController,
+                            ExternalLogFormat::GenericDelimited,
+                        ] {
+                            ui.selectable_value(
+                                &mut app.cal72_import_format,
+                                fmt,
+                                fmt.menu_label(),
+                            );
+                        }
+                    });
                 ui.add(
                     egui::TextEdit::singleline(&mut app.cal72_import_path_text)
-                        .hint_text("Path to external CSV / xDevs ';' DSV / TestController log...")
-                        .desired_width(275.0),
+                        .hint_text("WinGPIB / 3458a_diag / X18 / CSV path...")
+                        .desired_width(210.0),
                 );
+                if ui
+                    .button("Browse...")
+                    .on_hover_text("Open file browser to pick an Ian Johnston WinGPIB or external CSV log")
+                    .clicked()
+                {
+                    app.cal72_file_browser_open = true;
+                }
                 egui::ComboBox::from_id_salt("cal72_local_csv_pick")
-                    .selected_text("Find Local CSV...")
-                    .width(130.0)
+                    .selected_text("Local CSV...")
+                    .width(105.0)
                     .show_ui(ui, |ui| {
                         let candidates = Self::discover_local_csv_files();
                         if candidates.is_empty() {
@@ -460,17 +504,12 @@ impl Cal72MonitorPanel {
                             }
                         }
                     });
-                ui.checkbox(&mut app.cal72_import_merge, "Merge with existing");
+                ui.checkbox(&mut app.cal72_import_merge, "Merge");
 
                 let can_imp = !app.cal72_import_path_text.trim().is_empty();
                 if ui
-                    .add_enabled(
-                        can_imp,
-                        egui::Button::new(RichText::new("Import & Seed CSV").strong()),
-                    )
-                    .on_hover_text(
-                        "Auto-detects comma/semicolon/tab delimiters, timestamps, TEMP?, and CAL? 72 or 10V reference drift columns to seed live monitoring",
-                    )
+                    .add_enabled(can_imp, egui::Button::new("Import Only"))
+                    .on_hover_text("Imports the external log into this slot's CSV for analysis without starting live GPIB polling")
                     .clicked()
                 {
                     let cfg = app.build_cal72_config();
@@ -481,7 +520,39 @@ impl Cal72MonitorPanel {
                             config: cfg,
                             slot_index: app.cal72_import_slot_idx,
                             external_path: PathBuf::from(app.cal72_import_path_text.trim()),
+                            format: app.cal72_import_format,
                             merge_with_existing: app.cal72_import_merge,
+                            start_session_after_import: false,
+                        });
+                }
+                let start_imp_btn = egui::Button::new(
+                    RichText::new("Import & Start Session")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.good);
+                if ui
+                    .add_enabled(can_imp, start_imp_btn)
+                    .on_hover_text(
+                        "Imports Ian Johnston WinGPIB / 3458a_diag / external CSV history into this slot, preserves Day-1 baseline, and immediately starts continuous background monitoring",
+                    )
+                    .clicked()
+                {
+                    if let Some(s) = app.cal72_slots.get_mut(app.cal72_import_slot_idx) {
+                        s.enabled = true;
+                    }
+                    let cfg = app.build_cal72_config();
+                    app.persist_local_state();
+                    let _ = app
+                        .channels
+                        .cmd_tx
+                        .send(EngineCommand::ImportExternalCal72Log {
+                            config: cfg,
+                            slot_index: app.cal72_import_slot_idx,
+                            external_path: PathBuf::from(app.cal72_import_path_text.trim()),
+                            format: app.cal72_import_format,
+                            merge_with_existing: app.cal72_import_merge,
+                            start_session_after_import: true,
                         });
                 }
             });
@@ -524,6 +595,7 @@ impl Cal72MonitorPanel {
         discovered: &[DiscoveredResource],
         remove_idx: &mut Option<usize>,
         reset_idx: &mut Option<usize>,
+        open_deep_idx: &mut Option<usize>,
     ) {
         Frame::NONE
             .fill(pal.card_alt_bg)
@@ -546,6 +618,13 @@ impl Cal72MonitorPanel {
                     draw_pill(ui, slot.analysis.verdict.badge_text(), v_fg, v_bg);
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(RichText::new("Analyze ->").strong())
+                            .on_hover_text("Open per-unit Deep Stability & U180 Analyzer (windowing, same-TEMP? matching, projections, Allan dev)")
+                            .clicked()
+                        {
+                            *open_deep_idx = Some(idx);
+                        }
                         if can_remove && ui.small_button("Remove").clicked() {
                             *remove_idx = Some(idx);
                         }
@@ -689,6 +768,7 @@ impl Cal72MonitorPanel {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
+            let mut open_deep_from_bar: Option<usize> = None;
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Synchronized Stacked Stability Graphs").size(15.5).strong());
                 ui.separator();
@@ -704,8 +784,26 @@ impl Cal72MonitorPanel {
                             .strong()
                             .color(c),
                     );
+                    if ui
+                        .small_button(RichText::new("Analyze").color(c))
+                        .on_hover_text(
+                            "Open Deep Analyzer for this 3458A (custom windows, same-TEMP? matching, projections, Allan dev, step jumps)",
+                        )
+                        .clicked()
+                    {
+                        open_deep_from_bar = Some(i);
+                    }
                 }
+            });
+            if let Some(di) = open_deep_from_bar {
+                app.open_deep_analyzer(di);
+                return;
+            }
 
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut app.cal72_stack_per_unit_cards, false, "Shared Stack");
+                ui.selectable_value(&mut app.cal72_stack_per_unit_cards, true, "Per-Unit Stack");
                 ui.separator();
                 ui.checkbox(
                     &mut app.cal72_show_temp_decoupled,
@@ -713,8 +811,16 @@ impl Cal72MonitorPanel {
                 );
                 ui.checkbox(&mut app.cal72_show_sn18a_cone, "±0.43 ppm/d SN18A Cone");
                 ui.checkbox(&mut app.cal72_plot_x_days, "X: Days");
-                ui.checkbox(&mut app.cal72_show_tempco_scatter, "4th Graph: Δppm vs TEMP?");
+                if !app.cal72_stack_per_unit_cards {
+                    ui.checkbox(&mut app.cal72_show_tempco_scatter, "4th Graph: Δppm vs TEMP?");
+                }
             });
+
+            if app.cal72_stack_per_unit_cards {
+                ui.add_space(6.0);
+                Self::show_per_unit_stacked_cards(app, ui, pal);
+                return;
+            }
 
             ui.add_space(6.0);
             let time_link = egui::Id::new("cal72_linked_time_x");
@@ -742,7 +848,7 @@ impl Cal72MonitorPanel {
                 .color(pal.text_secondary),
             );
             Plot::new("cal72_stack_drift")
-                .height(82.0)
+                .height(96.0)
                 .link_axis(time_link, [true, false])
                 .y_axis_label("Δ ppm")
                 .show(ui, |plot_ui| {
@@ -828,7 +934,7 @@ impl Cal72MonitorPanel {
                     .color(pal.text_secondary),
             );
             Plot::new("cal72_stack_temp")
-                .height(60.0)
+                .height(74.0)
                 .link_axis(time_link, [true, false])
                 .y_axis_label("°C")
                 .show(ui, |plot_ui| {
@@ -896,7 +1002,7 @@ impl Cal72MonitorPanel {
                 _ => "σy",
             };
             Plot::new("cal72_stack_noise")
-                .height(64.0)
+                .height(78.0)
                 .link_axis(time_link, [true, false])
                 .x_axis_label(x_label)
                 .y_axis_label(y3_lbl)
@@ -1019,6 +1125,140 @@ impl Cal72MonitorPanel {
         });
     }
 
+    fn show_per_unit_stacked_cards(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let time_link = egui::Id::new("cal72_per_unit_linked_x");
+        let x_scale = if app.cal72_plot_x_days {
+            1.0 / 24.0
+        } else {
+            1.0
+        };
+        let x_lbl = if app.cal72_plot_x_days {
+            "Elapsed Time (Days)"
+        } else {
+            "Elapsed Time (Hours)"
+        };
+        let mut open_idx: Option<usize> = None;
+
+        for i in 0..app.cal72_slots.len() {
+            if !app.cal72_slots[i].visible_on_plot {
+                continue;
+            }
+            if !app.cal72_slots[i].enabled && app.cal72_slots[i].samples.is_empty() {
+                continue;
+            }
+            let col = Self::slot_color(i, pal.is_dark);
+            let slot = &app.cal72_slots[i];
+            let a = &slot.analysis;
+
+            Frame::NONE
+                .fill(pal.card_alt_bg)
+                .stroke(Stroke::new(1.2_f32, col.gamma_multiply(0.65)))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 5.0, col);
+                        ui.label(RichText::new(&slot.label).strong().color(col));
+                        let (v_fg, v_bg) = Self::verdict_colors(a.verdict, pal);
+                        draw_pill(ui, a.verdict.badge_text(), v_fg, v_bg);
+
+                        let summary_txt = format!(
+                            "Temp-Norm U180: {}  •  Tempco: {}  •  Modal T: {}  •  Noise: {}",
+                            a.temp_decoupled_ppm_per_day
+                                .map(|v| format!("{v:+.3} ppm/d"))
+                                .unwrap_or_else(|| "—".into()),
+                            a.tempco_ppm_per_c
+                                .map(|b| format!("{b:+.2} ppm/°C"))
+                                .unwrap_or_else(|| "—".into()),
+                            a.modal_temp_c
+                                .map(|t| format!("{t:.1} °C"))
+                                .unwrap_or_else(|| "—".into()),
+                            a.mean_rms_noise_ppm
+                                .map(|n| format!("{n:.3} ppm"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                        ui.label(
+                            RichText::new(summary_txt)
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                        );
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button(RichText::new("Open Deep Analyzer ->").strong())
+                                .clicked()
+                            {
+                                open_idx = Some(i);
+                            }
+                        });
+                    });
+
+                    let raw_pts: Vec<[f64; 2]> = slot
+                        .samples
+                        .iter()
+                        .map(|s| [s.elapsed_hours * x_scale, s.cal72_ppm])
+                        .collect();
+                    let max_x = raw_pts.last().map(|p| p[0]).unwrap_or(0.0);
+
+                    Plot::new(format!("cal72_unit_card_plot_{i}"))
+                        .height(68.0)
+                        .link_axis(time_link, [true, false])
+                        .x_axis_label(x_lbl)
+                        .y_axis_label("Δ ppm")
+                        .show(ui, |plot_ui| {
+                            plot_ui.hline(
+                                HLine::new(0.0)
+                                    .color(pal.border_strong)
+                                    .style(LineStyle::Dashed { length: 4.0 }),
+                            );
+                            if app.cal72_show_sn18a_cone && max_x > 0.0 {
+                                let max_d = if app.cal72_plot_x_days {
+                                    max_x
+                                } else {
+                                    max_x / 24.0
+                                };
+                                let bound = SN18A_MAX_DRIFT_PPM_PER_DAY * max_d;
+                                plot_ui.line(
+                                    Line::new(vec![[0.0, 0.0], [max_x, bound]])
+                                        .color(pal.bad)
+                                        .style(LineStyle::Dotted { spacing: 4.0 }),
+                                );
+                                plot_ui.line(
+                                    Line::new(vec![[0.0, 0.0], [max_x, -bound]])
+                                        .color(pal.bad)
+                                        .style(LineStyle::Dotted { spacing: 4.0 }),
+                                );
+                            }
+                            if !raw_pts.is_empty() {
+                                plot_ui.line(Line::new(raw_pts).color(col).width(1.9_f32));
+                            }
+                            if app.cal72_show_temp_decoupled && a.temp_compensated_trace.len() >= 2
+                            {
+                                let comp_pts: Vec<[f64; 2]> = a
+                                    .temp_compensated_trace
+                                    .iter()
+                                    .map(|&(eh, cp)| [eh * x_scale, cp])
+                                    .collect();
+                                plot_ui.line(
+                                    Line::new(comp_pts)
+                                        .color(col)
+                                        .width(1.7_f32)
+                                        .style(LineStyle::Dashed { length: 6.0 }),
+                                );
+                            }
+                        });
+                });
+            ui.add_space(5.0);
+        }
+
+        if let Some(di) = open_idx {
+            app.open_deep_analyzer(di);
+        }
+    }
+
     fn show_tables_and_projections_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1037,14 +1277,24 @@ impl Cal72MonitorPanel {
                 ui.selectable_value(&mut app.cal72_table_subtab, 2, "3. Findings & CSV Log");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(RichText::new("Open Deep Analyzer ->").strong())
+                        .on_hover_text(
+                            "Open the per-unit Deep Stability & U180 Analyzer for the selected Focus Unit",
+                        )
+                        .clicked()
+                    {
+                        let idx = app.cal72_selected_slot_idx;
+                        app.open_deep_analyzer(idx);
+                    }
                     let cur_name = app
                         .cal72_slots
                         .get(app.cal72_selected_slot_idx)
                         .map(|s| s.label.clone())
                         .unwrap_or_default();
                     egui::ComboBox::from_id_salt("cal72_focus_unit")
-                        .selected_text(format!("Focus Unit: {cur_name}"))
-                        .width(210.0)
+                        .selected_text(format!("Focus: {cur_name}"))
+                        .width(195.0)
                         .show_ui(ui, |ui| {
                             for (i, s) in app.cal72_slots.iter().enumerate() {
                                 ui.selectable_value(&mut app.cal72_selected_slot_idx, i, &s.label);
@@ -1073,6 +1323,7 @@ impl Cal72MonitorPanel {
         ui.add_space(4.0);
 
         let mut clicked_slot: Option<usize> = None;
+        let mut open_deep_slot: Option<usize> = None;
         let row_cnt = app.cal72_slots.len();
 
         TableBuilder::new(ui)
@@ -1080,16 +1331,17 @@ impl Cal72MonitorPanel {
             .resizable(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(155.0))
-            .column(Column::initial(132.0))
-            .column(Column::initial(72.0))
-            .column(Column::initial(114.0))
-            .column(Column::initial(84.0))
-            .column(Column::initial(98.0))
-            .column(Column::initial(112.0))
-            .column(Column::initial(118.0))
-            .column(Column::initial(86.0))
+            .column(Column::initial(150.0))
+            .column(Column::initial(126.0))
+            .column(Column::initial(68.0))
+            .column(Column::initial(106.0))
+            .column(Column::initial(80.0))
             .column(Column::initial(92.0))
+            .column(Column::initial(108.0))
+            .column(Column::initial(112.0))
+            .column(Column::initial(76.0))
+            .column(Column::initial(84.0))
+            .column(Column::initial(96.0))
             .column(Column::remainder())
             .header(26.0, |mut h| {
                 for title in [
@@ -1103,7 +1355,8 @@ impl Cal72MonitorPanel {
                     "Tempco (R²)",
                     "Modal T",
                     "10V Noise",
-                    "NPLC 1-100 / Errs",
+                    "NPLC / Errs",
+                    "Deep Dive",
                 ] {
                     h.col(|ui| {
                         ui.label(RichText::new(title).strong().color(pal.text_secondary));
@@ -1208,6 +1461,11 @@ impl Cal72MonitorPanel {
                             ui.monospace(format!("{lin} • 0 err"));
                         }
                     });
+                    row.col(|ui| {
+                        if ui.small_button("Analyze ->").clicked() {
+                            open_deep_slot = Some(i);
+                        }
+                    });
 
                     if row.response().clicked() {
                         clicked_slot = Some(i);
@@ -1215,6 +1473,10 @@ impl Cal72MonitorPanel {
                 });
             });
 
+        if let Some(di) = open_deep_slot {
+            app.open_deep_analyzer(di);
+            return;
+        }
         if let Some(sel) = clicked_slot {
             app.cal72_selected_slot_idx = sel;
         }

@@ -39,16 +39,21 @@ linearity methodology.
   scientific-notation toggle, Light and Dark themes, `90%` to `125%` UI zoom,
   one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
   disconnect, and an `Esc` / Emergency Standby (`STBY`) button.
-- Six left-rail workspaces (Bench Connection, Calibrate & Verify, Graph &
-  Results, Cal Data Vault, GPIB Bus Monitor, and 3458A CAL72 Monitor), with
-  user-saved named bench and workflow presets persisted locally in a gitignored
-  `cal5700.local.json` profile.
+- Two top-level functional areas (`5700 / 5720 / 5730A Calibration` and
+  `3458A CAL72 Drift & U180 Lab`) that swap the entire workspace and left-rail
+  navigation menu, with user-saved named bench and workflow presets persisted
+  locally in a gitignored `cal5700.local.json` profile.
 - Continuous background multi-3458A `CAL? 72` and `U180` drift monitor
   supporting four primary slots (expandable to any number of units), stacked
-  synchronized drift/temperature/noise/tempco graphs, bivariate thermal
-  decoupling ($\alpha$ in `ppm/day` and $\beta$ in `ppm/°C`), modal-temperature
-  projections, `NPLC 1` vs `NPLC 100` aperture-linearity probes, external
-  CSV/DSV log ingestion, and crash- or reboot-resilient CSV auto-resume.
+  synchronized drift/temperature/noise/tempco graphs, per-unit Deep Stability
+  Analyzer (`Analyze` link and left-rail unit menu with custom time windows,
+  iso-thermal same-`TEMP?` record matching, multi-band fixed-effects and
+  step-immune drift estimators, forward `+1d` to `+365d` spec-budget
+  projections, multi-stride Allan deviation, and discrete step-jump detection),
+  `NPLC 1` vs `NPLC 100` aperture-linearity probes, dedicated `Import 3458A Log`
+  menu items for Ian Johnston WinGPIB CSVs, `tin-/3458a_diag` logs and cal
+  dumps, xDevs `X18` pipe/DSV logs, and TestController exports, and crash- or
+  reboot-resilient CSV auto-resume.
 - Vector binding-post wiring diagrams (`egui::Painter`) that pause execution in
   verified `STBY` whenever physical 2-wire, 4-wire Kelvin, reversed-polarity
   10 V, or external current-shunt connections change.
@@ -105,7 +110,7 @@ cargo run --release --locked -p cal5700-gui -- --sim
 
 ## Verification status
 
-Version 0.1.0 passes 58 automated unit and integration tests covering the
+Version 0.1.0 passes 61 automated unit and integration tests covering the
 transport framing and write gates, HPL and Series II command parsers, 40-range
 closed-loop adjustment and 104-point verification tables, SHA-256 backup tamper
 detection and guarded `SETCCO` restore, vector PDF generation, and headless UI

@@ -1917,9 +1917,18 @@ impl Cal72MonitorWorker {
                 config,
                 slot_index,
                 external_path,
+                format,
                 merge_with_existing,
+                start_session_after_import,
             } => {
-                self.handle_import_external(config, slot_index, external_path, merge_with_existing);
+                self.handle_import_external(
+                    config,
+                    slot_index,
+                    external_path,
+                    format,
+                    merge_with_existing,
+                    start_session_after_import,
+                );
             }
             EngineCommand::ArchiveAndResetCal72Slot { config, slot_index } => {
                 self.handle_archive_reset_slot(config, slot_index);
@@ -2125,11 +2134,18 @@ impl Cal72MonitorWorker {
 
     fn handle_import_external(
         &mut self,
-        config: Cal72MonitorConfig,
+        mut config: Cal72MonitorConfig,
         slot_index: usize,
         external_path: std::path::PathBuf,
+        format: cal72_monitor::ExternalLogFormat,
         merge_with_existing: bool,
+        start_session_after_import: bool,
     ) {
+        if start_session_after_import {
+            if let Some(s) = config.slots.get_mut(slot_index) {
+                s.enabled = true;
+            }
+        }
         self.reload_slot_histories(&config);
         self.config = config;
         let Some(slot) = self.config.slots.get(slot_index).cloned() else {
@@ -2137,7 +2153,8 @@ impl Cal72MonitorWorker {
             return;
         };
 
-        match cal72_monitor::ingest_external_log(&external_path, &slot.slot_id) {
+        match cal72_monitor::ingest_external_log_with_format(&external_path, &slot.slot_id, format)
+        {
             Ok(mut imported) => {
                 let imported_cnt = imported.len();
                 let target_csv = slot.resolved_csv_path(&self.config.log_dir);
@@ -2151,9 +2168,22 @@ impl Cal72MonitorWorker {
                     self.emit_error("CAL72 CSV write", e.to_string());
                     return;
                 }
+                let last_imported_ts = imported.last().map(|s| s.timestamp_utc);
                 let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &imported);
                 self.histories
                     .insert(slot.slot_id.clone(), imported.clone());
+                if start_session_after_import {
+                    self.active = true;
+                    let now = Utc::now();
+                    let interval_dur =
+                        chrono::Duration::minutes(self.config.interval_minutes.max(1) as i64);
+                    // Schedule next poll relative to imported tail (immediately if older than interval).
+                    let due = last_imported_ts
+                        .map(|ts| (ts + interval_dur).max(now))
+                        .unwrap_or(now);
+                    self.last_cycle_utc = last_imported_ts;
+                    self.next_due_utc = Some(due);
+                }
                 self.save_checkpoint();
                 let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
                     slot_id: slot.slot_id.clone(),
@@ -2161,12 +2191,30 @@ impl Cal72MonitorWorker {
                     samples: imported,
                     analysis,
                 });
+                if start_session_after_import {
+                    self.emit_status(
+                        false,
+                        format!(
+                            "Session started from imported {} ({imported_cnt} rows) — continuous background active",
+                            slot.label
+                        ),
+                    );
+                    if self.next_due_utc.is_some_and(|d| d <= Utc::now()) {
+                        self.execute_cycle();
+                    }
+                }
                 self.log(
                     LogLevel::Success,
                     format!(
-                        "Imported {imported_cnt} external log rows into {} -> {}",
+                        "Imported {imported_cnt} rows ({}) into {} -> {}{}",
+                        format.menu_label(),
                         slot.label,
-                        target_csv.display()
+                        target_csv.display(),
+                        if start_session_after_import {
+                            " and started continuous session"
+                        } else {
+                            ""
+                        }
                     ),
                 );
             }
