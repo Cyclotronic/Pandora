@@ -202,3 +202,93 @@ pub struct CalibratorBackupManifest {
     /// Integrity digest over canonicalized payload fields.
     pub payload_sha256: String,
 }
+
+/// Optional embedded HTTP/JSON web-interface & PIN security configuration,
+/// persisted inside `cal5700.local.json` and portable `.cal5700-config.json` bundles.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebSecurityConfig {
+    /// Automatically start the embedded web interface on launch.
+    pub enabled: bool,
+    /// Socket bind address (`"127.0.0.1:8750"` for localhost only, or `"0.0.0.0:8750"` for LAN).
+    pub bind_addr: String,
+    /// Per-config salt (`hex`) used when hashing the operator's control unlock PIN.
+    pub pin_salt_hex: String,
+    /// Salted `SHA-256` digest (`hex`) of the operator's control unlock PIN (`None` = no PIN set).
+    pub pin_sha256_hex: Option<String>,
+}
+
+impl Default for WebSecurityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_addr: "127.0.0.1:8750".to_string(),
+            pin_salt_hex: "63616c353730302d7765622d73616c74".to_string(),
+            pin_sha256_hex: None,
+        }
+    }
+}
+
+impl WebSecurityConfig {
+    pub fn has_pin(&self) -> bool {
+        self.pin_sha256_hex
+            .as_ref()
+            .is_some_and(|h| !h.trim().is_empty())
+    }
+
+    pub fn clear_pin(&mut self) {
+        self.pin_sha256_hex = None;
+    }
+
+    pub fn set_pin(&mut self, plaintext_pin: &str) {
+        use sha2::{Digest, Sha256};
+        let trimmed = plaintext_pin.trim();
+        if trimmed.is_empty() {
+            self.pin_sha256_hex = None;
+            return;
+        }
+        let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(42);
+        let mut salt_hasher = Sha256::new();
+        salt_hasher.update(b"cal5700-pin-salt:");
+        salt_hasher.update(nanos.to_le_bytes());
+        let salt = hex::encode(&salt_hasher.finalize()[..16]);
+        self.pin_salt_hex = salt;
+        self.pin_sha256_hex = Some(self.compute_digest(trimmed));
+    }
+
+    pub fn verify_pin(&self, candidate: &str) -> bool {
+        let Some(ref expected) = self.pin_sha256_hex else {
+            return true;
+        };
+        let actual = self.compute_digest(candidate.trim());
+        if actual.len() != expected.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&a, &b) in actual.as_bytes().iter().zip(expected.as_bytes().iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+
+    pub fn session_token(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"cal5700-web-session-v1:");
+        h.update(self.pin_salt_hex.as_bytes());
+        if let Some(ref ph) = self.pin_sha256_hex {
+            h.update(b":");
+            h.update(ph.as_bytes());
+        }
+        hex::encode(&h.finalize()[..24])
+    }
+
+    fn compute_digest(&self, pin: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"cal5700-pin-v1:");
+        h.update(self.pin_salt_hex.as_bytes());
+        h.update(b":");
+        h.update(pin.as_bytes());
+        hex::encode(h.finalize())
+    }
+}

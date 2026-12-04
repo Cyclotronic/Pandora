@@ -5,6 +5,7 @@
 use crate::app::EndpointFormState;
 use crate::theme::ThemeMode;
 use cal5700_core::manual_specs::CalInterval;
+use cal5700_core::{Cal72MonitorConfig, WebSecurityConfig};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -46,8 +47,11 @@ pub struct SavedWorkflowPreset {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LastSessionSnapshot {
+    #[serde(default = "default_dark_theme")]
     pub dark_theme: bool,
+    #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f32,
+    #[serde(default)]
     pub raw_scientific_readout: bool,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
@@ -70,6 +74,18 @@ pub struct LastSessionSnapshot {
     pub output_dir_text: String,
     #[serde(default = "default_cal72_log_dir")]
     pub cal72_log_dir_text: String,
+    #[serde(default)]
+    pub cal72_monitor: Option<Cal72MonitorConfig>,
+    #[serde(default)]
+    pub web_security: WebSecurityConfig,
+}
+
+fn default_dark_theme() -> bool {
+    true
+}
+
+fn default_ui_zoom() -> f32 {
+    1.0
 }
 
 fn default_cal72_log_dir() -> String {

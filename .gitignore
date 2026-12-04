@@ -11,6 +11,7 @@
 /temp/
 *.cal5700.local.toml
 *.local.json
+*.config.json
 
 # Local editor, OS, and assistant state
 .DS_Store

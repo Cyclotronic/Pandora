@@ -6,6 +6,7 @@ mod panels;
 mod presets;
 mod screenshot;
 mod theme;
+mod web_server;
 
 use crate::app::{Cal5700App, DriftLabSubView, ScreenshotTour, TopFunctionalArea, WorkspaceTab};
 use crate::theme::ThemeMode;
@@ -19,7 +20,7 @@ fn run_headless_smoke() {
     app.seed_demo_data();
 
     let ctx = egui::Context::default();
-    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
         app.theme_mode = mode;
         app.style_dirty = true;
         app.top_area = TopFunctionalArea::Calibration;
@@ -55,11 +56,43 @@ fn run_headless_smoke() {
                 });
             }
         }
+        // Also exercise System/Web/PIN Configuration and Export/Import modals
+        app.config_modal_open = true;
+        app.config_bundle_modal_open = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.update_ui(ctx);
+        });
+        app.config_modal_open = false;
+        app.config_bundle_modal_open = false;
     }
 
     assert!(!app.completed_results.is_empty());
     assert!(!app.bus_events.is_empty());
-    println!("cal5700 --smoke: headless Light/Dark C2 UI, plots, tables, vault, and vector modals verified OK");
+    println!(
+        "cal5700 --smoke: headless Dark/Light C2 UI, plots, Drift Lab, Config/PIN modals verified OK"
+    );
+}
+
+fn print_help() {
+    println!("Cal5700 — Fluke 5700 / 5720 / 5730A & HP 3458A Metrology Suite");
+    println!();
+    println!("USAGE:");
+    println!("  cal5700 [OPTIONS]");
+    println!();
+    println!("OPTIONS:");
+    println!("  --sim                      Start with simulated 5720A + 4x 3458A instruments");
+    println!(
+        "  --web [ADDR:PORT]          Enable embedded HTTP/JSON Web UI (default 127.0.0.1:8750)"
+    );
+    println!("  --headless                 Run without desktop GUI/OpenGL (ideal for Raspberry Pi / Linux SBC)");
+    println!("  --config <PATH>            Use custom JSON profile/config file path");
+    println!(
+        "  --set-pin <PIN>            Configure salted SHA-256 Web Control PIN in config store"
+    );
+    println!("  --clear-pin                Clear Web Control PIN in config store");
+    println!("  --smoke                    Run headless UI & analyzer verification self-test");
+    println!("  --capture-screenshots <D>  Render full Dark/Light visual QA tour to directory <D>");
+    println!("  -h, --help                 Print this help summary");
 }
 
 fn main() -> eframe::Result<()> {
@@ -71,14 +104,52 @@ fn main() -> eframe::Result<()> {
 
     let mut is_smoke = false;
     let mut start_in_sim = false;
+    let mut headless_daemon = false;
+    let mut cli_web_enabled = false;
+    let mut cli_web_bind: Option<String> = None;
+    let mut custom_config_path: Option<PathBuf> = None;
+    let mut cli_set_pin: Option<String> = None;
+    let mut cli_clear_pin = false;
     let mut screenshot_dir: Option<PathBuf> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return Ok(());
+            }
             "--smoke" => is_smoke = true,
             "--sim" => start_in_sim = true,
+            "--headless" => {
+                headless_daemon = true;
+                cli_web_enabled = true;
+            }
+            "--web" => {
+                cli_web_enabled = true;
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with('-') {
+                        cli_web_bind = Some(next.clone());
+                        i += 1;
+                    }
+                }
+            }
+            "--config" => {
+                if let Some(p) = args.get(i + 1) {
+                    custom_config_path = Some(PathBuf::from(p));
+                    i += 1;
+                }
+            }
+            "--set-pin" => {
+                if let Some(p) = args.get(i + 1) {
+                    cli_set_pin = Some(p.clone());
+                    i += 1;
+                }
+            }
+            "--clear-pin" => {
+                cli_clear_pin = true;
+            }
             "--capture-screenshots" => {
                 if let Some(dir) = args.get(i + 1) {
                     screenshot_dir = Some(PathBuf::from(dir));
@@ -92,6 +163,35 @@ fn main() -> eframe::Result<()> {
 
     if is_smoke {
         run_headless_smoke();
+        return Ok(());
+    }
+
+    let store_path = custom_config_path.unwrap_or_else(presets::resolve_default_store_path);
+
+    // Apply optional CLI PIN updates before launching GUI or headless daemon
+    if cli_set_pin.is_some() || cli_clear_pin {
+        let mut store = presets::UserProfilesStore::load_from(&store_path);
+        let snap = store.last_session.get_or_insert_with(|| {
+            let mut app = Cal5700App::new(EngineChannels::dummy().0, start_in_sim);
+            app.build_snapshot_for_store()
+        });
+        if cli_clear_pin {
+            snap.web_security.clear_pin();
+        }
+        if let Some(ref p) = cli_set_pin {
+            snap.web_security.set_pin(p);
+        }
+        if let Some(ref b) = cli_web_bind {
+            snap.web_security.bind_addr = b.clone();
+        }
+        let _ = store.save_to(&store_path);
+    }
+
+    if headless_daemon {
+        if let Err(e) = web_server::run_headless_web_daemon(cli_web_bind, start_in_sim, store_path)
+        {
+            eprintln!("cal5700 headless daemon error: {e}");
+        }
         return Ok(());
     }
 
@@ -123,7 +223,14 @@ fn main() -> eframe::Result<()> {
                     requested_this_step: false,
                 });
             } else {
-                app.enable_local_persistence(presets::resolve_default_store_path(), start_in_sim);
+                app.enable_local_persistence(store_path, start_in_sim);
+                if let Some(bind) = cli_web_bind {
+                    app.web_security.bind_addr = bind;
+                }
+                if cli_web_enabled {
+                    app.web_security.enabled = true;
+                    app.start_or_restart_web_server();
+                }
             }
             theme::apply_theme(&cc.egui_ctx, app.theme_mode, app.ui_zoom);
             Ok(Box::new(app))

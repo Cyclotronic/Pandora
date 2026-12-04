@@ -3,27 +3,30 @@
 
 use crate::panels::{
     cal72_analyzer_ui::compute_deep_for_slot, cal72_monitor::Cal72MonitorPanel,
-    connection::ConnectionPanel, gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
-    plots::PlotsPanel, results::ResultsPanel, sequencer::SequencerPanel, vault::VaultPanel,
+    config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
+    header::HeaderPanel, modals::Modals, plots::PlotsPanel, results::ResultsPanel,
+    sequencer::SequencerPanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
 use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
+use crate::web_server::{spawn_web_server, SharedWebSnapshot, WebServerHandle, WebSlotView};
 use cal5700_core::{
     analyze_slot, renormalize_samples, AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig,
     Cal72PollMode, Cal72Sample, Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase,
     ConstantCategory, ConstantDiffRow, DeepSlotAnalysis, EngineChannels, EngineCommand,
     EngineEvent, ExternalLogFormat, LiveSampleEvent, LogLevel, OperatorGate, RangePointResult,
     RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade,
-    VaultComparison, WiringGroup,
+    VaultComparison, WebSecurityConfig, WiringGroup,
 };
 use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
 use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 /// Top-level general functional areas of the application (swaps the entire page and left menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,6 +378,19 @@ pub struct Cal5700App {
     pub cal72_browser_dir: PathBuf,
     cal72_deep_cache: Option<((usize, usize, i64, AnalysisWindowSpec), DeepSlotAnalysis)>,
 
+    // Embedded Web Interface, Salted SHA-256 PIN Security & Configuration Menu State
+    pub web_security: WebSecurityConfig,
+    pub shared_web: Arc<RwLock<SharedWebSnapshot>>,
+    pub web_server_handle: Option<WebServerHandle>,
+    pub web_last_error: Option<String>,
+    pub config_modal_open: bool,
+    pub config_new_pin_input: String,
+    pub config_reveal_pin_input: bool,
+    pub config_status_banner: Option<String>,
+    pub config_bundle_modal_open: bool,
+    pub config_bundle_is_import: bool,
+    pub config_bundle_path_text: String,
+
     // Automated Visual QA Tour
     pub screenshot_tour: Option<ScreenshotTour>,
 }
@@ -419,7 +435,7 @@ impl Cal5700App {
 
         Self {
             channels,
-            theme_mode: ThemeMode::Light,
+            theme_mode: ThemeMode::Dark,
             ui_zoom: 1.0,
             raw_scientific_readout: false,
             style_dirty: true,
@@ -537,6 +553,17 @@ impl Cal5700App {
             cal72_file_browser_open: false,
             cal72_browser_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             cal72_deep_cache: None,
+            web_security: WebSecurityConfig::default(),
+            shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(start_in_sim))),
+            web_server_handle: None,
+            web_last_error: None,
+            config_modal_open: false,
+            config_new_pin_input: String::new(),
+            config_reveal_pin_input: false,
+            config_status_banner: None,
+            config_bundle_modal_open: false,
+            config_bundle_is_import: false,
+            config_bundle_path_text: "cal5700-bench.config.json".to_string(),
             screenshot_tour: None,
         }
     }
@@ -620,8 +647,98 @@ impl Cal5700App {
         }
     }
 
-    pub fn enable_local_persistence(&mut self, path: PathBuf, force_sim: bool) {
-        let store = UserProfilesStore::load_from(&path);
+    pub fn web_running_bind(&self) -> Option<String> {
+        self.web_server_handle
+            .as_ref()
+            .map(|h| h.bound_addr.clone())
+    }
+
+    pub fn start_or_restart_web_server(&mut self) {
+        if let Some(mut existing) = self.web_server_handle.take() {
+            existing.stop();
+        }
+        self.sync_shared_web_security();
+        let bind = if self.web_security.bind_addr.trim().is_empty() {
+            "127.0.0.1:8750".to_string()
+        } else {
+            self.web_security.bind_addr.trim().to_string()
+        };
+        match spawn_web_server(&bind, self.shared_web.clone(), self.channels.clone()) {
+            Ok(handle) => {
+                let addr = handle.bound_addr.clone();
+                self.web_server_handle = Some(handle);
+                self.web_last_error = None;
+                self.push_log(
+                    LogLevel::Success,
+                    format!("Embedded Web UI listening on http://{addr}"),
+                );
+            }
+            Err(e) => {
+                self.web_last_error = Some(e.clone());
+                self.push_log(LogLevel::Error, e);
+            }
+        }
+    }
+
+    pub fn stop_web_server(&mut self) {
+        if let Some(mut existing) = self.web_server_handle.take() {
+            let addr = existing.bound_addr.clone();
+            existing.stop();
+            self.web_last_error = None;
+            self.push_log(LogLevel::Info, format!("Stopped embedded Web UI ({addr})"));
+        }
+    }
+
+    pub fn build_snapshot_for_store(&mut self) -> LastSessionSnapshot {
+        self.sync_config_from_forms();
+        LastSessionSnapshot {
+            dark_theme: self.theme_mode == ThemeMode::Dark,
+            ui_zoom: self.ui_zoom,
+            raw_scientific_readout: self.raw_scientific_readout,
+            calibrator: self.cal_ep_form.clone(),
+            meter: self.meter_ep_form.clone(),
+            meter_has_opt002: self.config.meter_has_opt002,
+            shunt_enabled: self.shunt_enabled,
+            shunt_ohms_val: self.shunt_ohms_val,
+            artifact_10v_pos: self.config.artifact_10v_pos,
+            artifact_10v_neg: self.config.artifact_10v_neg,
+            artifact_10k_ohm: self.config.artifact_10k_ohm,
+            artifact_1_ohm: self.config.artifact_1_ohm,
+            fn_dcv: self.fn_dcv,
+            fn_acv: self.fn_acv,
+            fn_ohm: self.fn_ohm,
+            fn_dci: self.fn_dci,
+            fn_aci: self.fn_aci,
+            nplc: self.config.nplc,
+            readings_per_point: self.config.readings_per_point,
+            ambient_temp_c: self.config.ambient_temp_c,
+            ref_spec_interval: self.config.ref_spec_interval,
+            output_dir_text: self.output_dir_text.clone(),
+            cal72_log_dir_text: self.cal72_log_dir_text.clone(),
+            cal72_monitor: Some(self.build_cal72_config()),
+            web_security: self.web_security.clone(),
+        }
+    }
+
+    pub fn sync_shared_web_security(&mut self) {
+        let snap = self.build_snapshot_for_store();
+        self.profiles_store.last_session = Some(snap);
+        let export_json =
+            serde_json::to_string_pretty(&self.profiles_store).unwrap_or_else(|_| "{}".into());
+        let c72_cfg = self.build_cal72_config();
+        let mut g = self.shared_web.write().unwrap_or_else(|e| e.into_inner());
+        g.security = self.web_security.clone();
+        g.run_config = self.config.clone();
+        g.cal72_config = c72_cfg;
+        g.config_export_json = export_json;
+    }
+
+    pub fn apply_loaded_store(
+        &mut self,
+        store: UserProfilesStore,
+        force_sim: bool,
+        reload_engine_cal72: bool,
+    ) {
         if let Some(ref snap) = store.last_session {
             self.theme_mode = snap.theme_mode();
             self.ui_zoom = snap.ui_zoom.clamp(0.85, 1.50);
@@ -651,52 +768,95 @@ impl Cal5700App {
             if !snap.cal72_log_dir_text.trim().is_empty() {
                 self.cal72_log_dir_text = snap.cal72_log_dir_text.clone();
             }
+            if let Some(ref c72) = snap.cal72_monitor {
+                self.cal72_poll_mode = c72.poll_mode;
+                self.cal72_interval_minutes = c72.interval_minutes;
+                self.cal72_sim_accel_secs = c72.sim_accelerated_secs;
+                self.cal72_run_noise_probe = c72.run_noise_probe;
+                self.cal72_noise_nplc = c72.noise_nplc;
+                self.cal72_noise_samples = c72.noise_samples;
+                self.cal72_run_aperture_probe = c72.run_aperture_linearity_probe;
+                self.cal72_auto_resume_on_launch = c72.auto_resume_on_launch;
+                if !c72.log_dir.as_os_str().is_empty() {
+                    self.cal72_log_dir_text = c72.log_dir.display().to_string();
+                }
+                if !force_sim && !c72.slots.is_empty() {
+                    self.cal72_slots = c72
+                        .slots
+                        .iter()
+                        .map(|sc| Cal72SlotUiState {
+                            slot_id: sc.slot_id.clone(),
+                            label: sc.label.clone(),
+                            enabled: sc.enabled,
+                            visible_on_plot: true,
+                            ep_form: EndpointFormState::from_endpoint(&sc.endpoint),
+                            csv_path: sc.csv_override.clone(),
+                            samples: Vec::new(),
+                            analysis: analyze_slot(&sc.slot_id, &[]),
+                            confirm_reset_armed: false,
+                        })
+                        .collect();
+                }
+            }
+            self.web_security = snap.web_security.clone();
             self.sync_config_from_forms();
         }
         self.profiles_store = store;
-        self.profiles_path = Some(path);
+        self.sync_shared_web_security();
 
-        // Reload any saved CAL? 72 checkpoint & CSV logs on startup, and automatically resume
-        // background polling if `monitoring_active && auto_resume_on_launch` was set prior to exit/reboot!
-        let _ = self
-            .channels
-            .cmd_tx
-            .send(EngineCommand::LoadOrResumeCal72Session {
-                log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
-                allow_auto_resume: true,
-            });
+        if reload_engine_cal72 {
+            let _ = self
+                .channels
+                .cmd_tx
+                .send(EngineCommand::LoadOrResumeCal72Session {
+                    log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
+                    allow_auto_resume: true,
+                });
+        }
+        if self.web_security.enabled && self.screenshot_tour.is_none() {
+            self.start_or_restart_web_server();
+        }
+    }
+
+    pub fn export_config_bundle(&mut self, path: &Path) -> Result<(), String> {
+        let snap = self.build_snapshot_for_store();
+        self.profiles_store.last_session = Some(snap);
+        self.profiles_store.save_to(path)?;
+        self.sync_shared_web_security();
+        self.push_log(
+            LogLevel::Success,
+            format!("Exported configuration bundle -> {}", path.display()),
+        );
+        Ok(())
+    }
+
+    pub fn import_config_bundle(&mut self, path: &Path) -> Result<(), String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        let loaded: UserProfilesStore = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid configuration JSON in {}: {e}", path.display()))?;
+        self.apply_loaded_store(loaded, false, true);
+        self.persist_local_state();
+        self.push_log(
+            LogLevel::Success,
+            format!("Imported configuration bundle <- {}", path.display()),
+        );
+        Ok(())
+    }
+
+    pub fn enable_local_persistence(&mut self, path: PathBuf, force_sim: bool) {
+        let store = UserProfilesStore::load_from(&path);
+        self.profiles_path = Some(path);
+        self.apply_loaded_store(store, force_sim, true);
     }
 
     pub fn persist_local_state(&mut self) {
         let Some(path) = self.profiles_path.clone() else {
             return;
         };
-        self.sync_config_from_forms();
-        self.profiles_store.last_session = Some(LastSessionSnapshot {
-            dark_theme: self.theme_mode == ThemeMode::Dark,
-            ui_zoom: self.ui_zoom,
-            raw_scientific_readout: self.raw_scientific_readout,
-            calibrator: self.cal_ep_form.clone(),
-            meter: self.meter_ep_form.clone(),
-            meter_has_opt002: self.config.meter_has_opt002,
-            shunt_enabled: self.shunt_enabled,
-            shunt_ohms_val: self.shunt_ohms_val,
-            artifact_10v_pos: self.config.artifact_10v_pos,
-            artifact_10v_neg: self.config.artifact_10v_neg,
-            artifact_10k_ohm: self.config.artifact_10k_ohm,
-            artifact_1_ohm: self.config.artifact_1_ohm,
-            fn_dcv: self.fn_dcv,
-            fn_acv: self.fn_acv,
-            fn_ohm: self.fn_ohm,
-            fn_dci: self.fn_dci,
-            fn_aci: self.fn_aci,
-            nplc: self.config.nplc,
-            readings_per_point: self.config.readings_per_point,
-            ambient_temp_c: self.config.ambient_temp_c,
-            ref_spec_interval: self.config.ref_spec_interval,
-            output_dir_text: self.output_dir_text.clone(),
-            cal72_log_dir_text: self.cal72_log_dir_text.clone(),
-        });
+        let snap = self.build_snapshot_for_store();
+        self.profiles_store.last_session = Some(snap);
+        self.sync_shared_web_security();
 
         if self.profiles_store.save_to(&path).is_err() {
             if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -1322,6 +1482,32 @@ impl Cal5700App {
         self.cal72_selected_slot_idx = 2; // Focus SN18A U180 unit in findings/projections
         self.cal72_next_due_utc = Some(Utc::now() + chrono::Duration::minutes(214));
         self.cal72_status_text = "Background active — polled 4 units (10.0 d span)".into();
+
+        // Mirror seeded state into SharedWebSnapshot as well
+        self.sync_shared_web_security();
+        {
+            let mut g = self.shared_web.write().unwrap_or_else(|e| e.into_inner());
+            g.calibrator_state = self.calibrator_state.clone();
+            g.meter_state = self.meter_state.clone();
+            g.phase_status = self.phase_status.clone();
+            g.settling_countdown = self.settling_countdown.clone();
+            g.completed_results = self.completed_results.clone();
+            g.activity_log = self.activity_log.clone();
+            g.cal72_active = self.cal72_active;
+            g.cal72_next_due_utc = self.cal72_next_due_utc;
+            g.cal72_status_text = self.cal72_status_text.clone();
+            g.cal72_slots = self
+                .cal72_slots
+                .iter()
+                .map(|s| WebSlotView {
+                    slot_id: s.slot_id.clone(),
+                    label: s.label.clone(),
+                    enabled: s.enabled,
+                    samples: s.samples.clone(),
+                    analysis: s.analysis.clone(),
+                })
+                .collect();
+        }
     }
 
     fn drive_screenshot_tour(&mut self, ctx: &egui::Context) {
@@ -1343,7 +1529,7 @@ impl Cal5700App {
             TopFunctionalArea,
             WorkspaceTab,
             DriftLabSubView,
-            bool,
+            u8,
             &str,
         )] = &[
             (
@@ -1351,7 +1537,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::Connect,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "01_connect_light.png",
             ),
             (
@@ -1359,7 +1545,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::Workflow,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "02_workflow_light.png",
             ),
             (
@@ -1367,7 +1553,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::GraphAndResults,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "03_graph_results_light.png",
             ),
             (
@@ -1375,7 +1561,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::Vault,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "04_vault_light.png",
             ),
             (
@@ -1383,7 +1569,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::GpibMonitor,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "05_gpib_monitor_light.png",
             ),
             (
@@ -1391,7 +1577,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::Workflow,
                 DriftLabSubView::StackedMonitor,
-                true,
+                1,
                 "06_wiring_modal_light.png",
             ),
             (
@@ -1399,7 +1585,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::Workflow,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "07_workflow_dark.png",
             ),
             (
@@ -1407,7 +1593,7 @@ impl Cal5700App {
                 TopFunctionalArea::Calibration,
                 WorkspaceTab::GraphAndResults,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "08_graph_results_dark.png",
             ),
             (
@@ -1415,7 +1601,7 @@ impl Cal5700App {
                 TopFunctionalArea::DriftLab,
                 WorkspaceTab::Connect,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "09_cal72_monitor_light.png",
             ),
             (
@@ -1423,7 +1609,7 @@ impl Cal5700App {
                 TopFunctionalArea::DriftLab,
                 WorkspaceTab::Connect,
                 DriftLabSubView::StackedMonitor,
-                false,
+                0,
                 "10_cal72_monitor_dark.png",
             ),
             (
@@ -1431,7 +1617,7 @@ impl Cal5700App {
                 TopFunctionalArea::DriftLab,
                 WorkspaceTab::Connect,
                 DriftLabSubView::UnitAnalyzer(2),
-                false,
+                0,
                 "11_cal72_deep_analyzer_light.png",
             ),
             (
@@ -1439,8 +1625,16 @@ impl Cal5700App {
                 TopFunctionalArea::DriftLab,
                 WorkspaceTab::Connect,
                 DriftLabSubView::UnitAnalyzer(2),
-                false,
+                0,
                 "12_cal72_deep_analyzer_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                TopFunctionalArea::DriftLab,
+                WorkspaceTab::Connect,
+                DriftLabSubView::StackedMonitor,
+                2,
+                "13_config_web_pin_dark.png",
             ),
         ];
 
@@ -1459,7 +1653,7 @@ impl Cal5700App {
             return;
         }
 
-        let (t_mode, area, ws_tab, d_sub, show_modal, _) = tour_plan[tour.step];
+        let (t_mode, area, ws_tab, d_sub, modal_kind, _) = tour_plan[tour.step];
         if self.theme_mode != t_mode {
             self.theme_mode = t_mode;
             self.style_dirty = true;
@@ -1467,7 +1661,8 @@ impl Cal5700App {
         self.top_area = area;
         self.active_workspace = ws_tab;
         self.drift_subview = d_sub;
-        if show_modal {
+        self.config_modal_open = modal_kind == 2;
+        if modal_kind == 1 {
             self.pending_gate = Some(OperatorGate::WiringChange {
                 group: WiringGroup::DmmResistance4WLeads,
                 title: "Connect 4-Wire Kelvin Resistance Leads -> HP 3458A OHMF".into(),
@@ -1896,14 +2091,14 @@ impl Cal5700App {
 
         let pal = self.palette();
 
-        // 1. Global Top Functional Area Bar (Calibration vs 3458A Drift Lab + Import Menu + Theme/Zoom)
+        // 1. Global Top Functional Area Bar (Dark slate command bar across both Dark & Light modes)
         egui::TopBottomPanel::top("top_func_bar")
             .resizable(false)
             .frame(
                 Frame::NONE
-                    .fill(pal.rail_bg)
+                    .fill(pal.top_bar_bg)
                     .inner_margin(Margin::symmetric(14, 7))
-                    .stroke(Stroke::new(1.0_f32, pal.border)),
+                    .stroke(Stroke::new(1.0_f32, pal.top_bar_border)),
             )
             .show(ctx, |ui| {
                 HeaderPanel::show_top_functional_bar(self, ui, &pal);
@@ -1973,11 +2168,16 @@ impl Cal5700App {
                 }
             });
 
-        // 5. Interactive Vector Wiring & Safety Modals
+        // 5. Interactive Vector Wiring, Safety, and System/Web/PIN Configuration Modals
         Modals::show(self, ctx, &pal);
+        ConfigModal::show(self, ctx, &pal);
     }
 
     pub fn handle_event(&mut self, ev: EngineEvent) {
+        self.shared_web
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .apply_engine_event(&ev);
         match ev {
             EngineEvent::VisaResourcesDiscovered(res) => match res {
                 Ok(list) => {
@@ -2250,5 +2450,45 @@ mod tests {
         }
         assert!(!app.completed_results.is_empty());
         assert!(!app.bus_events.is_empty());
+    }
+
+    #[test]
+    fn default_theme_is_dark_and_export_import_config_bundle_roundtrips() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new(channels, false);
+        assert_eq!(app.theme_mode, ThemeMode::Dark);
+
+        app.theme_mode = ThemeMode::Light;
+        app.ui_zoom = 1.15;
+        app.cal_ep_form.backend_idx = 1;
+        app.cal_ep_form.prologix_host = "192.0.2.50".to_string();
+        app.cal_ep_form.prologix_pad = 7;
+        app.cal72_interval_minutes = 240;
+        app.cal72_slots[0].label = "3458A Primary Lab Ref".to_string();
+        app.web_security.bind_addr = "0.0.0.0:8750".to_string();
+        app.web_security.set_pin("8462");
+
+        let tmp = std::env::temp_dir().join("cal5700_bundle_roundtrip_test.json");
+        let _ = std::fs::remove_file(&tmp);
+        app.export_config_bundle(&tmp)
+            .expect("export config bundle");
+
+        let (ch2, _rx2, _tx2) = EngineChannels::dummy();
+        let mut app2 = Cal5700App::new(ch2, false);
+        assert_eq!(app2.theme_mode, ThemeMode::Dark);
+        app2.import_config_bundle(&tmp)
+            .expect("import config bundle");
+
+        assert_eq!(app2.theme_mode, ThemeMode::Light);
+        assert!((app2.ui_zoom - 1.15).abs() < 1e-4);
+        assert_eq!(app2.cal_ep_form.prologix_host, "192.0.2.50");
+        assert_eq!(app2.cal_ep_form.prologix_pad, 7);
+        assert_eq!(app2.cal72_interval_minutes, 240);
+        assert_eq!(app2.cal72_slots[0].label, "3458A Primary Lab Ref");
+        assert_eq!(app2.web_security.bind_addr, "0.0.0.0:8750");
+        assert!(app2.web_security.verify_pin("8462"));
+        assert!(!app2.web_security.verify_pin("0000"));
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

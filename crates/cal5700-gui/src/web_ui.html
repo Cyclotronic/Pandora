@@ -1,0 +1,1002 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cal5700 — Metrology &amp; 3458A U180 Stability Console</title>
+<style>
+  :root[data-theme="dark"] {
+    --top-bg: #070b12;
+    --top-border: #26344a;
+    --bg: #0a0e17;
+    --rail-bg: #0e1420;
+    --card-bg: #141d2d;
+    --card-alt: #0f1623;
+    --border: #2c3c56;
+    --border-strong: #566c8c;
+    --fg: #f8fafc;
+    --fg-sec: #cbd5e1;
+    --fg-muted: #94a3b8;
+    --accent: #0ea5e9;
+    --accent-soft: rgba(14, 165, 233, 0.18);
+    --good: #10b981;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+    --grid: rgba(148, 163, 184, 0.16);
+    --shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  }
+  :root[data-theme="light"] {
+    --top-bg: #0f172a;
+    --top-border: #334155;
+    --bg: #cfd8e4;
+    --rail-bg: #dde5f0;
+    --card-bg: #ffffff;
+    --card-alt: #eef3f9;
+    --border: #8fa1b8;
+    --border-strong: #475569;
+    --fg: #090e17;
+    --fg-sec: #1e293b;
+    --fg-muted: #475569;
+    --accent: #026ac7;
+    --accent-soft: rgba(2, 106, 199, 0.14);
+    --good: #057a55;
+    --warn: #b45309;
+    --bad: #b91c1c;
+    --grid: rgba(71, 85, 105, 0.22);
+    --shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 1.4;
+  }
+  .mono { font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+  header.topbar {
+    background: var(--top-bg);
+    border-bottom: 1px solid var(--top-border);
+    color: #f1f5f9;
+    padding: 8px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .brand {
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    color: #38bdf8;
+    font-size: 16px;
+    margin-right: 6px;
+  }
+  .spacer { flex: 1 1 auto; }
+  button, select, input[type="text"], input[type="password"], input[type="number"] {
+    font: inherit;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card-alt);
+    color: var(--fg);
+    padding: 5px 11px;
+  }
+  header.topbar button {
+    background: #182234;
+    border-color: #384a66;
+    color: #f1f5f9;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  header.topbar button.active-area {
+    background: #0284c7;
+    border-color: #7dd3fc;
+    color: #ffffff;
+  }
+  button { cursor: pointer; font-weight: 600; transition: filter 0.12s; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-good { background: #059669 !important; border-color: #34d399 !important; color: #fff !important; }
+  .btn-warn { background: #d97706 !important; border-color: #fbbf24 !important; color: #fff !important; }
+  .btn-danger { background: #dc2626 !important; border-color: #f87171 !important; color: #fff !important; }
+  .btn-accent { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff !important; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 5px; font-size: 11.5px; font-weight: 700;
+  }
+  .chip-good { background: var(--good); color: #fff; }
+  .chip-warn { background: var(--warn); color: #111; }
+  .chip-bad { background: var(--bad); color: #fff; }
+  .chip-muted { background: var(--card-alt); border: 1px solid var(--border); color: var(--fg-sec); }
+
+  .shell {
+    display: grid;
+    grid-template-columns: 256px minmax(0, 1fr);
+    min-height: calc(100vh - 50px);
+  }
+  @media (max-width: 920px) {
+    .shell { grid-template-columns: 1fr; }
+    aside.rail { border-right: none !important; border-bottom: 1px solid var(--border); }
+  }
+  aside.rail {
+    background: var(--rail-bg);
+    border-right: 1px solid var(--border);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .rail-sec {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+    color: var(--fg-muted); margin: 8px 4px 2px;
+  }
+  .rail-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 7px; cursor: pointer;
+    border: 1px solid transparent; font-weight: 600; color: var(--fg);
+    background: transparent; text-align: left; width: 100%;
+  }
+  .rail-item:hover { background: var(--accent-soft); }
+  .rail-item.sel { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 7px; flex-shrink: 0; }
+
+  main.content { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 13px 15px;
+    box-shadow: var(--shadow);
+  }
+  .card-title { font-size: 15.5px; font-weight: 700; margin: 0 0 8px 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .kpi-grid { grid-template-columns: 1fr; } }
+  .kpi {
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; box-shadow: var(--shadow);
+  }
+  .kpi-lbl { font-size: 12px; font-weight: 700; color: var(--fg-sec); }
+  .kpi-val { font-size: 19px; font-weight: 800; margin: 3px 0; }
+  .kpi-sub { font-size: 11.5px; color: var(--fg-muted); }
+
+  .bezel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 900px) { .bezel-grid { grid-template-columns: 1fr; } }
+  .bezel {
+    background: #06090f; border: 1px solid #384a66; border-radius: 9px;
+    padding: 12px 16px; color: #cbd5e1;
+  }
+  .bezel-digits-src { font-size: 26px; font-weight: 800; color: #fbbf24; margin: 4px 0; }
+  .bezel-digits-dmm { font-size: 26px; font-weight: 800; color: #38e0f8; margin: 4px 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+  th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--fg-sec); font-weight: 700; background: var(--card-alt); position: sticky; top: 0; }
+  tr:hover td { background: var(--accent-soft); }
+  .tbl-wrap { overflow-x: auto; max-height: 250px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  canvas.plot { width: 100%; display: block; border: 1px solid var(--border); border-radius: 6px; background: var(--card-alt); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 6px; }
+  .pill-btn { padding: 4px 10px; font-size: 12.5px; border-radius: 6px; }
+  .pill-btn.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(5, 8, 15, 0.72);
+    display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--card-bg); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 18px 20px; width: 100%; max-width: 560px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 1000px) { .two-col { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <span class="brand">CAL5700</span>
+  <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
+  <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
+  <button onclick="openImportModal()">Import 3458A Log...</button>
+  <button onclick="exportConfigBundle()" id="btn-exp-cfg">Export Config</button>
+  <div class="spacer"></div>
+  <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start Monitor</button>
+  <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Cycle</button>
+  <button id="btn-pin" onclick="openPinModal()">PIN Status</button>
+  <button onclick="toggleTheme()" id="btn-theme">Light</button>
+  <button class="btn-danger" onclick="emergencyStandby()" title="Always active — immediately places calibrator in STANDBY">EMERGENCY STBY</button>
+</header>
+
+<div class="shell">
+  <aside class="rail" id="left-rail"></aside>
+  <main class="content" id="main-view"></main>
+</div>
+
+<!-- PIN Unlock Modal -->
+<div class="modal-backdrop" id="pin-modal">
+  <div class="modal">
+    <h3 style="margin-top:0">Unlock Operator Control</h3>
+    <p style="color:var(--fg-sec);font-size:13px">
+      This Cal5700 instance has a Control PIN configured. Viewing live readouts, Deep Analyzer windows, iso-thermal matching, and CSV downloads work in Read-Only mode; enter your PIN to unlock instrument control and imports.
+    </p>
+    <div class="toolbar">
+      <input type="password" id="pin-input" placeholder="Enter Control PIN..." style="flex:1" onkeydown="if(event.key==='Enter')submitPin()" />
+      <button class="btn-accent" onclick="submitPin()">Unlock</button>
+      <button onclick="closeModals()">Cancel</button>
+    </div>
+    <div id="pin-err" style="color:var(--bad);font-size:12.5px;margin-top:6px"></div>
+  </div>
+</div>
+
+<!-- External Log Upload & Session Seed Modal -->
+<div class="modal-backdrop" id="import-modal">
+  <div class="modal">
+    <h3 style="margin-top:0">Import External 3458A Log / Dump</h3>
+    <p style="color:var(--fg-sec);font-size:12.5px">
+      Supports Ian Johnston WinGPIB CSVs, <code>tin-/3458a_diag</code> logs &amp; cal dumps, xDevs X18 pipe/semicolon DSVs, and TestController exports.
+    </p>
+    <div class="toolbar">
+      <label>Format:</label>
+      <select id="imp-fmt">
+        <option value="auto">Auto-Detect External 3458A Log</option>
+        <option value="wingpib">Ian Johnston WinGPIB 3458A CSV</option>
+        <option value="3458a_diag">tin-/3458a_diag Log / Cal Dump</option>
+        <option value="x18">xDevs X18 Pipe / Semicolon DSV</option>
+        <option value="testcontroller">TestController CSV / TAB</option>
+        <option value="generic">Generic Timestamp + CAL? 72 CSV</option>
+      </select>
+      <label>Into:</label>
+      <select id="imp-slot"></select>
+    </div>
+    <div class="toolbar" style="margin-top:8px">
+      <input type="file" id="imp-file" accept=".csv,.dsv,.tsv,.txt,.log" />
+      <label><input type="checkbox" id="imp-merge" checked /> Merge with existing</label>
+    </div>
+    <div id="imp-msg" style="font-size:12.5px;margin:8px 0;color:var(--fg-sec)"></div>
+    <div class="toolbar" style="justify-content:flex-end">
+      <button onclick="submitImport(false)">Import Only</button>
+      <button class="btn-good" onclick="submitImport(true)">Import &amp; Start Session</button>
+      <button onclick="closeModals()">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SLOT_COLORS = ['#38bdf8', '#34d399', '#fb923c', '#c084fc', '#2dd4bf', '#fb7185'];
+const SLOT_COLORS_LIGHT = ['#026ac7', '#057a55', '#c2410c', '#7e22ce', '#0f766e', '#be123c'];
+
+let S = {
+  area: 'drift',
+  driftSub: 'stack', // 'stack' | number (unit index)
+  calSub: 'status',
+  token: localStorage.getItem('cal5700_token') || '',
+  theme: localStorage.getItem('cal5700_web_theme') || 'dark',
+  vis: {},
+  showTempComp: true,
+  showCone: true,
+  deepSlot: 0,
+  deepSub: 0,
+  winMode: 'full',
+  winA: 0,
+  winB: 10,
+  rezero: false,
+  isoTarget: null,
+  isoTol: 0.055,
+  state: null,
+  deep: null,
+  deepKey: ''
+};
+
+document.documentElement.setAttribute('data-theme', S.theme);
+document.getElementById('btn-theme').textContent = S.theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+
+function slotColor(i) {
+  const arr = S.theme === 'dark' ? SLOT_COLORS : SLOT_COLORS_LIGHT;
+  return arr[i % arr.length];
+}
+
+function verdictClass(v) {
+  if (!v) return 'chip-muted';
+  if (v === 'ReferenceGrade' || v === 'HealthyPass') return 'chip-good';
+  if (v === 'MarginalWatch') return 'chip-warn';
+  if (v === 'Sn18aDriftFail' || v === 'CriticalHardwareFault') return 'chip-bad';
+  return 'chip-muted';
+}
+function verdictLabel(v) {
+  return ({
+    CollectingBaseline: 'BASELINE',
+    WarmingUpNominal: 'WARMING UP',
+    ReferenceGrade: 'REF GRADE',
+    HealthyPass: 'SN18A PASS',
+    MarginalWatch: 'WATCH',
+    Sn18aDriftFail: 'SN18A FAIL (U180)',
+    CriticalHardwareFault: 'A3 FAULT'
+  })[v] || v || '—';
+}
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: {} };
+  if (S.token) opts.headers['X-Cal5700-Token'] = S.token;
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  if (res.status === 401 && path !== '/api/auth') {
+    openPinModal();
+    throw new Error('PIN required');
+  }
+  return res.json();
+}
+
+function toggleTheme() {
+  S.theme = S.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('cal5700_web_theme', S.theme);
+  document.documentElement.setAttribute('data-theme', S.theme);
+  document.getElementById('btn-theme').textContent = S.theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+  render();
+}
+
+function setArea(a) {
+  S.area = a;
+  document.getElementById('tab-drift').classList.toggle('active-area', a === 'drift');
+  document.getElementById('tab-cal').classList.toggle('active-area', a === 'cal');
+  render();
+}
+
+function openDeep(idx) {
+  S.area = 'drift';
+  S.driftSub = idx;
+  S.deepSlot = idx;
+  S.isoTarget = null;
+  S.deepKey = '';
+  document.getElementById('tab-drift').classList.add('active-area');
+  document.getElementById('tab-cal').classList.remove('active-area');
+  fetchDeepAndRender();
+}
+
+async function fetchDeepAndRender() {
+  if (typeof S.driftSub !== 'number') { render(); return; }
+  const req = {
+    slot_idx: S.driftSub,
+    mode: S.winMode,
+    param_a: S.winA,
+    param_b: S.winB,
+    rezero: S.rezero,
+    ref_temp_c: null,
+    iso_target_c: S.isoTarget,
+    iso_tol_c: S.isoTol
+  };
+  const key = JSON.stringify(req) + ':' + ((S.state && S.state.cal72_slots[S.driftSub]) ? S.state.cal72_slots[S.driftSub].samples.length : 0);
+  if (key !== S.deepKey) {
+    try {
+      S.deep = await api('/api/deep', 'POST', req);
+      S.deepKey = key;
+    } catch (_) {}
+  }
+  render();
+}
+
+async function pollState() {
+  try {
+    S.state = await api('/api/state');
+    updateHeader();
+    if (typeof S.driftSub === 'number') {
+      await fetchDeepAndRender();
+    } else {
+      render();
+    }
+  } catch (_) {}
+}
+
+function updateHeader() {
+  const st = S.state;
+  if (!st) return;
+  document.getElementById('hdr-drift-tag').textContent = st.cal72_polling_now ? '• ACAL' : (st.cal72_active ? '• LIVE' : '');
+  document.getElementById('hdr-cal-tag').textContent = st.phase_running ? `(${Math.round(st.phase_progress*100)}%)` : '';
+  const mBtn = document.getElementById('btn-mon-toggle');
+  if (st.cal72_active) {
+    mBtn.textContent = 'Stop (Local)';
+    mBtn.className = 'btn-warn';
+  } else {
+    mBtn.textContent = 'Start Monitor';
+    mBtn.className = 'btn-good';
+  }
+  const pBtn = document.getElementById('btn-pin');
+  if (!st.pin_required) {
+    pBtn.textContent = 'Control: Open';
+    pBtn.className = '';
+  } else if (st.authenticated) {
+    pBtn.textContent = 'PIN Unlocked';
+    pBtn.className = 'btn-good';
+  } else {
+    pBtn.textContent = 'Locked (Enter PIN)';
+    pBtn.className = 'btn-warn';
+  }
+}
+
+function renderRail() {
+  const rail = document.getElementById('left-rail');
+  const st = S.state;
+  if (!st) { rail.innerHTML = '<div class="rail-sec">Connecting...</div>'; return; }
+
+  if (S.area === 'drift') {
+    let html = `<div class="rail-sec">3458A DRIFT &amp; U180 LAB</div>`;
+    const totPts = st.cal72_slots.reduce((a, s) => a + s.samples.length, 0);
+    html += `<button class="rail-item ${S.driftSub==='stack'?'sel':''}" onclick="S.driftSub='stack';render()">
+      <span>1. Stacked Monitor</span><span class="chip chip-muted">${st.cal72_active?'LIVE':totPts+' pts'}</span>
+    </button>`;
+    html += `<div class="rail-sec">UNIT DEEP ANALYZERS</div>`;
+    st.cal72_slots.forEach((sl, i) => {
+      const sel = S.driftSub === i ? 'sel' : '';
+      const vc = verdictClass(sl.analysis.verdict);
+      const vl = verdictLabel(sl.analysis.verdict).split(' ')[0];
+      html += `<button class="rail-item ${sel}" onclick="openDeep(${i})">
+        <span style="display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis"><span class="dot" style="background:${slotColor(i)}"></span>${esc(sl.label)}</span>
+        <span class="chip ${vc}">${vl}</span>
+      </button>`;
+    });
+    html += `<div class="spacer"></div>
+      <div class="card" style="padding:10px;font-size:12px">
+        <div style="font-weight:700;color:${st.cal72_active?'var(--good)':'var(--fg-muted)'}">
+          ${st.cal72_active ? 'BACKGROUND DAEMON: ACTIVE' : 'BACKGROUND DAEMON: IDLE'}
+        </div>
+        ${st.cal72_next_due_secs != null && st.cal72_active ? `<div class="mono" style="margin-top:3px;color:var(--accent)">Next cycle: ${fmtDur(st.cal72_next_due_secs)}</div>` : ''}
+        <div style="color:var(--fg-muted);margin-top:3px">${esc(st.cal72_status_text)}</div>
+      </div>`;
+    rail.innerHTML = html;
+  } else {
+    rail.innerHTML = `
+      <div class="rail-sec">CALIBRATION WORKFLOW</div>
+      <button class="rail-item ${S.calSub==='status'?'sel':''}" onclick="S.calSub='status';render()"><span>1. Live Readouts &amp; Gate</span></button>
+      <button class="rail-item ${S.calSub==='results'?'sel':''}" onclick="S.calSub='results';render()"><span>2. Results Matrix (${st.completed_results.length})</span></button>
+      <button class="rail-item ${S.calSub==='log'?'sel':''}" onclick="S.calSub='log';render()"><span>3. Activity Log</span></button>
+      <div class="spacer"></div>
+      <button onclick="benchConnect()" class="btn-accent" style="padding:8px">Connect &amp; Poll Bench</button>
+      <button onclick="benchDisconnect()" style="padding:8px;margin-top:4px">Disconnect (GTL Local)</button>
+    `;
+  }
+}
+
+function render() {
+  renderRail();
+  const main = document.getElementById('main-view');
+  const st = S.state;
+  if (!st) { main.innerHTML = '<div class="card">Loading live telemetry...</div>'; return; }
+
+  if (S.area === 'cal') {
+    renderCalArea(main, st);
+  } else if (typeof S.driftSub === 'number') {
+    renderDeepAnalyzer(main, st, S.driftSub);
+  } else {
+    renderStackedMonitor(main, st);
+  }
+}
+
+function renderStackedMonitor(main, st) {
+  let unitChecks = st.cal72_slots.map((sl, i) => {
+    if (S.vis[i] === undefined) S.vis[i] = true;
+    return `<label style="display:inline-flex;align-items:center;gap:4px;font-weight:700;color:${slotColor(i)}">
+      <input type="checkbox" ${S.vis[i]?'checked':''} onchange="S.vis[${i}]=this.checked;drawStackedPlots()" />
+      ${esc(sl.label)} (${sl.samples.length})
+    </label>
+    <button class="pill-btn" style="color:${slotColor(i)}" onclick="openDeep(${i})">Analyze -&gt;</button>`;
+  }).join(' ');
+
+  let rows = st.cal72_slots.map((sl, i) => {
+    const a = sl.analysis;
+    const alpha = a.temp_decoupled_ppm_per_day;
+    const alphaCol = alpha == null ? 'inherit' : (Math.abs(alpha) > 0.43 ? 'var(--bad)' : (Math.abs(alpha) > 0.20 ? 'var(--warn)' : 'var(--good)'));
+    return `<tr>
+      <td><span class="dot" style="background:${slotColor(i)}"></span><strong>${esc(sl.label)}</strong></td>
+      <td><span class="chip ${verdictClass(a.verdict)}">${verdictLabel(a.verdict)}</span></td>
+      <td class="mono">${a.elapsed_days.toFixed(1)}d (${a.sample_count})</td>
+      <td class="mono">${a.latest_cal72 != null ? a.latest_cal72.toFixed(8) : '—'}</td>
+      <td class="mono">${a.net_delta_ppm != null ? fmtSigned(a.net_delta_ppm,3)+' ppm' : '—'}</td>
+      <td class="mono">${a.sn18a_endpoint_ppm_per_day != null ? fmtSigned(a.sn18a_endpoint_ppm_per_day,3)+'/d' : '—'}</td>
+      <td class="mono" style="font-weight:700;color:${alphaCol}">${alpha != null ? fmtSigned(alpha,3)+' ppm/d' : '—'}</td>
+      <td class="mono">${a.tempco_ppm_per_c != null ? fmtSigned(a.tempco_ppm_per_c,2)+'/°C' : '—'}</td>
+      <td class="mono">${a.modal_temp_c != null ? a.modal_temp_c.toFixed(1)+' °C' : '—'}</td>
+      <td class="mono">${a.mean_rms_noise_ppm != null ? a.mean_rms_noise_ppm.toFixed(3)+' ppm' : '—'}</td>
+      <td>
+        <button class="pill-btn btn-accent" onclick="openDeep(${i})">Analyze -&gt;</button>
+        <a href="/api/csv/${i}" style="text-decoration:none"><button class="pill-btn">CSV</button></a>
+      </td>
+    </tr>`;
+  }).join('');
+
+  main.innerHTML = `
+    <div class="card">
+      <div class="toolbar">
+        <span class="card-title" style="margin:0">Synchronized Stacked Stability Graphs</span>
+        ${unitChecks}
+      </div>
+      <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
+        <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Decoupled U180 (dashed)</label>
+        <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> ±0.43 ppm/d SN18A Cone</label>
+      </div>
+      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. CAL? 72 Drift from Baseline (ppm) — Solid: Raw, Dashed: Temp-Decoupled U180, Dotted Red: ±0.43 ppm/d SN18A</div>
+      <canvas id="cv-stack-1" class="plot" height="135"></canvas>
+      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">2. Internal Multimeter Temperature (TEMP? °C)</div>
+      <canvas id="cv-stack-2" class="plot" height="92"></canvas>
+      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">3. A3 ADC 10 V Short-Term RMS Noise (ppm)</div>
+      <canvas id="cv-stack-3" class="plot" height="92"></canvas>
+    </div>
+    <div class="card">
+      <div class="card-title">Unit Health &amp; Service Note 3458A-18A Summary</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr>
+            <th>3458A Unit</th><th>U180 Verdict</th><th>Span</th><th>Latest CAL? 72</th>
+            <th>Net Δ</th><th>SN18A Raw</th><th>Temp-Comp U180</th><th>Tempco</th>
+            <th>Modal T</th><th>10V Noise</th><th>Actions</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+  requestAnimationFrame(drawStackedPlots);
+}
+
+function renderDeepAnalyzer(main, st, idx) {
+  const sl = st.cal72_slots[idx];
+  const d = S.deep;
+  if (!sl || !d) { main.innerHTML = '<div class="card">Computing deep analysis...</div>'; return; }
+  const dr = d.drift;
+  const iso = d.iso_thermal;
+  const colRate = v => v == null ? 'var(--fg-muted)' : (Math.abs(v) > 0.43 ? 'var(--bad)' : (Math.abs(v) > 0.20 ? 'var(--warn)' : 'var(--good)'));
+  const fmtRate = v => v != null ? `${fmtSigned(v,4)} ppm/d` : 'Need span';
+
+  const bandChips = iso.recurring_bands.slice(0, 5).map(b => {
+    const sel = S.isoTarget != null && Math.abs(S.isoTarget - b.center_temp_c) < 0.04;
+    return `<button class="pill-btn ${sel?'sel':''}" onclick="S.isoTarget=${b.center_temp_c};fetchDeepAndRender()">
+      ${b.center_temp_c.toFixed(1)}°C (${b.sample_count} pts, ${(b.span_hours/24).toFixed(1)}d)
+    </button>`;
+  }).join('');
+
+  let subBody = '';
+  if (S.deepSub === 0) {
+    const mRows = iso.matched_rows.map(r => `<tr>
+      <td class="mono">${r.original_index + 1}</td>
+      <td class="mono">${esc(r.timestamp_utc.slice(5,16).replace('T',' '))}</td>
+      <td class="mono">${(r.hours_from_first_match/24).toFixed(2)}d</td>
+      <td class="mono">${r.temp_c.toFixed(1)}°C</td>
+      <td class="mono">${r.cal72.toFixed(8)}</td>
+      <td class="mono">${fmtSigned(r.delta_ppm_from_first_match,3)} ppm</td>
+      <td class="mono">${r.step_ppm_per_day_from_prev != null ? fmtSigned(r.step_ppm_per_day_from_prev,2)+'/d' : 'base'}</td>
+    </tr>`).join('');
+    const bRows = iso.recurring_bands.map(b => `<tr style="cursor:pointer" onclick="S.isoTarget=${b.center_temp_c};fetchDeepAndRender()">
+      <td class="mono"><strong>${b.center_temp_c.toFixed(1)} °C</strong></td>
+      <td class="mono">${b.sample_count}</td>
+      <td class="mono">${(b.span_hours/24).toFixed(2)} d</td>
+      <td class="mono">${fmtSigned(b.net_delta_ppm,3)} ppm</td>
+      <td class="mono">${b.ols_drift_ppm_per_day != null ? fmtSigned(b.ols_drift_ppm_per_day,3)+' ppm/d' : '—'}</td>
+      <td class="mono">${b.r2 != null ? b.r2.toFixed(3) : '—'}</td>
+    </tr>`).join('');
+    subBody = `
+      <div style="font-size:12px;color:var(--fg-sec);margin-bottom:4px">
+        Solid = Raw CAL? 72 • Dashed = Temp-Normalized (${dr.reference_temp_c.toFixed(1)}°C) • Gold Rings = Matched Same-TEMP? (${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)}°C) • Dotted Red = ±0.43 ppm/d
+      </div>
+      <canvas id="cv-deep-drift" class="plot" height="185"></canvas>
+      <canvas id="cv-deep-temp" class="plot" height="86" style="margin-top:6px"></canvas>
+      <div class="two-col" style="margin-top:10px">
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">Matched Environmental Records (TEMP? = ${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)} °C)</div>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>#</th><th>UTC</th><th>Span</th><th>TEMP?</th><th>CAL? 72</th><th>Δ First</th><th>Slope</th></tr></thead>
+            <tbody>${mRows}</tbody>
+          </table></div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">All Recurring Constant-TEMP? Strata (Click to Filter)</div>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>Band</th><th>Pts</th><th>Span</th><th>Net Δ</th><th>Iso Slope</th><th>R²</th></tr></thead>
+            <tbody>${bRows}</tbody>
+          </table></div>
+        </div>
+      </div>`;
+  } else if (S.deepSub === 1) {
+    const hRows = d.projections.horizons.map(h => `<tr>
+      <td><strong>${esc(h.label)}</strong></td>
+      <td class="mono">${fmtSigned(h.delta_from_now_ppm,2)} ppm</td>
+      <td class="mono">±${h.stat_ci95_ppm.toFixed(2)} ppm</td>
+      <td class="mono">±${h.worst_case_with_temp_guard_ppm.toFixed(2)} ppm</td>
+      <td class="mono">${h.projected_cal72.toFixed(8)}</td>
+    </tr>`).join('');
+    const bRows = d.projections.budgets.map(b => `<tr>
+      <td>${esc(b.budget_name)}</td>
+      <td class="mono">±${b.limit_ppm.toFixed(2)} ppm</td>
+      <td><strong>${esc(b.status_note)}</strong></td>
+    </tr>`).join('');
+    subBody = `<div class="two-col">
+      <div><div style="font-weight:700;margin-bottom:4px">Forward Drift Horizons (+1d to +1 Year)</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Horizon</th><th>Δ Now</th><th>±95% CI</th><th>Worst w/ ±ΔT</th><th>Proj CAL? 72</th></tr></thead><tbody>${hRows}</tbody></table></div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:4px">Time to Consume 3458A DCV 10 V Budgets</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Budget</th><th>Limit</th><th>Projected Hold</th></tr></thead><tbody>${bRows}</tbody></table></div>
+      </div>
+    </div>`;
+  } else {
+    const aRows = d.stability.allan_strides.map(a => `<tr>
+      <td class="mono">m = ${a.stride_m}</td>
+      <td class="mono">${a.tau_hours.toFixed(2)} h</td>
+      <td class="mono">${a.raw_allan_ppm.toFixed(4)} ppm</td>
+      <td class="mono"><strong>${a.temp_norm_allan_ppm.toFixed(4)} ppm</strong></td>
+      <td class="mono">${a.pair_count}</td>
+    </tr>`).join('');
+    const jRows = d.stability.step_jumps.length === 0
+      ? `<tr><td colspan="5" style="color:var(--good);font-weight:700">Zero discrete step discontinuities detected in this window.</td></tr>`
+      : d.stability.step_jumps.map(j => `<tr>
+          <td class="mono">#${j.original_index+1}</td>
+          <td class="mono">${esc(j.timestamp_utc.slice(5,16).replace('T',' '))}</td>
+          <td class="mono">${fmtSigned(j.raw_step_ppm,2)} ppm</td>
+          <td class="mono" style="color:var(--bad);font-weight:700">${fmtSigned(j.temp_adjusted_step_ppm,2)} ppm</td>
+          <td class="mono">${j.robust_z_score.toFixed(1)}σ</td>
+        </tr>`).join('');
+    const notes = d.expert_notes.map(n => `<li style="margin-bottom:4px">${esc(n)}</li>`).join('');
+    subBody = `<div class="two-col">
+      <div><div style="font-weight:700;margin-bottom:4px">Multi-Stride Overlapping Allan Deviation σy(τ)</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Stride</th><th>τ</th><th>Raw σy</th><th>Temp-Norm σy</th><th>Pairs</th></tr></thead><tbody>${aRows}</tbody></table></div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:4px">Discrete Step Jumps (Popcorn Detector)</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Row</th><th>UTC</th><th>Raw Step</th><th>Temp-Adj Step</th><th>z-MAD</th></tr></thead><tbody>${jRows}</tbody></table></div>
+      </div>
+    </div>
+    <ul style="margin:10px 0 0;padding-left:18px;font-size:12.8px">${notes}</ul>`;
+  }
+
+  main.innerHTML = `
+    <div class="card">
+      <div class="toolbar">
+        <button onclick="S.driftSub='stack';render()">&lt;- Stacked Monitor</button>
+        <span class="dot" style="background:${slotColor(idx)}"></span>
+        <span class="card-title" style="margin:0">Deep Stability Analyzer — ${esc(sl.label)}</span>
+        <span class="chip ${verdictClass(dr.window_verdict)}">${verdictLabel(dr.window_verdict)}</span>
+        <div class="spacer"></div>
+        <a href="/api/csv/${idx}" style="text-decoration:none"><button>Download CSV</button></a>
+      </div>
+      <div style="font-size:12px;color:var(--fg-muted)">
+        ${esc(d.meter_id)} • Window: ${(d.window_start_hours/24).toFixed(2)}d .. ${(d.window_end_hours/24).toFixed(2)}d (${d.points.length}/${d.total_session_samples} pts) • Baseline: ${d.baseline_cal72.toFixed(8)} • Latest: ${d.latest_cal72.toFixed(8)}
+      </div>
+      <div class="toolbar" style="margin-top:8px">
+        <strong>Window:</strong>
+        <button class="pill-btn ${S.winMode==='full'?'sel':''}" onclick="S.winMode='full';fetchDeepAndRender()">Full</button>
+        <button class="pill-btn ${S.winMode==='skip_h'&&S.winA===12?'sel':''}" onclick="S.winMode='skip_h';S.winA=12;fetchDeepAndRender()">Skip 12h Soak</button>
+        <button class="pill-btn ${S.winMode==='skip_h'&&S.winA===24?'sel':''}" onclick="S.winMode='skip_h';S.winA=24;fetchDeepAndRender()">Skip 24h Soak</button>
+        <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===24?'sel':''}" onclick="S.winMode='trail_h';S.winA=24;fetchDeepAndRender()">Last 24h</button>
+        <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===168?'sel':''}" onclick="S.winMode='trail_h';S.winA=168;fetchDeepAndRender()">Last 7d</button>
+        <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===240?'sel':''}" onclick="S.winMode='trail_h';S.winA=240;fetchDeepAndRender()">Last 10d</button>
+        <label style="margin-left:6px"><input type="checkbox" ${S.rezero?'checked':''} onchange="S.rezero=this.checked;fetchDeepAndRender()" /> Re-zero Δppm</label>
+      </div>
+      <div class="toolbar">
+        <strong>Match Same TEMP?:</strong>
+        <button class="pill-btn ${S.isoTarget==null?'sel':''}" onclick="S.isoTarget=null;fetchDeepAndRender()">Auto (${iso.target_temp_c.toFixed(1)}°C)</button>
+        ${bandChips}
+        <span style="margin-left:6px">Tol:</span>
+        <button class="pill-btn ${Math.abs(S.isoTol-0.055)<0.01?'sel':''}" onclick="S.isoTol=0.055;fetchDeepAndRender()">±0.05°C</button>
+        <button class="pill-btn ${Math.abs(S.isoTol-0.105)<0.01?'sel':''}" onclick="S.isoTol=0.105;fetchDeepAndRender()">±0.10°C</button>
+        <button class="pill-btn ${Math.abs(S.isoTol-0.255)<0.01?'sel':''}" onclick="S.isoTol=0.255;fetchDeepAndRender()">±0.25°C</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-lbl">1. Temp-Normalized Drift (OLS)</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.bivariate_ols_ppm_per_day)}">${fmtRate(dr.bivariate_ols_ppm_per_day)}</div>
+        <div class="kpi-sub">±${dr.bivariate_ols_ci95_ppm_per_day!=null?dr.bivariate_ols_ci95_ppm_per_day.toFixed(3):'—'} (95% CI) • β = ${dr.tempco_ppm_per_c!=null?fmtSigned(dr.tempco_ppm_per_c,3)+' ppm/°C':'—'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">2. Same-TEMP? Match (${iso.target_temp_c.toFixed(1)}±${iso.tolerance_c.toFixed(2)}°C)</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.iso_single_band_ppm_per_day)}">${fmtRate(dr.iso_single_band_ppm_per_day)}</div>
+        <div class="kpi-sub">${iso.matched_rows.length} pts • Pooled ${iso.multi_band_count} strata: ${dr.iso_multi_band_ppm_per_day!=null?fmtSigned(dr.iso_multi_band_ppm_per_day,3)+'/d':'—'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">3. Step-Immune Continuous Slope</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.robust_theil_sen_ppm_per_day)}">${fmtRate(dr.robust_theil_sen_ppm_per_day)}</div>
+        <div class="kpi-sub">${d.stability.step_jumps.length} step jump(s) • ACAL floor: ${d.stability.robust_acal_floor_ppm!=null?d.stability.robust_acal_floor_ppm.toFixed(3)+' ppm':'—'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">4. Unadjusted Raw SN18A Slope</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.raw_endpoint_ppm_per_day)}">${fmtRate(dr.raw_endpoint_ppm_per_day)}</div>
+        <div class="kpi-sub">Endpoint ΔT = ${dr.endpoint_temp_mismatch_c!=null?fmtSigned(dr.endpoint_temp_mismatch_c,2)+'°C':'0°C'} • Limit: ±0.4300/d</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <button class="pill-btn ${S.deepSub===0?'sel':''}" onclick="S.deepSub=0;render()">1. Windowed Drift &amp; Same-TEMP? Matches</button>
+        <button class="pill-btn ${S.deepSub===1?'sel':''}" onclick="S.deepSub=1;render()">2. Drift Projections &amp; Spec Budgets</button>
+        <button class="pill-btn ${S.deepSub===2?'sel':''}" onclick="S.deepSub=2;render()">3. Allan Dev, Step Jumps &amp; Notes</button>
+      </div>
+      ${subBody}
+    </div>`;
+  if (S.deepSub === 0) requestAnimationFrame(() => drawDeepPlots(idx));
+}
+
+function renderCalArea(main, st) {
+  const cs = st.calibrator_state;
+  const ms = st.meter_state;
+  let gateHtml = '';
+  if (st.pending_gate) {
+    gateHtml = `<div class="card" style="border-color:var(--warn)">
+      <div class="card-title" style="color:var(--warn)">Operator Confirmation Gate Pending</div>
+      <pre class="mono" style="white-space:pre-wrap;font-size:12.5px">${esc(JSON.stringify(st.pending_gate, null, 2))}</pre>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed')">Confirm &amp; Proceed</button>
+        <button onclick="resolveGate('skip')">Skip Step</button>
+        <button class="btn-danger" onclick="resolveGate('abort')">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+
+  let subHtml = '';
+  if (S.calSub === 'results') {
+    const rRows = st.completed_results.map(r => `<tr>
+      <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">${r.pre_stats.mean_ppm.toFixed(2)} ppm</td>
+      <td class="mono">±${r.spec_ppm.toFixed(2)} ppm</td>
+      <td><span class="chip ${r.final_pct_of_spec<=100?'chip-good':'chip-bad'}">${r.final_pct_of_spec.toFixed(1)}%</span></td>
+    </tr>`).join('');
+    subHtml = `<div class="card"><div class="card-title">Completed Calibration / Verification Points</div>
+      <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Point</th><th>Pre Error</th><th>Spec</th><th>% Spec</th></tr></thead><tbody>${rRows}</tbody></table></div></div>`;
+  } else if (S.calSub === 'log') {
+    const lRows = st.activity_log.map(([t,l,m]) => `<tr><td class="mono">${esc(t)}</td><td>${esc(l)}</td><td>${esc(m)}</td></tr>`).join('');
+    subHtml = `<div class="card"><div class="card-title">Engine Activity Log</div>
+      <div class="tbl-wrap"><table><thead><tr><th>UTC</th><th>Level</th><th>Message</th></tr></thead><tbody>${lRows}</tbody></table></div></div>`;
+  }
+
+  main.innerHTML = `
+    <div class="bezel-grid">
+      <div class="bezel">
+        <div style="display:flex;justify-content:space-between">
+          <strong>${cs ? `Fluke ${cs.model} • SN ${esc(cs.serial)}` : 'Fluke 5700 / 5720 / 5730A'}</strong>
+          <span class="chip ${cs ? (cs.operate?'chip-warn':'chip-good') : 'chip-muted'}">${cs ? (cs.operate?'OPERATE':'STANDBY') : 'OFFLINE'}</span>
+        </div>
+        <div class="bezel-digits-src mono">${cs ? `${cs.output_value.toPrecision(8)} ${esc(cs.output_unit)}` : 'Not Connected'}</div>
+        <div style="font-size:12px;color:#94a3b8">${cs ? `Range: ${esc(cs.active_range)} • ${cs.ext_sense?'4-Wire Sense':'2-Wire'}` : 'Click Connect & Poll Bench in left menu'}</div>
+      </div>
+      <div class="bezel">
+        <div style="display:flex;justify-content:space-between">
+          <strong>${ms ? `${esc(ms.id_string||'HP 3458A')} • ${esc(ms.active_function)} (${ms.nplc} NPLC)` : 'HP / Keysight 3458A Reference'}</strong>
+          <span class="chip ${ms ? 'chip-good' : 'chip-muted'}">${ms && ms.internal_temp_c ? `${ms.internal_temp_c.toFixed(1)}°C` : 'OFFLINE'}</span>
+        </div>
+        <div class="bezel-digits-dmm mono">${ms && ms.latest_reading != null ? ms.latest_reading.toPrecision(9) : 'Not Connected'}</div>
+        <div style="font-size:12px;color:#94a3b8">Status: ${esc(st.phase_title)}</div>
+      </div>
+    </div>
+    ${gateHtml}
+    ${subHtml}`;
+}
+
+// High-DPI Canvas Plot Renderer
+function setupCanvas(id) {
+  const cv = document.getElementById(id);
+  if (!cv) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 700;
+  const h = parseInt(cv.getAttribute('height') || '140', 10);
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  return { ctx, w, h };
+}
+
+function drawMultiSeries(id, seriesList, yLabel, hLines=[]) {
+  const c = setupCanvas(id);
+  if (!c) return;
+  const { ctx, w, h } = c;
+  const padL = 58, padR = 14, padT = 10, padB = 22;
+  const pw = Math.max(10, w - padL - padR), ph = Math.max(10, h - padT - padB);
+  ctx.clearRect(0, 0, w, h);
+
+  let xs = [], ys = [];
+  seriesList.forEach(s => s.pts.forEach(p => { xs.push(p[0]); ys.push(p[1]); }));
+  hLines.forEach(hl => ys.push(hl.y));
+  if (xs.length === 0) return;
+
+  let xMin = Math.min(...xs), xMax = Math.max(...xs);
+  let yMin = Math.min(...ys), yMax = Math.max(...ys);
+  if (xMax - xMin < 1e-6) xMax = xMin + 1;
+  const ySpan = Math.max(1e-6, yMax - yMin);
+  yMin -= ySpan * 0.12; yMax += ySpan * 0.12;
+
+  const tx = x => padL + ((x - xMin) / (xMax - xMin)) * pw;
+  const ty = y => padT + (1 - (y - yMin) / (yMax - yMin)) * ph;
+
+  const cs = getComputedStyle(document.documentElement);
+  ctx.strokeStyle = cs.getPropertyValue('--grid').trim();
+  ctx.fillStyle = cs.getPropertyValue('--fg-muted').trim();
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+
+  for (let i = 0; i <= 3; i++) {
+    const yv = yMin + (i / 3) * (yMax - yMin);
+    const py = ty(yv);
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+    ctx.fillText(yv.toFixed(Math.abs(yMax) > 10 ? 1 : 2), 4, py + 3);
+  }
+  for (let i = 0; i <= 5; i++) {
+    const xv = xMin + (i / 5) * (xMax - xMin);
+    const px = tx(xv);
+    ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph); ctx.stroke();
+    ctx.fillText(xv.toFixed(1) + 'd', px - 10, h - 5);
+  }
+
+  hLines.forEach(hl => {
+    ctx.save();
+    ctx.strokeStyle = hl.color;
+    ctx.setLineDash(hl.dash || [4, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, ty(hl.y)); ctx.lineTo(padL + pw, ty(hl.y)); ctx.stroke();
+    ctx.restore();
+  });
+
+  seriesList.forEach(s => {
+    if (!s.pts.length) return;
+    ctx.save();
+    ctx.strokeStyle = s.color;
+    ctx.fillStyle = s.color;
+    ctx.lineWidth = s.width || 2;
+    if (s.dash) ctx.setLineDash(s.dash);
+    if (!s.pointsOnly) {
+      ctx.beginPath();
+      s.pts.forEach((p, k) => k === 0 ? ctx.moveTo(tx(p[0]), ty(p[1])) : ctx.lineTo(tx(p[0]), ty(p[1])));
+      ctx.stroke();
+    }
+    if (s.dots) {
+      s.pts.forEach(p => {
+        ctx.beginPath(); ctx.arc(tx(p[0]), ty(p[1]), s.radius || 3.5, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+    ctx.restore();
+  });
+}
+
+function drawStackedPlots() {
+  const st = S.state;
+  if (!st) return;
+  let s1 = [], s2 = [], s3 = [], maxD = 0;
+  st.cal72_slots.forEach((sl, i) => {
+    if (!S.vis[i] || !sl.samples.length) return;
+    const c = slotColor(i);
+    const p1 = sl.samples.map(p => { const d = p.elapsed_hours/24; if (d > maxD) maxD = d; return [d, p.cal72_ppm]; });
+    s1.push({ pts: p1, color: c, width: 2, dots: p1.length <= 60, radius: 2.6 });
+    if (S.showTempComp && sl.analysis.temp_compensated_trace.length >= 2) {
+      s1.push({ pts: sl.analysis.temp_compensated_trace.map(t => [t[0]/24, t[1]]), color: c, width: 1.7, dash: [6,4] });
+    }
+    s2.push({ pts: sl.samples.map(p => [p.elapsed_hours/24, p.temp_c]), color: c, width: 1.8 });
+    const p3 = sl.samples.filter(p => p.rms_noise_ppm != null).map(p => [p.elapsed_hours/24, p.rms_noise_ppm]);
+    if (p3.length) s3.push({ pts: p3, color: c, width: 1.8, dots: true, radius: 2.5 });
+  });
+  if (S.showCone && maxD > 0) {
+    s1.push({ pts: [[0,0],[maxD, 0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
+    s1.push({ pts: [[0,0],[maxD, -0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
+  }
+  drawMultiSeries('cv-stack-1', s1, 'ppm', [{ y: 0, color: '#64748b' }]);
+  drawMultiSeries('cv-stack-2', s2, 'C');
+  drawMultiSeries('cv-stack-3', s3, 'ppm', [{ y: 0.025, color: '#f59e0b' }]);
+}
+
+function drawDeepPlots(idx) {
+  const d = S.deep;
+  if (!d || !d.points.length) return;
+  const c = slotColor(idx);
+  const raw = d.points.map(p => [p.hours/24, p.raw_ppm]);
+  const norm = d.points.map(p => [p.hours/24, p.temp_normalized_ppm]);
+  const iso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.raw_ppm]);
+  const x0 = raw[0][0], x1 = raw[raw.length-1][0], y0 = norm[0][1];
+  const s1 = [
+    { pts: raw, color: c, width: 1.4 },
+    { pts: norm, color: c, width: 2.3, dash: [7,4] },
+    { pts: [[x0, y0],[x1, y0 + 0.43*(x1-x0)]], color: '#ef4444', width: 1.3, dash: [3,4] },
+    { pts: [[x0, y0],[x1, y0 - 0.43*(x1-x0)]], color: '#ef4444', width: 1.3, dash: [3,4] },
+    { pts: iso, color: '#eab308', pointsOnly: true, dots: true, radius: 5.0 }
+  ];
+  drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }]);
+  const tPts = d.points.map(p => [p.hours/24, p.temp_c]);
+  const tIso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_c]);
+  drawMultiSeries('cv-deep-temp', [
+    { pts: tPts, color: c, width: 1.7 },
+    { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, radius: 4.2 }
+  ], 'C', [
+    { y: d.iso_thermal.target_temp_c + d.iso_thermal.tolerance_c, color: '#eab308' },
+    { y: d.iso_thermal.target_temp_c - d.iso_thermal.tolerance_c, color: '#eab308' }
+  ]);
+}
+
+// Actions & Modals
+function openPinModal() {
+  document.getElementById('pin-err').textContent = '';
+  document.getElementById('pin-modal').classList.add('open');
+  setTimeout(() => document.getElementById('pin-input').focus(), 40);
+}
+function openImportModal() {
+  if (!S.state) return;
+  const sel = document.getElementById('imp-slot');
+  sel.innerHTML = S.state.cal72_slots.map((s,i) => `<option value="${i}">${esc(s.label)}</option>`).join('');
+  if (typeof S.driftSub === 'number') sel.value = String(S.driftSub);
+  document.getElementById('imp-msg').textContent = '';
+  document.getElementById('import-modal').classList.add('open');
+}
+function closeModals() {
+  document.querySelectorAll('.modal-backdrop').forEach(el => el.classList.remove('open'));
+}
+async function submitPin() {
+  const pin = document.getElementById('pin-input').value;
+  const res = await fetch('/api/auth', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pin}) });
+  const js = await res.json();
+  if (js.ok && js.token) {
+    S.token = js.token;
+    localStorage.setItem('cal5700_token', S.token);
+    document.getElementById('pin-input').value = '';
+    closeModals();
+    pollState();
+  } else {
+    document.getElementById('pin-err').textContent = js.error || 'Incorrect PIN';
+  }
+}
+async function submitImport(startSession) {
+  const fi = document.getElementById('imp-file');
+  const msg = document.getElementById('imp-msg');
+  if (!fi.files || !fi.files[0]) { msg.textContent = 'Choose a local log/CSV file first.'; return; }
+  const text = await fi.files[0].text();
+  try {
+    await api('/api/cal72/import', 'POST', {
+      slot_idx: parseInt(document.getElementById('imp-slot').value, 10),
+      format: document.getElementById('imp-fmt').value,
+      merge: document.getElementById('imp-merge').checked,
+      start_session: startSession,
+      csv_text: text
+    });
+    closeModals();
+    S.deepKey = '';
+    setTimeout(pollState, 250);
+  } catch (e) {
+    msg.textContent = 'Import failed or PIN required.';
+  }
+}
+async function toggleMonitor() {
+  if (!S.state) return;
+  await api(S.state.cal72_active ? '/api/cal72/stop' : '/api/cal72/start', 'POST', {});
+  setTimeout(pollState, 200);
+}
+async function pollMonitorNow() { await api('/api/cal72/poll-now', 'POST', {}); setTimeout(pollState, 200); }
+async function emergencyStandby() { await fetch('/api/emergency-standby', { method: 'POST' }); setTimeout(pollState, 150); }
+async function benchConnect() { await api('/api/bench/connect', 'POST', {}); setTimeout(pollState, 250); }
+async function benchDisconnect() { await api('/api/bench/disconnect', 'POST', {}); setTimeout(pollState, 250); }
+async function resolveGate(decision) { await api('/api/gate/resolve', 'POST', { decision }); setTimeout(pollState, 200); }
+async function exportConfigBundle() {
+  const res = await fetch('/api/config/export', { headers: S.token ? {'X-Cal5700-Token': S.token} : {} });
+  if (res.status === 401) { openPinModal(); return; }
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'cal5700-bench.config.json';
+  a.click();
+}
+
+function fmtSigned(v, d) { return (v >= 0 ? '+' : '') + v.toFixed(d); }
+function fmtDur(s) {
+  const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+  return `${String(h).padStart(2,'0')}h ${String(m).padStart(2,'0')}m ${String(sec).padStart(2,'0')}s`;
+}
+function esc(s) { return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+window.addEventListener('resize', () => {
+  if (S.area === 'drift') {
+    if (typeof S.driftSub === 'number' && S.deepSub === 0) drawDeepPlots(S.driftSub);
+    else if (S.driftSub === 'stack') drawStackedPlots();
+  }
+});
+
+pollState();
+setInterval(pollState, 1500);
+</script>
+</body>
+</html>

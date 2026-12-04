@@ -1,9 +1,10 @@
-//! Top Functional Area Bar & Calibration Instrument Readout Deck:
-//! 1. `show_top_functional_bar`: Whole-page top tabs (`5700 / 5720 / 5730A Calibration` vs
-//!    `3458A CAL72 Drift & U180 Lab`), `Import Data` menu items (`Ian Johnston WinGPIB`,
-//!    `tin-/3458a_diag`, `xDevs X18 DSV`, `TestController`, `Generic CSV`), and Theme/Zoom/Digits.
-//! 2. `show_calibration_deck`: Dual dark instrument bezels (`Fluke 5700/5720/5730A` + `HP 3458A`),
-//!    IEEE-488 `Local` disconnect, and `EMERGENCY STANDBY (Esc)` for the Calibration functional area.
+//! Top Command & Functional Area Bar + Calibration Instrument Readout Deck:
+//! 1. `show_top_functional_bar`: Dark obsidian/slate command bar across both Dark & Light themes,
+//!    with whole-page top tabs (`5700 / 5720 / 5730A Calibration` vs `3458A CAL72 Drift & U180 Lab`),
+//!    `Configuration v` menu (`System & Web Settings`, `Save Config`, `Export Config`, `Import Config`),
+//!    `Import 3458A Log v` menu (`WinGPIB`, `tin-/3458a_diag`, `xDevs X18`, `TestController`), and Web status.
+//! 2. `show_calibration_deck`: Dual dark OLED/VFD instrument bezels (`Fluke 5700/5720/5730A` + `HP 3458A`),
+//!    IEEE-488 `Local` disconnect, and `EMERGENCY STANDBY (Esc)`.
 
 use crate::app::{Cal5700App, TopFunctionalArea};
 use crate::formatting::{format_frequency, format_metrology_reading};
@@ -14,43 +15,64 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke}
 pub struct HeaderPanel;
 
 impl HeaderPanel {
-    /// Renders the global top functional navigation bar (General Functional Areas + Import Menu + Preferences).
+    /// Renders the global dark command bar (Functional Area Tabs + Configuration Menu + Import Menu + Quick Controls).
     pub fn show_top_functional_bar(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let inactive_tab_bg = Color32::from_rgb(24, 34, 52);
+        let inactive_tab_border = Color32::from_rgb(56, 74, 102);
+        let top_fg = Color32::from_rgb(241, 245, 249);
+        let top_muted = Color32::from_rgb(148, 163, 184);
+        let base_style = (*ui.ctx().style()).clone();
+
+        // Ensure menu_buttons inside the dark top command bar use dark-slate chrome even in Light Mode
+        {
+            let v = ui.visuals_mut();
+            v.widgets.inactive.bg_fill = inactive_tab_bg;
+            v.widgets.inactive.weak_bg_fill = inactive_tab_bg;
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, inactive_tab_border);
+            v.widgets.inactive.fg_stroke = Stroke::new(1.1_f32, top_fg);
+            v.widgets.hovered.bg_fill = Color32::from_rgb(36, 50, 74);
+            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(36, 50, 74);
+            v.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+            v.widgets.open.bg_fill = Color32::from_rgb(36, 50, 74);
+            v.widgets.open.weak_bg_fill = Color32::from_rgb(36, 50, 74);
+            v.widgets.open.fg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+        }
+
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Cal5700")
-                    .size(18.0)
+                RichText::new("CAL5700")
+                    .size(16.5)
                     .strong()
-                    .color(pal.text_primary),
+                    .color(Color32::from_rgb(56, 189, 248)),
             );
-            ui.separator();
+            ui.add_space(2.0);
 
             // Functional Area Tab 1: Fluke 5700 / 5720 / 5730A Calibration
             let cal_sel = app.top_area == TopFunctionalArea::Calibration;
             let cal_badge = if app.phase_status.3 {
                 format!(" ({:.0}%)", app.phase_status.2 * 100.0)
             } else if app.calibrator_state.is_some() && app.meter_state.is_some() {
-                " (Ready)".to_string()
+                " • Ready".to_string()
             } else {
                 String::new()
             };
             let cal_btn = egui::Button::new(
-                RichText::new(format!("5700 / 5720 / 5730A Calibration{cal_badge}"))
-                    .size(14.0)
+                RichText::new(format!("5700 / 5720A Calibration{cal_badge}"))
+                    .size(13.5)
                     .strong()
-                    .color(if cal_sel {
-                        Color32::WHITE
-                    } else {
-                        pal.text_primary
-                    }),
+                    .color(if cal_sel { Color32::WHITE } else { top_fg }),
             )
-            .fill(if cal_sel { pal.accent } else { pal.card_bg })
+            .fill(if cal_sel { pal.accent } else { inactive_tab_bg })
             .stroke(Stroke::new(
-                1.0_f32,
-                if cal_sel { pal.accent } else { pal.border },
+                1.2_f32,
+                if cal_sel {
+                    Color32::from_rgb(125, 211, 252)
+                } else {
+                    inactive_tab_border
+                },
             ))
-            .corner_radius(CornerRadius::same(7))
-            .min_size(egui::vec2(0.0, 32.0));
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(0.0, 31.0));
             if ui.add(cal_btn).clicked() {
                 app.top_area = TopFunctionalArea::Calibration;
             }
@@ -58,47 +80,110 @@ impl HeaderPanel {
             // Functional Area Tab 2: 3458A CAL72 Drift & U180 Lab (Whole-Page Swap!)
             let drift_sel = app.top_area == TopFunctionalArea::DriftLab;
             let drift_badge = if app.cal72_polling_now {
-                " [POLLING ACAL]"
+                " • ACAL"
             } else if app.cal72_active {
-                " [LIVE]"
+                " • LIVE"
             } else {
                 ""
             };
             let drift_btn = egui::Button::new(
-                RichText::new(format!("3458A CAL72 Drift & U180 Lab{drift_badge}"))
-                    .size(14.0)
+                RichText::new(format!("3458A Drift & U180 Lab{drift_badge}"))
+                    .size(13.5)
                     .strong()
                     .color(if drift_sel {
                         Color32::WHITE
                     } else if app.cal72_active {
-                        pal.good
+                        Color32::from_rgb(74, 222, 128)
                     } else {
-                        pal.text_primary
+                        top_fg
                     }),
             )
-            .fill(if drift_sel { pal.accent } else { pal.card_bg })
+            .fill(if drift_sel {
+                pal.accent
+            } else {
+                inactive_tab_bg
+            })
             .stroke(Stroke::new(
-                1.0_f32,
+                1.2_f32,
                 if drift_sel {
-                    pal.accent
+                    Color32::from_rgb(125, 211, 252)
                 } else if app.cal72_active {
-                    pal.good
+                    Color32::from_rgb(34, 197, 94)
                 } else {
-                    pal.border
+                    inactive_tab_border
                 },
             ))
-            .corner_radius(CornerRadius::same(7))
-            .min_size(egui::vec2(0.0, 32.0));
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(0.0, 31.0));
             if ui.add(drift_btn).clicked() {
                 app.top_area = TopFunctionalArea::DriftLab;
             }
 
-            ui.separator();
+            ui.add_space(4.0);
 
-            // Top-level Import Menu supporting Ian Johnston WinGPIB, tin-/3458a_diag, xDevs X18, TestController, etc.
+            // Dedicated Configuration Menu (Save / Export / Import / Web & PIN Settings)
             ui.menu_button(
-                RichText::new("Import 3458A Log v").size(13.0).strong(),
+                RichText::new("Configuration v")
+                    .size(12.8)
+                    .strong()
+                    .color(top_fg),
                 |ui| {
+                    *ui.style_mut() = base_style.clone();
+                    ui.set_min_width(270.0);
+                    if ui
+                        .button(RichText::new("System, Web & PIN Settings...").strong())
+                        .clicked()
+                    {
+                        app.config_modal_open = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Save Configuration Now").clicked() {
+                        app.persist_local_state();
+                        app.push_log(
+                            cal5700_core::LogLevel::Success,
+                            "Saved configuration to local profile.".into(),
+                        );
+                        ui.close_menu();
+                    }
+                    if ui.button("Export Config Bundle (.json)...").clicked() {
+                        app.config_bundle_is_import = false;
+                        if app.config_bundle_path_text.trim().is_empty() {
+                            app.config_bundle_path_text = "cal5700-bench.config.json".into();
+                        }
+                        app.config_bundle_modal_open = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Import Config Bundle (.json)...").clicked() {
+                        app.config_bundle_is_import = true;
+                        app.config_bundle_modal_open = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    let next_theme_lbl = match app.theme_mode {
+                        ThemeMode::Dark => "Switch to High-Contrast Light Mode",
+                        ThemeMode::Light => "Switch to Obsidian Dark Mode",
+                    };
+                    if ui.button(next_theme_lbl).clicked() {
+                        app.theme_mode = match app.theme_mode {
+                            ThemeMode::Dark => ThemeMode::Light,
+                            ThemeMode::Light => ThemeMode::Dark,
+                        };
+                        app.style_dirty = true;
+                        app.persist_local_state();
+                        ui.close_menu();
+                    }
+                },
+            );
+
+            // External Tool Log Import Menu
+            ui.menu_button(
+                RichText::new("Import 3458A Log v")
+                    .size(12.8)
+                    .strong()
+                    .color(top_fg),
+                |ui| {
+                    *ui.style_mut() = base_style.clone();
                     ui.set_min_width(290.0);
                     ui.label(
                         RichText::new("Import External Tool Data (Analyze or Seed Session)")
@@ -122,56 +207,109 @@ impl HeaderPanel {
                 },
             );
 
-            // Right-aligned Monitor Quick Actions (in DriftLab) + Global Display Controls
+            // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("hdr_ui_zoom")
-                    .selected_text(format!("{:.0}%", app.ui_zoom * 100.0))
-                    .width(62.0)
-                    .show_ui(ui, |ui| {
-                        for &(z, lbl) in &[
-                            (0.90_f32, "90%"),
-                            (1.00_f32, "100%"),
-                            (1.15_f32, "115%"),
-                            (1.25_f32, "125%"),
-                        ] {
-                            if ui.selectable_value(&mut app.ui_zoom, z, lbl).clicked() {
-                                app.style_dirty = true;
-                                app.persist_local_state();
-                            }
-                        }
-                    });
+                let zoom_btn = egui::Button::new(
+                    RichText::new(format!("{:.0}%", app.ui_zoom * 100.0))
+                        .size(12.2)
+                        .color(top_fg),
+                )
+                .fill(inactive_tab_bg)
+                .stroke(Stroke::new(1.0_f32, inactive_tab_border));
+                if ui
+                    .add(zoom_btn)
+                    .on_hover_text("Cycle UI zoom (100% -> 115% -> 125% -> 90%)")
+                    .clicked()
+                {
+                    app.ui_zoom = if (app.ui_zoom - 1.00).abs() < 0.03 {
+                        1.15
+                    } else if (app.ui_zoom - 1.15).abs() < 0.03 {
+                        1.25
+                    } else if (app.ui_zoom - 1.25).abs() < 0.03 {
+                        0.90
+                    } else {
+                        1.00
+                    };
+                    app.style_dirty = true;
+                    app.persist_local_state();
+                }
 
                 let theme_lbl = match app.theme_mode {
-                    ThemeMode::Light => "Theme: Light",
-                    ThemeMode::Dark => "Theme: Dark",
+                    ThemeMode::Dark => "Dark",
+                    ThemeMode::Light => "Light",
                 };
-                if ui.button(RichText::new(theme_lbl).size(12.5)).clicked() {
+                let t_btn = egui::Button::new(RichText::new(theme_lbl).size(12.2).color(top_fg))
+                    .fill(inactive_tab_bg)
+                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
+                if ui
+                    .add(t_btn)
+                    .on_hover_text("Switch Dark / Light theme")
+                    .clicked()
+                {
                     app.theme_mode = match app.theme_mode {
-                        ThemeMode::Light => ThemeMode::Dark,
                         ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::Light => ThemeMode::Dark,
                     };
                     app.style_dirty = true;
                     app.persist_local_state();
                 }
 
                 let fmt_lbl = if app.raw_scientific_readout {
-                    "Digits: SCI"
+                    "SCI"
                 } else {
-                    "Digits: ENG"
+                    "ENG"
                 };
+                let d_btn = egui::Button::new(RichText::new(fmt_lbl).size(12.2).color(top_fg))
+                    .fill(inactive_tab_bg)
+                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
                 if ui
-                    .button(RichText::new(fmt_lbl).size(12.5))
-                    .on_hover_text("Toggle grouped engineering units vs scientific notation")
+                    .add(d_btn)
+                    .on_hover_text("Toggle engineering vs scientific notation")
                     .clicked()
                 {
                     app.raw_scientific_readout = !app.raw_scientific_readout;
                     app.persist_local_state();
                 }
 
+                if let Some(bind) = app.web_running_bind() {
+                    let web_pill = egui::Button::new(
+                        RichText::new(format!("Web: {bind}"))
+                            .size(11.8)
+                            .strong()
+                            .color(Color32::from_rgb(74, 222, 128)),
+                    )
+                    .fill(Color32::from_rgb(10, 42, 30))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 197, 94)));
+                    if ui
+                        .add(web_pill)
+                        .on_hover_text("Embedded Web UI active — click to open Web & PIN settings")
+                        .clicked()
+                    {
+                        app.config_modal_open = true;
+                    }
+                } else {
+                    let web_off =
+                        egui::Button::new(RichText::new("Web: Off").size(11.8).color(top_muted))
+                            .fill(inactive_tab_bg)
+                            .stroke(Stroke::new(1.0_f32, inactive_tab_border));
+                    if ui
+                        .add(web_off)
+                        .on_hover_text("Click to configure & start the embedded Web Interface")
+                        .clicked()
+                    {
+                        app.config_modal_open = true;
+                    }
+                }
+
                 if app.top_area == TopFunctionalArea::DriftLab {
-                    ui.separator();
-                    let one_shot =
-                        egui::Button::new(RichText::new("Capture Cycle Now").size(12.5).strong());
+                    let one_shot = egui::Button::new(
+                        RichText::new("Capture Cycle")
+                            .size(12.2)
+                            .strong()
+                            .color(top_fg),
+                    )
+                    .fill(inactive_tab_bg)
+                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
                     if ui.add_enabled(!app.cal72_polling_now, one_shot).clicked() {
                         let cfg = app.build_cal72_config();
                         app.persist_local_state();
@@ -183,23 +321,23 @@ impl HeaderPanel {
 
                     if app.cal72_active {
                         let stop_btn = egui::Button::new(
-                            RichText::new("Stop Monitor (Local)")
-                                .size(12.5)
+                            RichText::new("Stop (Local)")
+                                .size(12.2)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
-                        .fill(pal.fail);
+                        .fill(Color32::from_rgb(217, 70, 20));
                         if ui.add(stop_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
                         }
                     } else {
                         let start_btn = egui::Button::new(
-                            RichText::new("Start / Resume Monitor")
-                                .size(12.5)
+                            RichText::new("Start Monitor")
+                                .size(12.2)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
-                        .fill(pal.good);
+                        .fill(Color32::from_rgb(16, 163, 104));
                         if ui.add(start_btn).clicked() {
                             let cfg = app.build_cal72_config();
                             app.persist_local_state();
@@ -220,7 +358,7 @@ impl HeaderPanel {
         let spacing = ui.spacing().item_spacing.x;
         let ctrl_w = 270.0_f32;
         let inst_w = ((total_w - ctrl_w - spacing * 2.0) * 0.5).max(260.0);
-        let card_h = 86.0_f32;
+        let card_h = 84.0_f32;
 
         ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
             // 1. Source Instrument Card — Fluke 5700 / 5720 / 5730A
@@ -231,7 +369,7 @@ impl HeaderPanel {
                     ui.set_max_width(inst_w);
                     Frame::NONE
                         .fill(pal.readout_bg)
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(55, 70, 92)))
+                        .stroke(Stroke::new(1.2_f32, Color32::from_rgb(56, 74, 102)))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(14, 7))
                         .show(ui, |ui| {
@@ -246,7 +384,7 @@ impl HeaderPanel {
                                             cs.serial,
                                             cs.firmware
                                         ))
-                                        .size(12.5)
+                                        .size(12.2)
                                         .strong()
                                         .color(Color32::from_rgb(203, 213, 225)),
                                     );
@@ -293,8 +431,6 @@ impl HeaderPanel {
                                 };
                                 let digit_col = if cs.high_voltage_active {
                                     Color32::from_rgb(248, 113, 113)
-                                } else if cs.operate {
-                                    Color32::from_rgb(251, 191, 36)
                                 } else {
                                     pal.source_digits
                                 };
@@ -310,7 +446,7 @@ impl HeaderPanel {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("Range: {}", cs.active_range))
-                                            .size(12.0)
+                                            .size(11.8)
                                             .color(Color32::from_rgb(148, 163, 184)),
                                     );
                                     ui.label(
@@ -322,9 +458,9 @@ impl HeaderPanel {
                                         } else {
                                             "2-Wire Internal"
                                         })
-                                        .size(12.0)
+                                        .size(11.8)
                                         .color(if cs.ext_sense {
-                                            pal.source_digits
+                                            Color32::from_rgb(74, 222, 128)
                                         } else {
                                             Color32::from_rgb(148, 163, 184)
                                         }),
@@ -332,14 +468,14 @@ impl HeaderPanel {
                                     if cs.range_locked {
                                         ui.label(
                                             RichText::new("• Locked")
-                                                .size(12.0)
+                                                .size(11.8)
                                                 .color(Color32::from_rgb(251, 191, 36)),
                                         );
                                     }
                                     if let Some((code, ref msg)) = cs.last_fault {
                                         ui.label(
                                             RichText::new(format!("• Fault {code}: {msg}"))
-                                                .size(12.0)
+                                                .size(11.8)
                                                 .color(Color32::from_rgb(248, 113, 113)),
                                         );
                                     }
@@ -348,7 +484,7 @@ impl HeaderPanel {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("Fluke 5700 / 5720 / 5730A Calibrator")
-                                            .size(12.5)
+                                            .size(12.2)
                                             .strong()
                                             .color(Color32::from_rgb(203, 213, 225)),
                                     );
@@ -374,7 +510,7 @@ impl HeaderPanel {
                                     RichText::new(
                                         "Configure gateway in '1. Bench Connection' and Poll Bench.",
                                     )
-                                    .size(12.0)
+                                    .size(11.8)
                                     .color(Color32::from_rgb(148, 163, 184)),
                                 );
                             }
@@ -390,7 +526,7 @@ impl HeaderPanel {
                     ui.set_max_width(inst_w);
                     Frame::NONE
                         .fill(pal.readout_bg)
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(55, 70, 92)))
+                        .stroke(Stroke::new(1.2_f32, Color32::from_rgb(56, 74, 102)))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(14, 7))
                         .show(ui, |ui| {
@@ -409,7 +545,7 @@ impl HeaderPanel {
                                             ms.active_function,
                                             ms.nplc
                                         ))
-                                        .size(12.5)
+                                        .size(12.2)
                                         .strong()
                                         .color(Color32::from_rgb(203, 213, 225)),
                                     );
@@ -467,7 +603,7 @@ impl HeaderPanel {
                                             "Read {}/{}",
                                             ms.current_read_index, ms.target_reads
                                         ))
-                                        .size(12.0)
+                                        .size(11.8)
                                         .color(Color32::from_rgb(148, 163, 184)),
                                     );
                                     if let Some(mean) = ms.rolling_mean {
@@ -482,14 +618,14 @@ impl HeaderPanel {
                                                     app.raw_scientific_readout,
                                                 )
                                             ))
-                                            .size(12.0)
+                                            .size(11.8)
                                             .color(Color32::from_rgb(203, 213, 225)),
                                         );
                                     }
                                     if let Some(sp) = ms.spread_ppm {
                                         ui.label(
                                             RichText::new(format!("• ±{sp:.2} ppm"))
-                                                .size(12.0)
+                                                .size(11.8)
                                                 .color(Color32::from_rgb(148, 163, 184)),
                                         );
                                     }
@@ -498,7 +634,7 @@ impl HeaderPanel {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("HP / Keysight 3458A Reference DMM")
-                                            .size(12.5)
+                                            .size(12.2)
                                             .strong()
                                             .color(Color32::from_rgb(203, 213, 225)),
                                     );
@@ -524,7 +660,7 @@ impl HeaderPanel {
                                     RichText::new(
                                         "HPL mode (ID?, TEMP?, ACAL, 8.5-digit TARM SGL)",
                                     )
-                                    .size(12.0)
+                                    .size(11.8)
                                     .color(Color32::from_rgb(148, 163, 184)),
                                 );
                             }
@@ -543,9 +679,9 @@ impl HeaderPanel {
                         .add_enabled(
                             any_connected,
                             egui::Button::new(
-                                RichText::new("Release Bench to Local (GTL)").size(12.5),
+                                RichText::new("Release Bench to Local (GTL)").size(12.2),
                             )
-                            .min_size(egui::vec2(ui.available_width(), 26.0)),
+                            .min_size(egui::vec2(ui.available_width(), 25.0)),
                         )
                         .on_hover_text(
                             "Places calibrator in STBY, restores 3458A TARM AUTO, and sends IEEE-488 GTL",
@@ -562,12 +698,12 @@ impl HeaderPanel {
                     let stby_btn = egui::Button::new(
                         RichText::new("EMERGENCY STANDBY  (Esc)")
                             .color(Color32::WHITE)
-                            .size(14.5)
+                            .size(14.2)
                             .strong(),
                     )
                     .fill(pal.hv_danger)
                     .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ui.available_width(), 52.0));
+                    .min_size(egui::vec2(ui.available_width(), 51.0));
 
                     if ui
                         .add(stby_btn)

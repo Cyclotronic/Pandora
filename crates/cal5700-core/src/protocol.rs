@@ -418,6 +418,7 @@ pub enum EngineEvent {
 }
 
 /// Asynchronous handle linking `cal5700-gui` (or headless test harnesses) to the background engine thread.
+#[derive(Clone)]
 pub struct EngineChannels {
     pub cmd_tx: crossbeam_channel::Sender<EngineCommand>,
     pub event_rx: crossbeam_channel::Receiver<EngineEvent>,
@@ -425,6 +426,20 @@ pub struct EngineChannels {
 }
 
 impl EngineChannels {
+    /// Blocking receive with timeout; returns `Ok(Some(ev))` on event, `Ok(None)` on timeout,
+    /// or `Err` when the engine event channel has disconnected.
+    pub fn recv_event_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Option<EngineEvent>, &'static str> {
+        match self.event_rx.recv_timeout(timeout) {
+            Ok(ev) => Ok(Some(ev)),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Ok(None),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                Err("engine event channel disconnected")
+            }
+        }
+    }
     /// Creates an in-memory inert loopback pair (useful for UI `--smoke` rendering tests).
     pub fn dummy() -> (
         Self,
