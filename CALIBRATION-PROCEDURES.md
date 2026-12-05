@@ -1,8 +1,8 @@
 # Fluke 5700A / 5720A / 5730A and HP 3458A Calibration Procedures
 
 Summary of the calibration sequence and GPIB command rules implemented in
-`cal5700`, following Chapter 3 of the Fluke 5700A/5720A Series II Service Manual
-(June 1996) and HP / Keysight 3458A transfer practices.
+`57xxCal` (`cal5700`), following Chapter 3 of the Fluke 5700A/5720A Series II
+Service Manual (June 1996) and HP / Keysight 3458A transfer practices.
 
 ## 1. Calibration order
 
@@ -22,7 +22,7 @@ flowchart TD
 ```
 
 > [!IMPORTANT]
-> **Artifact `CAL_STORE` resets `TW1`..`TW60` to `1.0` and swaps the A/B EEPROM bank.** Always run External Artifact Calibration before Range Adjustment, and capture an external `.cal5700.json` backup before executing two consecutive `CAL_STORE` commits.
+> Artifact `CAL_STORE` resets `TW1`..`TW60` to `1.0` and swaps the A/B EEPROM bank. Always run External Artifact Calibration before Range Adjustment, and capture an external `.cal5700.json` backup before executing two consecutive `CAL_STORE` commits.
 
 ## 2. Phase details
 
@@ -51,7 +51,7 @@ flowchart TD
 Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω`
 (`Fluke 742A-1`) standards connected with low-thermal copper spade lugs:
 
-| **Sub-step** | **Connections** | **Command** | **Notes** |
+| Sub-step | Connections | Command | Notes |
 | :--- | :--- | :--- | :--- |
 | 2.1 Ambient temp | Rear `CALIBRATION` switch set to `ENABLE` | `CAL_TEMP <ambient_C>` | Recorded into calibration metadata |
 | 2.2 +10 V standard | `732B` `+10 V HI/LO` to `OUTPUT` and `SENSE` | `CAL_REF <true_10V> V` | Characterizes internal voltage references (`A6FJ`) |
@@ -79,9 +79,11 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
    for 4-wire Ohms below `100 MΩ` and `CUR_POST AUX` for DCI/ACI up to `2.2 A`).
 3. Verify `FAULT?` returns `0` and wait the full range settling delay.
 4. Trigger `NReads` individual `TARM SGL` samples on the 3458A, streaming each
-   reading to the live plot and computing mean, standard deviation, linear
-   drift slope, and `> 2.5σ` outliers. On resistance ranges, read `OUT?` first
-   to obtain the calibrator's characterized resistance value (`stored_value`).
+   reading to the live plot and computing mean, standard deviation, JCGM 100 /
+   GUM expanded uncertainty `U(95%, k=t_{0.975, n-1})`, Student-t linear drift
+   significance, and Hampel/MAD (`3.5 * 1.4826 * MAD`) plus leave-one-out
+   outliers. On resistance ranges, read `OUT?` first to obtain the calibrator's
+   characterized resistance value (`stored_value`).
 5. When adjustment is enabled, compute `delta` (`cal_point - measured_mean` for
    voltage/current, or `measured_mean - stored_value` for resistance), then send
    `INCR <delta>`, `CAL_RNG NULL; *WAI`, and `CAL_RNG STORE; *WAI`.
@@ -89,16 +91,16 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
    the settling delay, capture post-trim samples, return to `STBY`, and grade
    both bursts against specification and TUR.
 
-| **Wiring group** | **Function** | **Range tokens** | **Setpoints** | **Settling (s)** |
+| Wiring group | Function | Range tokens | Setpoints | Settling (s) |
 | :--- | :--- | :--- | :--- | :--- |
-| Voltage (`OUTPUT` to 3458A `V`) | DCV | `DC220MV` .. `DC1100V`* | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
-| Voltage (`OUTPUT` to 3458A `V`) | ACV (1 kHz) | `AC2_2MV` .. `AC1100V`* | `0.002, 0.02, 0.2, 2, 20, 200, 750` V | `10, 10, 5, 5, 5, 20, 20` |
+| Voltage (`OUTPUT` to 3458A `V`) | DCV | `DC220MV` .. `DC1100V` [1] | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
+| Voltage (`OUTPUT` to 3458A `V`) | ACV (1 kHz) | `AC2_2MV` .. `AC1100V` [1] | `0.002, 0.02, 0.2, 2, 20, 200, 750` V | `10, 10, 5, 5, 5, 20, 20` |
 | 4-Wire Kelvin (`OUTPUT`+`SENSE` to 3458A `OHMF`/`OHM`) | OHM | `OHM1` .. `OHM100M` | `1` Ω .. `100` MΩ (17 ranges; read actual via `OUT?`) | `20, 20, 20, 5..5, 10, 10, 15, 15, 20` |
-| Current (`AUX` to 3458A `I` or Shunt) | DCI | `DC220UA` .. `DC2_2A`** | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
-| Current (`AUX` to 3458A `I` or Shunt) | ACI (1 kHz) | `AC220UA` .. `AC2_2A`** | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
+| Current (`AUX` to 3458A `I` or Shunt) | DCI | `DC220UA` .. `DC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
+| Current (`AUX` to 3458A `I` or Shunt) | ACI (1 kHz) | `AC220UA` .. `AC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
 
-\* Setpoints above `100 V` require high-voltage unlock.
-\*\* Direct 3458A current input is limited to `1.05 A`; `2 A` verification
+[1] Setpoints above `100 V` require high-voltage unlock.
+[2] Direct 3458A current input is limited to `1.05 A`; `2 A` verification
 points require an external precision shunt read on `DCV` or `ACV`.
 
 ## 3. Protocol safeguards enforced in code

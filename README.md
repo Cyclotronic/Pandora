@@ -100,9 +100,10 @@ linearity methodology.
 - Vector binding-post wiring diagrams (`egui::Painter`) that pause execution in
   verified `STBY` whenever physical 2-wire, 4-wire Kelvin, reversed-polarity
   10 V, or external current-shunt connections change.
-- Interactive `egui_plot` burst strip-charts (`±1σ`, linear drift regression,
-  `> 2.5σ` outliers, `±Spec` limits, 3458A temperature delta), Pre vs Post
-  `% of Spec` bar charts, and multi-page landscape A4 vector PDF certificates.
+- Interactive `egui_plot` burst strip-charts (`±1σ` and `U(95%)` bands, Student-t
+  linear drift regression, Hampel/MAD and leave-one-out outliers, `±Spec` limits,
+  3458A temperature delta), Pre vs Post `% of Spec` bar charts, and multi-page
+  landscape A4 vector PDF certificates.
 - Guarded Calibration Data Vault capturing `SHA-256` signed `.cal5700.json`
   backups (`CAL_CLST? CAL` and `PREV`, `CAL_SLST? CAL`), HP 3458A `CAL?` and
   optional 2 KB `U132` `MREAD` NVRAM dumps, bank diffs, and serial-checked

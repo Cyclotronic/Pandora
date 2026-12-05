@@ -12,8 +12,9 @@ Run the same checks as CI before opening a pull request:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p cal5700-gui --locked -- --smoke
-cargo build --release --locked
+cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
+cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
+cargo build --release --locked -p cal5700-gui --bins
 ```
 
 Do not commit build output, credentials, private network details, local paths,

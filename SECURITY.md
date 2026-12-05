@@ -19,10 +19,24 @@ network addresses, or serial-numbered calibration archives.
 
 ## Safety and security boundaries
 
-`cal5700` is a local desktop application that initiates outbound connections
-only to user-configured instrument endpoints (system VISA runtime, TCP socket to
-a Prologix Ethernet or VXI-11 LAN gateway, local serial port, or the in-memory
-virtual bench). It opens no listening network ports.
+`57xxCal` and `3458aStudy` run locally and initiate outbound connections only to
+user-configured instrument endpoints (system VISA runtime, TCP socket to a
+Prologix Ethernet or VXI-11 LAN gateway, local serial port, or the in-memory
+virtual bench). Neither binary opens a listening network port unless `--web` (or
+`--headless`, or the in-app Web Server toggle) is explicitly enabled.
+
+When `--web` is enabled:
+
+- Default bind addresses are loopback-only (`127.0.0.1:8750` for `57xxCal` and
+  `127.0.0.1:8758` for `3458aStudy`).
+- Operators binding beyond loopback (`0.0.0.0`) should configure a Control PIN
+  (`--set-pin` or `Configuration -> Web & Security`). PINs are stored only as
+  salted `SHA-256` digests.
+- When a PIN is configured, unauthenticated browsers are restricted to read-only
+  telemetry, plotting, and CSV downloads; all mutating endpoints require a valid
+  session token, except physical Emergency Standby (`POST /api/emergency-standby`),
+  which remains available at all times so an energized calibrator can always be
+  returned to `STBY`.
 
 Instrument write safety is enforced at the session layer before bytes reach a
 transport backend:
