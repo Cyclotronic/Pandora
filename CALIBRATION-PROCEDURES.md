@@ -72,36 +72,53 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
 
 ### Phase 4: Closed-loop range adjustment (`CAL_RNG`) with HP 3458A
 
-1. Configure the 3458A for fixed range and function (`DCV`, `ACV` with
-   `LFILTER ON; ACBAND 900,1100; SETACV SYNC`, `DCI`, `ACI`, `OHMF` below
-   `100 MΩ`, or `OHM` at `100 MΩ`), `NPLC <n>`, `NDIG 9`, and `TARM HOLD`.
-2. Send `CAL_RNG <range_token>, <cal_point>; OPER; *WAI` (with `EXTSENSE ON`
-   for 4-wire Ohms below `100 MΩ` and `CUR_POST AUX` for DCI/ACI up to `2.2 A`).
-3. Verify `FAULT?` returns `0` and wait the full range settling delay.
+1. Place the calibrator in `STBY`, then configure the 3458A for fixed range and
+   function (`DCV`, `ACV` with `LFILTER ON; ACBAND <lo>,<hi>; SETACV SYNC`,
+   `DCI`, `ACI`, `OHMF` below `100 MΩ`, or `OHM` at `100 MΩ`), `NPLC <n>`,
+   `NDIG 9`, and `TARM HOLD`, and verify the active mode and range via `FUNC?`
+   and `ERRSTR?` before energizing the calibrator.
+2. Send `CAL_RNG <range_token>, <cal_point>; *WAI` in `STBY` (with `EXTSENSE ON`
+   for 4-wire Ohms below `100 MΩ` and `CUR_POST AUX` for DCI/ACI up to `2.2 A`),
+   verify `FAULT?` returns `0` and `OUT?` matches the HP 3458A input envelope,
+   and only then assert `OPER; *WAI`.
+3. Wait the full range settling delay.
 4. Trigger `NReads` individual `TARM SGL` samples on the 3458A, streaming each
    reading to the live plot and computing mean, standard deviation, JCGM 100 /
    GUM expanded uncertainty `U(95%, k=t_{0.975, n-1})`, Student-t linear drift
    significance, and Hampel/MAD (`3.5 * 1.4826 * MAD`) plus leave-one-out
    outliers. On resistance ranges, read `OUT?` first to obtain the calibrator's
    characterized resistance value (`stored_value`).
-5. When adjustment is enabled, compute `delta` (`cal_point - measured_mean` for
-   voltage/current, or `measured_mean - stored_value` for resistance), then send
-   `INCR <delta>`, `CAL_RNG NULL; *WAI`, and `CAL_RNG STORE; *WAI`.
+5. When adjustment is enabled, verify the measured discrepancy is within the
+   `0.5%` (`5,000 ppm`) closed-loop open-lead safety window, compute `delta`
+   (`cal_point - measured_mean` for voltage/current, or `measured_mean -
+   stored_value` for resistance), and send `INCR <delta>`, `CAL_RNG NULL; *WAI`,
+   and `CAL_RNG STORE; *WAI`.
 6. Program normal output (`OUT <cal_point>, <0HZ | 1000HZ>; OPER; *WAI`), wait
    the settling delay, capture post-trim samples, return to `STBY`, and grade
    both bursts against specification and TUR.
 
 | Wiring group | Function | Range tokens | Setpoints | Settling (s) |
 | :--- | :--- | :--- | :--- | :--- |
-| Voltage (`OUTPUT` to 3458A `V`) | DCV | `DC220MV` .. `DC1100V` [1] | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
-| Voltage (`OUTPUT` to 3458A `V`) | ACV (1 kHz) | `AC2_2MV` .. `AC1100V` [1] | `0.002, 0.02, 0.2, 2, 20, 200, 750` V | `10, 10, 5, 5, 5, 20, 20` |
+| Voltage (`OUTPUT` to 3458A `V`, `SENSE` open) | DCV | `DC220MV` .. `DC1100V` [1] | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
+| Voltage (`OUTPUT` to 3458A `V`, `SENSE` open) | ACV (1 kHz) | `AC2_2MV` .. `AC220V` (`AC1100V` skipped [3]) | `0.002, 0.02, 0.2, 2, 20, 200` V | `10, 10, 5, 5, 5, 20` |
 | 4-Wire Kelvin (`OUTPUT`+`SENSE` to 3458A `OHMF`/`OHM`) | OHM | `OHM1` .. `OHM100M` | `1` Ω .. `100` MΩ (17 ranges; read actual via `OUT?`) | `20, 20, 20, 5..5, 10, 10, 15, 15, 20` |
 | Current (`AUX` to 3458A `I` or Shunt) | DCI | `DC220UA` .. `DC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
 | Current (`AUX` to 3458A `I` or Shunt) | ACI (1 kHz) | `AC220UA` .. `AC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
 
-[1] Setpoints above `100 V` require high-voltage unlock.
+[1] Setpoints above `100 V` require high-voltage unlock. Keep HP 3458A
+`SENSE HI/LO` terminals completely disconnected during voltage tests (`SENSE`
+inputs are rated to `200 V pk` / `350 V pk` non-destructive).
 [2] Direct 3458A current input is limited to `1.05 A`; `2 A` verification
-points require an external precision shunt read on `DCV` or `ACV`.
+points require an external precision shunt (`<= 100 V` burden) read on `DCV` or
+`ACV`, with an automatic `STBY` lead-transfer gate between `<= 1.05 A` and
+shunt points.
+[3] The HP 3458A `ACV` input is rated to `700 V RMS` and `1000 V peak` (`1e8
+V*Hz` max, `100 kHz` max above `120 V`). `WriteGate`, `Fluke5700Driver`,
+`Hp3458ADriver`, and the campaign engine refuse any output above `1000 V DC` or
+`700 V RMS` / `1000 V pk` AC even with high-voltage unlock enabled, so
+`AC1100V` (`750 V` @ `1 kHz` = `1061 V pk`) and the `1000 V` AC verification
+rows (`1414 V pk`) are skipped unless calibrated with a dedicated HV AC
+standard such as a Fluke 5790A or 792A.
 
 ## 3. Protocol safeguards enforced in code
 

@@ -393,8 +393,12 @@ impl GpibSession for Vxi11Session {
     }
 
     fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError> {
-        if self.desync_suspected {
+        let is_emergency_stby = cmd.trim().eq_ignore_ascii_case("STBY");
+        if self.desync_suspected && !is_emergency_stby {
             return Err(TransportError::DesyncSuspected);
+        }
+        if self.desync_suspected && is_emergency_stby {
+            let _ = self.clear();
         }
         if let Err(e) = check_gate(cmd, self.gate_mode) {
             self.emit(BusDirection::GateRefused, cmd, Duration::ZERO);
@@ -778,8 +782,12 @@ mod tests {
         assert!(matches!(res, Err(TransportError::Timeout(_))));
         assert!(session.is_desync_suspected());
 
-        // Clear resets desync
-        session.clear().unwrap();
+        // Ordinary commands remain blocked while desynced, but emergency STBY auto-clears and succeeds!
+        assert!(matches!(
+            session.write("*IDN?", Duration::from_millis(100)),
+            Err(TransportError::DesyncSuspected)
+        ));
+        session.write("STBY", Duration::from_millis(100)).unwrap();
         assert!(!session.is_desync_suspected());
 
         // Drop sends destroy_link implicitly

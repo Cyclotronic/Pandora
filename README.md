@@ -312,15 +312,18 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.2.0 passes 69 automated unit and integration tests covering transport
-framing and write gates, HPL and Series II command parsers, 40-range closed-loop
-adjustment and 104-point verification tables, multi-3458A `CAL? 72` and `U180`
-windowed/iso-thermal analysis, external log ingestion, salted `SHA-256` Web PIN
-authentication and Emergency `STBY` safety bypass, `SHA-256` backup tamper
-detection and guarded `SETCCO` restore, vector PDF generation, and headless UI
-rendering across Dark and Light themes. Live bench runs require a compatible
-VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup in the
-Cal Data Vault before unlocking EEPROM adjustment on physical hardware.
+Passes 74 automated unit and integration tests covering transport framing and
+HP 3458A input-protection write gates (`<= 1000 V DC`, `<= 700 V RMS` and
+`1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct current),
+HPL `FUNC?` and Series II `OUT?` pre-`OPER` verification, `0.5%` open-lead range
+trim protection, 40-range closed-loop adjustment and 104-point verification
+tables, multi-3458A `CAL? 72` and `U180` windowed/iso-thermal analysis, external
+log ingestion, salted `SHA-256` Web PIN authentication and Emergency `STBY`
+safety bypass, `SHA-256` backup tamper detection and guarded `SETCCO` restore,
+vector PDF generation, and headless UI rendering across Dark and Light themes.
+Live bench runs require a compatible VISA runtime or Prologix/VXI-11 gateway;
+always verify a fresh backup in the Cal Data Vault before unlocking EEPROM
+adjustment on physical hardware.
 
 ## Project policies
 

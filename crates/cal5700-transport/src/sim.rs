@@ -2026,6 +2026,30 @@ impl Sim3458AState {
             "DCV" | "ACV" | "DCI" | "ACI" | "OHM" | "OHMF" => {
                 self.configure_mode_and_range(&head, arg_raw);
             }
+            "FUNC?" => {
+                let code = match self.active_function.as_str() {
+                    "DCV" => 1,
+                    "ACV" => 2,
+                    "ACDCV" => 3,
+                    "OHM" => 4,
+                    "OHMF" => 5,
+                    "DCI" => 6,
+                    "ACI" => 7,
+                    "ACDCI" => 8,
+                    _ => 1,
+                };
+                let body = if self.qformat == "ALPHA" {
+                    format!("{},{:.8E}", self.active_function, self.meter_range)
+                } else {
+                    format!("{code},{:.8E}", self.meter_range)
+                };
+                let s = self.format_q("FUNC", body);
+                self.push_meter_reply(s);
+            }
+            "RANGE?" => {
+                let s = self.format_q("RANGE", format!("{:.8E}", self.meter_range));
+                self.push_meter_reply(s);
+            }
             "FUNC" => {
                 // Supports both `FUNC OHMF, 10000` and `FUNC OHMF OHM, 10000`.
                 let (mode_part, rng_part) = match arg_raw.split_once(',') {

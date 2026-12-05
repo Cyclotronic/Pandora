@@ -20,6 +20,10 @@ pub enum MeterError {
     Overload,
     #[error("Range {0} A exceeds HP 3458A 1.05 A direct input limit (use external shunt)")]
     CurrentExceedsDirectLimit(f64),
+    #[error("HP 3458A input protection limit exceeded: {0}")]
+    InputLimitExceeded(String),
+    #[error("HP 3458A mode/range readback mismatch: expected {expected}, got `{actual}`")]
+    ConfigurationMismatch { expected: String, actual: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -437,9 +441,67 @@ impl Hp3458ADriver {
         range_val: f64,
         freq_hz: Option<f64>,
     ) -> Result<(), MeterError> {
-        let t = Duration::from_secs(5);
+        if !range_val.is_finite() {
+            return Err(MeterError::InputLimitExceeded(format!(
+                "non-finite measurement range {range_val}"
+            )));
+        }
         let abs_r = range_val.abs();
-        let f_hz = freq_hz.filter(|&f| f > 0.0).unwrap_or(1000.0);
+        let f_hz = freq_hz
+            .filter(|&f| f.is_finite() && f > 0.0)
+            .unwrap_or(1000.0);
+
+        // Enforce HP 3458A terminal limits BEFORE touching the GPIB bus so `CurrentExceedsDirectLimit`
+        // and `InputLimitExceeded` trigger immediately without side effects.
+        match func {
+            CalFunction::DcVolts => {
+                if abs_r > cal5700_transport::HP3458A_MAX_DCV_VOLTS {
+                    return Err(MeterError::InputLimitExceeded(format!(
+                        "{abs_r} V DC exceeds HP 3458A ±{} V maximum rated input",
+                        cal5700_transport::HP3458A_MAX_DCV_VOLTS
+                    )));
+                }
+            }
+            CalFunction::AcVolts | CalFunction::WidebandAc => {
+                let v_pk = abs_r * std::f64::consts::SQRT_2;
+                let v_hz = abs_r * f_hz;
+                if abs_r > cal5700_transport::HP3458A_MAX_ACV_RMS_VOLTS
+                    || v_pk > cal5700_transport::HP3458A_MAX_PEAK_VOLTS
+                {
+                    return Err(MeterError::InputLimitExceeded(format!(
+                        "{abs_r} V RMS ({v_pk:.1} V pk) exceeds HP 3458A {} V RMS / {} V peak rating",
+                        cal5700_transport::HP3458A_MAX_ACV_RMS_VOLTS,
+                        cal5700_transport::HP3458A_MAX_PEAK_VOLTS
+                    )));
+                }
+                if v_hz > cal5700_transport::HP3458A_MAX_VOLT_HZ {
+                    return Err(MeterError::InputLimitExceeded(format!(
+                        "{abs_r} V @ {f_hz} Hz ({v_hz:.2e} V*Hz) exceeds HP 3458A {:.1e} V*Hz limit",
+                        cal5700_transport::HP3458A_MAX_VOLT_HZ
+                    )));
+                }
+                if abs_r > 120.0 && f_hz > cal5700_transport::HP3458A_HV_AC_MAX_FREQ_HZ {
+                    return Err(MeterError::InputLimitExceeded(format!(
+                        "{abs_r} V @ {f_hz} Hz exceeds HP 3458A 100 kHz high-voltage bandwidth limit"
+                    )));
+                }
+            }
+            CalFunction::DcCurrent | CalFunction::AcCurrent => {
+                if abs_r > cal5700_transport::HP3458A_MAX_DIRECT_AMPS {
+                    return Err(MeterError::CurrentExceedsDirectLimit(abs_r));
+                }
+            }
+            CalFunction::Resistance2W | CalFunction::Resistance4W => {
+                if abs_r > 1.2e9 {
+                    return Err(MeterError::InputLimitExceeded(format!(
+                        "{abs_r} Ohm exceeds HP 3458A 1 GOhm resistance ceiling"
+                    )));
+                }
+            }
+        }
+
+        self.prepare_for_queries()?;
+        let t = Duration::from_secs(5);
         let lfilter_cmd = if f_hz <= 50_000.0 {
             "LFILTER ON"
         } else {
@@ -452,40 +514,34 @@ impl Hp3458ADriver {
             let hi = (f_hz * 1.2).max(lo + 2.0).ceil();
             format!("ACBAND {lo:.0},{hi:.0}")
         };
-        match func {
+        let expected_mode = match func {
             CalFunction::DcVolts => {
                 self.session.write(&format!("DCV {abs_r}"), t)?;
-                self.live_state.active_function = "DCV".to_string();
+                "DCV"
             }
             CalFunction::AcVolts | CalFunction::WidebandAc => {
                 self.session.write(&format!("ACV {abs_r}"), t)?;
                 self.session.write(lfilter_cmd, t)?;
                 self.session.write(&acband_cmd, t)?;
                 self.session.write("SETACV SYNC", t)?;
-                self.live_state.active_function = "ACV".to_string();
+                "ACV"
             }
             CalFunction::DcCurrent => {
-                if abs_r > 1.05 {
-                    return Err(MeterError::CurrentExceedsDirectLimit(abs_r));
-                }
                 self.session.write(&format!("DCI {abs_r}"), t)?;
-                self.live_state.active_function = "DCI".to_string();
+                "DCI"
             }
             CalFunction::AcCurrent => {
-                if abs_r > 1.05 {
-                    return Err(MeterError::CurrentExceedsDirectLimit(abs_r));
-                }
                 self.session.write(&format!("ACI {abs_r}"), t)?;
                 self.session.write(lfilter_cmd, t)?;
                 self.session.write(&acband_cmd, t)?;
                 self.session.write("SETACV SYNC", t)?;
-                self.live_state.active_function = "ACI".to_string();
+                "ACI"
             }
             CalFunction::Resistance2W | CalFunction::Resistance4W => {
                 if abs_r >= 1e8 || matches!(func, CalFunction::Resistance2W) {
                     self.session.write(&format!("OHM {abs_r}"), t)?;
                     self.session.write("OCOMP OFF", t)?;
-                    self.live_state.active_function = "OHM".to_string();
+                    "OHM"
                 } else {
                     self.session.write(&format!("OHMF {abs_r}"), t)?;
                     let ocomp = if abs_r <= 1e4 {
@@ -494,13 +550,92 @@ impl Hp3458ADriver {
                         "OCOMP OFF"
                     };
                     self.session.write(ocomp, t)?;
-                    self.live_state.active_function = "OHMF".to_string();
+                    "OHMF"
                 }
             }
+        };
+
+        // Drain HPL error queue AND verify `FUNC?` readback before returning Ok so the Fluke
+        // calibrator can never assert `OPER` against a 3458A stuck on a lower range or wrong mode!
+        let errs = self.drain_errors()?;
+        if !errs.is_empty() {
+            return Err(MeterError::Errors(errs));
         }
-        self.live_state.meter_range = abs_r;
+        let verified_range = self.verify_func_and_range(expected_mode, abs_r, t)?;
+        self.live_state.active_function = expected_mode.to_string();
+        self.live_state.meter_range = verified_range;
         self.live_state.updated_at = Utc::now();
         Ok(())
+    }
+
+    fn verify_func_and_range(
+        &mut self,
+        expected_mode: &str,
+        required_input: f64,
+        timeout: Duration,
+    ) -> Result<f64, MeterError> {
+        let raw = self.session.query("FUNC?", timeout)?;
+        let cleaned = raw
+            .trim()
+            .strip_prefix("FUNC ")
+            .or_else(|| raw.trim().strip_prefix("FUNC"))
+            .unwrap_or(raw.trim())
+            .trim();
+        let Some((f_part, r_part)) = cleaned.split_once(',') else {
+            return Err(MeterError::ConfigurationMismatch {
+                expected: format!("{expected_mode} >= {required_input}"),
+                actual: raw.trim().to_string(),
+            });
+        };
+        let actual_mode = match f_part.trim().to_ascii_uppercase().as_str() {
+            "1" | "DCV" => "DCV",
+            "2" | "ACV" => "ACV",
+            "3" | "ACDCV" => "ACDCV",
+            "4" | "OHM" => "OHM",
+            "5" | "OHMF" => "OHMF",
+            "6" | "DCI" => "DCI",
+            "7" | "ACI" => "ACI",
+            "8" | "ACDCI" => "ACDCI",
+            other => {
+                return Err(MeterError::ConfigurationMismatch {
+                    expected: format!("{expected_mode} >= {required_input}"),
+                    actual: other.to_string(),
+                });
+            }
+        };
+        if actual_mode != expected_mode {
+            return Err(MeterError::ConfigurationMismatch {
+                expected: expected_mode.to_string(),
+                actual: cleaned.to_string(),
+            });
+        }
+        let active_range =
+            r_part
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| MeterError::ConfigurationMismatch {
+                    expected: format!("{expected_mode} >= {required_input}"),
+                    actual: cleaned.to_string(),
+                })?;
+        if !active_range.is_finite() || active_range <= 0.0 {
+            return Err(MeterError::ConfigurationMismatch {
+                expected: format!("{expected_mode} >= {required_input}"),
+                actual: cleaned.to_string(),
+            });
+        }
+        let max_capacity = match expected_mode {
+            "DCV" if active_range >= 999.0 => 1000.0,
+            "ACV" if active_range >= 999.0 => 700.0,
+            "DCI" | "ACI" if active_range >= 0.99 => 1.05,
+            _ => active_range * 1.2,
+        };
+        if required_input > max_capacity * (1.0 + 1e-6) {
+            return Err(MeterError::ConfigurationMismatch {
+                expected: format!("{expected_mode} capacity >= {required_input}"),
+                actual: format!("{actual_mode} range {active_range} (max {max_capacity})"),
+            });
+        }
+        Ok(active_range)
     }
 
     /// Acquires `nreads` samples via `TARM SGL`, updating `live_state` and invoking
@@ -811,5 +946,57 @@ mod tests {
             hold_idx < trig_idx,
             "TARM HOLD must precede TRIG AUTO to prevent unwanted autonomous readings"
         );
+    }
+
+    #[test]
+    fn configure_measurement_enforces_3458a_envelopes_and_verifies_func_readback() {
+        // 1. Over-spec DCV, ACV, and V*Hz are rejected before touching the bus
+        let (mock, cmds) = Mock3458Session::new(vec![]);
+        let mut dmm = Hp3458ADriver::new(Box::new(mock));
+        assert!(matches!(
+            dmm.configure_measurement_with_freq(CalFunction::DcVolts, 1050.0, None),
+            Err(MeterError::InputLimitExceeded(_))
+        ));
+        assert!(matches!(
+            dmm.configure_measurement_with_freq(CalFunction::AcVolts, 750.0, Some(1000.0)),
+            Err(MeterError::InputLimitExceeded(_))
+        ));
+        assert!(matches!(
+            dmm.configure_measurement_with_freq(CalFunction::AcVolts, 600.0, Some(200_000.0)),
+            Err(MeterError::InputLimitExceeded(_))
+        ));
+        assert!(cmds.lock().unwrap().is_empty());
+
+        // 2. FUNC? mode mismatch (e.g. stuck in OHMF = 5 when DCV = 1 requested) is caught
+        let (mock_bad_mode, _) =
+            Mock3458Session::new(vec!["0,\"NO ERROR\"".into(), "5,1000".into()]);
+        let mut dmm_bad_mode = Hp3458ADriver::new(Box::new(mock_bad_mode));
+        assert!(matches!(
+            dmm_bad_mode.configure_measurement_with_freq(CalFunction::DcVolts, 100.0, None),
+            Err(MeterError::ConfigurationMismatch { .. })
+        ));
+
+        // 3. FUNC? range under-capacity (stuck on 0.1 V range when 100 V requested) is caught
+        let (mock_low_rng, _) = Mock3458Session::new(vec!["0,\"NO ERROR\"".into(), "1,0.1".into()]);
+        let mut dmm_low_rng = Hp3458ADriver::new(Box::new(mock_low_rng));
+        assert!(matches!(
+            dmm_low_rng.configure_measurement_with_freq(CalFunction::DcVolts, 100.0, None),
+            Err(MeterError::ConfigurationMismatch { .. })
+        ));
+
+        // 4. Valid 1000 V DCV and 600 V @ 1 kHz ACV succeed when FUNC? confirms mode & range
+        let (mock_ok, _) = Mock3458Session::new(vec![
+            "0,\"NO ERROR\"".into(),
+            "1,1000".into(),
+            "0,\"NO ERROR\"".into(),
+            "ACV,1000".into(),
+        ]);
+        let mut dmm_ok = Hp3458ADriver::new(Box::new(mock_ok));
+        dmm_ok
+            .configure_measurement_with_freq(CalFunction::DcVolts, 1000.0, None)
+            .unwrap();
+        dmm_ok
+            .configure_measurement_with_freq(CalFunction::AcVolts, 600.0, Some(1000.0))
+            .unwrap();
     }
 }

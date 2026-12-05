@@ -15,7 +15,13 @@ use cal5700_instruments::{
     units::format_out,
     CalFunction,
 };
-use cal5700_transport::{EndpointConfig, TransportHub, WriteGateMode};
+use cal5700_transport::{
+    gate::{
+        HP3458A_HV_AC_MAX_FREQ_HZ, HP3458A_MAX_ACV_RMS_VOLTS, HP3458A_MAX_DCV_VOLTS,
+        HP3458A_MAX_DIRECT_AMPS, HP3458A_MAX_PEAK_VOLTS, HP3458A_MAX_VOLT_HZ,
+    },
+    EndpointConfig, TransportHub, WriteGateMode,
+};
 use chrono::Utc;
 use crossbeam_channel::{Receiver, Sender};
 use std::path::{Path, PathBuf};
@@ -23,6 +29,104 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Maximum permissible closed-loop range trim correction (`0.5%` = `5,000 ppm`).
+/// Any larger discrepancy indicates open/loose leads, wrong wiring, or gross instrument fault,
+/// and aborts to `STBY` before sending `INCR` or `CAL_RNG STORE`.
+const MAX_RANGE_TRIM_REL_FRACTION: f64 = 0.005;
+
+/// Maximum permissible voltage drop across an external current shunt fed into HP 3458A `HI/LO`.
+const MAX_SHUNT_BURDEN_VOLTS: f64 = 100.0;
+
+fn validate_point_against_3458a_specs(
+    func_code: &str,
+    nominal: f64,
+    lock_from: Option<f64>,
+    freq_hz: f64,
+) -> Result<(), String> {
+    if !nominal.is_finite() || !freq_hz.is_finite() || freq_hz < 0.0 {
+        return Err("non-finite setpoint or frequency".to_string());
+    }
+    for v in std::iter::once(nominal).chain(lock_from) {
+        if !v.is_finite() {
+            return Err("non-finite range-lock setpoint".to_string());
+        }
+        let abs_v = v.abs();
+        match func_code {
+            "DCV" => {
+                if abs_v > HP3458A_MAX_DCV_VOLTS {
+                    return Err(format!(
+                        "exceeds HP 3458A {HP3458A_MAX_DCV_VOLTS:.0} V DC rated input limit"
+                    ));
+                }
+            }
+            "ACV" => {
+                let v_pk = abs_v * std::f64::consts::SQRT_2;
+                if abs_v > HP3458A_MAX_ACV_RMS_VOLTS || v_pk > HP3458A_MAX_PEAK_VOLTS + 1e-6 {
+                    return Err(format!(
+                        "exceeds HP 3458A {HP3458A_MAX_ACV_RMS_VOLTS:.0} V RMS / {HP3458A_MAX_PEAK_VOLTS:.0} V peak ACV input specification ({v_pk:.1} V pk; requires external HV AC standard such as Fluke 5790A / 792A)"
+                    ));
+                }
+                if abs_v * freq_hz > HP3458A_MAX_VOLT_HZ {
+                    return Err(format!(
+                        "exceeds HP 3458A {:.0e} V*Hz input limit ({:.2e} V*Hz)",
+                        HP3458A_MAX_VOLT_HZ,
+                        abs_v * freq_hz
+                    ));
+                }
+                if abs_v > 120.0 && freq_hz > HP3458A_HV_AC_MAX_FREQ_HZ {
+                    return Err(format!(
+                        "exceeds HP 3458A {:.0} kHz high-voltage AC bandwidth limit",
+                        HP3458A_HV_AC_MAX_FREQ_HZ / 1000.0
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_current_shunt_for_3458a(
+    func_code: &str,
+    amps: f64,
+    freq_hz: f64,
+    shunt_opt: Option<f64>,
+) -> Result<Option<f64>, String> {
+    if func_code != "DCI" && func_code != "ACI" {
+        return Ok(None);
+    }
+    if !amps.is_finite() {
+        return Err("Non-finite current setpoint".to_string());
+    }
+    if amps.abs() <= HP3458A_MAX_DIRECT_AMPS {
+        // Points <= 1.05 A use the HP 3458A direct AMPS (I) terminal, never the external shunt.
+        return Ok(None);
+    }
+    let Some(r) = shunt_opt else {
+        return Ok(None);
+    };
+    if !r.is_finite() || r <= 0.0 {
+        return Err(format!(
+            "External shunt resistance must be finite and > 0 Ohm (got {r})"
+        ));
+    }
+    let v_burden = amps.abs() * r;
+    if v_burden > MAX_SHUNT_BURDEN_VOLTS {
+        return Err(format!(
+            "External shunt drop ({:.3} A * {r} Ohm = {v_burden:.2} V) exceeds {MAX_SHUNT_BURDEN_VOLTS:.0} V safety ceiling for HP 3458A input",
+            amps.abs()
+        ));
+    }
+    if func_code == "ACI" && v_burden * freq_hz > HP3458A_MAX_VOLT_HZ {
+        return Err(format!(
+            "External AC shunt V*Hz ({:.2e}) exceeds HP 3458A {:.0e} V*Hz limit",
+            v_burden * freq_hz,
+            HP3458A_MAX_VOLT_HZ
+        ));
+    }
+    Ok(Some(r))
+}
 
 pub fn spawn_engine() -> EngineChannels {
     spawn_engine_with_hub(TransportHub::new())
@@ -53,15 +157,21 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         Arc::new(std::sync::Mutex::new(None));
 
     let cal72_stop_router = cal72_stop_flag.clone();
+    let emergency_stop_router = emergency_stop.clone();
     let _ = thread::Builder::new()
         .name("cal5700-cmd-router".into())
         .spawn(move || {
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     EngineCommand::Shutdown => {
+                        emergency_stop_router.store(true, Ordering::SeqCst);
                         let _ = cal_cmd_tx.send(EngineCommand::Shutdown);
                         let _ = cal72_cmd_tx.send(EngineCommand::Shutdown);
                         break;
+                    }
+                    EngineCommand::EmergencyStandby => {
+                        emergency_stop_router.store(true, Ordering::SeqCst);
+                        let _ = cal_cmd_tx.send(EngineCommand::EmergencyStandby);
                     }
                     EngineCommand::StopCal72Monitor => {
                         cal72_stop_router.store(true, Ordering::SeqCst);
@@ -194,7 +304,7 @@ fn describe_wiring_group(group: WiringGroup) -> (String, String) {
         ),
         WiringGroup::DmmVoltageLeads => (
             "Connect 5700/5720A Voltage Output -> HP 3458A Input HI/LO".to_string(),
-            "1. Connect low-thermal copper leads from 5700/5720A OUTPUT HI/LO to HP 3458A Front Input HI/LO.\n2. Ensure SENSE HI/LO straps or 4W sense leads are properly seated and Front/Rear switch on 3458A is set to FRONT.".to_string(),
+            "1. DISCONNECT all leads from HP 3458A SENSE HI/LO (rated <= 200 V pk / 350 V pk non-destructive!) and AMPS (I) before applying voltage.\n2. Connect low-thermal copper leads from 5700/5720A OUTPUT HI/LO to HP 3458A Front INPUT HI/LO only.\n3. Confirm the HP 3458A Front/Rear terminal switch is set to FRONT.".to_string(),
         ),
         WiringGroup::DmmResistance4WLeads => (
             "Connect 4-Wire Kelvin Resistance Leads -> HP 3458A OHMF (HI/LO + SENSE)".to_string(),
@@ -755,13 +865,15 @@ impl EngineWorker {
             }
             EngineCommand::EmergencyStandby => {
                 if let Some(ep) = &self.last_calibrator_ep {
-                    if let Ok(mut sess) = self.hub.open_session(
-                        "fluke5700",
-                        ep.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
-                        },
-                    ) {
+                    let bus_lock = self.hub.bus_lock_for(ep);
+                    let _bus_guard = bus_lock.try_lock_for(Duration::from_secs(2));
+                    if let Ok(mut sess) =
+                        self.hub
+                            .open_session("fluke5700", ep.clone(), WriteGateMode::ReadOnly)
+                    {
+                        if sess.is_desync_suspected() {
+                            let _ = sess.clear();
+                        }
                         let _ = sess.write("STBY", Duration::from_secs(2));
                     }
                 }
@@ -1142,7 +1254,9 @@ impl EngineWorker {
                 true,
             );
 
-            if pt.requires_hv_unlock && !config.allow_hv_above_100v {
+            let is_hv_pt = pt.requires_hv_unlock
+                || ((pt.function == "DCV" || pt.function == "ACV") && pt.cal_value.abs() > 100.0);
+            if is_hv_pt && !config.allow_hv_above_100v {
                 self.log(
                     LogLevel::Warn,
                     format!(
@@ -1152,8 +1266,20 @@ impl EngineWorker {
                 );
                 continue;
             }
+            if let Err(reason) =
+                validate_point_against_3458a_specs(pt.function, pt.cal_value, None, pt.freq_hz)
+            {
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "Skipped `{}` ({} {}): {reason}",
+                        pt.range_token, pt.cal_value, pt.unit
+                    ),
+                );
+                continue;
+            }
             if (pt.function == "DCI" || pt.function == "ACI")
-                && pt.cal_value.abs() > 1.05
+                && pt.cal_value.abs() > HP3458A_MAX_DIRECT_AMPS
                 && config.external_shunt_ohms.is_none()
             {
                 self.log(
@@ -1165,12 +1291,23 @@ impl EngineWorker {
                 );
                 continue;
             }
+            let active_shunt_ohms = validate_current_shunt_for_3458a(
+                pt.function,
+                pt.cal_value,
+                pt.freq_hz,
+                config.external_shunt_ohms,
+            )
+            .map_err(CampaignAbort::Error)?;
+
+            fluke
+                .standby()
+                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
             let req_group = match pt.function {
                 "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
                 "OHM" => WiringGroup::DmmResistance4WLeads,
                 "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
-                    external_shunt_ohms: config.external_shunt_ohms,
+                    external_shunt_ohms: active_shunt_ohms,
                 },
                 _ => WiringGroup::OpenTerminals,
             };
@@ -1188,26 +1325,20 @@ impl EngineWorker {
                 _ => CalFunction::DcVolts,
             };
 
-            let scale = if let Some(r_shunt) = config.external_shunt_ohms {
-                if (pt.function == "DCI" || pt.function == "ACI") && pt.cal_value.abs() > 1.05 {
-                    let v_func = if pt.function == "DCI" {
-                        CalFunction::DcVolts
-                    } else {
-                        CalFunction::AcVolts
-                    };
-                    meter
-                        .configure_measurement(v_func, pt.cal_value.abs() * r_shunt)
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    1.0 / r_shunt
+            let pt_freq = (pt.freq_hz > 0.0).then_some(pt.freq_hz);
+            let scale = if let Some(r_shunt) = active_shunt_ohms {
+                let v_func = if pt.function == "DCI" {
+                    CalFunction::DcVolts
                 } else {
-                    meter
-                        .configure_measurement(cal_func, pt.cal_value)
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    1.0
-                }
+                    CalFunction::AcVolts
+                };
+                meter
+                    .configure_measurement_with_freq(v_func, pt.cal_value.abs() * r_shunt, pt_freq)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                1.0 / r_shunt
             } else {
                 meter
-                    .configure_measurement(cal_func, pt.cal_value)
+                    .configure_measurement_with_freq(cal_func, pt.cal_value, pt_freq)
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
                 1.0
             };
@@ -1299,11 +1430,34 @@ impl EngineWorker {
             let mut applied_adjustment = None;
 
             if config.perform_adjustment {
+                if pre_stats.readings.is_empty() || !pre_stats.mean.is_finite() {
+                    let _ = fluke.standby();
+                    return Err(CampaignAbort::Error(format!(
+                        "Refused range trim on `{}`: invalid HP 3458A burst statistics",
+                        pt.range_token
+                    )));
+                }
                 let delta = if pt.function == "OHM" {
                     pre_stats.mean - stored_val
                 } else {
                     pt.cal_value - pre_stats.mean
                 };
+                let rel_err = if ref_nominal.abs() > 0.0 {
+                    delta.abs() / ref_nominal.abs()
+                } else {
+                    f64::INFINITY
+                };
+                if !delta.is_finite() || rel_err > MAX_RANGE_TRIM_REL_FRACTION {
+                    let _ = fluke.standby();
+                    return Err(CampaignAbort::Error(format!(
+                        "Refused unsafe closed-loop range trim on `{}`: measured {:.6e} vs nominal {:.6e} ({:.2}% discrepancy exceeds {:.1}% open-lead safety window; EEPROM untouched)",
+                        pt.range_token,
+                        pre_stats.mean,
+                        ref_nominal,
+                        rel_err * 100.0,
+                        MAX_RANGE_TRIM_REL_FRACTION * 100.0
+                    )));
+                }
                 fluke
                     .apply_range_cal_adjustment(delta, true)
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
@@ -1414,7 +1568,11 @@ impl EngineWorker {
                 if row.nominal == 0.0 {
                     continue;
                 }
-                let is_hv = (func_code == "DCV" || func_code == "ACV") && row.nominal.abs() > 100.0;
+                let max_row_mag = row
+                    .nominal
+                    .abs()
+                    .max(row.range_lock_from.map(f64::abs).unwrap_or(0.0));
+                let is_hv = (func_code == "DCV" || func_code == "ACV") && max_row_mag > 100.0;
                 if is_hv && !config.allow_hv_above_100v {
                     self.log(
                         LogLevel::Warn,
@@ -1425,8 +1583,23 @@ impl EngineWorker {
                     );
                     continue;
                 }
+                if let Err(reason) = validate_point_against_3458a_specs(
+                    func_code,
+                    row.nominal,
+                    row.range_lock_from,
+                    row.freq_hz,
+                ) {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "Verification: skipped {} {} @ {:.0} Hz ({}): {reason}",
+                            row.nominal, unit_str, row.freq_hz, row.range_token
+                        ),
+                    );
+                    continue;
+                }
                 if func_code == "DCI"
-                    && row.nominal.abs() > 1.05
+                    && row.nominal.abs() > HP3458A_MAX_DIRECT_AMPS
                     && config.external_shunt_ohms.is_none()
                 {
                     self.log(
@@ -1438,12 +1611,23 @@ impl EngineWorker {
                     );
                     continue;
                 }
+                let active_shunt_ohms = validate_current_shunt_for_3458a(
+                    func_code,
+                    row.nominal,
+                    row.freq_hz,
+                    config.external_shunt_ohms,
+                )
+                .map_err(CampaignAbort::Error)?;
+
+                fluke
+                    .standby()
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
                 let req_group = match func_code {
                     "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
                     "OHM" => WiringGroup::DmmResistance4WLeads,
                     "DCI" => WiringGroup::DmmCurrentLeads {
-                        external_shunt_ohms: config.external_shunt_ohms,
+                        external_shunt_ohms: active_shunt_ohms,
                     },
                     _ => WiringGroup::OpenTerminals,
                 };
@@ -1479,26 +1663,15 @@ impl EngineWorker {
                     .range_lock_from
                     .and_then(|v| manual_specs::meter_3458a_range_for(func_code, v));
                 let row_freq = (row.freq_hz > 0.0).then_some(row.freq_hz);
-                let scale = if let Some(r_shunt) = config.external_shunt_ohms {
-                    if func_code == "DCI" && row.nominal.abs() > 1.05 {
-                        meter
-                            .configure_measurement_with_freq(
-                                CalFunction::DcVolts,
-                                row.nominal.abs() * r_shunt,
-                                None,
-                            )
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        1.0 / r_shunt
-                    } else {
-                        meter
-                            .configure_measurement_with_freq(
-                                cal_func,
-                                fixed_meter_range.unwrap_or(row.nominal),
-                                row_freq,
-                            )
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        1.0
-                    }
+                let scale = if let Some(r_shunt) = active_shunt_ohms {
+                    meter
+                        .configure_measurement_with_freq(
+                            CalFunction::DcVolts,
+                            row.nominal.abs() * r_shunt,
+                            None,
+                        )
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    1.0 / r_shunt
                 } else {
                     meter
                         .configure_measurement_with_freq(
@@ -1530,8 +1703,27 @@ impl EngineWorker {
                         .drain_faults()
                         .map_err(|e| CampaignAbort::Error(e.to_string()))?;
                     if !faults.is_empty() {
+                        let _ = fluke.standby();
                         return Err(CampaignAbort::Error(format!(
                             "Faults stepping locked range: {faults:?}"
+                        )));
+                    }
+                    let meta = fluke
+                        .snapshot_metadata()
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    let val_tol = (row.nominal.abs() * 1e-3).max(1e-9);
+                    if (meta.output_value - row.nominal).abs() > val_tol
+                        || (meta.frequency_hz - row.freq_hz).abs() > 0.5
+                    {
+                        let _ = fluke.standby();
+                        return Err(CampaignAbort::Error(format!(
+                            "Readback mismatch stepping locked range: expected {} {} @ {} Hz, got {} {:?} @ {} Hz",
+                            row.nominal,
+                            unit_str,
+                            row.freq_hz,
+                            meta.output_value,
+                            meta.output_unit,
+                            meta.frequency_hz
                         )));
                     }
                     fluke
@@ -1774,7 +1966,9 @@ impl EngineWorker {
         gate: OperatorGate,
         auto_confirm: bool,
     ) -> Result<GateDecision, CampaignAbort> {
-        let _ = fluke.standby();
+        fluke.standby().map_err(|e| {
+            CampaignAbort::Error(format!("Failed to confirm STBY before gate: {e}"))
+        })?;
         if let Some(st) = fluke.live_state() {
             let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
         }
@@ -3213,5 +3407,190 @@ mod tests {
         ch.cmd_tx.send(EngineCommand::StopCal72Monitor).unwrap();
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&log_dir);
+    }
+
+    #[test]
+    fn acv_campaign_with_hv_unlocked_never_exceeds_3458a_700v_rms_1000v_peak() {
+        let hub = TransportHub::new();
+        let bus_rx = hub.monitor.subscribe();
+        let ch = spawn_engine_with_hub(hub.clone());
+        let out_dir = std::env::temp_dir().join(format!(
+            "cal5700_acv_safety_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(101)
+        ));
+
+        let cfg = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            enabled_functions: vec!["ACV".into()],
+            perform_adjustment: true,
+            allow_hv_above_100v: true,
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: true,
+            readings_per_point: 3,
+            nplc: 1.0,
+            output_dir: out_dir.clone(),
+            ..RunConfiguration::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![
+                    CalibrationPhase::RangeAdjustment,
+                    CalibrationPhase::PerformanceVerification,
+                ],
+            })
+            .unwrap();
+
+        let mut finished = None;
+        let mut skip_logs = Vec::new();
+        let mut completed_pts = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(200)) {
+                match ev {
+                    EngineEvent::Log {
+                        level: LogLevel::Warn,
+                        message,
+                        ..
+                    } => {
+                        skip_logs.push(message);
+                    }
+                    EngineEvent::PointCompleted(pt) => completed_pts.push(pt),
+                    EngineEvent::CampaignFinished { aborted, summary } => {
+                        finished = Some((aborted, summary));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let (aborted, summary) = finished.expect("ACV campaign did not finish");
+        assert!(!aborted, "ACV campaign unexpectedly aborted: {summary}");
+        // AC2_2MV..AC220V (6 range adj points) + safe ACV_3_23 rows <= 600 V RMS must run,
+        // while AC1100V (750 V) and 1000 V AC verification rows must be skipped with warnings!
+        assert!(
+            completed_pts
+                .iter()
+                .any(|p| (p.nominal - 600.0).abs() < 1e-6),
+            "600 V AC verification rows (<= 700 V RMS / 848.5 V pk) should complete"
+        );
+        assert!(
+            !completed_pts.iter().any(|p| p.nominal.abs() > 700.0),
+            "No ACV point > 700 V RMS may ever execute"
+        );
+        assert!(
+            skip_logs.iter().any(|m| m.contains("AC1100V")),
+            "Expected explicit skip warning for AC1100V (750 V), got {skip_logs:?}"
+        );
+        assert!(
+            skip_logs.iter().any(|m| m.contains("1000 V")),
+            "Expected explicit skip warning for 1000 V AC rows, got {skip_logs:?}"
+        );
+
+        // Inspect every raw GPIB command transmitted to the calibrator
+        while let Ok(b) = bus_rx.try_recv() {
+            let payload_up = b.payload.trim().to_ascii_uppercase();
+            if payload_up.starts_with("OUT ") || payload_up.starts_with("CAL_RNG ") {
+                assert!(
+                    !payload_up.contains("750")
+                        && (!payload_up.contains("1000 V") || payload_up.contains("0 HZ")),
+                    "Unsafe AC HV command leaked onto GPIB bus: {}",
+                    b.payload
+                );
+                assert!(
+                    !payload_up.contains("AC1100V"),
+                    "AC1100V CAL_RNG must never reach the GPIB bus: {}",
+                    b.payload
+                );
+            }
+        }
+        assert!(!hub.sim_bench.lock().calibrator.operate);
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn open_lead_discrepancy_aborts_range_trim_to_stby_without_touching_eeprom() {
+        let hub = TransportHub::new();
+        {
+            let mut sb = hub.sim_bench.lock();
+            sb.calibrator.cal_switch_enabled = true;
+            // Inject massive -5% (-50,000 ppm) discrepancy per read to simulate loose/open sense/input lead
+            sb.inject_linear_drift_ppm_per_read = -50_000.0;
+        }
+        let baseline_eeprom = hub.sim_bench.lock().calibrator.eeprom_active.clone();
+
+        let ch = spawn_engine_with_hub(hub.clone());
+        let out_dir = std::env::temp_dir().join(format!(
+            "cal5700_open_lead_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(102)
+        ));
+        let cfg = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            enabled_functions: vec!["DCV".into()],
+            perform_adjustment: true,
+            allow_hv_above_100v: true,
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: true,
+            readings_per_point: 3,
+            nplc: 1.0,
+            output_dir: out_dir.clone(),
+            ..RunConfiguration::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::RangeAdjustment],
+            })
+            .unwrap();
+
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Ok(EngineEvent::CampaignFinished { aborted, summary }) =
+                ch.event_rx.recv_timeout(Duration::from_millis(200))
+            {
+                finished = Some((aborted, summary));
+                break;
+            }
+        }
+        let (aborted, summary) = finished.expect("Campaign did not finish");
+        assert!(aborted, "Open-lead discrepancy must abort RangeAdjustment");
+        assert!(
+            summary.contains("open-lead safety window; EEPROM untouched"),
+            "Unexpected abort summary: {summary}"
+        );
+        {
+            let sb = hub.sim_bench.lock();
+            assert!(
+                !sb.calibrator.operate,
+                "Calibrator must be forced to STBY on abort"
+            );
+            assert_eq!(
+                sb.calibrator.eeprom_active, baseline_eeprom,
+                "EEPROM constants must remain completely untouched!"
+            );
+        }
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 }

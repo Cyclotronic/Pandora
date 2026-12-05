@@ -230,6 +230,13 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
                 draw_binding_post(&painter, r_hi, col_hi, "INPUT HI", false);
                 draw_binding_post(&painter, r_lo, col_lo, "INPUT LO", false);
+                painter.text(
+                    Pos2::new(rx, ry(3) + 6.0),
+                    Align2::LEFT_CENTER,
+                    "SENSE HI/LO: OPEN (≤ 200 Vpk!)",
+                    FontId::monospace(11.0),
+                    Color32::from_rgb(251, 191, 36),
+                );
             }
             WiringGroup::DmmResistance4WLeads => {
                 let r_hi = Pos2::new(rx, ry(0));
@@ -465,7 +472,7 @@ impl Modals {
                     ));
                     ui.label(
                         RichText::new(
-                            "HP 3458A 24-hour transfer accuracy requires ACAL within ±1.0 °C of current internal temperature.",
+                            "HP 3458A 24-hour transfer accuracy requires ACAL within ±1.0 °C of current internal temperature. Confirm no external active voltage source (e.g. Fluke 732B) is driving the 3458A input terminals before running ACAL ALL.",
                         )
                         .color(pal.text_secondary),
                     );

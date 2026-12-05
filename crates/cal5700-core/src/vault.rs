@@ -328,6 +328,20 @@ where
             .collect();
 
         let total_to_inspect = to_inspect.len();
+        for (name, &target_val) in &to_inspect {
+            if !target_val.is_finite() {
+                return Err(VaultError::RestoreRefused(format!(
+                    "Constant `{name}` has non-finite value `{target_val}`"
+                )));
+            }
+            if cal5700_instruments::rom_tables::is_range_tweak_constant(name)
+                && !(0.95..=1.05).contains(&target_val)
+            {
+                return Err(VaultError::RestoreRefused(format!(
+                    "Range tweak constant `{name}` = {target_val} is outside safe multiplier bounds [0.95, 1.05]"
+                )));
+            }
+        }
 
         {
             let mut wiz = cal5700_instruments::fluke5700::WizardSession::enter(fluke)?;
@@ -546,9 +560,23 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, VaultError::RestoreRefused(_)));
 
-        // Set it back correctly
+        // Set it back correctly, then verify out-of-bounds TW multiplier is refused before WIZARD
         manifest.serial = live_id.serial.clone();
-        // Force TW3 change in manifest so we can observe a write
+        manifest.active_constants.insert("TW3".to_string(), 1.25);
+        manifest.payload_sha256 = compute_manifest_sha256(&manifest);
+        let err = restore_calibrator_backup_guarded(
+            &mut fluke,
+            &manifest,
+            &dir,
+            true,
+            true,
+            false,
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, VaultError::RestoreRefused(_)));
+
+        // Valid TW3 within [0.95, 1.05] succeeds
         manifest.active_constants.insert("TW3".to_string(), 1.05);
         manifest.payload_sha256 = compute_manifest_sha256(&manifest);
 
