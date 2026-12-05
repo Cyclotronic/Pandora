@@ -293,7 +293,7 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.1.0 passes 69 automated unit and integration tests covering transport
+Version 0.2.0 passes 69 automated unit and integration tests covering transport
 framing and write gates, HPL and Series II command parsers, 40-range closed-loop
 adjustment and 104-point verification tables, multi-3458A `CAL? 72` and `U180`
 windowed/iso-thermal analysis, external log ingestion, salted `SHA-256` Web PIN
