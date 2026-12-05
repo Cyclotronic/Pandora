@@ -2,9 +2,18 @@
 
 ## Supported versions
 
-Security fixes are made against the current default branch. Once stable release
-lines exist, the release notes will state which versions continue to receive
-fixes.
+Security and hardware-safety fixes are made against `main`. Only `v0.2.1` and
+newer releases are supported for live bench use.
+
+> [!CAUTION]
+> Versions `0.2.0` and earlier are superseded due to an HP 3458A input
+> protection defect in `57xxCal`: when high-voltage unlock was enabled, ACV
+> tables inherited from the Fluke 5700A/5720A manual (`750 V` RMS / `1,061 V`
+> peak on `AC1100V` and `1,000 V` RMS / `1,414 V` peak in verification) could
+> exceed the HP 3458A `700 V` RMS / `1,000 V` peak rating (`1,200 V` peak
+> non-destructive), and VXI-11 sessions could refuse `STBY` after a read
+> timeout. Anyone who downloaded `v0.2.0` or earlier source or binaries should
+> update to `v0.2.1` immediately.
 
 ## Reporting a vulnerability
 
