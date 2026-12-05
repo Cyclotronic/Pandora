@@ -1,12 +1,19 @@
-# cal5700
+# 57xxCal and 3458aStudy (cal5700)
 
-`cal5700` is an MIT-licensed Rust desktop and headless web suite for
-calibrating, range-trimming, verifying, reporting, and backing up or restoring
-Fluke 5700A, 5720A, and 5730A multifunction calibrators (including an attached
-5725A amplifier) using an HP, Agilent, or Keysight 3458A multimeter, alongside
-continuous multi-unit 3458A `CAL? 72` and `U180` drift monitoring.
+MIT-licensed Rust desktop and headless web metrology suite providing two
+standalone tools:
 
-![3458aStudy Drift and U180 Lab](docs/screenshots/cal72_monitor_dark.png)
+- `57xxCal`: closed-loop range trimming, artifact transfer, multi-point
+  verification, `SHA-256` calibration EEPROM vault, vector PDF certificates, and
+  GPIB bus monitoring for Fluke 5700A, 5720A, and 5730A calibrators (plus 5725A)
+  against an HP, Agilent, or Keysight 3458A reference multimeter.
+- `3458aStudy`: continuous multi-unit HP, Agilent, and Keysight 3458A `CAL? 72`
+  and `U180` drift, temperature-coefficient, short-term noise, `NPLC` aperture
+  linearity, external log ingestion, and per-unit stability lab.
+
+Prebuilt Windows (`x86-64`) and Linux (`x86-64`) binaries with `.sha256`
+checksums are published on the
+[GitHub Releases](https://github.com/Cyclotronic/cal5700/releases) page.
 
 ## The two tools and where they live
 
@@ -25,6 +32,18 @@ not share extensions, prebuilt Windows x86-64 and Linux x86-64 binaries can sit
 side by side in `target/release/` on a shared workspace drive. Because each tool
 uses its own state file and default web port, `57xxCal` and `3458aStudy` can run
 simultaneously on the same machine.
+
+### 1. `57xxCal`: Fluke 5700A, 5720A, and 5730A calibration and verification
+
+![57xxCal Tolerance Gauge and Verification Table](docs/screenshots/57xx_cal_dark.png)
+
+![57xxCal Guided Chapter 3 Calibration Workflow](docs/screenshots/57xx_workflow_dark.png)
+
+### 2. `3458aStudy`: Multi-unit HP, Agilent, and Keysight 3458A CAL? 72 and U180 stability lab
+
+![3458aStudy Multi-Unit Stacked Drift Monitor](docs/screenshots/cal72_monitor_dark.png)
+
+![3458aStudy Per-Unit Deep Stability Analyzer](docs/screenshots/cal72_deep_analyzer_dark.png)
 
 The [desktop design language](DESIGN.md#desktop-design-language) describes the
 layout, plotting conventions, and visual review criteria shared by both tools.
