@@ -1,33 +1,172 @@
 # cal5700
 
-`cal5700` is an MIT-licensed Rust desktop and headless web application for
+`cal5700` is an MIT-licensed Rust desktop and headless web suite for
 calibrating, range-trimming, verifying, reporting, and backing up or restoring
 Fluke 5700A, 5720A, and 5730A multifunction calibrators (including an attached
 5725A amplifier) using an HP, Agilent, or Keysight 3458A multimeter, alongside
 continuous multi-unit 3458A `CAL? 72` and `U180` drift monitoring.
 
-![Cal5700 3458A Drift and U180 Lab](docs/screenshots/cal72_monitor_dark.png)
+![3458aStudy Drift and U180 Lab](docs/screenshots/cal72_monitor_dark.png)
 
-## Desktop tools
+## The two tools and where they live
 
-The [desktop design language](DESIGN.md#desktop-design-language) describes the layout, plotting conventions, and visual review criteria for both tools.
+`crates/cal5700-gui` builds two standalone executables so Fluke calibrator
+adjustment/verification and long-running 3458A stability studies stay separated
+in their own windows, configuration files, and web ports:
 
-`crates/cal5700-gui` builds two standalone desktop and headless web executables:
+| Tool | Windows binary | Linux binary | Release asset names | State file | Default `--web` bind | Scope |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `57xxCal` | `target\release\57xxCal.exe` | `target/release/57xxCal` | `57xxCal-windows-amd64.exe`, `57xxCal-linux-amd64` | `57xxCal.local.json` | `127.0.0.1:8750` | Fluke 5700A, 5720A, and 5730A calibration, range adjustment, verification, Cal Data Vault, PDF reports, and GPIB monitor |
+| `3458aStudy` | `target\release\3458aStudy.exe` | `target/release/3458aStudy` | `3458aStudy-windows-amd64.exe`, `3458aStudy-linux-amd64` | `3458aStudy.local.json` | `127.0.0.1:8758` | Multi-unit HP, Agilent, and Keysight 3458A `CAL? 72` and `U180` drift, tempco, noise, aperture linearity, log import, and Deep Analyzer |
 
-| Binary | Config file | Default `--web` bind | Scope |
-| --- | --- | --- | --- |
-| `57xxCal` (`57xxCal.exe` on Windows) | `57xxCal.local.json` | `127.0.0.1:8750` | Fluke 5700A, 5720A, and 5730A calibration, verification, Cal Data Vault, and GPIB monitor |
-| `3458aStudy` (`3458aStudy.exe` on Windows) | `3458aStudy.local.json` | `127.0.0.1:8758` | Multi-unit HP, Agilent, and Keysight 3458A `CAL? 72` and `U180` drift, temperature-coefficient, noise, and deep stability lab |
+Compiled executables live strictly under `target/release/` (never in the
+repository root). Because the Windows `.exe` binaries and Linux ELF binaries do
+not share extensions, prebuilt Windows x86-64 and Linux x86-64 binaries can sit
+side by side in `target/release/` on a shared workspace drive. Because each tool
+uses its own state file and default web port, `57xxCal` and `3458aStudy` can run
+simultaneously on the same machine.
 
-Because each binary uses its own local state file and default web port, both tools can run and serve `--web` concurrently on the same host. Both executables support `--sim` for the built-in virtual bench, `--web [addr:port]` for the embedded web console, and `--headless` for daemon operation without a display server.
+The [desktop design language](DESIGN.md#desktop-design-language) describes the
+layout, plotting conventions, and visual review criteria shared by both tools.
 
-In Graph & Results, Overview compares the selected point against its specification. Selecting a result row opens its sample detail. Burst analysis, percent-of-spec plots, and constant shifts remain available alongside the overview.
+## Running on Windows and Linux
 
-## Sessions and archiving
+### Windows (PowerShell)
 
-On startup, each tool checks its configured storage directory for prior logs and saved state. Choosing Resume restores the existing session and appends new measurements to the active CSV logs so multi-day drift runs survive restarts or reboots.
+Compiled Windows binaries (`target\release\57xxCal.exe` and
+`target\release\3458aStudy.exe`) statically link the C runtime (`+crt-static`)
+and require no installer or Visual C++ Redistributable:
 
-Choosing New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` backup directory before resetting the active study to Day 0. Archived logs stay intact on disk for later comparison or re-import while the live plots and statistics start clean.
+```powershell
+# Launch desktop GUIs (Obsidian Dark default)
+.\target\release\57xxCal.exe
+.\target\release\3458aStudy.exe
+
+# Launch with the built-in Virtual Bench and local browser UI (:8750 and :8758)
+.\target\release\57xxCal.exe --sim --web
+.\target\release\3458aStudy.exe --sim --web
+
+# Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
+.\target\release\3458aStudy.exe --fresh-session
+
+# Run headless in the background with a LAN web port and salted SHA-256 PIN
+.\target\release\3458aStudy.exe --config 3458aStudy-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8758
+```
+
+### Linux and Raspberry Pi (`sh` / `bash`)
+
+Compiled Linux binaries (`target/release/57xxCal` and
+`target/release/3458aStudy`) link only standard glibc libraries (`libc`, `libm`,
+`libdl`, `libpthread`) and load X11, Wayland, OpenGL, or `libvisa.so`
+dynamically at runtime, so `--headless` mode runs on minimal Linux servers and
+Raspberry Pi SBCs with no GUI packages installed:
+
+```sh
+chmod +x ./target/release/57xxCal ./target/release/3458aStudy
+
+# Launch desktop GUIs (X11 or Wayland)
+./target/release/57xxCal
+./target/release/3458aStudy
+
+# Launch with the built-in Virtual Bench and local browser UI (:8750 and :8758)
+./target/release/57xxCal --sim --web
+./target/release/3458aStudy --sim --web
+
+# Run as a lightweight headless daemon (< 15 MB RSS, no X11/Wayland/OpenGL)
+./target/release/57xxCal --config 57xxCal-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8750
+./target/release/3458aStudy --config 3458aStudy-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8758
+```
+
+For Prologix GPIB-USB or AR488 serial adapters on Linux (`/dev/ttyUSB0` or
+`/dev/ttyACM0`), ensure the user belongs to the `dialout` (Debian/Ubuntu/Pi OS)
+or `uucp` (Arch) group (`sudo usermod -aG dialout "$USER"`).
+
+### Command-line options
+
+Both `57xxCal` and `3458aStudy` accept the same flags:
+
+| Option | Behavior |
+| :--- | :--- |
+| `--sim` | Start connected to the built-in `Sim5720A` + `Sim3458A` virtual bench |
+| `--fresh-session` | Move prior session logs into `archive_<UTC>/` and start a clean Day-0 session |
+| `--web [ADDR:PORT]` | Start the embedded HTTP/1.1 + JSON web console (defaults: `127.0.0.1:8750` for `57xxCal`, `127.0.0.1:8758` for `3458aStudy`) |
+| `--headless` | Run without a desktop window or OpenGL context and serve the web interface until stopped (`Ctrl+C`) |
+| `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `57xxCal.local.json` or `3458aStudy.local.json` |
+| `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store before starting |
+| `--clear-pin` | Clear any saved Web Control PIN from the active config store |
+| `--smoke` | Run the headless Dark/Light UI, modal, and metrology verification self-test and exit |
+| `--capture-screenshots <DIR>` | Render the automated Dark/Light UI screenshot tour to `<DIR>` and exit |
+| `-h`, `--help` | Print command-line usage |
+
+## Embedded web interface and Control PIN
+
+Each binary embeds a zero-dependency pure-Rust HTTP/1.1 + JSON web server and
+single-page browser console (`crates/cal5700-gui/src/web_server.rs` and
+`web_ui.html`). No Node.js runtime, reverse proxy, or external static assets are
+needed.
+
+### Enabling the web interface
+
+1. Desktop + Web together: pass `--web` (loopback `127.0.0.1:8750` or
+   `127.0.0.1:8758`) or `--web 0.0.0.0:8750` / `--web 0.0.0.0:8758` for LAN
+   access, or open `Configuration` in the top bar to start, stop, rebind, or
+   enable `Auto-Start Web Server on Launch`.
+2. Pure headless server: pass `--headless` (optionally paired with
+   `--web 0.0.0.0:<port>` and `--config <bundle.json>`) on a Raspberry Pi or
+   lab server with no monitor attached.
+
+### Browser capabilities and HTTP endpoints
+
+- Live instrument readouts, phase progress, settling countdowns, recent GPIB
+  activity log, and operator wiring or `ACAL` gate prompts (`GET /api/state`,
+  `POST /api/gate/resolve`).
+- Interactive multi-slot `3458aStudy` `CAL? 72` drift, temperature, and noise
+  charts, remote `Start` / `Stop` / `Poll Now` controls (`POST /api/cal72/start`,
+  `POST /api/cal72/stop`, `POST /api/cal72/poll-now`), external log upload for
+  WinGPIB, `3458a_diag`, xDevs `X18`, and TestController files
+  (`POST /api/cal72/import`), and one-click per-slot CSV download
+  (`GET /api/csv/<slot_index>`).
+- Per-unit Deep Stability Analyzer slicing (`POST /api/deep`) supporting
+  warm-up skip windows (`6 h`, `12 h`, `24 h`), trailing windows (`24 h`, `7 d`,
+  `10 d`), custom `[start, end]` day ranges, baseline re-zeroing, and
+  iso-thermal same-`TEMP?` record matching.
+- Non-destructive `New Fresh Session` reset (`POST /api/session/reset`) and
+  portable JSON configuration download (`GET /api/config/export`).
+
+### Control PIN and Emergency Standby safety model
+
+- Configure a Control PIN via `--set-pin <PIN>` or inside `Configuration ->
+  System, Web & PIN`. Only a random salt and `SHA-256` digest are written to
+  disk.
+- When no PIN is set (suitable for `127.0.0.1` local use), browser controls are
+  unlocked immediately.
+- When a PIN is configured (recommended whenever binding to `0.0.0.0` on a LAN),
+  browsers open in Read-Only Viewer mode: live telemetry, charts, Deep Analyzer
+  windowing, and CSV downloads work without logging in, while mutating actions
+  require unlocking with the PIN (`POST /api/auth`, returning an
+  `X-Cal5700-Token` session header).
+- Physical Emergency Standby (`POST /api/emergency-standby`) is never gated by
+  the PIN so any viewer can immediately drop an energized calibrator to `STBY`.
+
+## Sessions, persistence, and portable config bundles
+
+On startup, each tool checks its configured storage directory for prior logs and
+saved state (`57xxCal.local.json` or `3458aStudy.local.json`, both gitignored):
+
+- `Resume Session` restores saved bench endpoints, schedules, and historical
+  readings, appending new `CAL? 72` cycles to the active CSV logs so multi-day
+  runs survive application restarts and OS reboots.
+- `New Fresh Session` (`Session` menu, top-bar `New Fresh Session...` button, or
+  `--fresh-session`) verifies that every prior CSV log or completed result table
+  moves cleanly into a timestamped `archive_<UTC>/` subdirectory before
+  resetting active plots and statistics to Day `0.00`. If a CSV file is held
+  open by another program, the reset aborts without clearing memory so old and
+  new runs never merge silently.
+- `Configuration -> Export Config Bundle` writes a portable JSON file
+  (`57xxCal-bench.config.json` or `3458aStudy-bench.config.json`) containing
+  gateway addresses, 3458A slot definitions, polling intervals, named presets,
+  theme defaults, storage paths, and hashed Web PINs so a setup configured on a
+  desktop PC can be copied directly to a headless Linux host (`--config`).
 
 ## Project layout
 
@@ -133,11 +272,11 @@ environment, or Visual C++ Redistributable is needed.
   or `libvisa.so` on Linux only when a Host VISA endpoint is opened, so the
   binary starts normally on hosts without VISA installed.
 
-## Build and run
+## Building from source
 
-Rust 1.80 or newer is required. Cargo writes the release binaries to
-`target/release/57xxCal` and `target/release/3458aStudy` (`57xxCal.exe` and
-`3458aStudy.exe` on Windows):
+Rust 1.80 or newer is required on Windows, Linux x86-64, or Linux ARM64
+(Raspberry Pi). No C header packages such as `libudev-dev` are required to
+compile:
 
 ```sh
 cargo fmt --all -- --check
@@ -148,22 +287,9 @@ cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
 cargo build --release --locked -p cal5700-gui --bins
 ```
 
-Launch either desktop GUI (Obsidian Dark default; pass `--sim` for the virtual
-bench, or `--web` to also serve the browser UI):
-
-```sh
-cargo run --release --locked -p cal5700-gui --bin 57xxCal
-cargo run --release --locked -p cal5700-gui --bin 57xxCal -- --sim --web 127.0.0.1:8750
-cargo run --release --locked -p cal5700-gui --bin 3458aStudy -- --sim --web 127.0.0.1:8758
-```
-
-Run either tool as a lightweight headless daemon on Linux or a Raspberry Pi with
-a salted `SHA-256` Web Control PIN and a portable exported config bundle:
-
-```sh
-./target/release/57xxCal --config 57xxCal-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8750
-./target/release/3458aStudy --config 3458aStudy-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8758
-```
+Cargo writes the compiled release executables to `target/release/57xxCal` and
+`target/release/3458aStudy` (`target\release\57xxCal.exe` and
+`target\release\3458aStudy.exe` on Windows).
 
 ## Verification status
 
