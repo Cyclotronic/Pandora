@@ -18,7 +18,7 @@ checksums are published on the
 > [!CAUTION]
 > Hardware safety notice for versions `0.2.0` and earlier: if you downloaded
 > `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`, replace them with
-> [`v0.2.3`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.3) before
+> [`v0.2.4`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.4) before
 > running high-voltage ACV or closed-loop range adjustment against a physical HP
 > 3458A. Earlier builds included Fluke Service Manual ACV points at `750 V` RMS
 > (`1,061 V` peak on `AC1100V`) and `1,000 V` RMS (`1,414 V` peak in `ACV`
@@ -287,7 +287,10 @@ linearity methodology.
   / `Import Config Bundle` files covering bench gateways, 3458A monitor slots
   and schedules, named presets, theme, storage paths, and hashed Web PINs. Local
   state is persisted automatically to gitignored `57xxCal.local.json` and
-  `3458aStudy.local.json` files.
+  `3458aStudy.local.json` files. Both tools display their compiled version and
+  git revision in the top bar (and via `-V` / `--version`), and include an
+  on-demand `About & Check for Updates` dialog on both the desktop UI and the
+  embedded web UI (`POST /api/check-updates`).
 - Optional embedded HTTP/1.1 + JSON Web Interface (`--web [addr:port]`,
   defaulting to `127.0.0.1:8750` for `57xxCal` and `127.0.0.1:8758` for
   `3458aStudy`) and pure `--headless` daemon mode (`< 15 MB` RAM, no X11,
@@ -368,7 +371,7 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.2.3 passes 76 automated unit and integration tests covering transport
+Version 0.2.4 passes 78 automated unit and integration tests covering transport
 framing and HP 3458A input-protection write gates (`<= 1000 V DC`, `<= 700 V RMS`
 and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct
 current), live in-gate 5-wire Pentahose and 6-wire Hexahose selection with

@@ -3,6 +3,10 @@
 
 use crate::app::Cal5700App;
 use crate::theme::{draw_pill, Palette, ThemeMode};
+use crate::updater::{
+    platform_label, UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG,
+    RELEASES_WEB_URL, REPO_WEB_URL,
+};
 use crate::AppFlavor;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::path::PathBuf;
@@ -14,6 +18,7 @@ impl ConfigModal {
         Self::show_fresh_session_modal(app, ctx, pal);
         Self::show_system_settings_modal(app, ctx, pal);
         Self::show_export_import_bundle_modal(app, ctx, pal);
+        Self::show_about_and_updates_modal(app, ctx, pal);
     }
 
     fn show_fresh_session_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
@@ -609,5 +614,333 @@ impl ConfigModal {
             open = false;
         }
         app.config_bundle_modal_open = open;
+    }
+
+    fn show_about_and_updates_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
+        if !app.about_modal_open {
+            return;
+        }
+
+        let mut open = app.about_modal_open;
+        let mut close_now = false;
+        let win_title = format!("About {} & Software Updates", app.flavor.bin_name());
+
+        egui::Window::new(win_title)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(660.0)
+            .min_width(600.0)
+            .show(ctx, |ui| {
+                // 1. Installed Build Identity Card
+                Frame::NONE
+                    .fill(pal.card_alt_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            draw_pill(
+                                ui,
+                                &format!("{} {}", app.flavor.bin_name(), APP_VERSION_TAG),
+                                Color32::WHITE,
+                                pal.accent,
+                            );
+                            draw_pill(
+                                ui,
+                                &format!("git {APP_GIT_HASH}"),
+                                pal.text_primary,
+                                pal.card_bg,
+                            );
+                            draw_pill(
+                                ui,
+                                platform_label(),
+                                pal.text_secondary,
+                                pal.card_bg,
+                            );
+                            draw_pill(ui, "MIT License", pal.text_secondary, pal.card_bg);
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(app.flavor.header_subtitle())
+                                .size(14.0)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Repository:")
+                                    .size(12.2)
+                                    .color(pal.text_muted),
+                            );
+                            if ui
+                                .link(RichText::new(REPO_WEB_URL).monospace().size(12.2))
+                                .clicked()
+                            {
+                                ctx.open_url(egui::OpenUrl::new_tab(REPO_WEB_URL));
+                            }
+                        });
+                    });
+
+                ui.add_space(10.0);
+
+                // Snapshot current update check state without holding mutex across UI callbacks
+                let state_snapshot = app
+                    .update_check_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let is_checking = matches!(state_snapshot, UpdateUiState::Checking);
+
+                // 2. Primary Action Toolbar
+                ui.horizontal_wrapped(|ui| {
+                    let check_lbl = if is_checking {
+                        "Checking GitHub Releases…"
+                    } else {
+                        "Check GitHub for Updates"
+                    };
+                    let check_btn = egui::Button::new(
+                        RichText::new(check_lbl).strong().color(Color32::WHITE),
+                    )
+                    .fill(pal.accent);
+                    if ui.add_enabled(!is_checking, check_btn).clicked() {
+                        app.trigger_update_check(ctx);
+                    }
+
+                    if ui.button("Open Releases Page ↗").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(RELEASES_WEB_URL));
+                    }
+
+                    if app.flavor == AppFlavor::Cal57xx
+                        && ui.button("Wiring & Procedure Help ↗").clicked()
+                    {
+                        app.open_wiring_help_guide(ctx, "#overview");
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // 3. Update Check Result Panel
+                match state_snapshot {
+                    UpdateUiState::Idle => {
+                        Frame::NONE
+                            .fill(pal.card_alt_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(
+                                        "On-demand update check (no background telemetry). Click 'Check GitHub for Updates' to compare this build against the latest published release on GitHub.",
+                                    )
+                                    .size(12.5)
+                                    .color(pal.text_secondary),
+                                );
+                            });
+                    }
+                    UpdateUiState::Checking => {
+                        Frame::NONE
+                            .fill(pal.card_alt_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.accent))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(12, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new(
+                                            "Querying https://api.github.com/repos/Cyclotronic/cal5700/releases/latest …",
+                                        )
+                                        .size(12.5)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                    );
+                                });
+                            });
+                    }
+                    UpdateUiState::Checked(rep) => {
+                        let (badge_txt, badge_fg, badge_bg, border_col, headline) =
+                            match rep.availability {
+                                UpdateAvailability::UpToDate => (
+                                    "UP TO DATE",
+                                    Color32::WHITE,
+                                    pal.good,
+                                    pal.good,
+                                    format!(
+                                        "You are running the latest published release ({}).",
+                                        rep.latest_tag
+                                    ),
+                                ),
+                                UpdateAvailability::UpdateAvailable => (
+                                    "UPDATE AVAILABLE",
+                                    Color32::from_rgb(20, 20, 20),
+                                    pal.weak,
+                                    pal.weak,
+                                    format!(
+                                        "Newer release available: {} (running v{})",
+                                        rep.latest_tag, rep.current_version
+                                    ),
+                                ),
+                                UpdateAvailability::AheadOfRelease => (
+                                    "LOCAL DEV / AHEAD",
+                                    Color32::WHITE,
+                                    pal.pass,
+                                    pal.pass,
+                                    format!(
+                                        "Running v{} — ahead of latest published GitHub tag ({}).",
+                                        rep.current_version, rep.latest_tag
+                                    ),
+                                ),
+                            };
+
+                        Frame::NONE
+                            .fill(pal.card_alt_bg)
+                            .stroke(Stroke::new(1.3_f32, border_col))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    draw_pill(ui, badge_txt, badge_fg, badge_bg);
+                                    ui.label(
+                                        RichText::new(&headline)
+                                            .size(13.5)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Release: {}   •   Published: {}   •   Checked: {}",
+                                        rep.release_name, rep.published_at, rep.checked_at_utc
+                                    ))
+                                    .size(11.8)
+                                    .color(pal.text_muted),
+                                );
+
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(ref asset) = rep.matched_asset {
+                                        let size_mb = asset.size_bytes as f64 / (1024.0 * 1024.0);
+                                        let dl_lbl = if size_mb >= 0.1 {
+                                            format!("Download {} ({size_mb:.1} MB) ↗", asset.name)
+                                        } else {
+                                            format!("Download {} ↗", asset.name)
+                                        };
+                                        let dl_btn = egui::Button::new(
+                                            RichText::new(dl_lbl).strong().color(Color32::WHITE),
+                                        )
+                                        .fill(
+                                            if rep.availability
+                                                == UpdateAvailability::UpdateAvailable
+                                            {
+                                                pal.good
+                                            } else {
+                                                pal.pass
+                                            },
+                                        );
+                                        if ui.add(dl_btn).clicked() {
+                                            ctx.open_url(egui::OpenUrl::new_tab(
+                                                &asset.download_url,
+                                            ));
+                                        }
+                                    }
+                                    if let Some(ref sha_url) = rep.sha256_asset_url {
+                                        if ui.button("SHA-256 Checksum ↗").clicked() {
+                                            ctx.open_url(egui::OpenUrl::new_tab(sha_url));
+                                        }
+                                    }
+                                    if ui
+                                        .button(format!("View {} on GitHub ↗", rep.latest_tag))
+                                        .clicked()
+                                    {
+                                        ctx.open_url(egui::OpenUrl::new_tab(&rep.html_url));
+                                    }
+                                });
+
+                                if !rep.notes_excerpt.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("Release Notes Summary:")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(pal.text_secondary),
+                                    );
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("about_release_notes_scroll")
+                                        .max_height(175.0)
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(&rep.notes_excerpt)
+                                                    .size(12.0)
+                                                    .color(pal.text_primary),
+                                            );
+                                        });
+                                }
+                            });
+                    }
+                    UpdateUiState::Failed {
+                        message,
+                        checked_at_utc,
+                    } => {
+                        Frame::NONE
+                            .fill(pal.card_alt_bg)
+                            .stroke(Stroke::new(1.2_f32, pal.weak))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    draw_pill(
+                                        ui,
+                                        "OFFLINE / UNREACHABLE",
+                                        Color32::from_rgb(20, 20, 20),
+                                        pal.weak,
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("Checked: {checked_at_utc}"))
+                                            .size(11.8)
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                                ui.add_space(5.0);
+                                ui.label(
+                                    RichText::new(message)
+                                        .size(12.5)
+                                        .color(pal.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "If this bench PC is on an isolated lab LAN, check releases from an internet-connected host at: {RELEASES_WEB_URL}"
+                                    ))
+                                    .size(11.8)
+                                    .color(pal.text_muted),
+                                );
+                            });
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("Close").strong()).clicked() {
+                        close_now = true;
+                    }
+                });
+            });
+
+        if close_now {
+            open = false;
+        }
+        app.about_modal_open = open;
     }
 }

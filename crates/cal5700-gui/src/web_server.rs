@@ -10,6 +10,9 @@
 //!   is configured in `WebSecurityConfig`.
 
 use crate::presets::UserProfilesStore;
+use crate::updater::{
+    fetch_latest_release, platform_label, UpdateCheckReport, APP_GIT_HASH, APP_VERSION,
+};
 use crate::AppFlavor;
 use cal5700_core::{
     analyze_slot, analyze_slot_deep, ingest_external_log_str_with_format, renormalize_samples,
@@ -31,7 +34,7 @@ use std::sync::{
     Arc, RwLock,
 };
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WEB_UI_HTML: &str = include_str!("web_ui.html");
 pub const WIRING_HELP_HTML: &str = include_str!("wiring_help.html");
@@ -68,6 +71,7 @@ pub struct SharedWebSnapshot {
     pub cal72_next_due_utc: Option<DateTime<Utc>>,
     pub cal72_slots: Vec<WebSlotView>,
     pub config_export_json: String,
+    pub cached_update_check: Option<(Instant, Result<UpdateCheckReport, String>)>,
 }
 
 impl SharedWebSnapshot {
@@ -108,6 +112,7 @@ impl SharedWebSnapshot {
             cal72_next_due_utc: None,
             cal72_slots,
             config_export_json: "{}".into(),
+            cached_update_check: None,
         }
     }
 
@@ -395,6 +400,9 @@ pub fn run_headless_web_daemon(
 #[derive(Serialize)]
 struct ApiStateResponse<'a> {
     app_flavor: AppFlavor,
+    app_version: &'static str,
+    git_hash: &'static str,
+    platform: &'static str,
     pin_required: bool,
     authenticated: bool,
     calibrator_state: &'a Option<CalibratorLiveState>,
@@ -575,6 +583,9 @@ fn handle_http_connection(
                 .collect();
             let resp = ApiStateResponse {
                 app_flavor: g.app_flavor,
+                app_version: APP_VERSION,
+                git_hash: APP_GIT_HASH,
+                platform: platform_label(),
                 pin_required,
                 authenticated: is_authed,
                 calibrator_state: &g.calibrator_state,
@@ -670,6 +681,50 @@ fn handle_http_connection(
                 // Brief constant back-off against PIN brute-force
                 thread::sleep(Duration::from_millis(350));
                 write_json(&mut stream, 401, r#"{"ok":false,"error":"Incorrect PIN"}"#)
+            }
+        }
+        // Public read-only version & on-demand GitHub release check (15s cache to protect rate limit)
+        ("GET", "/api/version") => {
+            let flavor = shared.read().unwrap_or_else(|e| e.into_inner()).app_flavor;
+            let body = serde_json::json!({
+                "app": flavor.bin_name(),
+                "version": APP_VERSION,
+                "git_hash": APP_GIT_HASH,
+                "platform": platform_label(),
+            });
+            write_json(&mut stream, 200, &body.to_string())
+        }
+        ("POST", "/api/check-updates") => {
+            let force = raw_path.contains("force=1");
+            let (flavor, cached) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                let hit = if force {
+                    None
+                } else {
+                    g.cached_update_check.as_ref().and_then(|(ts, res)| {
+                        (ts.elapsed() < Duration::from_secs(15)).then(|| res.clone())
+                    })
+                };
+                (g.app_flavor, hit)
+            };
+            let result = match cached {
+                Some(r) => r,
+                None => {
+                    let fresh = fetch_latest_release(flavor);
+                    let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                    g.cached_update_check = Some((Instant::now(), fresh.clone()));
+                    fresh
+                }
+            };
+            match result {
+                Ok(report) => {
+                    let body = serde_json::json!({ "ok": true, "report": report });
+                    write_json(&mut stream, 200, &body.to_string())
+                }
+                Err(err_msg) => {
+                    let body = serde_json::json!({ "ok": false, "error": err_msg });
+                    write_json(&mut stream, 200, &body.to_string())
+                }
             }
         }
         // Physical safety: Emergency Standby is ALWAYS allowed even without PIN unlock!
@@ -993,10 +1048,14 @@ mod tests {
         assert!(st_json.contains(r#""pin_required":true"#));
         assert!(st_json.contains(r#""authenticated":false"#));
 
-        // Illustrated HTML Wiring & Procedure Help is readable without PIN unlock
+        // Illustrated HTML Wiring & Procedure Help and /api/version are readable without PIN unlock
         let (c_help, help_html) = raw_http_call(&addr, "GET", "/help", None, "");
         assert_eq!(c_help, 200);
         assert!(help_html.contains("57xxCal HELP") && help_html.contains("Pentahose"));
+
+        let (c_ver, ver_json) = raw_http_call(&addr, "GET", "/api/version", None, "");
+        assert_eq!(c_ver, 200);
+        assert!(ver_json.contains(APP_VERSION));
 
         // 2. Mutating command is rejected with 401 before PIN unlock
         let (c_unauth, _) = raw_http_call(&addr, "POST", "/api/cal72/start", None, "{}");

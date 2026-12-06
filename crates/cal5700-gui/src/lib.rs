@@ -8,6 +8,7 @@ pub mod panels;
 pub mod presets;
 pub mod screenshot;
 pub mod theme;
+pub mod updater;
 pub mod web_server;
 
 use crate::app::{Cal5700App, DriftLabSubView, ScreenshotTour, WorkspaceTab};
@@ -35,10 +36,16 @@ impl AppFlavor {
         }
     }
 
-    pub fn window_title(self) -> &'static str {
+    pub fn window_title(self) -> String {
         match self {
-            Self::Cal57xx => "57xxCal — Fluke 5700A / 5720A / 5730A Calibration & Verification",
-            Self::Study3458a => "3458aStudy — HP / Keysight 3458A CAL? 72 & U180 Stability Lab",
+            Self::Cal57xx => format!(
+                "57xxCal {} — Fluke 5700A / 5720A / 5730A Calibration & Verification",
+                updater::APP_VERSION_TAG
+            ),
+            Self::Study3458a => format!(
+                "3458aStudy {} — HP / Keysight 3458A CAL? 72 & U180 Stability Lab",
+                updater::APP_VERSION_TAG
+            ),
         }
     }
 
@@ -132,10 +139,11 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                 }
             }
         }
-        // Exercise Fresh Session modal + System/Web/PIN Configuration + Export/Import + Pentahose/Hexahose Wiring Guide
+        // Exercise Fresh Session modal + System/Web/PIN Configuration + Export/Import + About/Updates + Wiring Guide
         app.fresh_session_modal_open = true;
         app.config_modal_open = true;
         app.config_bundle_modal_open = true;
+        app.about_modal_open = true;
         app.wiring_guide_modal_open = true;
         for w_tab in 0..4 {
             app.wiring_guide_tab = w_tab;
@@ -146,6 +154,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.fresh_session_modal_open = false;
         app.config_modal_open = false;
         app.config_bundle_modal_open = false;
+        app.about_modal_open = false;
         app.wiring_guide_modal_open = false;
     }
 
@@ -182,6 +191,7 @@ fn print_help(flavor: AppFlavor) {
     println!("  --clear-pin                Clear Web Control PIN in config store");
     println!("  --smoke                    Run headless UI & statistical verification self-test");
     println!("  --capture-screenshots <D>  Render Dark/Light visual QA tour to directory <D>");
+    println!("  -V, --version              Print application version, git commit, and platform");
     println!("  -h, --help                 Print this help summary");
 }
 
@@ -209,6 +219,16 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 print_help(flavor);
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!(
+                    "{} {} (git {}, {})",
+                    flavor.bin_name(),
+                    updater::APP_VERSION_TAG,
+                    updater::APP_GIT_HASH,
+                    updater::platform_label()
+                );
                 return Ok(());
             }
             "--smoke" => is_smoke = true,

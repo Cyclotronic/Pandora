@@ -9,6 +9,7 @@
 use crate::app::Cal5700App;
 use crate::formatting::{format_frequency, format_metrology_reading};
 use crate::theme::{draw_pill, Palette, ThemeMode};
+use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::AppFlavor;
 use cal5700_core::{model_display_str, EngineCommand, ExternalLogFormat};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
@@ -40,13 +41,29 @@ impl HeaderPanel {
         }
 
         ui.horizontal(|ui| {
-            // Dedicated application badge + subtitle (no cross-tool switcher)
-            draw_pill(
-                ui,
-                app.flavor.header_brand(),
-                Color32::WHITE,
-                Color32::from_rgb(2, 132, 199),
-            );
+            // Dedicated clickable application + version badge (opens About & Check for Updates)
+            let brand_lbl = format!("{} {}", app.flavor.header_brand(), APP_VERSION_TAG);
+            let brand_btn = egui::Button::new(
+                RichText::new(&brand_lbl)
+                    .size(12.2)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(2, 132, 199))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)))
+            .corner_radius(CornerRadius::same(5));
+            if ui
+                .add(brand_btn)
+                .on_hover_text(format!(
+                    "{} {} (git {}) — click for About & Check for Updates",
+                    app.flavor.bin_name(),
+                    APP_VERSION_TAG,
+                    APP_GIT_HASH
+                ))
+                .clicked()
+            {
+                app.about_modal_open = true;
+            }
             ui.label(
                 RichText::new(app.flavor.header_subtitle())
                     .size(14.5)
@@ -187,6 +204,24 @@ impl HeaderPanel {
                         };
                         app.style_dirty = true;
                         app.persist_local_state();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui
+                        .button(
+                            RichText::new(format!(
+                                "About & Version ({APP_VERSION_TAG}, git {APP_GIT_HASH})..."
+                            ))
+                            .strong(),
+                        )
+                        .clicked()
+                    {
+                        app.about_modal_open = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Check GitHub for Updates Now...").clicked() {
+                        let ctx = ui.ctx().clone();
+                        app.trigger_update_check(&ctx);
                         ui.close_menu();
                     }
                 },
@@ -347,6 +382,76 @@ impl HeaderPanel {
                         .clicked()
                     {
                         app.config_modal_open = true;
+                    }
+                }
+
+                // Right-bar Update Status / Check button (always visible in both 57xxCal and 3458aStudy)
+                let (upd_txt, upd_fg, upd_bg, upd_border) = {
+                    let guard = app
+                        .update_check_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match &*guard {
+                        UpdateUiState::Idle => (
+                            "Check Updates".to_string(),
+                            top_fg,
+                            inactive_tab_bg,
+                            inactive_tab_border,
+                        ),
+                        UpdateUiState::Checking => (
+                            "Checking…".to_string(),
+                            Color32::from_rgb(186, 230, 253),
+                            Color32::from_rgb(17, 44, 74),
+                            Color32::from_rgb(56, 189, 248),
+                        ),
+                        UpdateUiState::Checked(rep) => match rep.availability {
+                            UpdateAvailability::UpdateAvailable => (
+                                format!("Update {} ↑", rep.latest_tag),
+                                Color32::from_rgb(254, 243, 199),
+                                Color32::from_rgb(120, 53, 15),
+                                Color32::from_rgb(245, 158, 11),
+                            ),
+                            UpdateAvailability::UpToDate | UpdateAvailability::AheadOfRelease => (
+                                format!("{APP_VERSION_TAG} ✓"),
+                                Color32::from_rgb(167, 243, 208),
+                                Color32::from_rgb(10, 42, 30),
+                                Color32::from_rgb(34, 197, 94),
+                            ),
+                        },
+                        UpdateUiState::Failed { .. } => (
+                            "Updates (!)".to_string(),
+                            Color32::from_rgb(253, 230, 138),
+                            Color32::from_rgb(66, 32, 6),
+                            Color32::from_rgb(217, 119, 6),
+                        ),
+                    }
+                };
+                let upd_btn = egui::Button::new(
+                    RichText::new(upd_txt).size(11.8).strong().color(upd_fg),
+                )
+                .fill(upd_bg)
+                .stroke(Stroke::new(1.0_f32, upd_border));
+                if ui
+                    .add(upd_btn)
+                    .on_hover_text(format!(
+                        "Running {} {} (git {}) — click to open About & Check GitHub for Updates",
+                        app.flavor.bin_name(),
+                        APP_VERSION_TAG,
+                        APP_GIT_HASH
+                    ))
+                    .clicked()
+                {
+                    let is_idle = matches!(
+                        *app.update_check_state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()),
+                        UpdateUiState::Idle
+                    );
+                    if is_idle {
+                        let ctx = ui.ctx().clone();
+                        app.trigger_update_check(&ctx);
+                    } else {
+                        app.about_modal_open = true;
                     }
                 } else {
                     let web_off =

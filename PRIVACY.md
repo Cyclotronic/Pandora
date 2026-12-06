@@ -1,11 +1,14 @@
 # Privacy
 
 `cal5700` (`57xxCal` and `3458aStudy`) contains no telemetry, analytics, crash
-uploader, update service, or maintainer-operated network endpoint.
+uploader, background update daemon, or maintainer-operated network endpoint.
 
 Network and serial traffic occurs only when the operator connects to a
 configured instrument endpoint (system VISA, Prologix Ethernet/USB, or VXI-11
-LAN gateway) or explicitly enables the local embedded web console (`--web`).
+LAN gateway), explicitly enables the local embedded web console (`--web`), or
+clicks `Check GitHub for Updates` in the `About` dialog (which sends a single
+read-only `GET` request to `https://api.github.com/repos/Cyclotronic/cal5700/releases/latest`
+with no bench or instrument data).
 Calibration backups (`.cal5700.json`, `.3458a.json`), `CAL? 72` drift CSVs and
 archived sessions (`cal72_logs/`, `archive_<UTC>/`), CSV/JSON exports, PDF
 certificates, local state files (`57xxCal.local.json`, `3458aStudy.local.json`),

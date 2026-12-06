@@ -11,6 +11,7 @@ use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
 use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
+use crate::updater::UpdateUiState;
 use crate::web_server::{spawn_web_server, SharedWebSnapshot, WebServerHandle, WebSlotView};
 use crate::AppFlavor;
 use cal5700_core::{
@@ -27,7 +28,7 @@ use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Top-level general functional areas of the application (swaps the entire page and left menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +405,8 @@ pub struct Cal5700App {
     pub config_bundle_modal_open: bool,
     pub config_bundle_is_import: bool,
     pub config_bundle_path_text: String,
+    pub about_modal_open: bool,
+    pub update_check_state: Arc<Mutex<UpdateUiState>>,
     pub wiring_guide_modal_open: bool,
     pub wiring_guide_tab: usize,
 
@@ -657,10 +660,21 @@ impl Cal5700App {
             config_bundle_modal_open: false,
             config_bundle_is_import: false,
             config_bundle_path_text: flavor.default_bundle_filename().to_string(),
+            about_modal_open: false,
+            update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             wiring_guide_modal_open: false,
             wiring_guide_tab: 0,
             screenshot_tour: None,
         }
+    }
+
+    pub fn trigger_update_check(&mut self, ctx: &egui::Context) {
+        self.about_modal_open = true;
+        crate::updater::spawn_update_check(
+            self.flavor,
+            Arc::clone(&self.update_check_state),
+            ctx.clone(),
+        );
     }
 
     pub fn execute_start_fresh_session(&mut self, start_immediately: bool) {

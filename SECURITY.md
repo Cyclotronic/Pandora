@@ -31,8 +31,11 @@ network addresses, or serial-numbered calibration archives.
 `57xxCal` and `3458aStudy` run locally and initiate outbound connections only to
 user-configured instrument endpoints (system VISA runtime, TCP socket to a
 Prologix Ethernet or VXI-11 LAN gateway, local serial port, or the in-memory
-virtual bench). Neither binary opens a listening network port unless `--web` (or
-`--headless`, or the in-app Web Server toggle) is explicitly enabled.
+virtual bench), plus an optional operator-initiated `GET` to
+`https://api.github.com/repos/Cyclotronic/cal5700/releases/latest` when `Check
+GitHub for Updates` is clicked. Neither binary opens a listening network port
+unless `--web` (or `--headless`, or the in-app Web Server toggle) is explicitly
+enabled.
 
 When `--web` is enabled:
 

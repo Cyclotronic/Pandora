@@ -204,6 +204,7 @@
 
 <header class="topbar">
   <span class="brand" id="app-brand">CAL5700</span>
+  <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.2.4</button>
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
   <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
@@ -221,6 +222,25 @@
 <div class="shell">
   <aside class="rail" id="left-rail"></aside>
   <main class="content" id="main-view"></main>
+</div>
+
+<!-- About & Check for Updates Modal -->
+<div class="modal-backdrop" id="about-modal">
+  <div class="modal" style="max-width:640px">
+    <h3 style="margin-top:0" id="about-title">About &amp; Software Updates</h3>
+    <div id="about-identity" class="card" style="padding:10px 12px;margin-bottom:10px;background:var(--card-alt);font-size:13px"></div>
+    <div class="toolbar" style="margin-bottom:10px">
+      <button class="btn-accent" id="btn-run-upd-check" onclick="runWebUpdateCheck(true)">Check GitHub for Updates</button>
+      <button onclick="window.open('https://github.com/Cyclotronic/cal5700/releases','_blank')">Open Releases Page ↗</button>
+      <button id="btn-about-help" onclick="window.open('/help','_blank')">Wiring &amp; Procedure Help ↗</button>
+    </div>
+    <div id="about-upd-result" class="card" style="padding:12px;background:var(--card-alt);font-size:13px;color:var(--fg-sec)">
+      On-demand update check (no background telemetry). Click <strong>Check GitHub for Updates</strong> to compare this build against the latest published release.
+    </div>
+    <div class="toolbar" style="justify-content:flex-end;margin-top:12px">
+      <button onclick="closeModals()">Close</button>
+    </div>
+  </div>
 </div>
 
 <!-- New Fresh Session Modal -->
@@ -415,6 +435,10 @@ function updateHeader() {
   const st = S.state;
   if (!st) return;
   const brand = document.getElementById('app-brand');
+  const verBtn = document.getElementById('btn-version');
+  if (verBtn && st.app_version && !S.updBadgeCustom) {
+    verBtn.textContent = 'v' + st.app_version;
+  }
   const tabDrift = document.getElementById('tab-drift');
   const tabCal = document.getElementById('tab-cal');
   const btnImport = document.getElementById('btn-import-log');
@@ -1385,6 +1409,82 @@ async function submitFreshSession(startImmediately) {
       : 'Session reset failed (check server activity log for locked CSV files).';
   }
 }
+function openAboutModal() {
+  const st = S.state;
+  const appName = (st && st.app_flavor === 'study3458a') ? '3458aStudy' : '57xxCal';
+  const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.2.4';
+  const hash = (st && st.git_hash) ? st.git_hash : 'release';
+  const plat = (st && st.platform) ? st.platform : '';
+  document.getElementById('about-title').textContent = `About ${appName} & Software Updates`;
+  const helpBtn = document.getElementById('btn-about-help');
+  if (helpBtn) helpBtn.style.display = (st && st.app_flavor === 'study3458a') ? 'none' : '';
+  document.getElementById('about-identity').innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <span class="chip chip-pass mono">${esc(appName)} ${esc(ver)}</span>
+      <span class="chip chip-muted mono">git ${esc(hash)}</span>
+      ${plat ? `<span class="chip chip-muted mono">${esc(plat)}</span>` : ''}
+      <span class="chip chip-muted">MIT License</span>
+    </div>
+    <div style="margin-top:6px;color:var(--fg-muted);font-size:12px">
+      Repository: <a href="https://github.com/Cyclotronic/cal5700" target="_blank" rel="noopener" style="color:var(--accent)">https://github.com/Cyclotronic/cal5700</a>
+    </div>`;
+  document.getElementById('about-modal').classList.add('open');
+}
+
+async function runWebUpdateCheck(force) {
+  const box = document.getElementById('about-upd-result');
+  const btn = document.getElementById('btn-run-upd-check');
+  const verBtn = document.getElementById('btn-version');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking GitHub…'; }
+  if (box) box.innerHTML = 'Querying <code>api.github.com/repos/Cyclotronic/cal5700/releases/latest</code> …';
+  try {
+    const res = await fetch('/api/check-updates' + (force ? '?force=1' : ''), { method: 'POST' });
+    const js = await res.json();
+    if (!js.ok || !js.report) {
+      if (box) {
+        box.innerHTML = `<span class="chip chip-warn">OFFLINE / UNREACHABLE</span>
+          <div style="margin-top:6px;color:var(--fg)">${esc(js.error || 'Could not reach GitHub Releases API.')}</div>
+          <div style="margin-top:4px;font-size:12px;color:var(--fg-muted)">Check manually at <a href="https://github.com/Cyclotronic/cal5700/releases" target="_blank" rel="noopener" style="color:var(--accent)">github.com/Cyclotronic/cal5700/releases</a>.</div>`;
+      }
+    } else {
+      const r = js.report;
+      let cls = 'chip-good', lbl = 'UP TO DATE', head = `Running latest release (${esc(r.latest_tag)}).`;
+      if (r.availability === 'update_available') {
+        cls = 'chip-warn'; lbl = 'UPDATE AVAILABLE';
+        head = `Newer release available: ${esc(r.latest_tag)} (running v${esc(r.current_version)})`;
+        if (verBtn) { verBtn.textContent = `Update ${r.latest_tag} ↑`; verBtn.className = 'btn-warn'; S.updBadgeCustom = true; }
+      } else {
+        if (r.availability === 'ahead_of_release') {
+          cls = 'chip-pass'; lbl = 'AHEAD OF RELEASE';
+          head = `Running v${esc(r.current_version)} (ahead of ${esc(r.latest_tag)}).`;
+        }
+        if (verBtn) { verBtn.textContent = `v${r.current_version} ✓`; verBtn.className = 'btn-good'; S.updBadgeCustom = true; }
+      }
+      let dlHtml = '';
+      if (r.matched_asset) {
+        const mb = (r.matched_asset.size_bytes / (1024 * 1024)).toFixed(1);
+        dlHtml += `<a href="${esc(r.matched_asset.download_url)}" target="_blank" rel="noopener"><button class="btn-good" type="button">Download ${esc(r.matched_asset.name)} (${mb} MB) ↗</button></a> `;
+      }
+      if (r.sha256_asset_url) {
+        dlHtml += `<a href="${esc(r.sha256_asset_url)}" target="_blank" rel="noopener"><button type="button">SHA-256 ↗</button></a> `;
+      }
+      dlHtml += `<a href="${esc(r.html_url)}" target="_blank" rel="noopener"><button type="button">View ${esc(r.latest_tag)} on GitHub ↗</button></a>`;
+      const notes = r.notes_excerpt ? `<pre style="white-space:pre-wrap;font-size:12px;max-height:170px;overflow:auto;background:var(--bg);padding:8px 10px;border-radius:6px;border:1px solid var(--border);margin-top:8px;color:var(--fg)">${esc(r.notes_excerpt)}</pre>` : '';
+      if (box) {
+        box.innerHTML = `
+          <div><span class="chip ${cls}">${lbl}</span> <strong style="color:var(--fg);margin-left:6px">${head}</strong></div>
+          <div style="font-size:11.5px;color:var(--fg-muted);margin-top:4px">Release: ${esc(r.release_name)} • Published: ${esc(r.published_at)} • Checked: ${esc(r.checked_at_utc)}</div>
+          <div class="toolbar" style="margin-top:8px">${dlHtml}</div>
+          ${notes}`;
+      }
+    }
+  } catch (e) {
+    if (box) box.textContent = 'Update check failed: ' + (e && e.message ? e.message : String(e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Check GitHub for Updates'; }
+  }
+}
+
 function closeModals() {
   document.querySelectorAll('.modal-backdrop').forEach(el => el.classList.remove('open'));
 }
