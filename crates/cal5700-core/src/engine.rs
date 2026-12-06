@@ -246,6 +246,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         emergency_stop: emergency_stop.clone(),
         leased_campaign_meter: leased_campaign_meter.clone(),
         active_wiring: None,
+        active_campaign_harness: CableHarnessMode::IndividualLeads,
         last_calibrator_ep: None,
         last_config: RunConfiguration::default(),
     };
@@ -291,6 +292,7 @@ struct EngineWorker {
     emergency_stop: Arc<AtomicBool>,
     leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
     active_wiring: Option<WiringGroup>,
+    active_campaign_harness: CableHarnessMode,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
 }
@@ -315,7 +317,28 @@ enum CampaignAbort {
     Error(String),
 }
 
-fn describe_wiring_group(group: WiringGroup) -> (String, String) {
+/// Returns the URL fragment anchor (`#section`) in the illustrated HTML Wiring & Procedure Help
+/// corresponding to `group`.
+pub fn help_anchor_for_wiring_group(group: WiringGroup) -> &'static str {
+    match group {
+        WiringGroup::OpenTerminals => "#zero",
+        WiringGroup::Artifact10V { .. } | WiringGroup::ArtifactResistance4W { .. } => "#artifacts",
+        WiringGroup::DmmPentahose5Wire => "#pentahose",
+        WiringGroup::DmmHexahose6Wire => "#hexahose",
+        WiringGroup::DmmHighVoltage2WireLeads
+        | WiringGroup::DmmCurrentLeads {
+            external_shunt_ohms: Some(_),
+        } => "#hv-shunt",
+        WiringGroup::DmmVoltageLeads
+        | WiringGroup::DmmResistance4WLeads
+        | WiringGroup::DmmCurrentLeads {
+            external_shunt_ohms: None,
+        } => "#individual",
+    }
+}
+
+/// Returns the canonical `(title, step_by_step_instructions)` pair for any [`WiringGroup`].
+pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
     match group {
         WiringGroup::OpenTerminals => (
             "Disconnect All Test Leads (Open Terminals)".to_string(),
@@ -1025,6 +1048,7 @@ impl EngineWorker {
             .send(EngineEvent::MeterState(meter.live_state().clone()));
 
         self.active_wiring = None;
+        self.active_campaign_harness = config.cable_harness;
         let mut point_counter = 0usize;
         let auto_gate = is_both_sim && config.auto_confirm_gates_in_sim;
 
@@ -1068,7 +1092,9 @@ impl EngineWorker {
                             GateDecision::AbortToStandby => {
                                 return Err(CampaignAbort::GateAborted);
                             }
-                            GateDecision::Proceed | GateDecision::SkipStep => {}
+                            GateDecision::Proceed
+                            | GateDecision::ProceedWithHarness(_)
+                            | GateDecision::SkipStep => {}
                         }
                     }
 
@@ -1196,7 +1222,7 @@ impl EngineWorker {
                         OperatorGate::ConfirmCalStore { shift_report },
                         auto_gate,
                     )? {
-                        GateDecision::Proceed => {
+                        GateDecision::Proceed | GateDecision::ProceedWithHarness(_) => {
                             fluke
                                 .commit_cal_store()
                                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
@@ -1353,7 +1379,7 @@ impl EngineWorker {
                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
             let req_group = required_dmm_wiring_group(
-                config.cable_harness,
+                self.active_campaign_harness,
                 pt.function,
                 pt.cal_value.abs(),
                 active_shunt_ohms,
@@ -1671,7 +1697,7 @@ impl EngineWorker {
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
                 let req_group = required_dmm_wiring_group(
-                    config.cable_harness,
+                    self.active_campaign_harness,
                     func_code,
                     max_row_mag,
                     active_shunt_ohms,
@@ -2064,10 +2090,24 @@ impl EngineWorker {
             if res == GateDecision::AbortToStandby {
                 return Err(CampaignAbort::GateAborted);
             }
-            if res == GateDecision::Proceed {
-                self.active_wiring = Some(group);
+            match res {
+                GateDecision::Proceed => {
+                    self.active_wiring = Some(group);
+                    Ok(GateDecision::Proceed)
+                }
+                GateDecision::ProceedWithHarness(chosen_mode) => {
+                    self.active_campaign_harness = chosen_mode;
+                    self.last_config.cable_harness = chosen_mode;
+                    let eff_group = group.for_harness_mode(chosen_mode);
+                    self.active_wiring = Some(eff_group);
+                    self.log(
+                        LogLevel::Info,
+                        format!("Confirmed lead harness at gate: {}", chosen_mode.label()),
+                    );
+                    Ok(GateDecision::Proceed)
+                }
+                other => Ok(other),
             }
-            Ok(res)
         } else {
             Ok(GateDecision::Proceed)
         }
@@ -3679,5 +3719,82 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn choosing_pentahose_at_first_live_gate_switches_running_campaign_hands_free() {
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub);
+        let out_dir = std::env::temp_dir().join(format!(
+            "cal5700_live_harness_switch_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(103)
+        ));
+
+        // Start with default IndividualLeads, auto_confirm_gates_in_sim = false so the real
+        // OperatorGate::WiringChange fires when doing the work across DCV + OHM + DCI (<= 1 A)!
+        let cfg = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            enabled_functions: vec!["DCV".into(), "OHM".into(), "DCI".into()],
+            perform_adjustment: false,
+            allow_hv_above_100v: false,
+            cable_harness: CableHarnessMode::IndividualLeads,
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: false,
+            readings_per_point: 2,
+            nplc: 1.0,
+            output_dir: out_dir.clone(),
+            ..RunConfiguration::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::RangeAdjustment],
+            })
+            .unwrap();
+
+        let mut wiring_gates_seen = 0usize;
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(200)) {
+                match ev {
+                    EngineEvent::GatePending(OperatorGate::WiringChange { group, .. }) => {
+                        wiring_gates_seen += 1;
+                        assert!(group.is_selectable_dmm_harness_group());
+                        // Operator picks 5-Wire Pentahose right inside the first gate!
+                        ch.cmd_tx
+                            .send(EngineCommand::ResolveGate {
+                                decision: GateDecision::ProceedWithHarness(
+                                    CableHarnessMode::Pentahose5Wire,
+                                ),
+                            })
+                            .unwrap();
+                    }
+                    EngineEvent::CampaignFinished { aborted, summary } => {
+                        finished = Some((aborted, summary));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let (aborted, summary) = finished.expect("Campaign did not finish");
+        assert!(!aborted, "Campaign unexpectedly aborted: {summary}");
+        assert_eq!(
+            wiring_gates_seen, 1,
+            "Switching to Pentahose at Gate #1 must run DCV (<=100V) + OHM + DCI (<=1A) with zero further wiring prompts!"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 }

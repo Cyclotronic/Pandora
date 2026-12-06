@@ -426,6 +426,67 @@ impl Cal5700App {
         Self::new_for_flavor(AppFlavor::Cal57xx, channels, start_in_sim)
     }
 
+    /// Opens the self-contained illustrated HTML Wiring & Calibration Procedure Help guide at `anchor`
+    /// (e.g. `"#overview"`, `"#pentahose"`, `"#hexahose"`, `"#hv-shunt"`, `"#artifacts"`).
+    /// Uses `/help` on the active embedded web server when running, or materializes a standalone
+    /// `.html` file in `output_dir` (with `temp_dir` fallback) when `--web` is off.
+    pub fn open_wiring_help_guide(&mut self, ctx: &egui::Context, anchor: &str) {
+        let frag = if anchor.is_empty() || anchor.starts_with('#') {
+            anchor.to_string()
+        } else {
+            format!("#{anchor}")
+        };
+
+        if let Some(ref srv) = self.web_server_handle {
+            let host_port = if let Some(rest) = srv.bound_addr.strip_prefix("0.0.0.0:") {
+                format!("127.0.0.1:{rest}")
+            } else {
+                srv.bound_addr.clone()
+            };
+            let url = format!("http://{host_port}/help{frag}");
+            ctx.open_url(egui::OpenUrl::new_tab(&url));
+            self.push_log(
+                LogLevel::Info,
+                format!("Opened Wiring & Procedure Help in browser -> {url}"),
+            );
+            return;
+        }
+
+        let html_bytes = crate::web_server::WIRING_HELP_HTML.as_bytes();
+        let preferred_dir = PathBuf::from(self.output_dir_text.trim());
+        let target_path = if !preferred_dir.as_os_str().is_empty()
+            && std::fs::create_dir_all(&preferred_dir).is_ok()
+        {
+            preferred_dir.join("57xxCal-Wiring-and-Procedure-Help.html")
+        } else {
+            std::env::temp_dir().join("57xxCal-Wiring-and-Procedure-Help.html")
+        };
+
+        let final_path = if std::fs::write(&target_path, html_bytes).is_ok() {
+            target_path
+        } else {
+            let fallback = std::env::temp_dir().join("57xxCal-Wiring-and-Procedure-Help.html");
+            let _ = std::fs::write(&fallback, html_bytes);
+            fallback
+        };
+
+        let abs = std::fs::canonicalize(&final_path).unwrap_or(final_path);
+        let mut s = abs.to_string_lossy().replace('\\', "/");
+        if let Some(stripped) = s.strip_prefix("//?/") {
+            s = stripped.to_string();
+        }
+        let file_url = if s.starts_with('/') {
+            format!("file://{s}{frag}")
+        } else {
+            format!("file:///{s}{frag}")
+        };
+        ctx.open_url(egui::OpenUrl::new_tab(&file_url));
+        self.push_log(
+            LogLevel::Info,
+            format!("Opened Wiring & Procedure Help -> {}", abs.display()),
+        );
+    }
+
     pub fn new_for_flavor(flavor: AppFlavor, channels: EngineChannels, start_in_sim: bool) -> Self {
         let cal_ep_form = EndpointFormState::default_calibrator(start_in_sim);
         let meter_ep_form = EndpointFormState::default_meter(start_in_sim);

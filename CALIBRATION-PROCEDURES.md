@@ -2,7 +2,10 @@
 
 Summary of the calibration sequence and GPIB command rules implemented in
 `57xxCal` (`cal5700`), following Chapter 3 of the Fluke 5700A/5720A Series II
-Service Manual (June 1996) and HP / Keysight 3458A transfer practices.
+Service Manual (June 1996) and HP / Keysight 3458A transfer practices. For
+step-by-step binding-post wiring diagrams across every phase and harness option,
+see [docs/WIRING-AND-PROCEDURES-HELP.md](docs/WIRING-AND-PROCEDURES-HELP.md) (or
+click `Help & Wiring` inside `57xxCal`).
 
 ## 1. Calibration order
 

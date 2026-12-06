@@ -529,7 +529,7 @@ impl SequencerPanel {
                                     if ui
                                         .button("Cable Diagram...")
                                         .on_hover_text(
-                                            "View beginner wiring guide for 5-Wire Pentahose (AUX -> 3458A I) and 6-Wire Hexahose (+ V-GUARD)",
+                                            "Preview 5-Wire Pentahose (AUX -> 3458A I) and 6-Wire Hexahose (+ V-GUARD) pinout modal",
                                         )
                                         .clicked()
                                     {
@@ -538,6 +538,21 @@ impl SequencerPanel {
                                             _ => 0,
                                         };
                                         app.wiring_guide_modal_open = true;
+                                    }
+                                    if ui
+                                        .button("Help Guide ↗")
+                                        .on_hover_text(
+                                            "Open the full illustrated HTML Bench Wiring & Calibration Procedure Help file in your browser",
+                                        )
+                                        .clicked()
+                                    {
+                                        let ctx = ui.ctx().clone();
+                                        let anchor = match app.config.cable_harness {
+                                            CableHarnessMode::Pentahose5Wire => "#pentahose",
+                                            CableHarnessMode::Hexahose6WireGuard => "#hexahose",
+                                            CableHarnessMode::IndividualLeads => "#overview",
+                                        };
+                                        app.open_wiring_help_guide(&ctx, anchor);
                                     }
                                 });
                                 ui.end_row();

@@ -13,10 +13,10 @@ use crate::presets::UserProfilesStore;
 use crate::AppFlavor;
 use cal5700_core::{
     analyze_slot, analyze_slot_deep, ingest_external_log_str_with_format, renormalize_samples,
-    write_all_samples_csv, AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig, Cal72Sample,
-    Cal72SlotAnalysis, CalibrationPhase, EngineChannels, EngineCommand, EngineEvent,
-    ExternalLogFormat, GateDecision, LogLevel, OperatorGate, RangePointResult, RunConfiguration,
-    WebSecurityConfig,
+    write_all_samples_csv, AnalysisWindowMode, AnalysisWindowSpec, CableHarnessMode,
+    Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis, CalibrationPhase, EngineChannels,
+    EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LogLevel, OperatorGate,
+    RangePointResult, RunConfiguration, WebSecurityConfig,
 };
 use cal5700_instruments::{CalibratorLiveState, Meter3458ALiveState};
 use cal5700_transport::BusEvent;
@@ -34,6 +34,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const WEB_UI_HTML: &str = include_str!("web_ui.html");
+pub const WIRING_HELP_HTML: &str = include_str!("wiring_help.html");
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MB max CSV upload
 
 #[derive(Debug, Clone, Serialize)]
@@ -403,6 +404,7 @@ struct ApiStateResponse<'a> {
     phase_running: bool,
     settling_countdown: &'a Option<(String, f64, f64)>,
     pending_gate: &'a Option<OperatorGate>,
+    cable_harness: CableHarnessMode,
     completed_results: &'a [RangePointResult],
     activity_log: Vec<(String, String, String)>,
     cal72_active: bool,
@@ -454,6 +456,8 @@ struct WebImportCsvReq {
 #[derive(Deserialize)]
 struct GateResolveReq {
     decision: String,
+    #[serde(default)]
+    cable_harness: Option<CableHarnessMode>,
 }
 
 #[derive(Deserialize)]
@@ -546,6 +550,12 @@ fn handle_http_connection(
             "text/html; charset=utf-8",
             WEB_UI_HTML.as_bytes(),
         ),
+        ("GET", "/help") | ("GET", "/help.html") => write_response(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            WIRING_HELP_HTML.as_bytes(),
+        ),
         ("GET", "/api/state") => {
             let g = shared.read().unwrap_or_else(|e| e.into_inner());
             let next_secs = g
@@ -574,6 +584,7 @@ fn handle_http_connection(
                 phase_running: g.phase_status.3,
                 settling_countdown: &g.settling_countdown,
                 pending_gate: &g.pending_gate,
+                cable_harness: g.run_config.cable_harness,
                 completed_results: &g.completed_results,
                 activity_log: log_items,
                 cal72_active: g.cal72_active,
@@ -772,15 +783,21 @@ fn handle_http_connection(
                 return write_json(&mut stream, 400, r#"{"error":"Invalid JSON"}"#);
             };
             let dec = match req.decision.as_str() {
-                "proceed" => GateDecision::Proceed,
+                "proceed" => match req.cable_harness {
+                    Some(h_mode) => GateDecision::ProceedWithHarness(h_mode),
+                    None => GateDecision::Proceed,
+                },
                 "acal" => GateDecision::RunAcalThenProceed,
                 "skip" => GateDecision::SkipStep,
                 _ => GateDecision::AbortToStandby,
             };
-            shared
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_gate = None;
+            {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(h_mode) = req.cable_harness {
+                    g.run_config.cable_harness = h_mode;
+                }
+                g.pending_gate = None;
+            }
             let _ = channels
                 .cmd_tx
                 .send(EngineCommand::ResolveGate { decision: dec });
@@ -975,6 +992,11 @@ mod tests {
         assert!(st_json.contains(r#""app_flavor":"study3458a""#));
         assert!(st_json.contains(r#""pin_required":true"#));
         assert!(st_json.contains(r#""authenticated":false"#));
+
+        // Illustrated HTML Wiring & Procedure Help is readable without PIN unlock
+        let (c_help, help_html) = raw_http_call(&addr, "GET", "/help", None, "");
+        assert_eq!(c_help, 200);
+        assert!(help_html.contains("57xxCal HELP") && help_html.contains("Pentahose"));
 
         // 2. Mutating command is rejected with 401 before PIN unlock
         let (c_unauth, _) = raw_http_call(&addr, "POST", "/api/cal72/start", None, "{}");

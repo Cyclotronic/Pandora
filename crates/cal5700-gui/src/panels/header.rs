@@ -247,6 +247,27 @@ impl HeaderPanel {
             {
                 app.fresh_session_modal_open = true;
             }
+
+            if app.flavor == AppFlavor::Cal57xx {
+                let help_btn = egui::Button::new(
+                    RichText::new("Help & Wiring ↗")
+                        .size(12.2)
+                        .strong()
+                        .color(Color32::from_rgb(167, 243, 208)),
+                )
+                .fill(Color32::from_rgb(16, 48, 42))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 211, 153)));
+                if ui
+                    .add(help_btn)
+                    .on_hover_text(
+                        "Open the illustrated HTML Bench Wiring & Calibration Procedure Help guide (Pentahose, Hexahose, HV >200 Vpk, Shunt, and Artifacts)",
+                    )
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    app.open_wiring_help_guide(&ctx, "#overview");
+                }
+            }
             // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let zoom_btn = egui::Button::new(

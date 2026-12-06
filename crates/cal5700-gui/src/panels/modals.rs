@@ -3,7 +3,10 @@
 
 use crate::app::Cal5700App;
 use crate::theme::{draw_pill, Palette};
-use cal5700_core::{CableHarnessMode, EngineCommand, GateDecision, OperatorGate, WiringGroup};
+use cal5700_core::{
+    describe_wiring_group, help_anchor_for_wiring_group, CableHarnessMode, EngineCommand,
+    GateDecision, OperatorGate, WiringGroup,
+};
 use eframe::egui::{
     self, epaint::CubicBezierShape, Align2, Color32, CornerRadius, FontId, Frame, Margin, Order,
     Pos2, Rect, RichText, Stroke, StrokeKind,
@@ -596,7 +599,17 @@ impl Modals {
                         }
                     }
                     if ui
-                        .add_sized([120.0, 38.0], egui::Button::new("Close"))
+                        .add_sized(
+                            [215.0, 38.0],
+                            egui::Button::new("Open Full HTML Help Guide ↗"),
+                        )
+                        .clicked()
+                    {
+                        let anchor = help_anchor_for_wiring_group(preview_group);
+                        app.open_wiring_help_guide(ctx, anchor);
+                    }
+                    if ui
+                        .add_sized([110.0, 38.0], egui::Button::new("Close"))
                         .clicked()
                     {
                         app.wiring_guide_modal_open = false;
@@ -647,6 +660,19 @@ impl Modals {
                     title,
                     instructions,
                 } => {
+                    let is_selectable = group.is_selectable_dmm_harness_group();
+                    let eff_group = if is_selectable {
+                        group.for_harness_mode(app.config.cable_harness)
+                    } else {
+                        group
+                    };
+                    let (eff_title, eff_instructions) = if eff_group == group {
+                        (title, instructions)
+                    } else {
+                        describe_wiring_group(eff_group)
+                    };
+                    let help_anchor = help_anchor_for_wiring_group(eff_group);
+
                     ui.horizontal(|ui| {
                         draw_pill(
                             ui,
@@ -655,12 +681,68 @@ impl Modals {
                             pal.good,
                         );
                         draw_pill(ui, "ACTION REQUIRED", Color32::WHITE, pal.accent);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button(
+                                    RichText::new("Wiring & Procedure Help ↗")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(pal.accent_fg()),
+                                )
+                                .on_hover_text(
+                                    "Open the illustrated HTML Bench Wiring & Calibration Procedure Help at this exact step",
+                                )
+                                .clicked()
+                            {
+                                app.open_wiring_help_guide(ctx, help_anchor);
+                            }
+                        });
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new(title).strong().size(18.0));
+                    ui.label(RichText::new(eff_title).strong().size(18.0));
+
+                    if is_selectable {
+                        ui.add_space(6.0);
+                        Frame::NONE
+                            .fill(pal.accent_soft_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.accent))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(
+                                        "Which cable configuration is connected between MFC and HP 3458A?",
+                                    )
+                                    .size(13.0)
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for mode in [
+                                        CableHarnessMode::IndividualLeads,
+                                        CableHarnessMode::Pentahose5Wire,
+                                        CableHarnessMode::Hexahose6WireGuard,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.config.cable_harness,
+                                                mode,
+                                                mode.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            app.persist_local_state();
+                                        }
+                                    }
+                                });
+                            });
+                    }
+
                     ui.add_space(8.0);
 
-                    draw_wiring_diagram(ui, group);
+                    draw_wiring_diagram(ui, eff_group);
 
                     ui.add_space(10.0);
                     Frame::NONE
@@ -670,7 +752,7 @@ impl Modals {
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            for line in instructions.lines() {
+                            for line in eff_instructions.lines() {
                                 ui.label(RichText::new(line).size(14.0).color(pal.text_primary));
                             }
                         });
@@ -686,9 +768,15 @@ impl Modals {
                         .fill(pal.good)
                         .min_size(egui::vec2(280.0, 40.0));
                         if ui.add(ok_btn).clicked() {
-                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
-                                decision: GateDecision::Proceed,
-                            });
+                            let decision = if is_selectable {
+                                GateDecision::ProceedWithHarness(app.config.cable_harness)
+                            } else {
+                                GateDecision::Proceed
+                            };
+                            let _ = app
+                                .channels
+                                .cmd_tx
+                                .send(EngineCommand::ResolveGate { decision });
                             app.pending_gate = None;
                         }
 

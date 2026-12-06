@@ -209,6 +209,7 @@
   <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
   <button onclick="exportConfigBundle()" id="btn-exp-cfg">Export Config</button>
   <button id="btn-fresh-session" class="btn-warn" onclick="openFreshModal()">New Fresh Session...</button>
+  <button id="btn-wiring-help" onclick="window.open('/help','_blank')">Help &amp; Wiring ↗</button>
   <div class="spacer"></div>
   <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start New Session</button>
   <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Cycle</button>
@@ -793,21 +794,180 @@ function renderDeepAnalyzer(main, st, idx) {
   else if (S.deepSub === 2) requestAnimationFrame(() => drawAllanLogLogPlot(idx));
 }
 
-function renderCalArea(main, st) {
-  const cs = st.calibrator_state;
-  const ms = st.meter_state;
-  let gateHtml = '';
-  if (st.pending_gate) {
-    gateHtml = `<div class="card" style="border-color:var(--warn)">
-      <div class="card-title" style="color:var(--warn)">Operator Confirmation Gate Pending</div>
-      <pre class="mono" style="white-space:pre-wrap;font-size:12.5px">${esc(JSON.stringify(st.pending_gate, null, 2))}</pre>
+function parseWiringGroupKey(g) {
+  if (typeof g === 'string') return { kind: g, param: null };
+  if (g && typeof g === 'object') {
+    const k = Object.keys(g)[0];
+    return { kind: k, param: g[k] };
+  }
+  return { kind: 'OpenTerminals', param: null };
+}
+
+function isSelectableDmmGroup(parsed) {
+  if (parsed.kind === 'DmmVoltageLeads' || parsed.kind === 'DmmResistance4WLeads' || parsed.kind === 'DmmPentahose5Wire' || parsed.kind === 'DmmHexahose6Wire') return true;
+  if (parsed.kind === 'DmmCurrentLeads' && (!parsed.param || parsed.param.external_shunt_ohms == null)) return true;
+  return false;
+}
+
+function renderGateSvg(effKind, param) {
+  if (effKind === 'OpenTerminals') {
+    return `<svg viewBox="0 0 540 190" style="width:100%;max-width:640px;background:#0d1524;border:1px solid #334155;border-radius:8px;display:block;margin:8px 0">
+      <rect x="14" y="14" width="180" height="162" rx="6" fill="#1b2740" stroke="#475569"/>
+      <text x="24" y="34" fill="#cbd5e1" font-size="12" font-weight="700">FLUKE 5700 / 5720A</text>
+      <rect x="330" y="14" width="196" height="162" rx="6" fill="#162231" stroke="#4ade80"/>
+      <text x="428" y="88" fill="#4ade80" font-size="14" font-weight="700" text-anchor="middle">OPEN TERMINALS</text>
+      <text x="428" y="112" fill="#cbd5e1" font-size="11.5" text-anchor="middle">Disconnect all front leads</text>
+    </svg>`;
+  }
+  const isHex = effKind === 'DmmHexahose6Wire';
+  const isPenta = effKind === 'DmmPentahose5Wire' || isHex;
+  const isHv = effKind === 'DmmHighVoltage2WireLeads';
+  const is4w = effKind === 'DmmResistance4WLeads';
+  const isCur = effKind === 'DmmCurrentLeads' && (!param || param.external_shunt_ohms == null);
+  const shunt = (effKind === 'DmmCurrentLeads' && param && param.external_shunt_ohms != null) ? param.external_shunt_ohms : null;
+
+  let wires = '';
+  if (shunt != null) {
+    wires = `
+      <rect x="220" y="88" width="100" height="66" rx="6" fill="#1e293b" stroke="#facc15" stroke-width="1.5"/>
+      <text x="270" y="118" fill="#facc15" font-size="11" font-family="monospace" text-anchor="middle">SHUNT ${shunt} Ω</text>
+      <line x1="172" y1="196" x2="220" y2="104" stroke="#facc15" stroke-width="3.5"/>
+      <line x1="172" y1="100" x2="220" y2="138" stroke="#cbd5e1" stroke-width="3.5"/>
+      <line x1="320" y1="104" x2="368" y2="68" stroke="#ef4444" stroke-width="3.5"/>
+      <line x1="320" y1="138" x2="368" y2="100" stroke="#cbd5e1" stroke-width="3.5"/>`;
+  } else {
+    if (isPenta || is4w || effKind === 'DmmVoltageLeads' || isHv || effKind === 'Artifact10V' || effKind === 'ArtifactResistance4W') {
+      wires += `<line x1="172" y1="68" x2="368" y2="68" stroke="#ef4444" stroke-width="3.8"/>`;
+      wires += `<line x1="172" y1="100" x2="368" y2="100" stroke="#cbd5e1" stroke-width="3.8"/>`;
+    }
+    if (isPenta || is4w || effKind === 'Artifact10V' || effKind === 'ArtifactResistance4W') {
+      wires += `<line x1="172" y1="132" x2="368" y2="132" stroke="#f97316" stroke-width="3.6"/>`;
+      wires += `<line x1="172" y1="164" x2="368" y2="164" stroke="#38bdf8" stroke-width="3.6"/>`;
+    }
+    if (isPenta || isCur) {
+      wires += `<line x1="172" y1="196" x2="368" y2="196" stroke="#facc15" stroke-width="4.0"/>`;
+      if (isCur) wires += `<line x1="172" y1="100" x2="368" y2="100" stroke="#cbd5e1" stroke-width="3.8"/>`;
+    }
+    if (isHex) {
+      wires += `<line x1="172" y1="228" x2="368" y2="228" stroke="#34d399" stroke-width="3.4" stroke-dasharray="7,4"/>`;
+    }
+  }
+  const hvWarn = isHv ? `<rect x="378" y="122" width="142" height="44" rx="5" fill="#451a1a" stroke="#f87171"/>
+    <text x="449" y="141" fill="#fca5a5" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle">UNPLUG SENSE HI/LO!</text>
+    <text x="449" y="157" fill="#fbbf24" font-size="9.5" font-family="monospace" text-anchor="middle">(3458A ≤ 200 Vpk)</text>` : '';
+
+  return `<svg viewBox="0 0 540 256" style="width:100%;max-width:660px;background:#0d1524;border:1px solid #334155;border-radius:8px;display:block;margin:8px 0">
+    <rect x="12" y="12" width="176" height="232" rx="6" fill="#1b2740" stroke="#475569"/>
+    <text x="22" y="32" fill="#e2e8f0" font-size="11.5" font-weight="700">FLUKE 5700 / 5720A (MFC)</text>
+    <rect x="352" y="12" width="176" height="232" rx="6" fill="#1b2740" stroke="#475569"/>
+    <text x="362" y="32" fill="#e2e8f0" font-size="11.5" font-weight="700">HP / KEYSIGHT 3458A</text>
+    ${wires}
+    <circle cx="172" cy="68" r="6" fill="#ef4444"/><text x="158" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+    <circle cx="172" cy="100" r="6" fill="#cbd5e1"/><text x="158" y="104" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+    <circle cx="172" cy="132" r="6" fill="#f97316"/><text x="158" y="136" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI</text>
+    <circle cx="172" cy="164" r="6" fill="#38bdf8"/><text x="158" y="168" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO</text>
+    <circle cx="172" cy="196" r="6" fill="#facc15"/><text x="158" y="200" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
+    <circle cx="172" cy="228" r="6" fill="${isHex?'#34d399':'#475569'}"/><text x="158" y="232" fill="${isHex?'#f1f5f9':'#64748b'}" font-size="10.5" font-family="monospace" text-anchor="end">V-GUARD/GND</text>
+    <circle cx="368" cy="68" r="6" fill="#ef4444"/><text x="382" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace">INPUT HI</text>
+    <circle cx="368" cy="100" r="6" fill="#cbd5e1"/><text x="382" y="104" fill="#f1f5f9" font-size="10.5" font-family="monospace">INPUT LO</text>
+    ${isHv ? hvWarn : `<circle cx="368" cy="132" r="6" fill="#f97316"/><text x="382" y="136" fill="#f1f5f9" font-size="10.5" font-family="monospace">HI SENSE (≤200Vp)</text>
+    <circle cx="368" cy="164" r="6" fill="#38bdf8"/><text x="382" y="168" fill="#f1f5f9" font-size="10.5" font-family="monospace">LO SENSE</text>`}
+    <circle cx="368" cy="196" r="6" fill="#facc15"/><text x="382" y="200" fill="#f1f5f9" font-size="10.5" font-family="monospace">AMPS (I, 1A)</text>
+    <circle cx="368" cy="228" r="6" fill="${isHex?'#34d399':'#475569'}"/><text x="382" y="232" fill="${isHex?'#f1f5f9':'#64748b'}" font-size="10.5" font-family="monospace">GUARD</text>
+  </svg>`;
+}
+
+function selectWebHarness(h) { S.selectedHarness = h; render(); }
+
+function renderPendingGateCard(st) {
+  const pg = st.pending_gate;
+  if (!pg) return '';
+  if (pg.WiringChange) {
+    const wc = pg.WiringChange;
+    const parsed = parseWiringGroupKey(wc.group);
+    const selectable = isSelectableDmmGroup(parsed);
+    const activeH = S.selectedHarness || st.cable_harness || 'individual_leads';
+    let effKind = parsed.kind;
+    let title = wc.title;
+    let inst = wc.instructions;
+    let helpAnchor = '#individual';
+
+    if (selectable) {
+      if (activeH === 'pentahose5_wire') {
+        effKind = 'DmmPentahose5Wire';
+        title = 'Connect 5-Wire Pentahose Harness (HI/LO + SENSE HI/LO + MFC AUX -> 3458A I)';
+        inst = '1. Wire 1 & 2: MFC OUTPUT HI -> 3458A INPUT HI;  MFC OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: MFC SENSE HI -> 3458A HI SENSE;  MFC SENSE LO -> 3458A LO SENSE.\n3. Wire 5: MFC AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Runs <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI hands-free; pauses in STBY before any > 200 V pk HV step.';
+        helpAnchor = '#pentahose';
+      } else if (activeH === 'hexahose6_wire_guard') {
+        effKind = 'DmmHexahose6Wire';
+        title = 'Connect 6-Wire Hexahose Harness (Pentahose 5-Wire + V-GUARD / Shield Ground)';
+        inst = '1. Wires 1..5: OUTPUT HI/LO -> INPUT HI/LO, SENSE HI/LO -> HI/LO SENSE, and MFC AUX -> 3458A AMPS (I).\n2. Wire 6 (Guard / Shield): MFC V-GUARD (plus shield drain at MFC end only) -> 3458A GUARD.\n3. Runs <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI hands-free; pauses in STBY before any > 200 V pk HV step.';
+        helpAnchor = '#hexahose';
+      }
+    } else if (parsed.kind === 'OpenTerminals') helpAnchor = '#zero';
+    else if (parsed.kind === 'Artifact10V' || parsed.kind === 'ArtifactResistance4W') helpAnchor = '#artifacts';
+    else if (parsed.kind === 'DmmHighVoltage2WireLeads' || parsed.kind === 'DmmCurrentLeads') helpAnchor = '#hv-shunt';
+
+    const chooserHtml = selectable ? `<div style="background:var(--accent-soft);border:1px solid var(--accent);border-radius:6px;padding:8px 10px;margin:8px 0">
+      <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">Which cable configuration is connected between MFC and HP 3458A?</div>
+      <div class="toolbar" style="margin:0">
+        <button class="pill-btn ${activeH==='individual_leads'?'sel':''}" onclick="selectWebHarness('individual_leads')">Individual Leads (2W / 4W / AUX)</button>
+        <button class="pill-btn ${activeH==='pentahose5_wire'?'sel':''}" onclick="selectWebHarness('pentahose5_wire')">5-Wire Pentahose (AUX -&gt; 3458A I)</button>
+        <button class="pill-btn ${activeH==='hexahose6_wire_guard'?'sel':''}" onclick="selectWebHarness('hexahose6_wire_guard')">6-Wire Hexahose (+ Guard / Shield)</button>
+      </div>
+    </div>` : '';
+
+    const instLines = String(inst || '').split('\n').map(l => `<div style="margin:3px 0">${esc(l)}</div>`).join('');
+    const hArg = selectable ? `'${activeH}'` : 'null';
+
+    return `<div class="card" style="border-color:var(--warn)">
+      <div class="card-title" style="justify-content:space-between">
+        <span><span class="chip chip-good">CALIBRATOR VERIFIED IN STANDBY</span> <span style="margin-left:6px">${esc(title)}</span></span>
+        <a href="/help${helpAnchor}" target="_blank" style="font-size:12.5px;color:var(--accent);text-decoration:none;font-weight:700">Open Illustrated Wiring &amp; Procedure Help ↗</a>
+      </div>
+      ${chooserHtml}
+      ${renderGateSvg(effKind, parsed.param)}
+      <div style="background:var(--card-alt);border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-size:13.5px;margin-bottom:10px">${instLines}</div>
       <div class="toolbar">
-        <button class="btn-good" onclick="resolveGate('proceed')">Confirm &amp; Proceed</button>
-        <button onclick="resolveGate('skip')">Skip Step</button>
-        <button class="btn-danger" onclick="resolveGate('abort')">Abort to STANDBY</button>
+        <button class="btn-good" onclick="resolveGate('proceed', ${hArg})">Confirm Leads Connected &amp; Proceed</button>
+        <button onclick="resolveGate('skip', null)">Skip Step</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
       </div>
     </div>`;
   }
+  if (pg.AcalRecommended) {
+    const ac = pg.AcalRecommended;
+    return `<div class="card" style="border-color:var(--warn)">
+      <div class="card-title" style="justify-content:space-between">
+        <span style="color:var(--warn)">HP 3458A Auto-Calibration (ACAL) Recommended</span>
+        <a href="/help#overview" target="_blank" style="font-size:12.5px;color:var(--accent);text-decoration:none">Procedure Help ↗</a>
+      </div>
+      <div style="margin-bottom:8px;font-size:13.5px">Current 3458A TEMP?: <strong>${Number(ac.current_temp_c||0).toFixed(2)} °C</strong> | Confirm no external active source (732B) is connected before running ACAL ALL.</div>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('acal', null)">Run ACAL ALL Now &amp; Proceed</button>
+        <button onclick="resolveGate('proceed', null)">Proceed Without ACAL</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  if (pg.ConfirmCalStore) {
+    return `<div class="card" style="border-color:var(--bad)">
+      <div class="card-title" style="color:var(--bad)">Review Calibration Shifts Before CAL_STORE</div>
+      <pre class="mono" style="white-space:pre-wrap;font-size:12px;max-height:200px;overflow:auto">${esc(pg.ConfirmCalStore.shift_report)}</pre>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed', null)">Commit CAL_STORE to EEPROM</button>
+        <button onclick="resolveGate('skip', null)">Skip Commit</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  return '';
+}
+
+function renderCalArea(main, st) {
+  const cs = st.calibrator_state;
+  const ms = st.meter_state;
+  const gateHtml = renderPendingGateCard(st);
 
   let subHtml = '';
   if (S.calSub === 'results') {
@@ -1273,7 +1433,11 @@ async function pollMonitorNow() { await api('/api/cal72/poll-now', 'POST', {}); 
 async function emergencyStandby() { await fetch('/api/emergency-standby', { method: 'POST' }); setTimeout(pollState, 150); }
 async function benchConnect() { await api('/api/bench/connect', 'POST', {}); setTimeout(pollState, 250); }
 async function benchDisconnect() { await api('/api/bench/disconnect', 'POST', {}); setTimeout(pollState, 250); }
-async function resolveGate(decision) { await api('/api/gate/resolve', 'POST', { decision }); setTimeout(pollState, 200); }
+async function resolveGate(decision, cable_harness) {
+  const payload = cable_harness ? { decision, cable_harness } : { decision };
+  await api('/api/gate/resolve', 'POST', payload);
+  setTimeout(pollState, 200);
+}
 async function exportConfigBundle() {
   const res = await fetch('/api/config/export', { headers: S.token ? {'X-Cal5700-Token': S.token} : {} });
   if (res.status === 401) { openPinModal(); return; }

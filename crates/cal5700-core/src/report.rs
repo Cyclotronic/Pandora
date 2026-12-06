@@ -425,13 +425,11 @@ pub fn generate_pdf_report(
         );
         l.use_text(
             format!(
-                "Mode: {mode_str}  |  Ambient: {:.2} C  |  NPLC: {}  |  Reads/Pt: {}  |  Artifacts: +10V={:.7}V, 10k={:.4}Ohm, 1={:.6}Ohm",
+                "Mode: {mode_str}  |  Harness: {}  |  Ambient: {:.2} C  |  NPLC: {}  |  Reads/Pt: {}",
+                config.cable_harness.label(),
                 config.ambient_temp_c,
                 config.nplc,
                 config.readings_per_point,
-                config.artifact_10v_pos,
-                config.artifact_10k_ohm,
-                config.artifact_1_ohm
             ),
             7.8,
             Mm(13.0),

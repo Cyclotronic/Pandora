@@ -10,6 +10,7 @@ pub mod vault;
 
 pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
+pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
 pub use protocol::*;
 
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.
@@ -88,6 +89,38 @@ pub enum WiringGroup {
     DmmPentahose5Wire,
     /// 6-conductor "hexahose" umbilical (5-wire pentahose plus `MFC V-GUARD / Shield -> 3458A GUARD`).
     DmmHexahose6Wire,
+}
+
+impl WiringGroup {
+    /// True when the active gate is a `<= 200 V` peak / `<= 1.05 A` DMM step where the operator
+    /// can choose or switch between `IndividualLeads`, `Pentahose5Wire`, and `Hexahose6WireGuard`.
+    pub fn is_selectable_dmm_harness_group(self) -> bool {
+        matches!(
+            self,
+            Self::DmmVoltageLeads
+                | Self::DmmResistance4WLeads
+                | Self::DmmCurrentLeads {
+                    external_shunt_ohms: None
+                }
+                | Self::DmmPentahose5Wire
+                | Self::DmmHexahose6Wire
+        )
+    }
+
+    /// Maps a selectable DMM wiring group onto the operator's chosen [`CableHarnessMode`].
+    pub fn for_harness_mode(self, mode: CableHarnessMode) -> Self {
+        if !self.is_selectable_dmm_harness_group() {
+            return self;
+        }
+        match mode {
+            CableHarnessMode::Pentahose5Wire => Self::DmmPentahose5Wire,
+            CableHarnessMode::Hexahose6WireGuard => Self::DmmHexahose6Wire,
+            CableHarnessMode::IndividualLeads => match self {
+                Self::DmmPentahose5Wire | Self::DmmHexahose6Wire => Self::DmmVoltageLeads,
+                other => other,
+            },
+        }
+    }
 }
 
 /// Quality grade relative to the active specification limit.

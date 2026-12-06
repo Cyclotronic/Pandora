@@ -104,6 +104,8 @@ pub enum OperatorGate {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GateDecision {
     Proceed,
+    /// Confirms leads AND updates the running campaign's [`CableHarnessMode`] on the fly.
+    ProceedWithHarness(CableHarnessMode),
     /// Used on `AcalRecommended` to run `ACAL ALL` first and then proceed.
     RunAcalThenProceed,
     SkipStep,

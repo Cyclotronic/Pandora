@@ -18,7 +18,7 @@ checksums are published on the
 > [!CAUTION]
 > Hardware safety notice for versions `0.2.0` and earlier: if you downloaded
 > `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`, replace them with
-> [`v0.2.2`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.2) before
+> [`v0.2.3`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.3) before
 > running high-voltage ACV or closed-loop range adjustment against a physical HP
 > 3458A. Earlier builds included Fluke Service Manual ACV points at `750 V` RMS
 > (`1,061 V` peak on `AC1100V`) and `1,000 V` RMS (`1,414 V` peak in `ACV`
@@ -73,8 +73,12 @@ REAR` switch set to `FRONT`):
 | Wire 6 | `V-GUARD` / `GND` (shield drain at MFC end) | `GUARD` | Hexahose only | Active guard and outer cable shield to cut `10 MΩ` / `100 MΩ` leakage and mains pickup |
 
 Select `5-Wire Pentahose (AUX -> 3458A I)` or `6-Wire Hexahose (+ Guard /
-Shield)` under `Test Lead Harness` in `57xxCal` (or click `Cable Diagram...` to
-inspect the pinout in the app):
+Shield)` under `Test Lead Harness` in `57xxCal` before starting, or pick/switch
+your cable setup directly inside the live `Operator Safety Gate` prompt when a
+run starts (on both the desktop UI and the `:8750` web UI). Click `Help &
+Wiring` in the top bar or inside any safety gate to open the standalone
+illustrated vector HTML guide (`/help`, also documented in
+[docs/WIRING-AND-PROCEDURES-HELP.md](docs/WIRING-AND-PROCEDURES-HELP.md)):
 
 - Hands-free coverage up to `200 V` peak: all `DCV` points up to `200 V`, `ACV`
   points up to `140 V` RMS (`200 V` peak), all 17 `OHM` ranges (`1 Ω` to
@@ -364,10 +368,10 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.2.2 passes 75 automated unit and integration tests covering transport
+Version 0.2.3 passes 76 automated unit and integration tests covering transport
 framing and HP 3458A input-protection write gates (`<= 1000 V DC`, `<= 700 V RMS`
 and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct
-current), 5-wire Pentahose and 6-wire Hexahose wiring-gate unification with
+current), live in-gate 5-wire Pentahose and 6-wire Hexahose selection with
 automatic `> 200 V` peak `SENSE` disconnect gating, HPL `FUNC?` and Series II
 `OUT?` pre-`OPER` verification, `0.5%` open-lead range trim protection, 40-range
 closed-loop adjustment and 104-point verification tables, multi-3458A `CAL? 72`

@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>57xxCal — Illustrated Bench Wiring &amp; Calibration Procedure Help</title>
+<style>
+  :root {
+    --bg: #0b111c;
+    --card: #131c2e;
+    --card-alt: #1b2740;
+    --border: #334155;
+    --fg: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --good: #10b981;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--fg);
+    line-height: 1.55;
+  }
+  header {
+    background: #0f172a;
+    border-bottom: 1px solid var(--border);
+    padding: 20px 28px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .hdr-inner {
+    max-width: 1180px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .pill {
+    background: #0284c7;
+    color: #fff;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    letter-spacing: 0.04em;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  nav a {
+    color: #cbd5e1;
+    text-decoration: none;
+    font-size: 13px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  nav a:hover {
+    border-color: var(--accent);
+    color: #fff;
+  }
+  main {
+    max-width: 1180px;
+    margin: 24px auto 64px;
+    padding: 0 24px;
+  }
+  section {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px 28px;
+    margin-bottom: 24px;
+    scroll-margin-top: 92px;
+  }
+  h1 { margin: 0; font-size: 20px; }
+  h2 { margin: 0 0 10px; font-size: 20px; color: #f8fafc; }
+  h3 { margin: 18px 0 8px; font-size: 16px; color: var(--accent); }
+  p { margin: 8px 0; color: #cbd5e1; }
+  code {
+    font-family: var(--mono);
+    background: #0f172a;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 0.92em;
+    color: #e2e8f0;
+  }
+  .alert {
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin: 14px 0;
+    border-left: 4px solid var(--accent);
+    background: var(--card-alt);
+  }
+  .alert-danger {
+    border-left-color: var(--danger);
+    background: rgba(127, 29, 29, 0.28);
+  }
+  .alert-warn {
+    border-left-color: var(--warn);
+    background: rgba(120, 53, 15, 0.25);
+  }
+  .alert-title {
+    font-weight: 700;
+    margin-bottom: 4px;
+    font-size: 14px;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+    gap: 18px;
+    margin-top: 14px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+    font-size: 13.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-weight: 600;
+  }
+  ol, ul {
+    margin: 8px 0;
+    padding-left: 22px;
+    color: #cbd5e1;
+  }
+  li { margin: 5px 0; }
+  svg.diagram {
+    width: 100%;
+    height: auto;
+    display: block;
+    background: #0d1524;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    margin: 12px 0;
+  }
+  @media print {
+    header { position: static; }
+    body { background: #fff; color: #0f172a; }
+    section { break-inside: avoid; border-color: #94a3b8; background: #fff; }
+    p, li, td { color: #1e293b; }
+    h2, h3, th { color: #0f172a; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="hdr-inner">
+    <div class="brand">
+      <span class="pill">57xxCal HELP</span>
+      <h1>Bench Wiring &amp; Calibration Procedure Guide (Fluke 5700A / 5720A / 5730A &amp; HP 3458A)</h1>
+    </div>
+    <nav>
+      <a href="#overview">1. Cable Options &amp; Limits</a>
+      <a href="#pentahose">2. Pentahose &amp; Hexahose</a>
+      <a href="#individual">3. Individual Leads</a>
+      <a href="#hv-shunt">4. HV (&gt;200 Vpk) &amp; 2 A Shunt</a>
+      <a href="#zero">5. Zero Cal</a>
+      <a href="#artifacts">6. 10 V / 10 kΩ / 1 Ω Artifacts</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<section id="overview">
+  <h2>1. Choosing Your Cable Configuration &amp; Terminal Protection Limits</h2>
+  <p>
+    When starting a Range Adjustment or Performance Verification run, <code>57xxCal</code> pauses in verified
+    <code>STANDBY</code> and asks which cabling method is connected between the Fluke Multifunction Calibrator
+    (<code>MFC</code>) and the HP / Agilent / Keysight <code>3458A</code> front terminals (confirm the 3458A
+    <code>FRONT / REAR</code> switch is pressed in to <code>FRONT</code>):
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Harness Option in <code>57xxCal</code></th>
+        <th>Conductors Connected</th>
+        <th>Hands-Free Functions Covered</th>
+        <th>When Manual Lead Action Is Required</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>5-Wire Pentahose (AUX -&gt; 3458A I)</code></td>
+        <td><code>OUT HI/LO</code>, <code>SENSE HI/LO</code>, plus <code>MFC AUX -&gt; 3458A AMPS (I)</code></td>
+        <td><code>DCV &lt;= 200 V</code>, <code>ACV &lt;= 140 V RMS</code>, all 17 <code>OHM</code> ranges, <code>DCI/ACI &lt;= 1.05 A</code></td>
+        <td>Unplug <code>3458A SENSE HI/LO</code> before <code>&gt; 200 V</code> peak HV; use external shunt above <code>1.05 A</code></td>
+      </tr>
+      <tr>
+        <td><code>6-Wire Hexahose (+ Guard / Shield)</code></td>
+        <td>Pentahose 5 wires + <code>MFC V-GUARD / Shield -&gt; 3458A GUARD</code></td>
+        <td>Same as Pentahose, with active guard shielding for <code>10 MΩ</code> / <code>100 MΩ</code> and low-level DCV/ACV</td>
+        <td>Unplug <code>3458A SENSE HI/LO</code> before <code>&gt; 200 V</code> peak HV; use external shunt above <code>1.05 A</code></td>
+      </tr>
+      <tr>
+        <td><code>Individual Leads (2W / 4W / AUX)</code></td>
+        <td>2W twisted pair, 4W Kelvin set, or <code>MFC AUX + LO</code> pair per function</td>
+        <td>Single active function family at a time (traditional manual procedure)</td>
+        <td><code>57xxCal</code> pauses in <code>STBY</code> between Voltage, 4W Ohms, Direct Current, HV, and Shunt</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="alert alert-danger">
+    <div class="alert-title">Critical HP 3458A Terminal Ratings (Never Exceed)</div>
+    <ul>
+      <li><code>INPUT HI</code> to <code>INPUT LO</code>: <code>±1,000 V</code> DC max, <code>700 V RMS</code> / <code>1,000 V</code> peak AC max, <code>1×10⁸ V·Hz</code> max, <code>100 kHz</code> max above <code>120 V</code>. (<code>AC1100V</code> at <code>750 V</code> RMS = <code>1,061 V</code> pk and <code>1,000 V</code> AC rows = <code>1,414 V</code> pk exceed 3458A specs and are blocked/skipped automatically.)</li>
+      <li><code>HI SENSE</code> &amp; <code>LO SENSE</code> to <code>INPUT LO</code>: rated <code>±200 V</code> peak (<code>±350 V</code> peak non-destructive)! When <code>EXTSENSE</code> is <code>OFF</code> on a Fluke 5700A/5720A, <code>MFC SENSE HI</code> is internally tied to <code>OUTPUT HI</code>. Always unplug <code>HI SENSE</code> and <code>LO SENSE</code> at the 3458A before energizing <code>&gt; 200 V</code> peak.</li>
+      <li><code>INPUT LO</code> to <code>GUARD</code>: rated <code>±200 V</code> peak (<code>±350 V</code> peak non-destructive).</li>
+      <li><code>AMPS (I)</code> to <code>INPUT LO</code>: <code>1.05 A</code> max measurement (<code>1.25 A</code> RMS / <code>1.5 A</code> peak front-panel fuse).</li>
+    </ul>
+  </div>
+</section>
+
+<section id="pentahose">
+  <h2>2. 5-Wire Pentahose &amp; 6-Wire Hexahose Connections</h2>
+  <p>
+    Building a low-thermal PTFE 5-conductor (<code>Pentahose</code>) or 6-conductor shielded (<code>Hexahose</code>)
+    umbilical lets you run low- and medium-voltage <code>DCV</code>, <code>ACV</code>, 2-wire/4-wire <code>OHM</code>,
+    and direct <code>DCI</code>/<code>ACI</code> (<code>&lt;= 1 A</code> via <code>MFC AUX -&gt; 3458A AMPS I</code>)
+    back-to-back without disturbing low-thermal binding post junctions.
+  </p>
+
+  <div class="grid-2">
+    <div>
+      <h3>5-Wire Pentahose (Meter Current Post to MFC AUX)</h3>
+      <svg class="diagram" viewBox="0 0 540 310" xmlns="http://www.w3.org/2000/svg">
+        <rect x="14" y="14" width="175" height="282" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="26" y="36" fill="#e2e8f0" font-size="12.5" font-weight="700">FLUKE 5700 / 5720A</text>
+        <text x="26" y="52" fill="#94a3b8" font-size="10.5">MFC Front Posts</text>
+
+        <rect x="351" y="14" width="175" height="282" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="363" y="36" fill="#e2e8f0" font-size="12.5" font-weight="700">HP / KEYSIGHT 3458A</text>
+        <text x="363" y="52" fill="#94a3b8" font-size="10.5">Front Terminals (FRONT)</text>
+
+        <rect x="234" y="64" width="72" height="184" rx="14" fill="#16243b" stroke="#38bdf8" stroke-width="1.5"/>
+        <text x="270" y="57" fill="#38bdf8" font-size="10" font-family="monospace" text-anchor="middle">5-WIRE PTFE</text>
+
+        <!-- 5 Wires -->
+        <line x1="170" y1="82" x2="370" y2="82" stroke="#ef4444" stroke-width="4"/>
+        <line x1="170" y1="118" x2="370" y2="118" stroke="#cbd5e1" stroke-width="4"/>
+        <line x1="170" y1="154" x2="370" y2="154" stroke="#f97316" stroke-width="4"/>
+        <line x1="170" y1="190" x2="370" y2="190" stroke="#38bdf8" stroke-width="4"/>
+        <line x1="170" y1="226" x2="370" y2="226" stroke="#facc15" stroke-width="4.5"/>
+
+        <rect x="212" y="203" width="116" height="17" rx="4" fill="#2d240e" stroke="#facc15" stroke-width="1"/>
+        <text x="270" y="215" fill="#facc15" font-size="9.5" font-family="monospace" text-anchor="middle">MFC AUX -&gt; 3458A I</text>
+
+        <!-- Left Posts -->
+        <circle cx="170" cy="82" r="7" fill="#ef4444"/><text x="156" y="86" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+        <circle cx="170" cy="118" r="7" fill="#cbd5e1"/><text x="156" y="122" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+        <circle cx="170" cy="154" r="7" fill="#f97316"/><text x="156" y="158" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">SENSE HI</text>
+        <circle cx="170" cy="190" r="7" fill="#38bdf8"/><text x="156" y="194" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">SENSE LO</text>
+        <circle cx="170" cy="226" r="7" fill="#facc15"/><text x="156" y="230" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
+        <circle cx="170" cy="262" r="6" fill="#475569"/><text x="156" y="266" fill="#64748b" font-size="10.5" font-family="monospace" text-anchor="end">V-GUARD</text>
+
+        <!-- Right Posts -->
+        <circle cx="370" cy="82" r="7" fill="#ef4444"/><text x="384" y="86" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT HI</text>
+        <circle cx="370" cy="118" r="7" fill="#cbd5e1"/><text x="384" y="122" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT LO</text>
+        <circle cx="370" cy="154" r="7" fill="#f97316"/><text x="384" y="158" fill="#f1f5f9" font-size="11" font-family="monospace">HI SENSE (≤200Vp)</text>
+        <circle cx="370" cy="190" r="7" fill="#38bdf8"/><text x="384" y="194" fill="#f1f5f9" font-size="11" font-family="monospace">LO SENSE</text>
+        <circle cx="370" cy="226" r="7" fill="#facc15"/><text x="384" y="230" fill="#f1f5f9" font-size="11" font-family="monospace">AMPS (I, 1A)</text>
+        <circle cx="370" cy="262" r="6" fill="#475569"/><text x="384" y="266" fill="#64748b" font-size="10.5" font-family="monospace">GUARD (open)</text>
+      </svg>
+    </div>
+
+    <div id="hexahose">
+      <h3>6-Wire Hexahose (Pentahose + V-GUARD / Shield Ground)</h3>
+      <svg class="diagram" viewBox="0 0 540 310" xmlns="http://www.w3.org/2000/svg">
+        <rect x="14" y="14" width="175" height="282" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="26" y="36" fill="#e2e8f0" font-size="12.5" font-weight="700">FLUKE 5700 / 5720A</text>
+        <text x="26" y="52" fill="#94a3b8" font-size="10.5">MFC Front Posts</text>
+
+        <rect x="351" y="14" width="175" height="282" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="363" y="36" fill="#e2e8f0" font-size="12.5" font-weight="700">HP / KEYSIGHT 3458A</text>
+        <text x="363" y="52" fill="#94a3b8" font-size="10.5">Front Terminals (FRONT)</text>
+
+        <rect x="234" y="64" width="72" height="214" rx="14" fill="#13312d" stroke="#34d399" stroke-width="1.5"/>
+        <text x="270" y="57" fill="#34d399" font-size="10" font-family="monospace" text-anchor="middle">PTFE + SHIELD</text>
+
+        <!-- 6 Wires -->
+        <line x1="170" y1="82" x2="370" y2="82" stroke="#ef4444" stroke-width="4"/>
+        <line x1="170" y1="118" x2="370" y2="118" stroke="#cbd5e1" stroke-width="4"/>
+        <line x1="170" y1="154" x2="370" y2="154" stroke="#f97316" stroke-width="4"/>
+        <line x1="170" y1="190" x2="370" y2="190" stroke="#38bdf8" stroke-width="4"/>
+        <line x1="170" y1="226" x2="370" y2="226" stroke="#facc15" stroke-width="4.5"/>
+        <line x1="170" y1="262" x2="370" y2="262" stroke="#34d399" stroke-width="3.5" stroke-dasharray="7,5"/>
+
+        <rect x="195" y="280" width="150" height="16" rx="4" fill="#0f2926" stroke="#34d399" stroke-width="1"/>
+        <text x="270" y="291" fill="#34d399" font-size="9" font-family="monospace" text-anchor="middle">Shield drain tied at MFC end</text>
+
+        <!-- Left Posts -->
+        <circle cx="170" cy="82" r="7" fill="#ef4444"/><text x="156" y="86" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+        <circle cx="170" cy="118" r="7" fill="#cbd5e1"/><text x="156" y="122" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+        <circle cx="170" cy="154" r="7" fill="#f97316"/><text x="156" y="158" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">SENSE HI</text>
+        <circle cx="170" cy="190" r="7" fill="#38bdf8"/><text x="156" y="194" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">SENSE LO</text>
+        <circle cx="170" cy="226" r="7" fill="#facc15"/><text x="156" y="230" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
+        <circle cx="170" cy="262" r="7" fill="#34d399"/><text x="156" y="266" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">V-GUARD/GND</text>
+
+        <!-- Right Posts -->
+        <circle cx="370" cy="82" r="7" fill="#ef4444"/><text x="384" y="86" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT HI</text>
+        <circle cx="370" cy="118" r="7" fill="#cbd5e1"/><text x="384" y="122" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT LO</text>
+        <circle cx="370" cy="154" r="7" fill="#f97316"/><text x="384" y="158" fill="#f1f5f9" font-size="11" font-family="monospace">HI SENSE (≤200Vp)</text>
+        <circle cx="370" cy="190" r="7" fill="#38bdf8"/><text x="384" y="194" fill="#f1f5f9" font-size="11" font-family="monospace">LO SENSE</text>
+        <circle cx="370" cy="226" r="7" fill="#facc15"/><text x="384" y="230" fill="#f1f5f9" font-size="11" font-family="monospace">AMPS (I, 1A)</text>
+        <circle cx="370" cy="262" r="7" fill="#34d399"/><text x="384" y="266" fill="#f1f5f9" font-size="11" font-family="monospace">GUARD</text>
+      </svg>
+    </div>
+  </div>
+
+  <ul>
+    <li>Use low-thermal copper spade lugs or clean tellurium-copper banana plugs on all signal posts; avoid nickel-plated brass plugs on sub-volt DCV and low-ohm points.</li>
+    <li>In a 6-wire Hexahose, connect <code>MFC V-GUARD</code> to <code>3458A GUARD</code> (remove any front-panel <code>LO</code>-to-<code>GUARD</code> shorting strap on the 3458A so guard current does not return through the signal <code>LO</code> lead), and terminate an outer braided shield at one end only to prevent ground loops.</li>
+    <li>At <code>100 MΩ</code>, <code>57xxCal</code> automatically commands <code>EXTSENSE OFF</code> on the calibrator and 2-wire <code>OHM</code> on the 3458A per the Series II V1.4 ROM rule, even while the 4-wire sense leads stay physically attached.</li>
+  </ul>
+</section>
+
+<section id="individual">
+  <h2>3. Individual Lead Methods (Per-Function Cabling)</h2>
+  <p>
+    If you do not have a bundled Pentahose/Hexahose cable, select <code>Individual Leads (2W / 4W / AUX)</code>.
+    <code>57xxCal</code> will pause in verified <code>STANDBY</code> whenever you need to move leads between functions:
+  </p>
+  <ul>
+    <li><code>DCV &amp; Low-Frequency ACV (&lt;= 10 kHz, &lt;= 200 V pk)</code>: Twisted shielded low-thermal copper pair from <code>MFC OUTPUT HI/LO</code> to <code>3458A INPUT HI/LO</code> (shield to <code>MFC V-GUARD -&gt; 3458A GUARD</code>). Allow 1–2 minutes after handling copper lugs for finger-warmth thermal EMFs to decay.</li>
+    <li><code>Higher-Frequency ACV (&gt; 10 kHz)</code>: Low-capacitance coaxial or twinax cable reduces capacitive loading and phase shift on upper ACV frequency points.</li>
+    <li><code>4-Wire Resistance (OHM, 1 Ω .. 100 MΩ)</code>: Connect <code>MFC OUTPUT HI/LO -&gt; 3458A INPUT HI/LO</code> and <code>MFC SENSE HI/LO -&gt; 3458A HI/LO SENSE</code> using shielded PTFE leads, plus <code>V-GUARD -&gt; GUARD</code> for <code>&gt;= 1 MΩ</code>.</li>
+    <li><code>Direct Current (DCI / ACI &lt;= 1.05 A)</code>: Twisted pair from <code>MFC AUX</code> (auxiliary current post) to <code>3458A AMPS (I)</code> and <code>MFC OUTPUT LO</code> to <code>3458A INPUT LO</code>.</li>
+  </ul>
+</section>
+
+<section id="hv-shunt">
+  <h2>4. High Voltage (&gt; 200 V Peak) &amp; High Current (&gt; 1.05 A External Shunt)</h2>
+  <div class="grid-2">
+    <div>
+      <h3>High Voltage (&gt; 200 V Peak): Unplug 3458A SENSE!</h3>
+      <svg class="diagram" viewBox="0 0 540 245" xmlns="http://www.w3.org/2000/svg">
+        <rect x="14" y="14" width="175" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="26" y="36" fill="#e2e8f0" font-size="12.5" font-weight="700">FLUKE 5700 / 5720A</text>
+        <rect x="351" y="14" width="175" height="217" rx="8" fill="#1b2740" stroke="#f87171" stroke-width="1.5"/>
+        <text x="363" y="36" fill="#fca5a5" font-size="12.5" font-weight="700">HP 3458A (HV 2W ONLY)</text>
+
+        <line x1="170" y1="74" x2="370" y2="74" stroke="#ef4444" stroke-width="4.5"/>
+        <line x1="170" y1="112" x2="370" y2="112" stroke="#cbd5e1" stroke-width="4.5"/>
+
+        <circle cx="170" cy="74" r="7" fill="#ef4444"/><text x="156" y="78" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+        <circle cx="170" cy="112" r="7" fill="#cbd5e1"/><text x="156" y="116" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+        <circle cx="170" cy="154" r="6" fill="#475569"/><text x="156" y="158" fill="#94a3b8" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI (=HI!)</text>
+        <circle cx="170" cy="190" r="6" fill="#475569"/><text x="156" y="194" fill="#94a3b8" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO</text>
+
+        <circle cx="370" cy="74" r="7" fill="#ef4444"/><text x="384" y="78" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT HI (1000Vp)</text>
+        <circle cx="370" cy="112" r="7" fill="#cbd5e1"/><text x="384" y="116" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT LO</text>
+        <rect x="360" y="142" width="156" height="48" rx="6" fill="#451a1a" stroke="#f87171" stroke-width="1.2"/>
+        <text x="438" y="162" fill="#fca5a5" font-size="10.5" font-family="monospace" font-weight="700" text-anchor="middle">UNPLUG HI &amp; LO SENSE!</text>
+        <text x="438" y="180" fill="#fbbf24" font-size="9.5" font-family="monospace" text-anchor="middle">(3458A SENSE &lt;= 200 Vpk)</text>
+      </svg>
+      <p>
+        Before <code>220 V</code> / <code>1,000 V</code> DC or <code>200 V .. 600 V</code> RMS AC, unclip
+        <code>HI SENSE</code> and <code>LO SENSE</code> from the 3458A and verify HV-insulated leads on
+        <code>OUTPUT HI/LO -&gt; INPUT HI/LO</code>.
+      </p>
+    </div>
+
+    <div>
+      <h3>Current &gt; 1.05 A (2 A Range via 4-Terminal Shunt)</h3>
+      <svg class="diagram" viewBox="0 0 540 245" xmlns="http://www.w3.org/2000/svg">
+        <rect x="14" y="14" width="160" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="24" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 5700 / 5720A</text>
+        <rect x="366" y="14" width="160" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="376" y="36" fill="#e2e8f0" font-size="12" font-weight="700">HP 3458A (DCV/ACV)</text>
+
+        <rect x="218" y="88" width="104" height="76" rx="8" fill="#1e293b" stroke="#facc15" stroke-width="1.8"/>
+        <text x="270" y="122" fill="#facc15" font-size="11.5" font-family="monospace" font-weight="700" text-anchor="middle">4W SHUNT</text>
+        <text x="270" y="142" fill="#cbd5e1" font-size="10" font-family="monospace" text-anchor="middle">(e.g. Fluke A40B)</text>
+
+        <line x1="158" y1="104" x2="218" y2="104" stroke="#facc15" stroke-width="4.5"/>
+        <line x1="158" y1="148" x2="218" y2="148" stroke="#cbd5e1" stroke-width="4.5"/>
+        <line x1="322" y1="104" x2="382" y2="104" stroke="#ef4444" stroke-width="3.5"/>
+        <line x1="322" y1="148" x2="382" y2="148" stroke="#cbd5e1" stroke-width="3.5"/>
+
+        <circle cx="158" cy="104" r="7" fill="#facc15"/><text x="144" y="108" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
+        <circle cx="158" cy="148" r="7" fill="#cbd5e1"/><text x="144" y="152" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+        <circle cx="382" cy="104" r="7" fill="#ef4444"/><text x="396" y="108" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT HI</text>
+        <circle cx="382" cy="148" r="7" fill="#cbd5e1"/><text x="396" y="152" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT LO</text>
+      </svg>
+      <p>
+        Enter the calibrated shunt resistance under <code>Ext Shunt (&gt; 1 A)</code>. <code>57xxCal</code> measures
+        shunt voltage on <code>3458A INPUT HI/LO</code> and scales readings by <code>1 / R_shunt</code>.
+      </p>
+    </div>
+  </div>
+</section>
+
+<section id="zero">
+  <h2>5. Phase 1 — Internal Zero Calibration (<code>CAL_ZERO</code>)</h2>
+  <ol>
+    <li>Warm up the Fluke 5700A/5720A/5730A for at least 2 hours in a draft-free lab environment.</li>
+    <li>Confirm the calibrator is in <code>STANDBY</code> and set the rear-panel <code>CALIBRATION</code> switch to <code>ENABLE</code> (on 5730A, <code>57xxCal</code> unlocks <code>CAL_SECURE</code> automatically).</li>
+    <li>Disconnect <em>all</em> test leads from <code>OUTPUT HI/LO</code>, <code>SENSE HI/LO</code>, and <code>AUX</code> so no external loop or capacitance loads the binding posts during internal zeroing.</li>
+    <li>Wait 1–2 minutes for binding-post thermal EMFs to settle, then confirm the gate in <code>57xxCal</code>.</li>
+  </ol>
+</section>
+
+<section id="artifacts">
+  <h2>6. Phase 2 — External Artifact Calibration (<code>10 V</code>, <code>10 kΩ</code>, <code>1 Ω</code>)</h2>
+  <div class="alert alert-warn">
+    <div class="alert-title">Important Bank &amp; Range-Trim Order</div>
+    <code>CAL_STORE</code> swaps the active/previous EEPROM calibration bank and resets all <code>TW1..TW60</code>
+    range multipliers to <code>1.0</code>. Always capture a Vault backup first, run Artifact Calibration
+    <em>before</em> 3458A Range Adjustment, and allow at least 2 minutes of thermal settling after touching
+    low-thermal spade lugs.
+  </div>
+
+  <div class="grid-2">
+    <div>
+      <h3>+10 V &amp; Reversed -10 V DC Reference (Fluke 732B)</h3>
+      <svg class="diagram" viewBox="0 0 540 225" xmlns="http://www.w3.org/2000/svg">
+        <rect x="14" y="14" width="175" height="197" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="26" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 5700 / 5720A</text>
+        <rect x="351" y="14" width="175" height="197" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="363" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 732B 10 V STD</text>
+
+        <path d="M170,68 C250,68 290,82 370,82" fill="none" stroke="#ef4444" stroke-width="3.5"/>
+        <path d="M170,104 C250,104 290,82 370,82" fill="none" stroke="#f97316" stroke-width="3.5"/>
+        <path d="M170,140 C250,140 290,154 370,154" fill="none" stroke="#cbd5e1" stroke-width="3.5"/>
+        <path d="M170,176 C250,176 290,154 370,154" fill="none" stroke="#38bdf8" stroke-width="3.5"/>
+
+        <circle cx="170" cy="68" r="6.5" fill="#ef4444"/><text x="156" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+        <circle cx="170" cy="104" r="6.5" fill="#f97316"/><text x="156" y="108" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI</text>
+        <circle cx="170" cy="140" r="6.5" fill="#cbd5e1"/><text x="156" y="144" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+        <circle cx="170" cy="176" r="6.5" fill="#38bdf8"/><text x="156" y="180" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO</text>
+
+        <circle cx="370" cy="82" r="7" fill="#ef4444"/><text x="384" y="86" fill="#f1f5f9" font-size="11" font-family="monospace">+10 V HI</text>
+        <circle cx="370" cy="154" r="7" fill="#cbd5e1"/><text x="384" y="158" fill="#f1f5f9" font-size="11" font-family="monospace">10 V LO</text>
+      </svg>
+      <p>
+        Step 2.2 wires <code>OUTPUT HI + SENSE HI -&gt; 732B +10 V</code> and <code>OUTPUT LO + SENSE LO -&gt; 732B LO</code>
+        using low-thermal PTFE/tellurium-copper spade leads. Step 2.3 reverses polarity at the 732B posts and waits
+        <code>&gt;= 2 min</code> for thermal EMF stabilization.
+      </p>
+    </div>
+
+    <div>
+      <h3>10 kΩ &amp; 1 Ω 4-Wire Standards (Fluke 742A-10k / 742A-1)</h3>
+      <svg class="diagram" viewBox="0 0 540 225" xmlns="http://www.w3.org/2000/svg">
+        <rect x="14" y="14" width="175" height="197" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="26" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 5700 / 5720A</text>
+        <rect x="351" y="14" width="175" height="197" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="363" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 742A 4W STD</text>
+
+        <line x1="170" y1="68" x2="370" y2="68" stroke="#ef4444" stroke-width="3.5"/>
+        <line x1="170" y1="104" x2="370" y2="104" stroke="#f97316" stroke-width="3.5"/>
+        <line x1="170" y1="140" x2="370" y2="140" stroke="#38bdf8" stroke-width="3.5"/>
+        <line x1="170" y1="176" x2="370" y2="176" stroke="#cbd5e1" stroke-width="3.5"/>
+
+        <circle cx="170" cy="68" r="6.5" fill="#ef4444"/><text x="156" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+        <circle cx="170" cy="104" r="6.5" fill="#f97316"/><text x="156" y="108" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI</text>
+        <circle cx="170" cy="140" r="6.5" fill="#38bdf8"/><text x="156" y="144" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO</text>
+        <circle cx="170" cy="176" r="6.5" fill="#cbd5e1"/><text x="156" y="180" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+
+        <circle cx="370" cy="68" r="6.5" fill="#ef4444"/><text x="384" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace">I+ (Current)</text>
+        <circle cx="370" cy="104" r="6.5" fill="#f97316"/><text x="384" y="108" fill="#f1f5f9" font-size="10.5" font-family="monospace">V+ (Potential)</text>
+        <circle cx="370" cy="140" r="6.5" fill="#38bdf8"/><text x="384" y="144" fill="#f1f5f9" font-size="10.5" font-family="monospace">V- (Potential)</text>
+        <circle cx="370" cy="176" r="6.5" fill="#cbd5e1"/><text x="384" y="180" fill="#f1f5f9" font-size="10.5" font-family="monospace">I- (Current)</text>
+      </svg>
+      <p>
+        Wire <code>OUTPUT HI/LO</code> to the outer current posts (<code>I+/I-</code>), <code>SENSE HI/LO</code> to
+        the inner potential posts (<code>V+/V-</code>), and <code>V-GUARD</code> to the 742A case/guard terminal.
+        After <code>1 Ω</code>, disconnect all leads for internal <code>CAL_ADJ</code> transfer.
+      </p>
+    </div>
+  </div>
+</section>
+
+</main>
+</body>
+</html>
