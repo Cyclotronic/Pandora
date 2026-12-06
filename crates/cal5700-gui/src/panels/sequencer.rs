@@ -4,7 +4,7 @@
 
 use crate::app::{Cal5700App, ProcedurePreset, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
-use cal5700_core::{manual_specs::CalInterval, EngineCommand, LogLevel};
+use cal5700_core::{manual_specs::CalInterval, CableHarnessMode, EngineCommand, LogLevel};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_plot::{HLine, Legend, Line, LineStyle, Plot, Points};
 
@@ -505,6 +505,40 @@ impl SequencerPanel {
                                             );
                                         });
                                     ui.checkbox(&mut app.config.meter_has_opt002, "3458A Opt 002");
+                                });
+                                ui.end_row();
+
+                                ui.label("Test Lead Harness:");
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("seq_cable_harness")
+                                        .selected_text(app.config.cable_harness.label())
+                                        .width(215.0)
+                                        .show_ui(ui, |ui| {
+                                            for mode in [
+                                                CableHarnessMode::IndividualLeads,
+                                                CableHarnessMode::Pentahose5Wire,
+                                                CableHarnessMode::Hexahose6WireGuard,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut app.config.cable_harness,
+                                                    mode,
+                                                    mode.label(),
+                                                );
+                                            }
+                                        });
+                                    if ui
+                                        .button("Cable Diagram...")
+                                        .on_hover_text(
+                                            "View beginner wiring guide for 5-Wire Pentahose (AUX -> 3458A I) and 6-Wire Hexahose (+ V-GUARD)",
+                                        )
+                                        .clicked()
+                                    {
+                                        app.wiring_guide_tab = match app.config.cable_harness {
+                                            CableHarnessMode::Hexahose6WireGuard => 1,
+                                            _ => 0,
+                                        };
+                                        app.wiring_guide_modal_open = true;
+                                    }
                                 });
                                 ui.end_row();
 

@@ -6,7 +6,7 @@ use crate::app::EndpointFormState;
 use crate::theme::ThemeMode;
 use crate::AppFlavor;
 use cal5700_core::manual_specs::CalInterval;
-use cal5700_core::{Cal72MonitorConfig, WebSecurityConfig};
+use cal5700_core::{CableHarnessMode, Cal72MonitorConfig, WebSecurityConfig};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +22,8 @@ pub struct SavedBenchPreset {
     pub artifact_10v_neg: f64,
     pub artifact_10k_ohm: f64,
     pub artifact_1_ohm: f64,
+    #[serde(default)]
+    pub cable_harness: CableHarnessMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -44,6 +46,8 @@ pub struct SavedWorkflowPreset {
     pub ambient_temp_c: f64,
     pub ref_spec_interval: CalInterval,
     pub output_dir_text: String,
+    #[serde(default)]
+    pub cable_harness: CableHarnessMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +83,8 @@ pub struct LastSessionSnapshot {
     pub cal72_monitor: Option<Cal72MonitorConfig>,
     #[serde(default)]
     pub web_security: WebSecurityConfig,
+    #[serde(default)]
+    pub cable_harness: CableHarnessMode,
 }
 
 fn default_dark_theme() -> bool {
@@ -138,6 +144,7 @@ impl UserProfilesStore {
                     artifact_10v_neg: -10.0,
                     artifact_10k_ohm: 10_000.0,
                     artifact_1_ohm: 1.0,
+                    cable_harness: CableHarnessMode::IndividualLeads,
                 },
                 SavedBenchPreset {
                     name: "Prologix TCP (Factory PAD 4 & 22)".into(),
@@ -150,6 +157,7 @@ impl UserProfilesStore {
                     artifact_10v_neg: -10.0,
                     artifact_10k_ohm: 10_000.0,
                     artifact_1_ohm: 1.0,
+                    cable_harness: CableHarnessMode::IndividualLeads,
                 },
             ],
             workflow_presets: Vec::new(),
@@ -321,6 +329,7 @@ mod tests {
             artifact_10v_neg: -10.0000121,
             artifact_10k_ohm: 10000.015,
             artifact_1_ohm: 1.000004,
+            cable_harness: CableHarnessMode::Pentahose5Wire,
         });
         assert_eq!(store.bench_presets.len(), 1);
 
@@ -337,6 +346,7 @@ mod tests {
             artifact_10v_neg: -10.0,
             artifact_10k_ohm: 10000.0,
             artifact_1_ohm: 1.0,
+            cable_harness: CableHarnessMode::Hexahose6WireGuard,
         });
         assert_eq!(store.bench_presets.len(), 1);
         assert_eq!(
@@ -363,6 +373,7 @@ mod tests {
             ambient_temp_c: 23.0,
             ref_spec_interval: CalInterval::Days90,
             output_dir_text: "reports".into(),
+            cable_harness: CableHarnessMode::Pentahose5Wire,
         });
 
         store.save_to(&tmp).expect("save local presets");

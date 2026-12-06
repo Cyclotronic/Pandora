@@ -4,7 +4,8 @@
 use crate::{
     cal72_monitor::{Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis},
     manual_specs::CalInterval,
-    CalibrationPhase, CalibratorBackupManifest, SampleBurstStats, SpecGrade, WiringGroup,
+    CableHarnessMode, CalibrationPhase, CalibratorBackupManifest, SampleBurstStats, SpecGrade,
+    WiringGroup,
 };
 use cal5700_instruments::{
     hp3458a::Meter3458ABackup, CalFunction, CalibratorLiveState, CalibratorModel,
@@ -38,6 +39,9 @@ pub struct RunConfiguration {
     pub enabled_functions: Vec<String>,
     /// Optional external shunt resistance (Ohms, e.g. `0.1`) for current points > 1.05 A.
     pub external_shunt_ohms: Option<f64>,
+    /// Physical lead/umbilical harness mode (`individual_leads`, `pentahose5_wire`, `hexahose6_wire_guard`).
+    #[serde(default)]
+    pub cable_harness: CableHarnessMode,
     /// Reference specification interval for 3458A TUR calculations.
     pub ref_spec_interval: CalInterval,
     pub meter_has_opt002: bool,
@@ -66,6 +70,7 @@ impl Default for RunConfiguration {
             artifact_1_ohm: 1.000_000,
             enabled_functions: vec!["DCV".to_string()],
             external_shunt_ohms: None,
+            cable_harness: CableHarnessMode::IndividualLeads,
             ref_spec_interval: CalInterval::Days90,
             meter_has_opt002: false,
             output_dir: PathBuf::from("reports"),

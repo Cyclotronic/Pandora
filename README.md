@@ -18,15 +18,16 @@ checksums are published on the
 > [!CAUTION]
 > Hardware safety notice for versions `0.2.0` and earlier: if you downloaded
 > `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`, replace them with
-> [`v0.2.1`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.1) before
+> [`v0.2.2`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.2) before
 > running high-voltage ACV or closed-loop range adjustment against a physical HP
 > 3458A. Earlier builds included Fluke Service Manual ACV points at `750 V` RMS
 > (`1,061 V` peak on `AC1100V`) and `1,000 V` RMS (`1,414 V` peak in `ACV`
 > verification), which exceed the HP 3458A `700 V` RMS / `1,000 V` peak input
 > rating (`1,200 V` peak non-destructive), and could refuse VXI-11 `STBY` after
-> a read timeout. Version `0.2.1` enforces HP 3458A input envelopes across all
-> four crates, verifies `FUNC?` and `OUT?` before `OPER`, bounds closed-loop
-> `INCR` trims to `0.5%`, and guarantees `STBY` transmission after timeouts.
+> a read timeout. Versions `0.2.1` and newer enforce HP 3458A input envelopes
+> across all four crates, verify `FUNC?` and `OUT?` before `OPER`, bound
+> closed-loop `INCR` trims to `0.5%`, and guarantee `STBY` transmission after
+> timeouts.
 
 ## The two tools and where they live
 
@@ -51,6 +52,44 @@ simultaneously on the same machine.
 ![57xxCal Tolerance Gauge and Verification Table](docs/screenshots/57xx_cal_dark.png)
 
 ![57xxCal Guided Chapter 3 Calibration Workflow](docs/screenshots/57xx_workflow_dark.png)
+
+#### Bench cabling: 5-wire Pentahose and 6-wire Hexahose (`MFC AUX` to `3458A I`)
+
+Instead of moving two banana leads back and forth between voltage, 4-wire
+resistance, and current posts, you can connect a 5-conductor low-thermal PTFE
+harness (`Pentahose`) or 6-conductor shielded harness (`Hexahose`) between the
+Fluke 5700A, 5720A, or 5730A (`MFC`) and the HP 3458A front terminals (`FRONT /
+REAR` switch set to `FRONT`):
+
+![57xxCal 5-Wire Pentahose and 6-Wire Hexahose Bench Cabling Guide](docs/screenshots/pentahose_hexahose_wiring.png)
+
+| Conductor | Fluke 5700A / 5720A / 5730A (`MFC`) | HP / Agilent / Keysight 3458A | Harness | Purpose and limit |
+| :--- | :--- | :--- | :--- | :--- |
+| Wire 1 | `OUTPUT HI` | `INPUT HI` (`V / Ω`) | Pentahose & Hexahose | Voltage and 2W/4W resistance source HI (`±1,000 V` DC, `700 V` RMS AC max) |
+| Wire 2 | `OUTPUT LO` | `INPUT LO` | Pentahose & Hexahose | Common return LO for voltage, resistance, and current |
+| Wire 3 | `SENSE HI` | `HI SENSE` (`Ω 4W`) | Pentahose & Hexahose | 4-wire Kelvin sense HI (`±200 V` peak rated / `±350 V` peak non-destructive to LO) |
+| Wire 4 | `SENSE LO` | `LO SENSE` (`Ω 4W`) | Pentahose & Hexahose | 4-wire Kelvin sense LO (`±200 V` peak rated to LO) |
+| Wire 5 | `AUX` (`AUX CURRENT`) | `AMPS` (`I`) | Pentahose & Hexahose | Direct current output up to `1.05 A` (`1 A` fused input; `57xxCal` sets `CUR_POST AUX`) |
+| Wire 6 | `V-GUARD` / `GND` (shield drain at MFC end) | `GUARD` | Hexahose only | Active guard and outer cable shield to cut `10 MΩ` / `100 MΩ` leakage and mains pickup |
+
+Select `5-Wire Pentahose (AUX -> 3458A I)` or `6-Wire Hexahose (+ Guard /
+Shield)` under `Test Lead Harness` in `57xxCal` (or click `Cable Diagram...` to
+inspect the pinout in the app):
+
+- Hands-free coverage up to `200 V` peak: all `DCV` points up to `200 V`, `ACV`
+  points up to `140 V` RMS (`200 V` peak), all 17 `OHM` ranges (`1 Ω` to
+  `100 MΩ`), and all `DCI` and `ACI` ranges up to `1 A` run continuously with no
+  manual lead swaps.
+- High-voltage steps above `200 V` peak (`200 V` to `600 V` RMS AC and `220 V`
+  to `1,000 V` DC): when `EXTSENSE` is `OFF` on a 5700A or 5720A, `SENSE HI` is
+  internally tied to `OUTPUT HI`, while the 3458A `HI/LO SENSE` terminals are
+  rated to `±200 V` peak (`±350 V` peak non-destructive). `57xxCal`
+  automatically pauses in verified `STBY` before any `> 200 V` peak step and
+  prompts you to unplug `HI SENSE` and `LO SENSE` at the 3458A.
+- Current above `1.05 A` (`2 A` range): exceeds the 3458A `1 A` fused `AMPS (I)`
+  input. Route `MFC AUX` and `OUTPUT LO` through an external 4-terminal current
+  shunt (`<= 100 V` drop) and connect the shunt potential sense leads to `3458A
+  INPUT HI/LO`.
 
 ### 2. `3458aStudy`: Multi-unit HP, Agilent, and Keysight 3458A CAL? 72 and U180 stability lab
 
@@ -325,18 +364,19 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.2.1 passes 74 automated unit and integration tests covering transport
+Version 0.2.2 passes 75 automated unit and integration tests covering transport
 framing and HP 3458A input-protection write gates (`<= 1000 V DC`, `<= 700 V RMS`
 and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct
-current), HPL `FUNC?` and Series II `OUT?` pre-`OPER` verification, `0.5%`
-open-lead range trim protection, 40-range closed-loop adjustment and 104-point
-verification tables, multi-3458A `CAL? 72` and `U180` windowed/iso-thermal
-analysis, external log ingestion, salted `SHA-256` Web PIN authentication and
-Emergency `STBY` safety bypass, `SHA-256` backup tamper detection and guarded
-`SETCCO` restore, vector PDF generation, and headless UI rendering across Dark
-and Light themes. Live bench runs require a compatible VISA runtime or
-Prologix/VXI-11 gateway; always verify a fresh backup in the Cal Data Vault
-before unlocking EEPROM adjustment on physical hardware.
+current), 5-wire Pentahose and 6-wire Hexahose wiring-gate unification with
+automatic `> 200 V` peak `SENSE` disconnect gating, HPL `FUNC?` and Series II
+`OUT?` pre-`OPER` verification, `0.5%` open-lead range trim protection, 40-range
+closed-loop adjustment and 104-point verification tables, multi-3458A `CAL? 72`
+and `U180` windowed/iso-thermal analysis, external log ingestion, salted
+`SHA-256` Web PIN authentication and Emergency `STBY` safety bypass, `SHA-256`
+backup tamper detection and guarded `SETCCO` restore, vector PDF generation, and
+headless UI rendering across Dark and Light themes. Live bench runs require a
+compatible VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup
+in the Cal Data Vault before unlocking EEPROM adjustment on physical hardware.
 
 ## Project policies
 

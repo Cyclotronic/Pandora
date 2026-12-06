@@ -404,6 +404,8 @@ pub struct Cal5700App {
     pub config_bundle_modal_open: bool,
     pub config_bundle_is_import: bool,
     pub config_bundle_path_text: String,
+    pub wiring_guide_modal_open: bool,
+    pub wiring_guide_tab: usize,
 
     // Automated Visual QA Tour
     pub screenshot_tour: Option<ScreenshotTour>,
@@ -594,6 +596,8 @@ impl Cal5700App {
             config_bundle_modal_open: false,
             config_bundle_is_import: false,
             config_bundle_path_text: flavor.default_bundle_filename().to_string(),
+            wiring_guide_modal_open: false,
+            wiring_guide_tab: 0,
             screenshot_tour: None,
         }
     }
@@ -807,6 +811,7 @@ impl Cal5700App {
             cal72_log_dir_text: self.cal72_log_dir_text.clone(),
             cal72_monitor: Some(self.build_cal72_config()),
             web_security: self.web_security.clone(),
+            cable_harness: self.config.cable_harness,
         }
     }
 
@@ -889,6 +894,7 @@ impl Cal5700App {
                 }
             }
             self.web_security = snap.web_security.clone();
+            self.config.cable_harness = snap.cable_harness;
             self.sync_config_from_forms();
         }
         self.profiles_store = store;
@@ -983,6 +989,7 @@ impl Cal5700App {
             artifact_10v_neg: self.config.artifact_10v_neg,
             artifact_10k_ohm: self.config.artifact_10k_ohm,
             artifact_1_ohm: self.config.artifact_1_ohm,
+            cable_harness: self.config.cable_harness,
         });
         self.persist_local_state();
         self.preset_status_note = Some(format!("Saved bench setup '{trimmed}'."));
@@ -1000,6 +1007,7 @@ impl Cal5700App {
             self.config.artifact_10v_neg = p.artifact_10v_neg;
             self.config.artifact_10k_ohm = p.artifact_10k_ohm;
             self.config.artifact_1_ohm = p.artifact_1_ohm;
+            self.config.cable_harness = p.cable_harness;
             self.sync_config_from_forms();
             self.persist_local_state();
             self.preset_status_note = Some(format!("Loaded bench setup '{}'.", p.name));
@@ -1039,6 +1047,7 @@ impl Cal5700App {
             ambient_temp_c: self.config.ambient_temp_c,
             ref_spec_interval: self.config.ref_spec_interval,
             output_dir_text: self.output_dir_text.clone(),
+            cable_harness: self.config.cable_harness,
         });
         self.persist_local_state();
         self.preset_status_note = Some(format!("Saved workflow preset '{trimmed}'."));
@@ -1065,6 +1074,7 @@ impl Cal5700App {
             self.config.ambient_temp_c = p.ambient_temp_c;
             self.config.ref_spec_interval = p.ref_spec_interval;
             self.output_dir_text = p.output_dir_text;
+            self.config.cable_harness = p.cable_harness;
             self.sync_config_from_forms();
             self.persist_local_state();
             self.preset_status_note = Some(format!("Loaded workflow preset '{}'.", p.name));
@@ -1672,6 +1682,13 @@ impl Cal5700App {
                 3,
                 "57xx_07_fresh_session_modal_dark.png",
             ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                4,
+                "57xx_08_pentahose_hexahose_modal_dark.png",
+            ),
         ];
 
         let study3458a_plan: &[(ThemeMode, DriftLabSubView, usize, bool, u8, &str)] = &[
@@ -1785,6 +1802,10 @@ impl Cal5700App {
                 self.plot_tab = p_tab;
                 self.config_modal_open = modal_kind == 2;
                 self.fresh_session_modal_open = modal_kind == 3;
+                self.wiring_guide_modal_open = modal_kind == 4;
+                if modal_kind == 4 {
+                    self.wiring_guide_tab = 1; // 6-Wire Hexahose (+ V-GUARD / Shield + MFC AUX -> 3458A I)
+                }
                 self.pending_gate = None;
             }
             AppFlavor::Study3458a => {
@@ -1799,6 +1820,10 @@ impl Cal5700App {
                 self.cal72_stack_per_unit_cards = small_mult;
                 self.config_modal_open = modal_kind == 2;
                 self.fresh_session_modal_open = modal_kind == 3;
+                self.wiring_guide_modal_open = modal_kind == 4;
+                if modal_kind == 4 {
+                    self.wiring_guide_tab = 1; // 6-Wire Hexahose (+ V-GUARD / Shield + MFC AUX -> 3458A I)
+                }
                 self.pending_gate = None;
             }
         }

@@ -40,6 +40,31 @@ pub enum CalibrationPhase {
     PerformanceVerification,
 }
 
+/// Bench test-lead or multi-conductor harness style between the Fluke 5700/5720/5730A (MFC)
+/// and the HP / Agilent / Keysight 3458A.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CableHarnessMode {
+    /// Separate 2-wire voltage, 4-wire Kelvin resistance, and `MFC AUX -> 3458A I` lead setups.
+    #[default]
+    IndividualLeads,
+    /// 5-conductor "pentahose" bundle (`OUTPUT HI/LO`, `SENSE HI/LO`, and `MFC AUX -> 3458A AMPS I`)
+    /// covering `DCV <= 200 V`, `ACV <= 140 V RMS`, `OHM`, and `DCI/ACI <= 1.05 A` without swapping leads.
+    Pentahose5Wire,
+    /// 6-conductor "hexahose" bundle adding `MFC V-GUARD` / braided shield ground -> `3458A GUARD`.
+    Hexahose6WireGuard,
+}
+
+impl CableHarnessMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::IndividualLeads => "Individual Leads (2W / 4W / AUX)",
+            Self::Pentahose5Wire => "5-Wire Pentahose (AUX -> 3458A I)",
+            Self::Hexahose6WireGuard => "6-Wire Hexahose (+ Guard / Shield)",
+        }
+    }
+}
+
 /// Physical lead-connection group requiring an explicit operator confirmation gate before switching.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum WiringGroup {
@@ -49,12 +74,20 @@ pub enum WiringGroup {
     Artifact10V { reversed_polarity: bool },
     /// External 4-wire resistance artifact (`Fluke 742A-10k` or `742A-1`).
     ArtifactResistance4W { nominal_ohms: u32 },
-    /// 5700/5720A `OUTPUT` (+ `SENSE` 4W) to 3458A Voltage input (`DCV` / `ACV`).
+    /// 5700/5720A `OUTPUT HI/LO` 2-wire leads to 3458A `INPUT HI/LO` (`<= 200 V` peak).
     DmmVoltageLeads,
+    /// High-voltage (`> 200 V` peak: `220 V / 1000 V` DC or `200 V..600 V` RMS AC) 2-wire setup
+    /// requiring `3458A SENSE HI/LO` (`<= 200 V` pk rated) to be physically unplugged.
+    DmmHighVoltage2WireLeads,
     /// 5700/5720A `OUTPUT` + `SENSE` 4-wire low-thermal leads to 3458A `OHMF` (4W) / `OHM` (100 MOhm).
     DmmResistance4WLeads,
-    /// 5700/5720A `AUX CURRENT` (or `5725A`) + `LO` to 3458A `I` terminal (<= 1 A) or precision current shunt (> 1 A).
+    /// 5700/5720A `AUX CURRENT` + `LO` to 3458A `AMPS (I)` terminal (`<= 1.05 A`) or precision shunt (`> 1.05 A`).
     DmmCurrentLeads { external_shunt_ohms: Option<f64> },
+    /// 5-conductor "pentahose" umbilical (`OUTPUT HI/LO`, `SENSE HI/LO`, plus `MFC AUX -> 3458A AMPS I`)
+    /// for hands-free `DCV <= 200 V`, `ACV <= 140 V RMS`, `OHM`, and `DCI/ACI <= 1.05 A`.
+    DmmPentahose5Wire,
+    /// 6-conductor "hexahose" umbilical (5-wire pentahose plus `MFC V-GUARD / Shield -> 3458A GUARD`).
+    DmmHexahose6Wire,
 }
 
 /// Quality grade relative to the active specification limit.

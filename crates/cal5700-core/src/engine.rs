@@ -7,7 +7,7 @@ use crate::{
         EngineChannels, EngineCommand, EngineEvent, GateDecision, LiveSampleEvent, LogLevel,
         OperatorGate, RangePointResult, RunConfiguration, SampleStage,
     },
-    report, vault, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
+    report, vault, CableHarnessMode, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
 };
 use cal5700_instruments::{
     fluke5700::Fluke5700Driver,
@@ -37,6 +37,43 @@ const MAX_RANGE_TRIM_REL_FRACTION: f64 = 0.005;
 
 /// Maximum permissible voltage drop across an external current shunt fed into HP 3458A `HI/LO`.
 const MAX_SHUNT_BURDEN_VOLTS: f64 = 100.0;
+
+/// Maximum peak voltage (`±200 V` peak rated, `±350 V` peak non-destructive) permitted on
+/// HP 3458A `SENSE HI/LO` and `LO-to-GUARD` while a 5-wire pentahose or 6-wire hexahose is attached.
+const HP3458A_SENSE_MAX_PEAK_VOLTS: f64 = 200.0;
+
+fn required_dmm_wiring_group(
+    harness: CableHarnessMode,
+    func_code: &str,
+    max_mag: f64,
+    active_shunt_ohms: Option<f64>,
+) -> WiringGroup {
+    if (func_code == "DCI" || func_code == "ACI") && active_shunt_ohms.is_some() {
+        return WiringGroup::DmmCurrentLeads {
+            external_shunt_ohms: active_shunt_ohms,
+        };
+    }
+    let v_peak = match func_code {
+        "DCV" => max_mag.abs(),
+        "ACV" => max_mag.abs() * std::f64::consts::SQRT_2,
+        _ => 0.0,
+    };
+    if (func_code == "DCV" || func_code == "ACV") && v_peak > HP3458A_SENSE_MAX_PEAK_VOLTS + 1e-6 {
+        return WiringGroup::DmmHighVoltage2WireLeads;
+    }
+    match harness {
+        CableHarnessMode::Pentahose5Wire => WiringGroup::DmmPentahose5Wire,
+        CableHarnessMode::Hexahose6WireGuard => WiringGroup::DmmHexahose6Wire,
+        CableHarnessMode::IndividualLeads => match func_code {
+            "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
+            "OHM" => WiringGroup::DmmResistance4WLeads,
+            "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
+                external_shunt_ohms: None,
+            },
+            _ => WiringGroup::OpenTerminals,
+        },
+    }
+}
 
 fn validate_point_against_3458a_specs(
     func_code: &str,
@@ -303,26 +340,38 @@ fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             ),
         ),
         WiringGroup::DmmVoltageLeads => (
-            "Connect 5700/5720A Voltage Output -> HP 3458A Input HI/LO".to_string(),
-            "1. DISCONNECT all leads from HP 3458A SENSE HI/LO (rated <= 200 V pk / 350 V pk non-destructive!) and AMPS (I) before applying voltage.\n2. Connect low-thermal copper leads from 5700/5720A OUTPUT HI/LO to HP 3458A Front INPUT HI/LO only.\n3. Confirm the HP 3458A Front/Rear terminal switch is set to FRONT.".to_string(),
+            "Connect MFC Voltage Output -> HP 3458A Input HI/LO (2-Wire, <= 200 V pk)".to_string(),
+            "1. Connect low-thermal copper leads from 5700/5720A OUTPUT HI/LO to HP 3458A Front INPUT HI/LO.\n2. Keep HP 3458A SENSE HI/LO and AMPS (I) open (or switch Harness Mode to 5-Wire Pentahose / 6-Wire Hexahose for hands-free <= 200 V pk runs).\n3. Confirm the HP 3458A Front/Rear terminal switch is set to FRONT.".to_string(),
+        ),
+        WiringGroup::DmmHighVoltage2WireLeads => (
+            "High Voltage (> 200 V pk): Unplug 3458A SENSE HI/LO -> 2-Wire INPUT HI/LO Only".to_string(),
+            "1. UNPLUG SENSE HI and SENSE LO at the HP 3458A! When 5700/5720A EXTSENSE is OFF, MFC SENSE HI carries full OUTPUT HI voltage while 3458A SENSE HI/LO is rated <= 200 V pk (350 V pk non-destructive).\n2. Leave ONLY insulated HV leads from MFC OUTPUT HI/LO to HP 3458A Front INPUT HI/LO (rated 1000 V DC / 700 V RMS AC).\n3. Confirm HP 3458A Front/Rear switch is set to FRONT.".to_string(),
         ),
         WiringGroup::DmmResistance4WLeads => (
             "Connect 4-Wire Kelvin Resistance Leads -> HP 3458A OHMF (HI/LO + SENSE)".to_string(),
-            "1. Connect 5700/5720A OUTPUT HI/LO -> HP 3458A Input HI/LO.\n2. Connect 5700/5720A SENSE HI/LO -> HP 3458A Sense HI/LO (4-wire Kelvin).\n3. Note: At 100 MOhm, cal5700 automatically switches EXTSENSE OFF and 3458A to 2W OHM per V1.4 ROM rule.".to_string(),
+            "1. Connect 5700/5720A OUTPUT HI/LO -> HP 3458A INPUT HI/LO.\n2. Connect 5700/5720A SENSE HI/LO -> HP 3458A SENSE HI/LO (4-wire Kelvin).\n3. At 100 MOhm, 57xxCal automatically switches EXTSENSE OFF and 3458A to 2W OHM per V1.4 ROM rule.".to_string(),
         ),
         WiringGroup::DmmCurrentLeads {
             external_shunt_ohms: None,
         } => (
-            "Connect 5700/5720A AUX CURRENT + LO -> HP 3458A Current (I) + LO".to_string(),
-            "1. Move positive lead from Voltage HI to 5700/5720A AUX CURRENT post and HP 3458A `I` (1 A fused) terminal.\n2. Keep return lead between 5700/5720A OUTPUT LO and HP 3458A LO.\n3. Direct 3458A current input is hardware-limited to <= 1.05 A.".to_string(),
+            "Connect MFC AUX Current + OUTPUT LO -> HP 3458A AMPS (I) + INPUT LO".to_string(),
+            "1. Connect 5700/5720A AUX (current post) -> HP 3458A Front AMPS (I, 1 A fused) post.\n2. Connect 5700/5720A OUTPUT LO -> HP 3458A Front INPUT LO.\n3. Direct 3458A current input is limited to <= 1.05 A (57xxCal selects CUR_POST AUX automatically).".to_string(),
         ),
         WiringGroup::DmmCurrentLeads {
             external_shunt_ohms: Some(r),
         } => (
-            format!("Connect Current Output Through {r} Ohm Precision Shunt -> HP 3458A Voltage HI/LO"),
+            format!("Connect Current Output Through {r} Ohm Precision Shunt -> HP 3458A INPUT HI/LO"),
             format!(
-                "1. Connect 5700/5720A current output (AUX / 5725A BOOST) across the {r} Ohm 4-terminal current shunt.\n2. Connect shunt potential sense terminals to HP 3458A Voltage HI/LO."
+                "1. Connect 5700/5720A current output (AUX + OUTPUT LO) across the {r} Ohm 4-terminal current shunt current posts.\n2. Connect the shunt potential sense terminals to HP 3458A Front INPUT HI/LO (unplug 3458A SENSE HI/LO if a pentahose/hexahose was attached)."
             ),
+        ),
+        WiringGroup::DmmPentahose5Wire => (
+            "Connect 5-Wire Pentahose Harness (HI/LO + SENSE HI/LO + MFC AUX -> 3458A I)".to_string(),
+            "1. Wire 1 & 2: MFC OUTPUT HI -> 3458A INPUT HI;  MFC OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: MFC SENSE HI -> 3458A SENSE HI;  MFC SENSE LO -> 3458A SENSE LO.\n3. Wire 5: MFC AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Covers DCV (<= 200 V), ACV (<= 140 V RMS), 2W/4W OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) hands-free. 57xxCal will automatically pause in STBY before any > 200 V pk HV step so you can unclip 3458A SENSE HI/LO.".to_string(),
+        ),
+        WiringGroup::DmmHexahose6Wire => (
+            "Connect 6-Wire Hexahose Harness (Pentahose 5-Wire + V-GUARD / Shield Ground)".to_string(),
+            "1. Wire 1 & 2: MFC OUTPUT HI -> 3458A INPUT HI;  MFC OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: MFC SENSE HI -> 3458A SENSE HI;  MFC SENSE LO -> 3458A SENSE LO.\n3. Wire 5: MFC AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Wire 6 (Guard / Shield): MFC V-GUARD (and cable shield drain) -> 3458A GUARD (tie shield ground at one end only to avoid ground loops).\n5. Covers <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI hands-free; pauses in STBY before any > 200 V pk HV step.".to_string(),
         ),
     }
 }
@@ -1303,14 +1352,12 @@ impl EngineWorker {
                 .standby()
                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
-            let req_group = match pt.function {
-                "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
-                "OHM" => WiringGroup::DmmResistance4WLeads,
-                "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
-                    external_shunt_ohms: active_shunt_ohms,
-                },
-                _ => WiringGroup::OpenTerminals,
-            };
+            let req_group = required_dmm_wiring_group(
+                config.cable_harness,
+                pt.function,
+                pt.cal_value.abs(),
+                active_shunt_ohms,
+            );
             if self.require_wiring(fluke, req_group, auto_gate)? == GateDecision::SkipStep {
                 continue;
             }
@@ -1623,14 +1670,12 @@ impl EngineWorker {
                     .standby()
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
-                let req_group = match func_code {
-                    "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
-                    "OHM" => WiringGroup::DmmResistance4WLeads,
-                    "DCI" => WiringGroup::DmmCurrentLeads {
-                        external_shunt_ohms: active_shunt_ohms,
-                    },
-                    _ => WiringGroup::OpenTerminals,
-                };
+                let req_group = required_dmm_wiring_group(
+                    config.cable_harness,
+                    func_code,
+                    max_row_mag,
+                    active_shunt_ohms,
+                );
                 if self.require_wiring(fluke, req_group, auto_gate)? == GateDecision::SkipStep {
                     continue;
                 }
@@ -3592,5 +3637,47 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn pentahose_and_hexahose_unify_low_voltage_ohm_and_aux_current_while_gating_hv_above_200v_peak(
+    ) {
+        for (mode, unified) in [
+            (
+                CableHarnessMode::Pentahose5Wire,
+                WiringGroup::DmmPentahose5Wire,
+            ),
+            (
+                CableHarnessMode::Hexahose6WireGuard,
+                WiringGroup::DmmHexahose6Wire,
+            ),
+        ] {
+            // <= 200 V peak DCV/ACV, all OHM ranges, and <= 1.05 A DCI/ACI share one harness group
+            assert_eq!(required_dmm_wiring_group(mode, "DCV", 100.0, None), unified);
+            assert_eq!(required_dmm_wiring_group(mode, "DCV", 200.0, None), unified);
+            assert_eq!(required_dmm_wiring_group(mode, "ACV", 100.0, None), unified); // 141.4 V pk <= 200 V pk
+            assert_eq!(required_dmm_wiring_group(mode, "OHM", 100e6, None), unified);
+            assert_eq!(required_dmm_wiring_group(mode, "DCI", 1.0, None), unified);
+            assert_eq!(required_dmm_wiring_group(mode, "ACI", 1.0, None), unified);
+
+            // > 200 V peak (e.g. 200 V RMS AC = 282.8 V pk, or 1000 V DC) MUST break out to HV 2W
+            // so the operator unplugs 3458A SENSE HI/LO (rated <= 200 V pk) before energizing!
+            assert_eq!(
+                required_dmm_wiring_group(mode, "ACV", 200.0, None),
+                WiringGroup::DmmHighVoltage2WireLeads
+            );
+            assert_eq!(
+                required_dmm_wiring_group(mode, "DCV", 1000.0, None),
+                WiringGroup::DmmHighVoltage2WireLeads
+            );
+
+            // > 1.05 A current with external shunt always breaks out to external shunt wiring
+            assert_eq!(
+                required_dmm_wiring_group(mode, "DCI", 2.0, Some(0.1)),
+                WiringGroup::DmmCurrentLeads {
+                    external_shunt_ohms: Some(0.1)
+                }
+            );
+        }
     }
 }

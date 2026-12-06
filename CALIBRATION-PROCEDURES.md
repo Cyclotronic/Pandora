@@ -99,19 +99,27 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
 
 | Wiring group | Function | Range tokens | Setpoints | Settling (s) |
 | :--- | :--- | :--- | :--- | :--- |
-| Voltage (`OUTPUT` to 3458A `V`, `SENSE` open) | DCV | `DC220MV` .. `DC1100V` [1] | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
-| Voltage (`OUTPUT` to 3458A `V`, `SENSE` open) | ACV (1 kHz) | `AC2_2MV` .. `AC220V` (`AC1100V` skipped [3]) | `0.002, 0.02, 0.2, 2, 20, 200` V | `10, 10, 5, 5, 5, 20` |
-| 4-Wire Kelvin (`OUTPUT`+`SENSE` to 3458A `OHMF`/`OHM`) | OHM | `OHM1` .. `OHM100M` | `1` Ω .. `100` MΩ (17 ranges; read actual via `OUT?`) | `20, 20, 20, 5..5, 10, 10, 15, 15, 20` |
-| Current (`AUX` to 3458A `I` or Shunt) | DCI | `DC220UA` .. `DC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
-| Current (`AUX` to 3458A `I` or Shunt) | ACI (1 kHz) | `AC220UA` .. `AC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
+| Pentahose / Hexahose (`<= 200 V` pk) or 2W Voltage [1] | DCV | `DC220MV` .. `DC1100V` [1] | `0.1, 1, 10, 10, 100, 1000` V | `10, 5, 5, 5, 20, 20` |
+| Pentahose / Hexahose (`<= 200 V` pk) or 2W Voltage [1] | ACV (1 kHz) | `AC2_2MV` .. `AC220V` (`AC1100V` skipped [3]) | `0.002, 0.02, 0.2, 2, 20, 200` V | `10, 10, 5, 5, 5, 20` |
+| Pentahose / Hexahose or 4W Kelvin (`OUTPUT`+`SENSE` to `OHMF`/`OHM`) | OHM | `OHM1` .. `OHM100M` | `1` Ω .. `100` MΩ (17 ranges; read actual via `OUT?`) | `20, 20, 20, 5..5, 10, 10, 15, 15, 20` |
+| Pentahose / Hexahose (`MFC AUX` to `3458A I`) or Shunt [2] | DCI | `DC220UA` .. `DC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
+| Pentahose / Hexahose (`MFC AUX` to `3458A I`) or Shunt [2] | ACI (1 kHz) | `AC220UA` .. `AC2_2A` [2] | `100 µA, 1 mA, 10 mA, 100 mA, 1 A` | `20, 10, 5, 1, 1` |
 
-[1] Setpoints above `100 V` require high-voltage unlock. Keep HP 3458A
-`SENSE HI/LO` terminals completely disconnected during voltage tests (`SENSE`
-inputs are rated to `200 V pk` / `350 V pk` non-destructive).
-[2] Direct 3458A current input is limited to `1.05 A`; `2 A` verification
-points require an external precision shunt (`<= 100 V` burden) read on `DCV` or
-`ACV`, with an automatic `STBY` lead-transfer gate between `<= 1.05 A` and
-shunt points.
+![57xxCal 5-Wire Pentahose and 6-Wire Hexahose Bench Cabling Guide](docs/screenshots/pentahose_hexahose_wiring.png)
+
+[1] With `5-Wire Pentahose` (`OUTPUT HI/LO`, `SENSE HI/LO`, and `MFC AUX ->
+3458A AMPS I`) or `6-Wire Hexahose` (adding `MFC V-GUARD` / shield ground to
+`3458A GUARD`) selected, all points up to `200 V` peak (`DCV <= 200 V`, `ACV <=
+140 V` RMS), all 17 `OHM` ranges, and all `DCI`/`ACI` points up to `1.05 A` run
+without changing leads. Setpoints above `100 V` require high-voltage unlock, and
+before any step exceeding `200 V` peak (`AC220V` at `200 V` RMS = `283 V` pk or
+`DC1100V` at `1,000 V` DC) `57xxCal` pauses in `STBY` so you can unplug `3458A
+HI SENSE` and `LO SENSE` (`±200 V` pk rated / `±350 V` pk non-destructive, as
+`5700/5720A SENSE HI` tracks `OUTPUT HI` when `EXTSENSE` is `OFF`).
+[2] Direct 3458A current input (`AMPS I` connected to `MFC AUX`) is limited to
+`1.05 A`; `2 A` verification points require an external precision shunt (`<=
+100 V` burden) read on `DCV` or `ACV`, with an automatic `STBY` lead-transfer
+gate between `<= 1.05 A` and shunt points.
 [3] The HP 3458A `ACV` input is rated to `700 V RMS` and `1000 V peak` (`1e8
 V*Hz` max, `100 kHz` max above `120 V`). `WriteGate`, `Fluke5700Driver`,
 `Hp3458ADriver`, and the campaign engine refuse any output above `1000 V DC` or

@@ -132,16 +132,21 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                 }
             }
         }
-        // Exercise Fresh Session modal + System/Web/PIN Configuration + Export/Import modals
+        // Exercise Fresh Session modal + System/Web/PIN Configuration + Export/Import + Pentahose/Hexahose Wiring Guide
         app.fresh_session_modal_open = true;
         app.config_modal_open = true;
         app.config_bundle_modal_open = true;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            app.update_ui(ctx);
-        });
+        app.wiring_guide_modal_open = true;
+        for w_tab in 0..4 {
+            app.wiring_guide_tab = w_tab;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.update_ui(ctx);
+            });
+        }
         app.fresh_session_modal_open = false;
         app.config_modal_open = false;
         app.config_bundle_modal_open = false;
+        app.wiring_guide_modal_open = false;
     }
 
     assert!(!app.bus_events.is_empty());

@@ -3,7 +3,7 @@
 
 use crate::app::Cal5700App;
 use crate::theme::{draw_pill, Palette};
-use cal5700_core::{EngineCommand, GateDecision, OperatorGate, WiringGroup};
+use cal5700_core::{CableHarnessMode, EngineCommand, GateDecision, OperatorGate, WiringGroup};
 use eframe::egui::{
     self, epaint::CubicBezierShape, Align2, Color32, CornerRadius, FontId, Frame, Margin, Order,
     Pos2, Rect, RichText, Stroke, StrokeKind,
@@ -64,8 +64,8 @@ fn draw_lead_curve(painter: &egui::Painter, p0: Pos2, p3: Pos2, col: Color32) {
     ));
 }
 
-fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
-    let desired = egui::vec2(ui.available_width().max(560.0), 192.0);
+pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
+    let desired = egui::vec2(ui.available_width().max(580.0), 226.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
@@ -83,10 +83,10 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
 
     let left_box = Rect::from_min_max(
         Pos2::new(rect.left() + 14.0, rect.top() + 14.0),
-        Pos2::new(rect.left() + 206.0, rect.bottom() - 14.0),
+        Pos2::new(rect.left() + 214.0, rect.bottom() - 14.0),
     );
     let right_box = Rect::from_min_max(
-        Pos2::new(rect.right() - 206.0, rect.top() + 14.0),
+        Pos2::new(rect.right() - 214.0, rect.top() + 14.0),
         Pos2::new(rect.right() - 14.0, rect.bottom() - 14.0),
     );
 
@@ -100,7 +100,7 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     painter.text(
         Pos2::new(left_box.left() + 12.0, left_box.top() + 14.0),
         Align2::LEFT_CENTER,
-        "FLUKE 5700 / 5720A",
+        "FLUKE 5700 / 5720A (MFC)",
         FontId::proportional(12.5),
         Color32::from_rgb(148, 163, 184),
     );
@@ -109,15 +109,18 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     let col_lo = Color32::from_rgb(148, 163, 184); // Slate/Black LO
     let col_shi = Color32::from_rgb(249, 115, 22); // Orange Sense HI
     let col_slo = Color32::from_rgb(56, 189, 248); // Cyan-Blue Sense LO
-    let col_aux = Color32::from_rgb(250, 204, 21); // Amber Aux I
+    let col_aux = Color32::from_rgb(250, 204, 21); // Amber MFC AUX -> 3458A I
+    let col_grd = Color32::from_rgb(52, 211, 153); // Emerald V-GUARD / Shield Ground
+    let col_dim = Color32::from_rgb(71, 85, 105);
 
     let lx = left_box.right() - 18.0;
-    let ly = |row: usize| left_box.top() + 38.0 + (row as f32) * 27.5;
+    let ly = |row: usize| left_box.top() + 40.0 + (row as f32) * 28.0;
     let l_out_hi = Pos2::new(lx, ly(0));
     let l_out_lo = Pos2::new(lx, ly(1));
     let l_sns_hi = Pos2::new(lx, ly(2));
     let l_sns_lo = Pos2::new(lx, ly(3));
     let l_aux_i = Pos2::new(lx, ly(4));
+    let l_guard = Pos2::new(lx, ly(5));
 
     if matches!(group, WiringGroup::OpenTerminals) {
         painter.rect_filled(
@@ -155,7 +158,7 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         );
 
         let rx = right_box.left() + 18.0;
-        let ry = |row: usize| right_box.top() + 42.0 + (row as f32) * 32.0;
+        let ry = |row: usize| right_box.top() + 40.0 + (row as f32) * 28.0;
 
         let (right_title, cable_badge) = match group {
             WiringGroup::OpenTerminals => ("", ""),
@@ -173,14 +176,19 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 },
                 "4-WIRE KELVIN ARTIFACT",
             ),
-            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "LOW-THERMAL COPPER (2W)"),
+            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "2-WIRE VOLTAGE (≤ 200 Vpk)"),
+            WiringGroup::DmmHighVoltage2WireLeads => {
+                ("HP 3458A FRONT (HV)", "HV > 200 Vpk • SENSE OPEN!")
+            }
             WiringGroup::DmmResistance4WLeads => ("HP 3458A FRONT (OHMF)", "4-WIRE KELVIN SENSE"),
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: None,
-            } => ("HP 3458A FRONT", "DIRECT CURRENT (≤ 1 A)"),
+            } => ("HP 3458A FRONT", "MFC AUX -> 3458A AMPS (I)"),
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: Some(_),
             } => ("HP 3458A FRONT (V)", "4-TERMINAL EXT SHUNT"),
+            WiringGroup::DmmPentahose5Wire => ("HP 3458A FRONT", "5-WIRE PENTAHOSE (AUX -> I)"),
+            WiringGroup::DmmHexahose6Wire => ("HP 3458A FRONT", "6-WIRE HEXAHOSE (+ GUARD)"),
         };
 
         painter.text(
@@ -224,19 +232,58 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_binding_post(&painter, r_im, col_lo, "I- (Current)", false);
             }
             WiringGroup::DmmVoltageLeads => {
-                let r_hi = Pos2::new(rx, ry(0) + 10.0);
-                let r_lo = Pos2::new(rx, ry(1) + 18.0);
+                let r_hi = Pos2::new(rx, ry(0));
+                let r_lo = Pos2::new(rx, ry(1));
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
                 draw_binding_post(&painter, r_hi, col_hi, "INPUT HI", false);
                 draw_binding_post(&painter, r_lo, col_lo, "INPUT LO", false);
+                draw_binding_post(
+                    &painter,
+                    Pos2::new(rx, ry(2)),
+                    col_dim,
+                    "SENSE HI (open)",
+                    false,
+                );
+                draw_binding_post(
+                    &painter,
+                    Pos2::new(rx, ry(3)),
+                    col_dim,
+                    "SENSE LO (open)",
+                    false,
+                );
+                draw_binding_post(&painter, Pos2::new(rx, ry(4)), col_dim, "AMPS (I)", false);
+                draw_binding_post(&painter, Pos2::new(rx, ry(5)), col_dim, "GUARD", false);
+            }
+            WiringGroup::DmmHighVoltage2WireLeads => {
+                let r_hi = Pos2::new(rx, ry(0));
+                let r_lo = Pos2::new(rx, ry(1));
+                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
+                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_binding_post(&painter, r_hi, col_hi, "INPUT HI (HV)", false);
+                draw_binding_post(&painter, r_lo, col_lo, "INPUT LO", false);
                 painter.text(
-                    Pos2::new(rx, ry(3) + 6.0),
+                    Pos2::new(rx + 4.0, ry(2) + 8.0),
                     Align2::LEFT_CENTER,
-                    "SENSE HI/LO: OPEN (≤ 200 Vpk!)",
-                    FontId::monospace(11.0),
+                    "UNPLUG SENSE HI & LO!",
+                    FontId::monospace(11.5),
+                    Color32::from_rgb(248, 113, 113),
+                );
+                painter.text(
+                    Pos2::new(rx + 4.0, ry(3) + 6.0),
+                    Align2::LEFT_CENTER,
+                    "(3458A SENSE ≤ 200 Vpk)",
+                    FontId::monospace(10.5),
                     Color32::from_rgb(251, 191, 36),
                 );
+                draw_binding_post(
+                    &painter,
+                    Pos2::new(rx, ry(4)),
+                    col_dim,
+                    "AMPS (I) open",
+                    false,
+                );
+                draw_binding_post(&painter, Pos2::new(rx, ry(5)), col_dim, "GUARD", false);
             }
             WiringGroup::DmmResistance4WLeads => {
                 let r_hi = Pos2::new(rx, ry(0));
@@ -251,16 +298,75 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_binding_post(&painter, r_lo, col_lo, "INPUT LO", false);
                 draw_binding_post(&painter, r_shi, col_shi, "SENSE HI", false);
                 draw_binding_post(&painter, r_slo, col_slo, "SENSE LO", false);
+                draw_binding_post(&painter, Pos2::new(rx, ry(4)), col_dim, "AMPS (I)", false);
+                draw_binding_post(&painter, Pos2::new(rx, ry(5)), col_dim, "GUARD", false);
             }
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: None,
             } => {
-                let r_amps = Pos2::new(rx, ry(2));
                 let r_lo = Pos2::new(rx, ry(1));
+                let r_amps = Pos2::new(rx, ry(4));
                 draw_lead_curve(&painter, l_aux_i, r_amps, col_aux);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_binding_post(&painter, Pos2::new(rx, ry(0)), col_dim, "INPUT HI", false);
                 draw_binding_post(&painter, r_lo, col_lo, "INPUT LO", false);
+                draw_binding_post(&painter, Pos2::new(rx, ry(2)), col_dim, "SENSE HI", false);
+                draw_binding_post(&painter, Pos2::new(rx, ry(3)), col_dim, "SENSE LO", false);
                 draw_binding_post(&painter, r_amps, col_aux, "AMPS (I)", false);
+                draw_binding_post(&painter, Pos2::new(rx, ry(5)), col_dim, "GUARD", false);
+            }
+            WiringGroup::DmmPentahose5Wire | WiringGroup::DmmHexahose6Wire => {
+                let is_hex = matches!(group, WiringGroup::DmmHexahose6Wire);
+                let r_hi = Pos2::new(rx, ry(0));
+                let r_lo = Pos2::new(rx, ry(1));
+                let r_shi = Pos2::new(rx, ry(2));
+                let r_slo = Pos2::new(rx, ry(3));
+                let r_amps = Pos2::new(rx, ry(4));
+                let r_grd = Pos2::new(rx, ry(5));
+
+                if is_hex {
+                    let sleeve = Rect::from_center_size(
+                        Pos2::new(rect.center().x, rect.center().y + 12.0),
+                        egui::vec2(76.0, 178.0),
+                    );
+                    painter.rect_filled(
+                        sleeve,
+                        CornerRadius::same(10),
+                        Color32::from_rgba_unmultiplied(16, 185, 129, 18),
+                    );
+                    painter.rect_stroke(
+                        sleeve,
+                        CornerRadius::same(10),
+                        Stroke::new(1.0_f32, Color32::from_rgb(52, 211, 153)),
+                        StrokeKind::Inside,
+                    );
+                }
+
+                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
+                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
+                draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
+                draw_lead_curve(&painter, l_aux_i, r_amps, col_aux);
+                if is_hex {
+                    draw_lead_curve(&painter, l_guard, r_grd, col_grd);
+                }
+
+                draw_binding_post(&painter, r_hi, col_hi, "INPUT HI", false);
+                draw_binding_post(&painter, r_lo, col_lo, "INPUT LO", false);
+                draw_binding_post(&painter, r_shi, col_shi, "SENSE HI (≤200Vp)", false);
+                draw_binding_post(&painter, r_slo, col_slo, "SENSE LO", false);
+                draw_binding_post(&painter, r_amps, col_aux, "AMPS (I)", false);
+                draw_binding_post(
+                    &painter,
+                    r_grd,
+                    if is_hex { col_grd } else { col_dim },
+                    if is_hex {
+                        "GUARD (Shield)"
+                    } else {
+                        "GUARD (open)"
+                    },
+                    false,
+                );
             }
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: Some(ohms),
@@ -321,7 +427,7 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         // Center top callout badge
         let badge_rect = Rect::from_center_size(
             Pos2::new(rect.center().x, rect.top() + 24.0),
-            egui::vec2(166.0, 22.0),
+            egui::vec2(194.0, 22.0),
         );
         painter.rect_filled(
             badge_rect,
@@ -342,11 +448,170 @@ fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     draw_binding_post(&painter, l_out_lo, col_lo, "OUTPUT LO", true);
     draw_binding_post(&painter, l_sns_hi, col_shi, "SENSE HI", true);
     draw_binding_post(&painter, l_sns_lo, col_slo, "SENSE LO", true);
-    draw_binding_post(&painter, l_aux_i, col_aux, "AUX I", true);
+    draw_binding_post(&painter, l_aux_i, col_aux, "MFC AUX (I)", true);
+    draw_binding_post(
+        &painter,
+        l_guard,
+        if matches!(group, WiringGroup::DmmHexahose6Wire) {
+            col_grd
+        } else {
+            col_dim
+        },
+        "V-GUARD / GND",
+        true,
+    );
 }
 
 impl Modals {
+    fn show_wiring_guide_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
+        let screen_rect = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("cal5700_wiring_guide_scrim"))
+            .order(Order::Middle)
+            .fixed_pos(screen_rect.min)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(125));
+            });
+
+        egui::Window::new("Cable Harness Reference (Pentahose & Hexahose)")
+            .order(Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(680.0)
+            .frame(
+                Frame::NONE
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.5_f32, pal.border_strong))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    draw_pill(ui, "BEGINNER WIRING GUIDE", Color32::WHITE, pal.accent);
+                    draw_pill(ui, "MFC <-> HP 3458A", Color32::WHITE, pal.good);
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Pentahose (5-Wire) & Hexahose (6-Wire + Guard) Connections")
+                        .strong()
+                        .size(18.0),
+                );
+                ui.add_space(6.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(
+                        &mut app.wiring_guide_tab,
+                        0,
+                        "5-Wire Pentahose (AUX -> I)",
+                    );
+                    ui.selectable_value(
+                        &mut app.wiring_guide_tab,
+                        1,
+                        "6-Wire Hexahose (+ V-GUARD / Shield)",
+                    );
+                    ui.selectable_value(
+                        &mut app.wiring_guide_tab,
+                        2,
+                        "HV > 200 Vpk (Unplug Sense!)",
+                    );
+                    ui.selectable_value(&mut app.wiring_guide_tab, 3, "> 1 A External Shunt");
+                });
+                ui.add_space(8.0);
+
+                let (preview_group, notes): (WiringGroup, &[&str]) = match app.wiring_guide_tab {
+                    0 => (
+                        WiringGroup::DmmPentahose5Wire,
+                        &[
+                            "1. OUTPUT HI / LO (Red / Black): Fluke 5700/5720A OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
+                            "2. SENSE HI / LO (Orange / Blue): Fluke 5700/5720A SENSE HI/LO -> HP 3458A Front SENSE HI/LO (4W Kelvin).",
+                            "3. MFC AUX -> AMPS I (Amber): Fluke 5700/5720A AUX current post -> HP 3458A AMPS (I, 1 A fused) post.",
+                            "4. Runs DCV (<= 200 V), ACV (<= 140 V RMS), OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) hands-free with zero lead swaps.",
+                        ],
+                    ),
+                    1 => (
+                        WiringGroup::DmmHexahose6Wire,
+                        &[
+                            "1. Wires 1..5: Same 5 low-thermal PTFE conductors as Pentahose (OUTPUT HI/LO, SENSE HI/LO, and MFC AUX -> 3458A AMPS I).",
+                            "2. Wire 6 (Emerald — Guard / Shield): Fluke 5700/5720A V-GUARD (plus outer braided shield drain, tied at one end) -> HP 3458A GUARD.",
+                            "3. Minimizes common-mode pickup and cable leakage on 10 MOhm / 100 MOhm and sub-mV ranges.",
+                            "4. Before any > 200 V peak step (200 V AC = 283 Vpk, 1000 V DC), 57xxCal pauses in STBY so you can unplug 3458A SENSE HI/LO.",
+                        ],
+                    ),
+                    2 => (
+                        WiringGroup::DmmHighVoltage2WireLeads,
+                        &[
+                            "1. WHY UNPLUG SENSE ABOVE 200 V PEAK: When 5700/5720A EXTSENSE is OFF, MFC SENSE HI is internally tied to OUTPUT HI.",
+                            "2. HP 3458A SENSE HI/LO to LO is rated <= 200 V peak (350 V peak non-destructive), whereas INPUT HI/LO is rated 1000 V DC / 700 V RMS AC.",
+                            "3. Unclip SENSE HI and SENSE LO at the HP 3458A before confirming any > 200 V peak HV step.",
+                        ],
+                    ),
+                    _ => (
+                        WiringGroup::DmmCurrentLeads {
+                            external_shunt_ohms: Some(app.shunt_ohms_val),
+                        },
+                        &[
+                            "1. Direct HP 3458A AMPS (I) input is hardware-limited to <= 1.05 A (1.25 A RMS / 1.5 A pk fuse).",
+                            "2. For 2 A (DC2_2A / AC2_2A), route MFC AUX + OUTPUT LO through an external 4-terminal current shunt and wire shunt sense to 3458A INPUT HI/LO.",
+                        ],
+                    ),
+                };
+
+                draw_wiring_diagram(ui, preview_group);
+                ui.add_space(10.0);
+
+                Frame::NONE
+                    .fill(pal.card_alt_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for line in notes {
+                            ui.label(RichText::new(*line).size(13.5).color(pal.text_primary));
+                        }
+                    });
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if app.wiring_guide_tab == 0 || app.wiring_guide_tab == 1 {
+                        let target_mode = if app.wiring_guide_tab == 0 {
+                            CableHarnessMode::Pentahose5Wire
+                        } else {
+                            CableHarnessMode::Hexahose6WireGuard
+                        };
+                        let use_btn = egui::Button::new(
+                            RichText::new(format!("Select {}", target_mode.label()))
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.good)
+                        .min_size(egui::vec2(270.0, 38.0));
+                        if ui.add(use_btn).clicked() {
+                            app.config.cable_harness = target_mode;
+                            app.persist_local_state();
+                            app.wiring_guide_modal_open = false;
+                        }
+                    }
+                    if ui
+                        .add_sized([120.0, 38.0], egui::Button::new("Close"))
+                        .clicked()
+                    {
+                        app.wiring_guide_modal_open = false;
+                    }
+                });
+            });
+    }
+
     pub fn show(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
+        if app.pending_gate.is_none() {
+            if app.wiring_guide_modal_open {
+                Self::show_wiring_guide_modal(app, ctx, pal);
+            }
+            return;
+        }
         let Some(gate) = app.pending_gate.clone() else {
             return;
         };
