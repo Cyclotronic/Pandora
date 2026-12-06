@@ -7,13 +7,18 @@ pub mod formatting;
 pub mod panels;
 pub mod presets;
 pub mod screenshot;
+pub mod service_manager;
 pub mod theme;
 pub mod updater;
 pub mod web_server;
 
 use crate::app::{Cal5700App, DriftLabSubView, ScreenshotTour, WorkspaceTab};
+use crate::service_manager::{
+    control_os_service, install_os_service, query_os_service_status, run_os_service_dispatcher,
+    write_systemd_unit_file, ServiceInstallSpec,
+};
 use crate::theme::ThemeMode;
-use cal5700_core::EngineChannels;
+use cal5700_core::{EngineChannels, DEFAULT_WEB_PIN, DEFAULT_WEB_PORT};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -58,23 +63,19 @@ impl AppFlavor {
 
     pub fn header_subtitle(self) -> &'static str {
         match self {
-            Self::Cal57xx => "Fluke 5700A / 5720A / 5730A Metrology",
-            Self::Study3458a => "3458A CAL? 72 & U180 Stability Lab",
+            Self::Cal57xx => "5700A / 5720A / 5730A Metrology",
+            Self::Study3458a => "3458A Stability Lab",
         }
     }
 
     pub fn default_web_bind(self) -> &'static str {
-        match self {
-            Self::Cal57xx => "127.0.0.1:8750",
-            Self::Study3458a => "127.0.0.1:8758",
-        }
+        let _ = self;
+        "127.0.0.1:6380"
     }
 
     pub fn default_lan_bind(self) -> &'static str {
-        match self {
-            Self::Cal57xx => "0.0.0.0:8750",
-            Self::Study3458a => "0.0.0.0:8758",
-        }
+        let _ = self;
+        "0.0.0.0:6380"
     }
 
     pub fn default_store_filename(self) -> &'static str {
@@ -109,6 +110,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                     WorkspaceTab::GraphAndResults,
                     WorkspaceTab::Vault,
                     WorkspaceTab::GpibMonitor,
+                    WorkspaceTab::WebAndService,
                 ] {
                     app.active_workspace = ws;
                     for p_tab in 0..5 {
@@ -125,6 +127,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                     DriftLabSubView::SetupAndSchedule,
                     DriftLabSubView::TempcoAndTables,
                     DriftLabSubView::GpibBusMonitor,
+                    DriftLabSubView::WebAndService,
                     DriftLabSubView::UnitAnalyzer(2),
                 ] {
                     app.drift_subview = d_sub;
@@ -177,10 +180,20 @@ fn print_help(flavor: AppFlavor) {
         "  --fresh-session            Archive prior session logs and start a clean Day-0 session"
     );
     println!(
-        "  --web [ADDR:PORT]          Enable embedded HTTP/JSON Web UI (default {})",
-        flavor.default_web_bind()
+        "  --web [ADDR:PORT]          Enable embedded HTTP/JSON Web UI (default 127.0.0.1:{DEFAULT_WEB_PORT})"
     );
-    println!("  --headless                 Run without desktop GUI/OpenGL (ideal for Raspberry Pi / Linux SBC)");
+    println!(
+        "  --headless                 Run without desktop GUI/OpenGL (default PIN: {DEFAULT_WEB_PIN})"
+    );
+    println!(
+        "  --run-service              Windows Service Control Manager (SCM) worker entrypoint"
+    );
+    println!("  --install-service          Install background OS service (Windows Service or Linux systemd)");
+    println!("  --uninstall-service        Stop and remove background OS service");
+    println!("  --start-service            Start installed background OS service");
+    println!("  --stop-service             Stop installed background OS service");
+    println!("  --service-status           Query background OS service status");
+    println!("  --write-systemd <PATH>     Generate Linux systemd .service unit file at <PATH>");
     println!(
         "  --config <PATH>            Use custom JSON profile/config path (default {})",
         flavor.default_store_filename()
@@ -212,6 +225,9 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let mut cli_set_pin: Option<String> = None;
     let mut cli_clear_pin = false;
     let mut screenshot_dir: Option<PathBuf> = None;
+    let mut cli_run_service = false;
+    let mut cli_service_action: Option<&'static str> = None;
+    let mut cli_write_systemd: Option<PathBuf> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -237,6 +253,21 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             "--headless" => {
                 headless_daemon = true;
                 cli_web_enabled = true;
+            }
+            "--run-service" => {
+                cli_run_service = true;
+                cli_web_enabled = true;
+            }
+            "--install-service" => cli_service_action = Some("install"),
+            "--uninstall-service" => cli_service_action = Some("uninstall"),
+            "--start-service" => cli_service_action = Some("start"),
+            "--stop-service" => cli_service_action = Some("stop"),
+            "--service-status" => cli_service_action = Some("status"),
+            "--write-systemd" => {
+                if let Some(p) = args.get(i + 1) {
+                    cli_write_systemd = Some(PathBuf::from(p));
+                    i += 1;
+                }
             }
             "--web" => {
                 cli_web_enabled = true;
@@ -298,6 +329,62 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             snap.web_security.bind_addr = b.clone();
         }
         let _ = store.save_to(&store_path);
+    }
+
+    if let Some(ref systemd_out) = cli_write_systemd {
+        let bind_str = cli_web_bind
+            .clone()
+            .unwrap_or_else(|| flavor.default_lan_bind().to_string());
+        let mut spec = ServiceInstallSpec::default_for(flavor, Some(&store_path), &bind_str);
+        spec.linux_user_mode = false;
+        match write_systemd_unit_file(&spec, systemd_out) {
+            Ok(p) => {
+                println!("Wrote systemd service unit -> {}", p.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if let Some(act) = cli_service_action {
+        let bind_str = cli_web_bind
+            .clone()
+            .unwrap_or_else(|| flavor.default_lan_bind().to_string());
+        let spec = ServiceInstallSpec::default_for(flavor, Some(&store_path), &bind_str);
+        let res = match act {
+            "status" => {
+                let (_, msg) = query_os_service_status(&spec);
+                Ok(msg)
+            }
+            "install" => install_os_service(&spec, false),
+            other => control_os_service(&spec, other, false),
+        };
+        match res {
+            Ok(msg) => {
+                println!("{msg}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if cli_run_service {
+        if let Err(e) = run_os_service_dispatcher(
+            flavor,
+            cli_web_bind,
+            start_in_sim,
+            cli_fresh_session,
+            store_path,
+        ) {
+            eprintln!("{} service error: {e}", flavor.bin_name());
+        }
+        return Ok(());
     }
 
     if headless_daemon {

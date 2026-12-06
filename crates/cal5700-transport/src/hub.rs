@@ -89,6 +89,21 @@ impl TransportHub {
         endpoint: EndpointConfig,
         initial_gate: WriteGateMode,
     ) -> Result<Box<dyn GpibSession>, TransportError> {
+        self.open_session_with_timeout(
+            target_name,
+            endpoint,
+            initial_gate,
+            std::time::Duration::from_secs(6),
+        )
+    }
+
+    pub fn open_session_with_timeout(
+        &self,
+        target_name: &str,
+        endpoint: EndpointConfig,
+        initial_gate: WriteGateMode,
+        connect_timeout: std::time::Duration,
+    ) -> Result<Box<dyn GpibSession>, TransportError> {
         match endpoint {
             EndpointConfig::Visa { ref resource } => {
                 let mut sess =
@@ -112,11 +127,12 @@ impl TransportHub {
                 ref interface,
                 pad,
             } => {
-                let mut sess = Vxi11Session::new_for_target(
+                let mut sess = Vxi11Session::new_for_target_with_timeout(
                     target_name,
                     host,
                     interface,
                     pad,
+                    connect_timeout,
                     self.monitor.clone(),
                 )?;
                 sess.set_gate_mode(initial_gate);

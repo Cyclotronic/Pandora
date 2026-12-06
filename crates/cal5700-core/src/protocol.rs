@@ -270,6 +270,14 @@ pub enum EngineCommand {
         target_is_meter: bool,
         query: String,
     },
+    /// Issue a safe `WriteGateMode::ReadOnly` query directly to an explicit endpoint (e.g. a configured
+    /// `3458aStudy` slot or ad-hoc gateway/PAD from the GPIB Bus Monitor console).
+    ManualEndpointQuery {
+        endpoint: EndpointConfig,
+        label: String,
+        is_3458a: bool,
+        query: String,
+    },
     /// Enable or disable `.jsonl` bus journaling on disk.
     SetJournalPath { path: Option<PathBuf> },
     /// Capture a SHA-256-verified 5700/5720/5730A backup to `output_dir`.

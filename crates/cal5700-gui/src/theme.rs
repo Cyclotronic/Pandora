@@ -371,3 +371,233 @@ pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
             ui.label(egui::RichText::new(text).size(11.8).strong().color(fg));
         });
 }
+
+/// Vector glyph styles for external chart legends (rendered outside active plot areas).
+#[derive(Debug, Clone, Copy)]
+pub enum LegendGlyph {
+    OpenCircle(Color32),
+    FilledCircle(Color32),
+    FilledTriangle(Color32),
+    FilledDiamond(Color32),
+    Cross(Color32),
+    SolidLine(Color32),
+    DashedLine(Color32),
+    DottedLine(Color32),
+    ShadedBand(Color32),
+}
+
+/// Draws a clean, compact horizontal legend strip outside the active plot canvas using crisp vector primitives.
+pub fn draw_external_legend(ui: &mut egui::Ui, pal: &Palette, entries: &[(LegendGlyph, &str)]) {
+    egui::Frame::NONE
+        .fill(pal.card_alt_bg)
+        .stroke(Stroke::new(0.8_f32, pal.border))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(9, 4))
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(12.0, 3.0);
+                for &(glyph, label) in entries {
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_string(),
+                        egui::FontId::proportional(11.4),
+                        pal.text_secondary,
+                    );
+                    let glyph_w = 18.0_f32;
+                    let gap = 5.0_f32;
+                    let item_h = galley.size().y.max(13.0);
+                    let (item_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(glyph_w + gap + galley.size().x, item_h),
+                        egui::Sense::hover(),
+                    );
+                    let p = ui.painter();
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(item_rect.left(), item_rect.center().y - 6.0),
+                        egui::vec2(glyph_w, 12.0),
+                    );
+                    let c = rect.center();
+                    match glyph {
+                        LegendGlyph::OpenCircle(col) => {
+                            p.circle_stroke(c, 4.0, Stroke::new(1.6_f32, col));
+                        }
+                        LegendGlyph::FilledCircle(col) => {
+                            p.circle_filled(c, 4.0, col);
+                        }
+                        LegendGlyph::FilledTriangle(col) => {
+                            let pts = vec![
+                                egui::pos2(c.x, c.y - 4.6),
+                                egui::pos2(c.x + 4.5, c.y + 3.8),
+                                egui::pos2(c.x - 4.5, c.y + 3.8),
+                            ];
+                            p.add(egui::Shape::convex_polygon(
+                                pts,
+                                col,
+                                Stroke::new(0.8_f32, col),
+                            ));
+                        }
+                        LegendGlyph::FilledDiamond(col) => {
+                            let pts = vec![
+                                egui::pos2(c.x, c.y - 4.8),
+                                egui::pos2(c.x + 4.8, c.y),
+                                egui::pos2(c.x, c.y + 4.8),
+                                egui::pos2(c.x - 4.8, c.y),
+                            ];
+                            p.add(egui::Shape::convex_polygon(
+                                pts,
+                                col,
+                                Stroke::new(0.8_f32, col),
+                            ));
+                        }
+                        LegendGlyph::Cross(col) => {
+                            let st = Stroke::new(1.8_f32, col);
+                            p.line_segment(
+                                [
+                                    egui::pos2(c.x - 3.8, c.y - 3.8),
+                                    egui::pos2(c.x + 3.8, c.y + 3.8),
+                                ],
+                                st,
+                            );
+                            p.line_segment(
+                                [
+                                    egui::pos2(c.x - 3.8, c.y + 3.8),
+                                    egui::pos2(c.x + 3.8, c.y - 3.8),
+                                ],
+                                st,
+                            );
+                        }
+                        LegendGlyph::SolidLine(col) => {
+                            p.line_segment(
+                                [egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)],
+                                Stroke::new(2.2_f32, col),
+                            );
+                        }
+                        LegendGlyph::DashedLine(col) => {
+                            let st = Stroke::new(2.0_f32, col);
+                            p.line_segment(
+                                [egui::pos2(rect.left(), c.y), egui::pos2(c.x - 1.5, c.y)],
+                                st,
+                            );
+                            p.line_segment(
+                                [egui::pos2(c.x + 1.5, c.y), egui::pos2(rect.right(), c.y)],
+                                st,
+                            );
+                        }
+                        LegendGlyph::DottedLine(col) => {
+                            for dx in [-6.0_f32, -2.0, 2.0, 6.0] {
+                                p.circle_filled(egui::pos2(c.x + dx, c.y), 1.3, col);
+                            }
+                        }
+                        LegendGlyph::ShadedBand(col) => {
+                            p.rect(
+                                rect.shrink2(egui::vec2(1.0, 2.0)),
+                                CornerRadius::same(2),
+                                col.gamma_multiply(0.32),
+                                Stroke::new(1.0_f32, col),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    }
+                    p.galley(
+                        egui::pos2(
+                            item_rect.left() + glyph_w + gap,
+                            item_rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        pal.text_secondary,
+                    );
+                }
+            });
+        });
+}
+
+/// Vertical `ScrollArea` that automatically yields mouse-wheel events whenever the pointer hovers any scientific plot.
+pub fn begin_plot_safe_scroll_area(ui: &egui::Ui) -> egui::ScrollArea {
+    let id = egui::Id::new("cal72_hovering_any_plot");
+    let hovering = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    ui.ctx().data_mut(|d| d.insert_temp(id, false));
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .enable_scrolling(!hovering)
+}
+
+/// Configures an `egui_plot::Plot` with full independent 2D zoom, drag, axis-drag, and right-drag box-zoom,
+/// without inner legend clutter.
+pub fn interactive_plot(id_str: &'static str, nonce: u64) -> egui_plot::Plot<'static> {
+    egui_plot::Plot::new((id_str, nonce))
+        .allow_zoom([true, true])
+        .allow_drag([true, true])
+        .allow_boxed_zoom(true)
+        .allow_scroll(false)
+        .show_background(false)
+        .show_grid([true, true])
+}
+
+/// Applies initial preset/custom `[X, Y]` bounds once per `nonce`, and enables direct mouse-wheel zoom
+/// (`Wheel` = 2D zoom, `Shift+Wheel` = X-only zoom, `Alt+Wheel` = Y-only zoom) when hovering the plot.
+pub fn apply_plot_zoom_and_preset_bounds(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    id_str: &'static str,
+    nonce: u64,
+    fallback_x: (f64, f64),
+    fallback_y: (f64, f64),
+    preset_x: Option<(f64, f64)>,
+    preset_y: Option<(f64, f64)>,
+) {
+    if preset_x.is_some() || preset_y.is_some() {
+        let init_key = egui::Id::new((id_str, "bounds_applied", nonce));
+        let already = plot_ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(init_key).unwrap_or(false));
+        if !already {
+            let (mut x0, mut x1) = preset_x.unwrap_or(fallback_x);
+            let (mut y0, mut y1) = preset_y.unwrap_or(fallback_y);
+            if (x1 - x0).abs() < 1e-6 {
+                x0 -= 0.5;
+                x1 += 0.5;
+            }
+            if (y1 - y0).abs() < 1e-6 {
+                y0 -= 0.5;
+                y1 += 0.5;
+            }
+            if x1 < x0 {
+                std::mem::swap(&mut x0, &mut x1);
+            }
+            if y1 < y0 {
+                std::mem::swap(&mut y0, &mut y1);
+            }
+            plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max([x0, y0], [x1, y1]));
+            plot_ui.ctx().data_mut(|d| d.insert_temp(init_key, true));
+        }
+    }
+
+    if plot_ui.response().hovered() {
+        let hover_id = egui::Id::new("cal72_hovering_any_plot");
+        plot_ui.ctx().data_mut(|d| d.insert_temp(hover_id, true));
+
+        let (scroll_y, modifiers) = plot_ui
+            .ctx()
+            .input(|i| (i.smooth_scroll_delta.y, i.modifiers));
+        if !modifiers.ctrl && !modifiers.command && scroll_y.abs() > 0.1 {
+            let b = plot_ui.plot_bounds();
+            let min = b.min();
+            let max = b.max();
+            let span_x = max[0] - min[0];
+            let span_y = max[1] - min[1];
+            if span_x.is_finite() && span_y.is_finite() && span_x > 1e-12 && span_y > 1e-12 {
+                let anchor = plot_ui
+                    .pointer_coordinate()
+                    .map(|p| [p.x, p.y])
+                    .unwrap_or([(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5]);
+                let factor = ((scroll_y as f64) * 0.0038).exp().clamp(0.72, 1.38);
+                let sx = if modifiers.alt { 1.0 } else { 1.0 / factor };
+                let sy = if modifiers.shift { 1.0 } else { 1.0 / factor };
+                let nx0 = anchor[0] - (anchor[0] - min[0]) * sx;
+                let nx1 = anchor[0] + (max[0] - anchor[0]) * sx;
+                let ny0 = anchor[1] - (anchor[1] - min[1]) * sy;
+                let ny1 = anchor[1] + (max[1] - anchor[1]) * sy;
+                plot_ui
+                    .set_plot_bounds(egui_plot::PlotBounds::from_min_max([nx0, ny0], [nx1, ny1]));
+            }
+        }
+    }
+}

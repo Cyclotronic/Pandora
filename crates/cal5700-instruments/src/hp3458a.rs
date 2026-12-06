@@ -117,6 +117,13 @@ impl Hp3458ADriver {
     /// 3. Sends `TARM HOLD` so free-running `TARM AUTO` conversions stop filling the output
     ///    buffer ahead of query replies, plus `OFORMAT ASCII` and `QFORMAT NORM`.
     pub fn prepare_for_queries(&mut self) -> Result<(), MeterError> {
+        self.prepare_for_queries_with_timeout(Duration::from_secs(5))
+    }
+
+    pub fn prepare_for_queries_with_timeout(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<(), MeterError> {
         if self.bus_prepared && !self.session.is_desync_suspected() {
             return Ok(());
         }
@@ -125,7 +132,7 @@ impl Hp3458ADriver {
         if !is_sim {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let t = Duration::from_secs(5);
+        let t = io_timeout.max(Duration::from_secs(2));
         self.session.write("END ALWAYS", t)?;
         self.session.write("TARM HOLD", t)?;
         self.session.write("OFORMAT ASCII", t)?;
@@ -185,12 +192,17 @@ impl Hp3458ADriver {
 
     /// Queries `ID?` and `REV?` using authentic HP 3458A HPL commands (never `*IDN?`!).
     pub fn identify(&mut self) -> Result<(String, String), MeterError> {
+        self.identify_with_timeout(Duration::from_secs(5))
+    }
+
+    pub fn identify_with_timeout(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<(String, String), MeterError> {
+        let t = io_timeout.max(Duration::from_secs(2));
+        self.prepare_for_queries_with_timeout(t)?;
         let id = self.query_id_only()?;
-        let rev = self
-            .session
-            .query("REV?", Duration::from_secs(5))?
-            .trim()
-            .to_string();
+        let rev = self.session.query("REV?", t)?.trim().to_string();
         let rev = rev
             .strip_prefix("REV ")
             .or_else(|| rev.strip_prefix("REV"))
@@ -307,12 +319,22 @@ impl Hp3458ADriver {
         item: u16,
         sub_sel: Option<u8>,
     ) -> Result<f64, MeterError> {
-        self.prepare_for_queries()?;
+        self.query_cal_constant_with_timeout(item, sub_sel, Duration::from_secs(5))
+    }
+
+    pub fn query_cal_constant_with_timeout(
+        &mut self,
+        item: u16,
+        sub_sel: Option<u8>,
+        io_timeout: Duration,
+    ) -> Result<f64, MeterError> {
+        let t = io_timeout.max(Duration::from_secs(2));
+        self.prepare_for_queries_with_timeout(t)?;
         let cmd = match sub_sel {
             Some(s) => format!("CAL? {item},{s}"),
             None => format!("CAL? {item}"),
         };
-        let reply = self.session.query(&cmd, Duration::from_secs(5))?;
+        let reply = self.session.query(&cmd, t)?;
         let cleaned = reply
             .trim()
             .strip_prefix("CAL ")
@@ -425,6 +447,97 @@ impl Hp3458ADriver {
         let temp = self.query_temp_c()?;
         self.live_state.last_acal_temp_c = Some(temp);
         Ok(temp)
+    }
+
+    /// Starts `ACAL` asynchronously via `INBUF ON` (`03458-90014`) so the 3458A immediately
+    /// releases the GPIB handshake and multiple 3458As on the same gateway can run `ACAL` in
+    /// parallel without tying up the bus or holding a 14-minute VXI-11 RPC call open.
+    pub fn start_acal_nonblocking(
+        &mut self,
+        kind: AcalKind,
+        io_timeout: Duration,
+    ) -> Result<(), MeterError> {
+        let t = io_timeout.max(Duration::from_secs(2));
+        self.prepare_for_queries_with_timeout(t)?;
+        let cmd = match kind {
+            AcalKind::DcVolts => "ACAL DCV",
+            AcalKind::Ohms => "ACAL OHMS",
+            AcalKind::Ac => "ACAL AC",
+            AcalKind::All => "ACAL ALL",
+        };
+        self.session.write("INBUF ON", t)?;
+        self.session.write(cmd, t)?;
+        Ok(())
+    }
+
+    /// Checks IEEE-488 Status Byte bit 4 (`0x10` = Ready for Instructions on HP 3458A).
+    pub fn is_ready_for_instructions(&mut self) -> Result<bool, MeterError> {
+        let stb = self.session.read_stb()?;
+        Ok((stb & 0x10) != 0)
+    }
+
+    /// Reads the standard multi-domain 3458A `CAL?` constant suite after `ACAL` completes,
+    /// returning `(temp_c, cal72, cal73, cal_40k, cal_7v, calnum, extra_constants, errors)`.
+    #[allow(clippy::type_complexity)]
+    pub fn read_post_acal_suite(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<
+        (
+            f64,
+            f64,
+            Option<f64>,
+            Option<f64>,
+            Option<f64>,
+            Option<u32>,
+            BTreeMap<String, f64>,
+            Vec<(i32, String)>,
+        ),
+        MeterError,
+    > {
+        let t = io_timeout.max(Duration::from_secs(2));
+        self.bus_prepared = true;
+        let _ = self.session.write("INBUF OFF", t);
+        let mut errs = self.drain_errors()?;
+        let temp_c = self.query_temp_c()?;
+        self.live_state.last_acal_temp_c = Some(temp_c);
+
+        let cal72 = self.query_cal_constant_with_timeout(72, None, t)?;
+        let cal73 = self.query_cal_constant_with_timeout(73, None, t).ok();
+        let cal_40k = self.query_cal_constant_with_timeout(1, Some(1), t).ok();
+        let cal_7v = self.query_cal_constant_with_timeout(2, Some(1), t).ok();
+        let calnum = self.query_calnum().ok();
+
+        let mut extra = BTreeMap::new();
+        // Standard 3458A multi-domain health constants (`03458-90014` / xDevs suite):
+        // 70 = DCV 100 mV gain, 71 = DCV 1 V gain, 78 = OHM 10 kOhm gain, 79 = OHM 100 kOhm gain,
+        // 87 = OHMF 10 kOhm gain, 97 = DCI 1 mA gain, 176 = High-Res ACAL Temp, 59 = Ext 10V Cal Temp.
+        for &(key, idx) in &[
+            ("CAL70_DCV100mV", 70u16),
+            ("CAL71_DCV1V", 71),
+            ("CAL78_R10k", 78),
+            ("CAL79_R100k", 79),
+            ("CAL87_R10kO", 87),
+            ("CAL97_DCI1mA", 97),
+            ("CAL176_ACAL_TEMP", 176),
+            ("CAL59_CAL10V_TEMP", 59),
+        ] {
+            if let Ok(val) = self.query_cal_constant_with_timeout(idx, None, t) {
+                if val.is_finite() {
+                    extra.insert(key.to_string(), val);
+                }
+            }
+        }
+        // Drain any non-fatal constant query error on older firmware revisions so queue stays clean
+        if let Ok(post_errs) = self.drain_errors() {
+            for (code, msg) in post_errs {
+                if code != 105 {
+                    errs.push((code, msg));
+                }
+            }
+        }
+
+        Ok((temp_c, cal72, cal73, cal_40k, cal_7v, calnum, extra, errs))
     }
 
     pub fn configure_measurement(

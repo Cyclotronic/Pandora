@@ -5,28 +5,31 @@ use crate::panels::{
     cal72_analyzer_ui::compute_deep_for_slot, cal72_monitor::Cal72MonitorPanel,
     config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
     header::HeaderPanel, modals::Modals, plots::PlotsPanel, results::ResultsPanel,
-    sequencer::SequencerPanel, vault::VaultPanel,
+    sequencer::SequencerPanel, service_panel::ServicePanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
+use crate::service_manager::{detect_primary_lan_ipv4, OsServiceState};
 use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
 use crate::updater::UpdateUiState;
-use crate::web_server::{spawn_web_server, SharedWebSnapshot, WebServerHandle, WebSlotView};
+use crate::web_server::{
+    spawn_web_server_with_port_fallback, SharedWebSnapshot, WebServerHandle, WebSlotView,
+};
 use crate::AppFlavor;
 use cal5700_core::{
-    analyze_slot, renormalize_samples, AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig,
-    Cal72PollMode, Cal72Sample, Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase,
-    ConstantCategory, ConstantDiffRow, DeepSlotAnalysis, EngineChannels, EngineCommand,
-    EngineEvent, ExternalLogFormat, LiveSampleEvent, LogLevel, OperatorGate, RangePointResult,
-    RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade,
-    VaultComparison, WebSecurityConfig,
+    analyze_slot_with_limit, generate_example_log_template, renormalize_samples,
+    AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig, Cal72PollMode, Cal72Sample,
+    Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase, ConstantCategory, ConstantDiffRow,
+    DeepSlotAnalysis, EngineChannels, EngineCommand, EngineEvent, ExternalLogFormat,
+    LiveSampleEvent, LogLevel, OperatorGate, RangePointResult, RestoreSummary, RunConfiguration,
+    SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison, WebSecurityConfig,
 };
 use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
 use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -56,6 +59,7 @@ pub enum WorkspaceTab {
     GraphAndResults = 2,
     Vault = 3,
     GpibMonitor = 4,
+    WebAndService = 5,
 }
 
 /// Left-rail navigation items when `TopFunctionalArea::DriftLab` (`3458aStudy`) is active.
@@ -65,6 +69,7 @@ pub enum DriftLabSubView {
     SetupAndSchedule,
     TempcoAndTables,
     GpibBusMonitor,
+    WebAndService,
     UnitAnalyzer(usize),
 }
 
@@ -326,6 +331,8 @@ pub struct Cal5700App {
     pub journal_enabled: bool,
     pub journal_path: String,
     pub console_target_is_meter: bool,
+    pub console_study_slot_idx: usize,
+    pub console_custom_ep: EndpointFormState,
     pub console_query: String,
     pub console_last_reply: Option<Result<String, String>>,
 
@@ -366,6 +373,10 @@ pub struct Cal5700App {
     pub cal72_noise_samples: usize,
     pub cal72_run_aperture_probe: bool,
     pub cal72_auto_resume_on_launch: bool,
+    pub cal72_io_timeout_secs: u32,
+    pub cal72_acal_dcv_wait_secs: u32,
+    pub cal72_acal_all_wait_secs: u32,
+    pub cal72_drift_limit_ppm_day: f64,
     pub cal72_log_dir_text: String,
     pub cal72_active: bool,
     pub cal72_polling_now: bool,
@@ -389,6 +400,17 @@ pub struct Cal5700App {
     pub cal72_analyzer_spec: AnalysisWindowSpec,
     pub cal72_custom_start_days: f64,
     pub cal72_custom_end_days: f64,
+    pub cal72_y_scale_preset: Option<f64>,
+    pub cal72_custom_y_enabled: bool,
+    pub cal72_custom_y_min: f64,
+    pub cal72_custom_y_max: f64,
+    pub cal72_custom_x_enabled: bool,
+    pub cal72_custom_x_min: f64,
+    pub cal72_custom_x_max: f64,
+    pub cal72_plot_bounds_nonce: u64,
+    pub cal72_pointer_over_plot: bool,
+    pub cal72_bottom_right_chart: usize,
+    pub cal72_monitor_constant_key: String,
     pub cal72_file_browser_open: bool,
     pub cal72_browser_dir: PathBuf,
     cal72_deep_cache: Option<((usize, usize, i64, AnalysisWindowSpec), DeepSlotAnalysis)>,
@@ -410,6 +432,20 @@ pub struct Cal5700App {
     pub wiring_guide_modal_open: bool,
     pub wiring_guide_tab: usize,
 
+    // OS Background Service (`Windows Service` & `Linux systemd`) & LAN Discovery State
+    pub detected_lan_ip: Option<String>,
+    pub service_web_bind_text: String,
+    pub service_working_dir_text: String,
+    pub service_config_path_text: String,
+    pub service_auto_start_boot: bool,
+    pub service_allow_uac_elevation: bool,
+    pub service_linux_user_mode: bool,
+    pub service_linux_user_text: String,
+    pub service_cached_state: OsServiceState,
+    pub service_status_message: String,
+    pub service_status_queried_once: bool,
+    pub service_preview_tab: usize,
+
     // Automated Visual QA Tour
     pub screenshot_tour: Option<ScreenshotTour>,
 }
@@ -429,65 +465,101 @@ impl Cal5700App {
         Self::new_for_flavor(AppFlavor::Cal57xx, channels, start_in_sim)
     }
 
-    /// Opens the self-contained illustrated HTML Wiring & Calibration Procedure Help guide at `anchor`
-    /// (e.g. `"#overview"`, `"#pentahose"`, `"#hexahose"`, `"#hv-shunt"`, `"#artifacts"`).
-    /// Uses `/help` on the active embedded web server when running, or materializes a standalone
-    /// `.html` file in `output_dir` (with `temp_dir` fallback) when `--web` is off.
-    pub fn open_wiring_help_guide(&mut self, ctx: &egui::Context, anchor: &str) {
+    /// Opens the self-contained Integrated In-App Help & Wiring Manual directly inside the native GUI
+    /// at the chapter matching `anchor` (zero external files or `file://` path dependencies!).
+    pub fn open_wiring_help_guide(&mut self, _ctx: &egui::Context, anchor: &str) {
+        let key = anchor.trim().trim_start_matches('#').to_ascii_lowercase();
+        self.wiring_guide_tab = match self.flavor {
+            AppFlavor::Cal57xx => {
+                if key.contains("pentahose") {
+                    0
+                } else if key.contains("hexahose") {
+                    1
+                } else if key.contains("hv") {
+                    2
+                } else if key.contains("shunt") {
+                    3
+                } else if key.contains("artifact") {
+                    5
+                } else if key.contains("individual") || key.contains("4w") || key.contains("2w") {
+                    6
+                } else {
+                    4 // Overview & Warm-Up
+                }
+            }
+            AppFlavor::Study3458a => {
+                if key.contains("golden") || key.contains("ltz") || key.contains("2x2") {
+                    1
+                } else if key.contains("zoom") || key.contains("strata") {
+                    2
+                } else if key.contains("import") || key.contains("template") {
+                    3
+                } else if key.contains("service") || key.contains("web") || key.contains("systemd")
+                {
+                    4
+                } else {
+                    0 // Parallel Multi-Meter ACAL & Quick-Start
+                }
+            }
+        };
+        self.wiring_guide_modal_open = true;
+    }
+
+    /// Serves the printable HTML Help guide directly from embedded memory over HTTP (`/help`),
+    /// automatically starting the embedded web server if needed (never touches `file://` paths).
+    pub fn open_printable_help_in_browser(&mut self, ctx: &egui::Context, anchor: &str) {
         let frag = if anchor.is_empty() || anchor.starts_with('#') {
             anchor.to_string()
         } else {
             format!("#{anchor}")
         };
-
-        if let Some(ref srv) = self.web_server_handle {
-            let host_port = if let Some(rest) = srv.bound_addr.strip_prefix("0.0.0.0:") {
-                format!("127.0.0.1:{rest}")
-            } else {
-                srv.bound_addr.clone()
-            };
-            let url = format!("http://{host_port}/help{frag}");
-            ctx.open_url(egui::OpenUrl::new_tab(&url));
-            self.push_log(
-                LogLevel::Info,
-                format!("Opened Wiring & Procedure Help in browser -> {url}"),
-            );
-            return;
+        if self.web_server_handle.is_none() {
+            self.start_or_restart_web_server();
         }
-
-        let html_bytes = crate::web_server::WIRING_HELP_HTML.as_bytes();
-        let preferred_dir = PathBuf::from(self.output_dir_text.trim());
-        let target_path = if !preferred_dir.as_os_str().is_empty()
-            && std::fs::create_dir_all(&preferred_dir).is_ok()
-        {
-            preferred_dir.join("57xxCal-Wiring-and-Procedure-Help.html")
-        } else {
-            std::env::temp_dir().join("57xxCal-Wiring-and-Procedure-Help.html")
-        };
-
-        let final_path = if std::fs::write(&target_path, html_bytes).is_ok() {
-            target_path
-        } else {
-            let fallback = std::env::temp_dir().join("57xxCal-Wiring-and-Procedure-Help.html");
-            let _ = std::fs::write(&fallback, html_bytes);
-            fallback
-        };
-
-        let abs = std::fs::canonicalize(&final_path).unwrap_or(final_path);
-        let mut s = abs.to_string_lossy().replace('\\', "/");
-        if let Some(stripped) = s.strip_prefix("//?/") {
-            s = stripped.to_string();
-        }
-        let file_url = if s.starts_with('/') {
-            format!("file://{s}{frag}")
-        } else {
-            format!("file:///{s}{frag}")
-        };
-        ctx.open_url(egui::OpenUrl::new_tab(&file_url));
+        let base_url = self.clickable_local_web_url();
+        let url = format!("{base_url}/help{frag}");
+        ctx.open_url(egui::OpenUrl::new_tab(&url));
         self.push_log(
             LogLevel::Info,
-            format!("Opened Wiring & Procedure Help -> {}", abs.display()),
+            format!("Opened printable Help in browser -> {url}"),
         );
+    }
+
+    /// Returns the primary clickable HTTP URL (`http://127.0.0.1:6380` or custom IP:port).
+    pub fn clickable_local_web_url(&self) -> String {
+        let raw = self
+            .web_running_bind()
+            .unwrap_or_else(|| self.web_security.bind_addr.clone());
+        let trimmed = raw.trim();
+        if let Some(port) = trimmed.strip_prefix("0.0.0.0:") {
+            format!("http://127.0.0.1:{port}")
+        } else if let Some(port) = trimmed.strip_prefix("[::]:") {
+            format!("http://127.0.0.1:{port}")
+        } else if trimmed.is_empty() {
+            format!("http://{}", self.flavor.default_web_bind())
+        } else {
+            format!("http://{trimmed}")
+        }
+    }
+
+    /// When bound to `0.0.0.0:<port>`, returns `Some("http://<detected-lan-ip>:<port>")`.
+    pub fn clickable_lan_web_url(&self) -> Option<String> {
+        let raw = self
+            .web_running_bind()
+            .unwrap_or_else(|| self.web_security.bind_addr.clone());
+        let port = raw
+            .trim()
+            .strip_prefix("0.0.0.0:")
+            .or_else(|| raw.trim().strip_prefix("[::]:"))?;
+        let lan_ip = self.detected_lan_ip.as_ref()?;
+        Some(format!("http://{lan_ip}:{port}"))
+    }
+
+    pub fn open_web_and_service_tab(&mut self) {
+        match self.flavor {
+            AppFlavor::Cal57xx => self.active_workspace = WorkspaceTab::WebAndService,
+            AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::WebAndService,
+        }
     }
 
     pub fn new_for_flavor(flavor: AppFlavor, channels: EngineChannels, start_in_sim: bool) -> Self {
@@ -501,6 +573,7 @@ impl Cal5700App {
         };
 
         let default_c72 = Cal72MonitorConfig::new_with_mode(start_in_sim);
+        let default_limit = default_c72.drift_limit_ppm_per_day;
         let cal72_slots = default_c72
             .slots
             .iter()
@@ -512,11 +585,21 @@ impl Cal5700App {
                 ep_form: EndpointFormState::from_endpoint(&sc.endpoint),
                 csv_path: sc.csv_override.clone(),
                 samples: Vec::new(),
-                analysis: analyze_slot(&sc.slot_id, &[]),
+                analysis: analyze_slot_with_limit(&sc.slot_id, &[], default_limit),
                 confirm_reset_armed: false,
             })
             .collect();
 
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let default_svc_cfg = exe_dir.join(flavor.default_store_filename());
+        let cur_user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "metrology".to_string());
+        let detected_lan_ip = detect_primary_lan_ipv4();
         let top_area = match flavor {
             AppFlavor::Cal57xx => TopFunctionalArea::Calibration,
             AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
@@ -590,8 +673,14 @@ impl Cal5700App {
             gpib_search: String::new(),
             journal_enabled: false,
             journal_path: "reports/gpib_session.jsonl".to_string(),
-            console_target_is_meter: false,
-            console_query: "*IDN?".to_string(),
+            console_target_is_meter: matches!(flavor, AppFlavor::Study3458a),
+            console_study_slot_idx: 0,
+            console_custom_ep: EndpointFormState::default_meter(start_in_sim),
+            console_query: if matches!(flavor, AppFlavor::Study3458a) {
+                "ID?".to_string()
+            } else {
+                "*IDN?".to_string()
+            },
             console_last_reply: None,
             vault_diff: None,
             active_vs_prev_diff: None,
@@ -623,15 +712,19 @@ impl Cal5700App {
             cal72_noise_samples: default_c72.noise_samples,
             cal72_run_aperture_probe: default_c72.run_aperture_linearity_probe,
             cal72_auto_resume_on_launch: default_c72.auto_resume_on_launch,
+            cal72_io_timeout_secs: default_c72.io_timeout_secs,
+            cal72_acal_dcv_wait_secs: default_c72.acal_dcv_wait_secs,
+            cal72_acal_all_wait_secs: default_c72.acal_all_wait_secs,
+            cal72_drift_limit_ppm_day: default_c72.drift_limit_ppm_per_day,
             cal72_log_dir_text: "cal72_logs".to_string(),
             cal72_active: false,
             cal72_polling_now: false,
-            cal72_status_text: "Idle — select up to 4 (or more) 3458As and click Start".into(),
+            cal72_status_text: "Idle — configure 3458A addresses and click Start Session".into(),
             cal72_last_cycle_utc: None,
             cal72_next_due_utc: None,
             cal72_setup_open: true,
             cal72_show_temp_decoupled: true,
-            cal72_show_sn18a_cone: true,
+            cal72_show_sn18a_cone: false,
             cal72_plot_x_days: true,
             cal72_show_tempco_scatter: false,
             cal72_noise_submode: 0,
@@ -646,6 +739,17 @@ impl Cal5700App {
             cal72_analyzer_spec: AnalysisWindowSpec::default(),
             cal72_custom_start_days: 0.0,
             cal72_custom_end_days: 10.0,
+            cal72_y_scale_preset: None,
+            cal72_custom_y_enabled: false,
+            cal72_custom_y_min: -2.0,
+            cal72_custom_y_max: 2.0,
+            cal72_custom_x_enabled: false,
+            cal72_custom_x_min: 0.0,
+            cal72_custom_x_max: 10.0,
+            cal72_plot_bounds_nonce: 0,
+            cal72_pointer_over_plot: false,
+            cal72_bottom_right_chart: 0,
+            cal72_monitor_constant_key: "CAL72".to_string(),
             cal72_file_browser_open: false,
             cal72_browser_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             cal72_deep_cache: None,
@@ -664,6 +768,19 @@ impl Cal5700App {
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             wiring_guide_modal_open: false,
             wiring_guide_tab: 0,
+            detected_lan_ip,
+            service_web_bind_text: flavor.default_lan_bind().to_string(),
+            service_working_dir_text: exe_dir.display().to_string(),
+            service_config_path_text: default_svc_cfg.display().to_string(),
+            service_auto_start_boot: true,
+            service_allow_uac_elevation: true,
+            service_linux_user_mode: !cfg!(windows),
+            service_linux_user_text: cur_user,
+            service_cached_state: OsServiceState::NotInstalled,
+            service_status_message:
+                "Click 'Refresh Status' or 'Install' to configure background OS service.".into(),
+            service_status_queried_once: false,
+            service_preview_tab: 0,
             screenshot_tour: None,
         }
     }
@@ -752,6 +869,49 @@ impl Cal5700App {
         self.cal72_file_browser_open = true;
     }
 
+    pub fn save_import_format_template(&mut self, format: ExternalLogFormat) {
+        let (filename, body) = generate_example_log_template(format);
+        let base_dir = PathBuf::from(self.cal72_log_dir_text.trim());
+        let dir = if !base_dir.as_os_str().is_empty() && std::fs::create_dir_all(&base_dir).is_ok()
+        {
+            base_dir
+        } else {
+            std::env::temp_dir()
+        };
+        let target = dir.join(filename);
+        match std::fs::write(&target, body.as_bytes()) {
+            Ok(()) => {
+                let msg = format!(
+                    "Saved {} import template -> {}",
+                    format.menu_label(),
+                    target.display()
+                );
+                self.cal72_status_text = msg.clone();
+                self.push_log(LogLevel::Success, msg);
+            }
+            Err(e) => {
+                let msg = format!("Could not write template {}: {e}", target.display());
+                self.push_log(LogLevel::Error, msg);
+            }
+        }
+    }
+
+    pub fn recompute_all_slot_verdicts(&mut self) {
+        let limit = self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0);
+        self.cal72_analyzer_spec.drift_limit_ppm_per_day = limit;
+        self.cal72_deep_cache = None;
+        for s in &mut self.cal72_slots {
+            s.analysis = analyze_slot_with_limit(&s.slot_id, &s.samples, limit);
+        }
+    }
+
+    pub fn reset_plot_zoom(&mut self) {
+        self.cal72_y_scale_preset = None;
+        self.cal72_custom_y_enabled = false;
+        self.cal72_custom_x_enabled = false;
+        self.cal72_plot_bounds_nonce = self.cal72_plot_bounds_nonce.wrapping_add(1);
+    }
+
     pub fn reset_analyzer_window_for_slot(&mut self, slot_idx: usize) {
         let span_days = self
             .cal72_slots
@@ -760,9 +920,13 @@ impl Cal5700App {
             .unwrap_or(10.0);
         self.cal72_custom_start_days = 0.0;
         self.cal72_custom_end_days = span_days;
+        self.cal72_custom_x_min = 0.0;
+        self.cal72_custom_x_max = span_days;
         self.cal72_analyzer_spec.mode = AnalysisWindowMode::FullSession;
         self.cal72_analyzer_spec.iso_target_temp_c = None;
         self.cal72_analyzer_spec.reference_temp_c = None;
+        self.cal72_analyzer_spec.drift_limit_ppm_per_day = self.cal72_drift_limit_ppm_day;
+        self.reset_plot_zoom();
         self.cal72_deep_cache = None;
     }
 
@@ -813,6 +977,10 @@ impl Cal5700App {
             run_aperture_linearity_probe: self.cal72_run_aperture_probe,
             log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
             auto_resume_on_launch: self.cal72_auto_resume_on_launch,
+            io_timeout_secs: self.cal72_io_timeout_secs.clamp(2, 120),
+            acal_dcv_wait_secs: self.cal72_acal_dcv_wait_secs.clamp(10, 1800),
+            acal_all_wait_secs: self.cal72_acal_all_wait_secs.clamp(30, 3600),
+            drift_limit_ppm_per_day: self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0),
         }
     }
 
@@ -832,11 +1000,18 @@ impl Cal5700App {
         } else {
             self.web_security.bind_addr.trim().to_string()
         };
-        match spawn_web_server(&bind, self.shared_web.clone(), self.channels.clone()) {
-            Ok(handle) => {
+        match spawn_web_server_with_port_fallback(
+            &bind,
+            self.shared_web.clone(),
+            self.channels.clone(),
+        ) {
+            Ok((handle, fallback_note)) => {
                 let addr = handle.bound_addr.clone();
                 self.web_server_handle = Some(handle);
                 self.web_last_error = None;
+                if let Some(note) = fallback_note {
+                    self.push_log(LogLevel::Info, note);
+                }
                 self.push_log(
                     LogLevel::Success,
                     format!("Embedded Web UI listening on http://{addr}"),
@@ -947,10 +1122,16 @@ impl Cal5700App {
                 self.cal72_noise_samples = c72.noise_samples;
                 self.cal72_run_aperture_probe = c72.run_aperture_linearity_probe;
                 self.cal72_auto_resume_on_launch = c72.auto_resume_on_launch;
+                self.cal72_io_timeout_secs = c72.io_timeout_secs.clamp(2, 120);
+                self.cal72_acal_dcv_wait_secs = c72.acal_dcv_wait_secs.clamp(10, 1800);
+                self.cal72_acal_all_wait_secs = c72.acal_all_wait_secs.clamp(30, 3600);
+                self.cal72_drift_limit_ppm_day = c72.drift_limit_ppm_per_day.clamp(0.005, 50.0);
+                self.cal72_analyzer_spec.drift_limit_ppm_per_day = self.cal72_drift_limit_ppm_day;
                 if !c72.log_dir.as_os_str().is_empty() {
                     self.cal72_log_dir_text = c72.log_dir.display().to_string();
                 }
                 if !force_sim && !c72.slots.is_empty() {
+                    let lim = self.cal72_drift_limit_ppm_day;
                     self.cal72_slots = c72
                         .slots
                         .iter()
@@ -962,7 +1143,7 @@ impl Cal5700App {
                             ep_form: EndpointFormState::from_endpoint(&sc.endpoint),
                             csv_path: sc.csv_override.clone(),
                             samples: Vec::new(),
-                            analysis: analyze_slot(&sc.slot_id, &[]),
+                            analysis: analyze_slot_with_limit(&sc.slot_id, &[], lim),
                             confirm_reset_armed: false,
                         })
                         .collect();
@@ -984,7 +1165,7 @@ impl Cal5700App {
                     allow_auto_resume: true,
                 });
         }
-        if self.web_security.enabled && self.screenshot_tour.is_none() {
+        if self.web_security.enabled && reload_engine_cal72 && self.screenshot_tour.is_none() {
             self.start_or_restart_web_server();
         }
     }
@@ -1021,6 +1202,12 @@ impl Cal5700App {
         force_sim: bool,
         reload_engine_cal72: bool,
     ) {
+        self.service_config_path_text = path.display().to_string();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                self.service_working_dir_text = parent.display().to_string();
+            }
+        }
         let store = UserProfilesStore::load_for_flavor(&path, self.flavor);
         self.profiles_path = Some(path);
         self.apply_loaded_store(store, force_sim, reload_engine_cal72);
@@ -1474,11 +1661,30 @@ impl Cal5700App {
         ));
         self.restore_path = "reports/0000100_20261203T120000Z.cal5700.json".into();
 
+        let ep_cal = EndpointConfig::PrologixEthernet {
+            host: "192.168.1.50".into(),
+            port: 1234,
+            pad: 4,
+            sad: None,
+        };
+        let ep_vxi_11 = EndpointConfig::Vxi11Lan {
+            host: "192.168.1.12".into(),
+            interface: "gpib0".into(),
+            pad: 11,
+        };
+        let ep_vxi_18 = EndpointConfig::Vxi11Lan {
+            host: "192.168.1.12".into(),
+            interface: "gpib0".into(),
+            pad: 18,
+        };
+        let tgt_cal = ep_cal.format_bus_target("Fluke 5720A", false);
+        let tgt_m1 = ep_vxi_11.format_bus_target("3458A #1 (Opt 002 Golden)", true);
+        let tgt_m3 = ep_vxi_18.format_bus_target("3458A #3 (U180 SN18A)", true);
         let demo_bus = [
             (
                 1,
-                "prologix",
-                "fluke5700",
+                "prologix-eth",
+                tgt_cal.as_str(),
                 BusDirection::AddrSwitch,
                 "++addr 4",
                 false,
@@ -1486,8 +1692,8 @@ impl Cal5700App {
             ),
             (
                 2,
-                "prologix",
-                "fluke5700",
+                "prologix-eth",
+                tgt_cal.as_str(),
                 BusDirection::Tx,
                 "CAL_RNG DC11V, 10V; OPER; *WAI",
                 true,
@@ -1495,8 +1701,8 @@ impl Cal5700App {
             ),
             (
                 3,
-                "prologix",
-                "fluke5700",
+                "prologix-eth",
+                tgt_cal.as_str(),
                 BusDirection::Tx,
                 "OUT?",
                 true,
@@ -1504,8 +1710,8 @@ impl Cal5700App {
             ),
             (
                 4,
-                "prologix",
-                "fluke5700",
+                "prologix-eth",
+                tgt_cal.as_str(),
                 BusDirection::Rx,
                 "+1.0000000E+01,V,0",
                 true,
@@ -1513,39 +1719,39 @@ impl Cal5700App {
             ),
             (
                 5,
-                "prologix",
-                "hp3458a",
-                BusDirection::AddrSwitch,
-                "++addr 22",
-                false,
-                38,
+                "vxi11-lan",
+                tgt_m1.as_str(),
+                BusDirection::Tx,
+                "INBUF ON; ACAL DCV",
+                true,
+                410,
             ),
             (
                 6,
-                "prologix",
-                "hp3458a",
+                "vxi11-lan",
+                tgt_m3.as_str(),
                 BusDirection::Tx,
-                "DCV 10; NPLC 10; NDIG 9",
+                "INBUF ON; ACAL DCV",
+                true,
+                395,
+            ),
+            (
+                7,
+                "vxi11-lan",
+                tgt_m1.as_str(),
+                BusDirection::Tx,
+                "CAL? 72",
                 true,
                 140,
             ),
             (
-                7,
-                "prologix",
-                "hp3458a",
-                BusDirection::Tx,
-                "TARM SGL",
-                true,
-                88,
-            ),
-            (
                 8,
-                "prologix",
-                "hp3458a",
+                "vxi11-lan",
+                tgt_m1.as_str(),
                 BusDirection::Rx,
-                "+1.00000014E+01",
+                "+9.97711420E-01",
                 true,
-                204_150,
+                1_850,
             ),
         ];
         for (seq, bk, tgt, dir, pay, eoi, us) in demo_bus.into_iter().rev() {
@@ -1577,10 +1783,11 @@ impl Cal5700App {
         let specs = [
             (
                 0usize,
-                "3458A #1 (Opt 002 Ref)",
+                "3458A #1 (Opt 002 Golden)",
+                "MY45040325 REV 9,2",
                 0.997_711_42,
                 34.9,
-                0.015,
+                0.008,
                 -0.11,
                 0.0075,
                 0.020,
@@ -1588,9 +1795,10 @@ impl Cal5700App {
             (
                 1usize,
                 "3458A #2 (Bench Std)",
+                "US28031412 REV 9,2",
                 0.998_104_15,
                 36.8,
-                -0.042,
+                -0.021,
                 -0.24,
                 0.0102,
                 -0.045,
@@ -1598,9 +1806,10 @@ impl Cal5700App {
             (
                 2usize,
                 "3458A #3 (U180 SN18A)",
+                "2823A09184 REV 8,2",
                 0.996_892_30,
                 38.2,
-                0.680,
+                0.480,
                 -0.31,
                 0.0285,
                 0.410,
@@ -1608,20 +1817,22 @@ impl Cal5700App {
             (
                 3usize,
                 "3458A #4 (Warm Tempco)",
+                "US28034099 REV 9,2",
                 0.997_340_88,
                 40.6,
-                -0.150,
+                -0.038,
                 -0.62,
                 0.0138,
                 0.085,
             ),
         ];
-        for (idx, lbl, c0, base_t, alpha, beta, noise_base, ap_off) in specs {
+        for (idx, lbl, m_id, c0, base_t, alpha, beta, noise_base, ap_off) in specs {
             if let Some(slot) = self.cal72_slots.get_mut(idx) {
                 slot.label = lbl.to_string();
                 slot.enabled = true;
                 slot.visible_on_plot = true;
                 let mut samples = Vec::with_capacity(41);
+                let vref_0 = 7.180_754_4 - (idx as f64) * 0.004_110;
                 for k in 0..=40 {
                     let h = (k as f64) * 6.0;
                     let d = h / 24.0;
@@ -1629,34 +1840,68 @@ impl Cal5700App {
                     let dt = 1.35 * phase.sin() + 0.45 * (phase * 0.37).cos();
                     let jitter = (((k * 17 + idx * 7) % 11) as f64 - 5.0) * 0.006;
                     let temp_c = base_t + dt;
+                    // Slot 0 includes an external 10V CAL adjustment step (-1.20 ppm on LTZ CAL? 2,1)
+                    // at day 5.0 (`k == 20`), exercising LTZ step rescaling cleanly.
+                    let ext_ltz_ppm = if idx == 0 && k >= 20 {
+                        -1.20 - 0.018 * (d - 5.0)
+                    } else {
+                        -0.012 * d
+                    };
+                    let vref = vref_0 * (1.0 + ext_ltz_ppm * 1e-6);
+                    let r40k = 39_999.871_4 * (1.0 + (0.014 * d) * 1e-6);
                     let step_jump = if idx == 2 && k >= 28 { -1.35 } else { 0.0 };
                     let quad_curv = if idx == 3 { -0.048 * dt * dt } else { 0.0 };
                     let hys = if idx == 3 { 0.055 * phase.cos() } else { 0.0 };
-                    let ppm = alpha * d + beta * dt + quad_curv + hys + step_jump + jitter;
-                    let cal72 = c0 * (1.0 + ppm * 1e-6);
+                    let circuit_ppm = alpha * d + beta * dt + quad_curv + hys + step_jump + jitter;
+                    let raw_ppm = circuit_ppm + ext_ltz_ppm;
+                    let cal72 = c0 * (1.0 + raw_ppm * 1e-6);
                     let n_jit = 1.0 + (((k * 13 + idx * 5) % 7) as f64 - 3.0) * 0.04;
+                    let mut extra = BTreeMap::new();
+                    extra.insert(
+                        "CAL78_R10k".into(),
+                        0.999_842_10 * (1.0 + (0.011 * d - 0.14 * dt + jitter) * 1e-6),
+                    );
+                    extra.insert(
+                        "CAL79_R100k".into(),
+                        1.000_118_50 * (1.0 + (0.016 * d - 0.19 * dt + jitter) * 1e-6),
+                    );
+                    extra.insert(
+                        "CAL71_DCV1V".into(),
+                        1.000_045_20 * (1.0 + (raw_ppm * 0.94) * 1e-6),
+                    );
+                    extra.insert(
+                        "CAL70_DCV100mV".into(),
+                        0.999_964_80 * (1.0 + (raw_ppm * 0.92) * 1e-6),
+                    );
+                    extra.insert("CAL176_ACAL_TEMP".into(), temp_c - 0.06);
+                    extra.insert("CAL59_EXT_TEMP".into(), base_t);
                     samples.push(Cal72Sample {
                         timestamp_utc: t0 + chrono::Duration::hours((k as i64) * 6),
                         elapsed_hours: h,
                         slot_id: slot.slot_id.clone(),
-                        meter_id: "HP3458A REV 9,2".into(),
+                        meter_id: m_id.into(),
                         event_kind: "ACAL_DCV".into(),
                         temp_c,
                         cal72,
                         cal72_ppm: 0.0,
                         cal73: Some(cal72 * 1.000_142),
-                        cal_40k_ohm: Some(39_999.871_4),
-                        cal_7v_ref: Some(7.180_754_4),
-                        calnum: Some(42),
+                        cal_40k_ohm: Some(r40k),
+                        cal_7v_ref: Some(vref),
+                        calnum: Some(if idx == 0 && k >= 20 { 43 } else { 42 }),
                         dcv_mean_v: Some(1.1e-8),
                         rms_noise_ppm: Some(noise_base * n_jit),
                         allan_dev_ppm: Some(noise_base * 0.72 * n_jit),
                         nplc1_vs_100_ppm: Some(ap_off + jitter * 1.5),
                         err_codes: String::new(),
+                        extra_constants: extra,
                     });
                 }
                 renormalize_samples(&mut samples);
-                slot.analysis = analyze_slot(&slot.slot_id, &samples);
+                slot.analysis = analyze_slot_with_limit(
+                    &slot.slot_id,
+                    &samples,
+                    self.cal72_drift_limit_ppm_day,
+                );
                 slot.samples = samples;
             }
         }
@@ -1801,7 +2046,7 @@ impl Cal5700App {
             ),
             (
                 ThemeMode::Dark,
-                DriftLabSubView::UnitAnalyzer(2),
+                DriftLabSubView::UnitAnalyzer(0),
                 0,
                 false,
                 0,
@@ -1833,11 +2078,27 @@ impl Cal5700App {
             ),
             (
                 ThemeMode::Dark,
-                DriftLabSubView::UnitAnalyzer(0),
-                3,
+                DriftLabSubView::SetupAndSchedule,
+                0,
                 false,
                 0,
                 "3458a_09_analyzer_allan_loglog_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::GpibBusMonitor,
+                0,
+                false,
+                0,
+                "3458a_10_gpib_bus_monitor_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::WebAndService,
+                0,
+                false,
+                0,
+                "3458a_11_web_and_service_dark.png",
             ),
         ];
 
@@ -2001,7 +2262,11 @@ impl Cal5700App {
         ui.add_space(6.0);
 
         let both_connected = self.calibrator_state.is_some() && self.meter_state.is_some();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 5] = [
+        let web_badge = self
+            .web_running_bind()
+            .and_then(|b| b.rsplit_once(':').map(|(_, p)| format!(":{p}")))
+            .unwrap_or_else(|| "6380".to_string());
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 6] = [
             (
                 WorkspaceTab::Connect,
                 "1. Bench Connection",
@@ -2035,6 +2300,11 @@ impl Cal5700App {
                 WorkspaceTab::GpibMonitor,
                 "5. GPIB Bus Monitor",
                 (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len())),
+            ),
+            (
+                WorkspaceTab::WebAndService,
+                "6. Web & OS Service",
+                Some(web_badge),
             ),
         ];
 
@@ -2179,6 +2449,21 @@ impl Cal5700App {
             self.drift_subview = DriftLabSubView::GpibBusMonitor;
         }
 
+        let web_badge = self
+            .web_running_bind()
+            .and_then(|b| b.rsplit_once(':').map(|(_, p)| format!(":{p}")))
+            .unwrap_or_else(|| "6380".to_string());
+        if Self::draw_rail_item(
+            ui,
+            pal,
+            self.drift_subview == DriftLabSubView::WebAndService,
+            "5. Web & OS Service",
+            Some(&web_badge),
+            None,
+        ) {
+            self.drift_subview = DriftLabSubView::WebAndService;
+        }
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -2211,38 +2496,6 @@ impl Cal5700App {
         if let Some(idx) = open_unit {
             self.open_deep_analyzer(idx);
         }
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("IMPORT EXTERNAL DATA")
-                .size(11.5)
-                .strong()
-                .color(pal.text_muted),
-        );
-        ui.add_space(4.0);
-        ui.menu_button(
-            RichText::new("Import Tool Log / Dump v")
-                .size(13.0)
-                .strong(),
-            |ui| {
-                ui.set_min_width(275.0);
-                for fmt in [
-                    ExternalLogFormat::IanJohnstonWinGpib,
-                    ExternalLogFormat::Tin3458aDiag,
-                    ExternalLogFormat::XdevsX18Dsv,
-                    ExternalLogFormat::TestController,
-                    ExternalLogFormat::GenericDelimited,
-                    ExternalLogFormat::AutoDetect,
-                ] {
-                    if ui.button(fmt.menu_label()).clicked() {
-                        self.open_import_modal_for_format(fmt);
-                        ui.close_menu();
-                    }
-                }
-            },
-        );
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(8.0);
@@ -2319,6 +2572,7 @@ impl Cal5700App {
             );
         }
 
+        self.cal72_pointer_over_plot = false;
         let pal = self.palette();
         self.top_area = match self.flavor {
             AppFlavor::Cal57xx => TopFunctionalArea::Calibration,
@@ -2398,9 +2652,11 @@ impl Cal5700App {
                     }
                     WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
                     WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
+                    WorkspaceTab::WebAndService => ServicePanel::show(self, ui, &pal),
                 },
                 AppFlavor::Study3458a => match self.drift_subview {
                     DriftLabSubView::GpibBusMonitor => GpibMonitor::show(self, ui, &pal),
+                    DriftLabSubView::WebAndService => ServicePanel::show(self, ui, &pal),
                     _ => Cal72MonitorPanel::show(self, ui, &pal),
                 },
             });
@@ -2573,7 +2829,14 @@ impl Cal5700App {
                     self.cal72_noise_samples = cfg.noise_samples;
                     self.cal72_run_aperture_probe = cfg.run_aperture_linearity_probe;
                     self.cal72_auto_resume_on_launch = cfg.auto_resume_on_launch;
+                    self.cal72_io_timeout_secs = cfg.io_timeout_secs.clamp(2, 120);
+                    self.cal72_acal_dcv_wait_secs = cfg.acal_dcv_wait_secs.clamp(10, 1800);
+                    self.cal72_acal_all_wait_secs = cfg.acal_all_wait_secs.clamp(30, 3600);
+                    self.cal72_drift_limit_ppm_day = cfg.drift_limit_ppm_per_day.clamp(0.005, 50.0);
+                    self.cal72_analyzer_spec.drift_limit_ppm_per_day =
+                        self.cal72_drift_limit_ppm_day;
                     self.cal72_log_dir_text = cfg.log_dir.display().to_string();
+                    let lim = self.cal72_drift_limit_ppm_day;
                     self.cal72_slots = cfg
                         .slots
                         .iter()
@@ -2585,7 +2848,7 @@ impl Cal5700App {
                             ep_form: EndpointFormState::from_endpoint(&sc.endpoint),
                             csv_path: sc.csv_override.clone(),
                             samples: Vec::new(),
-                            analysis: analyze_slot(&sc.slot_id, &[]),
+                            analysis: analyze_slot_with_limit(&sc.slot_id, &[], lim),
                             confirm_reset_armed: false,
                         })
                         .collect();
@@ -2724,8 +2987,9 @@ mod tests {
         let (ch2, _rx2, _tx2) = EngineChannels::dummy();
         let mut app2 = Cal5700App::new(ch2, false);
         assert_eq!(app2.theme_mode, ThemeMode::Dark);
-        app2.import_config_bundle(&tmp)
-            .expect("import config bundle");
+        let raw = std::fs::read_to_string(&tmp).expect("read config bundle");
+        let loaded: UserProfilesStore = serde_json::from_str(&raw).expect("parse config bundle");
+        app2.apply_loaded_store(loaded, false, false);
 
         assert_eq!(app2.theme_mode, ThemeMode::Light);
         assert!((app2.ui_zoom - 1.15).abs() < 1e-4);

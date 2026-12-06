@@ -8,4 +8,5 @@ pub mod modals;
 pub mod plots;
 pub mod results;
 pub mod sequencer;
+pub mod service_panel;
 pub mod vault;

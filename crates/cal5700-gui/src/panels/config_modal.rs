@@ -271,27 +271,47 @@ impl ConfigModal {
                 ui.add_space(6.0);
 
                 ui.horizontal_wrapped(|ui| {
-                    let def_local = app.flavor.default_web_bind();
-                    let def_lan = app.flavor.default_lan_bind();
+                    let (_, mut cur_port) = app.web_security.host_and_port();
+                    let is_local = app.web_security.is_localhost();
+                    let is_all = app.web_security.is_all_interfaces();
                     ui.checkbox(
                         &mut app.web_security.enabled,
                         "Auto-Start Web Server on Launch",
                     );
                     ui.separator();
-                    ui.label("Listen Address:Port:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.web_security.bind_addr)
-                            .hint_text(format!("{def_local} or {def_lan}"))
-                            .desired_width(175.0),
-                    );
                     if ui
-                        .small_button(format!("Localhost ({def_local})"))
+                        .selectable_label(is_local, "Localhost (127.0.0.1)")
                         .clicked()
                     {
-                        app.web_security.bind_addr = def_local.into();
+                        app.web_security.set_host_and_port("127.0.0.1", cur_port);
                     }
-                    if ui.small_button(format!("LAN / Pi ({def_lan})")).clicked() {
-                        app.web_security.bind_addr = def_lan.into();
+                    if ui
+                        .selectable_label(is_all, "All IPs / LAN (0.0.0.0)")
+                        .clicked()
+                    {
+                        app.web_security.set_host_and_port("0.0.0.0", cur_port);
+                    }
+                    ui.label("Port:");
+                    if ui
+                        .add(egui::DragValue::new(&mut cur_port).range(1..=65535))
+                        .changed()
+                    {
+                        let (h, _) = app.web_security.host_and_port();
+                        app.web_security.set_host_and_port(&h, cur_port);
+                    }
+                    let live_url = app.clickable_local_web_url();
+                    if ui
+                        .link(RichText::new(format!("{live_url} ↗")).monospace().strong())
+                        .clicked()
+                    {
+                        if app.web_running_bind().is_none() {
+                            app.start_or_restart_web_server();
+                        }
+                        ctx.open_url(egui::OpenUrl::new_tab(app.clickable_local_web_url()));
+                    }
+                    if ui.small_button("OS Service Manager ->").clicked() {
+                        app.open_web_and_service_tab();
+                        save_and_close = true;
                     }
                 });
 
@@ -715,10 +735,9 @@ impl ConfigModal {
                         ctx.open_url(egui::OpenUrl::new_tab(RELEASES_WEB_URL));
                     }
 
-                    if app.flavor == AppFlavor::Cal57xx
-                        && ui.button("Wiring & Procedure Help ↗").clicked()
-                    {
+                    if ui.button("Open Help Manual").clicked() {
                         app.open_wiring_help_guide(ctx, "#overview");
+                        close_now = true;
                     }
                 });
 

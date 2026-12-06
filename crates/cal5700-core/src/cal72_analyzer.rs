@@ -10,9 +10,11 @@
 //!   `CAL? 1,1` / `CAL? 2,1` continuity checks, and discrete `U180` step-jump detection.
 
 use crate::cal72_monitor::{
-    classify_u180_verdict, err_codes_have_a3_fault, fit_bivariate_time_temp_full,
-    fit_univariate_ols, fit_univariate_ols_with_ci95, residual_autocorr_diagnostics, Cal72Sample,
-    U180HealthVerdict, SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
+    available_constants_in_samples, classify_u180_verdict_with_limit, constant_display_label,
+    constant_uses_40k_ref, constant_uses_ltz_ref, err_codes_have_a3_fault,
+    fit_bivariate_time_temp_full, fit_univariate_ols, fit_univariate_ols_with_ci95,
+    residual_autocorr_diagnostics, Cal72Sample, U180HealthVerdict, DEFAULT_DRIFT_LIMIT_PPM_PER_DAY,
+    SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -33,10 +35,35 @@ pub enum AnalysisWindowMode {
     SampleIndexRange { start_idx: usize, end_idx: usize },
 }
 
-/// Complete user-configurable parameters for deep per-unit `CAL? 72` analysis.
+fn default_constant_key() -> String {
+    "CAL72".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_analyzer_drift_limit() -> f64 {
+    DEFAULT_DRIFT_LIMIT_PPM_PER_DAY
+}
+
+/// Complete user-configurable parameters for deep per-unit `CAL? 72` (or multi-constant) analysis.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AnalysisWindowSpec {
     pub mode: AnalysisWindowMode,
+    /// Selected 3458A calibration constant key (`"CAL72"`, `"CAL73"`, `"CAL78_R10k"`, `"CAL2"`, etc.).
+    #[serde(default = "default_constant_key")]
+    pub constant_key: String,
+    /// Automatically rescale DCV/DCI constants for external 10 V calibration updates to `CAL? 2,1` (LTZ1000)
+    /// (and Ohms constants for updates to `CAL? 1,1` 40 kOhm) so external cal steps do not masquerade as drift.
+    #[serde(default = "default_true")]
+    pub compensate_ltz_steps: bool,
+    /// Reference `0 ppm` to the mean of the first 3 ACAL points rather than only the single initial sample.
+    #[serde(default)]
+    pub baseline_first_3_acals: bool,
+    /// Daily drift watch limit (`ppm/day`, default `0.05 ppm/day`).
+    #[serde(default = "default_analyzer_drift_limit")]
+    pub drift_limit_ppm_per_day: f64,
     /// When `true`, re-references `cal72_ppm = 0` and `window_hours = 0` to the first sample inside
     /// the selected window; when `false`, preserves Day-1 baseline `cal72_ppm` and `elapsed_hours`.
     pub rezero_to_window_start: bool,
@@ -57,6 +84,10 @@ impl Default for AnalysisWindowSpec {
     fn default() -> Self {
         Self {
             mode: AnalysisWindowMode::FullSession,
+            constant_key: default_constant_key(),
+            compensate_ltz_steps: true,
+            baseline_first_3_acals: false,
+            drift_limit_ppm_per_day: DEFAULT_DRIFT_LIMIT_PPM_PER_DAY,
             rezero_to_window_start: false,
             reference_temp_c: None,
             iso_target_temp_c: None,
@@ -66,7 +97,7 @@ impl Default for AnalysisWindowSpec {
     }
 }
 
-/// One sample inside the active analysis window, augmented with temperature-normalized values.
+/// One sample inside the active analysis window, augmented with temperature- and LTZ-normalized values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowedPoint {
     /// Original 0-based index in the full slot history.
@@ -75,11 +106,24 @@ pub struct WindowedPoint {
     /// Elapsed hours from Day-1 baseline (or from window start if `rezero_to_window_start`).
     pub hours: f64,
     pub temp_c: f64,
+    /// Active constant numerical value (`CAL? 72` by default, or selected constant).
     pub cal72: f64,
-    /// Raw `CAL? 72` shift (`ppm`) relative to active baseline (`c0` or `c_win0`).
+    /// Unadjusted raw constant shift (`ppm`) relative to active baseline (`c0` or `c_win0`).
     pub raw_ppm: f64,
-    /// Temperature-normalized shift (`ppm`) adjusted to `reference_temp_c`:
-    /// `raw_ppm - beta * (temp_c - reference_temp_c)`.
+    /// Relative shift (`ppm`) of `CAL? 2,1` (7 V LTZ1000 ref) from baseline, when recorded.
+    #[serde(default)]
+    pub ltz_shift_ppm: Option<f64>,
+    /// Relative shift (`ppm`) of `CAL? 1,1` (40 kOhm ref) from baseline, when recorded.
+    #[serde(default)]
+    pub r40k_shift_ppm: Option<f64>,
+    /// Constant shift (`ppm`) after external calibration reference step rescaling (before tempco removal).
+    #[serde(default)]
+    pub ltz_dejumped_ppm: f64,
+    /// High-resolution `CAL? 176` internal ACAL temperature (`°C`), when recorded.
+    #[serde(default)]
+    pub acal_temp_176_c: Option<f64>,
+    /// Temperature- and LTZ-normalized shift (`ppm`) adjusted to `reference_temp_c`:
+    /// `ltz_dejumped_ppm - beta * (temp_c - reference_temp_c)`.
     pub temp_normalized_ppm: f64,
     /// Time-detrended shift (`ppm`) isolating pure thermal sensitivity:
     /// `raw_ppm - alpha * (hours - start_hours) / 24.0`.
@@ -355,6 +399,14 @@ pub struct StabilityAndNoiseReport {
 pub struct DeepSlotAnalysis {
     pub slot_id: String,
     pub meter_id: String,
+    #[serde(default = "default_constant_key")]
+    pub active_constant_key: String,
+    #[serde(default)]
+    pub active_constant_label: String,
+    #[serde(default)]
+    pub available_constants: Vec<(String, String, usize)>,
+    #[serde(default)]
+    pub start_timestamp_utc: Option<DateTime<Utc>>,
     pub total_session_samples: usize,
     pub total_session_span_hours: f64,
     pub window_start_hours: f64,
@@ -362,6 +414,17 @@ pub struct DeepSlotAnalysis {
     pub window_span_hours: f64,
     pub baseline_cal72: f64,
     pub latest_cal72: f64,
+    #[serde(default)]
+    pub ltz_drift_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub ltz_drift_ppm_per_year: Option<f64>,
+    #[serde(default)]
+    pub ltz_intercept_ppm: Option<f64>,
+    /// `(hours, ltz_shift_ppm)` markers at external 10 V calibration updates to `CAL? 2,1` (red diamonds).
+    #[serde(default)]
+    pub ltz_ext_cal_points: Vec<(f64, f64)>,
+    #[serde(default)]
+    pub r40k_drift_ppm_per_year: Option<f64>,
     pub points: Vec<WindowedPoint>,
     pub drift: NormalizedDriftComparison,
     pub iso_thermal: IsoThermalReport,
@@ -386,11 +449,36 @@ pub fn analyze_slot_deep(
         .last()
         .map(|s| s.meter_id.clone())
         .unwrap_or_else(|| "HP3458A".into());
+    let available_constants = available_constants_in_samples(samples);
 
-    // 1. Filter indices matching `spec.mode`
-    let sliced: Vec<(usize, &Cal72Sample)> = filter_window_samples(samples, spec.mode);
+    let req_key = if spec.constant_key.trim().is_empty() {
+        "CAL72"
+    } else {
+        spec.constant_key.trim()
+    };
+    let active_key = if samples.iter().any(|s| s.constant_value(req_key).is_some()) {
+        req_key.to_string()
+    } else {
+        "CAL72".to_string()
+    };
+    let active_label = constant_display_label(&active_key);
+
+    // 1. Filter indices matching `spec.mode` where `active_key` has a finite value
+    let sliced: Vec<(usize, &Cal72Sample)> = filter_window_samples(samples, spec.mode)
+        .into_iter()
+        .filter(|(_, s)| s.constant_value(&active_key).is_some())
+        .collect();
     if sliced.is_empty() {
-        return empty_deep_analysis(slot_id, &meter_id, total_n, total_span_h, spec);
+        return empty_deep_analysis(
+            slot_id,
+            &meter_id,
+            &active_key,
+            &active_label,
+            available_constants,
+            total_n,
+            total_span_h,
+            spec,
+        );
     }
 
     let first_s = sliced.first().unwrap().1;
@@ -400,16 +488,38 @@ pub fn analyze_slot_deep(
     let win_span_h = (win_end_h - win_start_h).max(0.0);
     let win_span_days = win_span_h / 24.0;
 
-    let global_c0 = samples
-        .first()
-        .map(|s| if s.cal72.abs() > 1e-12 { s.cal72 } else { 1.0 })
-        .unwrap_or(1.0);
-    let active_c0 = if spec.rezero_to_window_start {
-        if first_s.cal72.abs() > 1e-12 {
-            first_s.cal72
+    let compute_baseline = |iter_vals: Vec<f64>| -> f64 {
+        if iter_vals.is_empty() {
+            return 1.0;
+        }
+        let v = if spec.baseline_first_3_acals {
+            let take_n = iter_vals.len().min(3);
+            iter_vals[..take_n].iter().sum::<f64>() / (take_n as f64)
+        } else {
+            iter_vals[0]
+        };
+        if v.abs() > 1e-12 {
+            v
         } else {
             1.0
         }
+    };
+
+    let global_c0 = compute_baseline(
+        samples
+            .iter()
+            .filter_map(|s| s.constant_value(&active_key))
+            .take(3)
+            .collect(),
+    );
+    let active_c0 = if spec.rezero_to_window_start {
+        compute_baseline(
+            sliced
+                .iter()
+                .filter_map(|(_, s)| s.constant_value(&active_key))
+                .take(3)
+                .collect(),
+        )
     } else {
         global_c0
     };
@@ -418,15 +528,161 @@ pub fn analyze_slot_deep(
     } else {
         0.0
     };
+    let start_timestamp_utc = if spec.rezero_to_window_start {
+        Some(first_s.timestamp_utc)
+    } else {
+        samples.first().map(|s| s.timestamp_utc)
+    };
 
-    // Build `(t_days_rel, temp_c, raw_ppm)` inside the window
+    // Baseline `CAL? 2,1` (LTZ1000 7V) and `CAL? 1,1` (40 kOhm) for external calibration step tracking
+    let ref_slice_for_v0: Vec<&Cal72Sample> = if spec.rezero_to_window_start {
+        sliced.iter().map(|(_, s)| *s).collect()
+    } else {
+        samples.iter().collect()
+    };
+    let vref_0 = ref_slice_for_v0
+        .iter()
+        .find_map(|s| s.cal_7v_ref.filter(|v| v.is_finite() && v.abs() > 1.0));
+    let r40k_0 = ref_slice_for_v0
+        .iter()
+        .find_map(|s| s.cal_40k_ohm.filter(|v| v.is_finite() && v.abs() > 100.0));
+
+    // Build `(t_days_rel, temp_c, const_vals, raw_ppms, ltz_shifts, r40k_shifts)` inside the window
     let mut t_days_rel = Vec::with_capacity(sliced.len());
     let mut temps = Vec::with_capacity(sliced.len());
+    let mut const_vals = Vec::with_capacity(sliced.len());
     let mut raw_ppms = Vec::with_capacity(sliced.len());
+    let mut ltz_opt_ppms: Vec<Option<f64>> = Vec::with_capacity(sliced.len());
+    let mut r40k_opt_ppms: Vec<Option<f64>> = Vec::with_capacity(sliced.len());
+    let mut ltz_ext_cal_points: Vec<(f64, f64)> = Vec::new();
+    let mut prev_vref_seen: Option<f64> = None;
+
     for &(_, s) in &sliced {
+        let val = s.constant_value(&active_key).unwrap_or(active_c0);
+        let h_plot = s.elapsed_hours - h_offset;
         t_days_rel.push((s.elapsed_hours - win_start_h) / 24.0);
         temps.push(s.temp_c);
-        raw_ppms.push(((s.cal72 - active_c0) / active_c0) * 1e6);
+        const_vals.push(val);
+        raw_ppms.push(((val - active_c0) / active_c0) * 1e6);
+
+        let ltz_sh = match (vref_0, s.cal_7v_ref) {
+            (Some(v0), Some(vi)) if vi.is_finite() && vi.abs() > 1.0 => {
+                let sh = ((vi - v0) / v0) * 1e6;
+                let is_new_epoch = prev_vref_seen
+                    .map(|pv| ((vi - pv).abs() / v0) * 1e6 > 0.05)
+                    .unwrap_or(true);
+                if is_new_epoch {
+                    ltz_ext_cal_points.push((h_plot, sh));
+                }
+                prev_vref_seen = Some(vi);
+                Some(sh)
+            }
+            _ => None,
+        };
+        ltz_opt_ppms.push(ltz_sh);
+
+        let r40_sh = match (r40k_0, s.cal_40k_ohm) {
+            (Some(r0), Some(ri)) if ri.is_finite() && ri.abs() > 100.0 => {
+                Some(((ri - r0) / r0) * 1e6)
+            }
+            _ => None,
+        };
+        r40k_opt_ppms.push(r40_sh);
+    }
+
+    // Append final LTZ point if `CAL? 2,1` is recorded so the LTZ reference line spans the chart cleanly
+    if let (Some(&(_, s_last)), Some(Some(last_sh))) = (sliced.last(), ltz_opt_ppms.last()) {
+        let h_end = s_last.elapsed_hours - h_offset;
+        let should_push_end = match ltz_ext_cal_points.last() {
+            Some(&(ph, _)) => (h_end - ph).abs() > 1e-6,
+            None => true,
+        };
+        if should_push_end {
+            ltz_ext_cal_points.push((h_end, *last_sh));
+        }
+    }
+
+    // Fit LTZ1000 (`CAL? 2,1`) and 40 kOhm (`CAL? 1,1`) secular reference drift (`ppm/day` & `ppm/year`)
+    let mut ltz_t_d = Vec::new();
+    let mut ltz_y = Vec::new();
+    let mut ltz_min = f64::INFINITY;
+    let mut ltz_max = f64::NEG_INFINITY;
+    for (i, opt_sh) in ltz_opt_ppms.iter().enumerate() {
+        if let Some(sh) = *opt_sh {
+            ltz_t_d.push(t_days_rel[i]);
+            ltz_y.push(sh);
+            ltz_min = ltz_min.min(sh);
+            ltz_max = ltz_max.max(sh);
+        }
+    }
+    let ltz_span_ppm = if ltz_max >= ltz_min {
+        ltz_max - ltz_min
+    } else {
+        0.0
+    };
+    let (ltz_intercept_ppm, ltz_drift_ppm_per_day, ltz_drift_ppm_per_year) =
+        if ltz_t_d.len() >= 2 && win_span_days >= 0.04 && ltz_span_ppm > 0.01 {
+            if let Some((ic, sl, _)) = fit_univariate_ols(&ltz_t_d, &ltz_y) {
+                (Some(ic), Some(sl), Some(sl * 365.25))
+            } else {
+                (None, None, None)
+            }
+        } else {
+            (None, None, None)
+        };
+
+    let mut r40_t_d = Vec::new();
+    let mut r40_y = Vec::new();
+    let mut r40_min = f64::INFINITY;
+    let mut r40_max = f64::NEG_INFINITY;
+    for (i, opt_sh) in r40k_opt_ppms.iter().enumerate() {
+        if let Some(sh) = *opt_sh {
+            r40_t_d.push(t_days_rel[i]);
+            r40_y.push(sh);
+            r40_min = r40_min.min(sh);
+            r40_max = r40_max.max(sh);
+        }
+    }
+    let r40_span_ppm = if r40_max >= r40_min {
+        r40_max - r40_min
+    } else {
+        0.0
+    };
+    let r40k_drift_ppm_per_year =
+        if r40_t_d.len() >= 2 && win_span_days >= 0.04 && r40_span_ppm > 0.01 {
+            fit_univariate_ols(&r40_t_d, &r40_y).map(|(_, sl, _)| sl * 365.25)
+        } else {
+            None
+        };
+
+    // Apply external calibration reference step rescaling (`CAL? 2,1` for DCV/DCI, `CAL? 1,1` for Ohms)
+    let apply_ltz_comp =
+        spec.compensate_ltz_steps && constant_uses_ltz_ref(&active_key) && ltz_span_ppm > 0.05;
+    let apply_r40_comp =
+        spec.compensate_ltz_steps && constant_uses_40k_ref(&active_key) && r40_span_ppm > 0.05;
+
+    let mut dejumped_ppms = Vec::with_capacity(sliced.len());
+    let mut carry_ltz = 0.0_f64;
+    let mut carry_r40 = 0.0_f64;
+    for k in 0..sliced.len() {
+        if let Some(sh) = ltz_opt_ppms[k] {
+            carry_ltz = sh;
+        }
+        if let Some(sh) = r40k_opt_ppms[k] {
+            carry_r40 = sh;
+        }
+        let adj = if apply_ltz_comp {
+            if active_key == "CAL97_DCI1mA" && r40_span_ppm > 0.05 {
+                raw_ppms[k] - carry_ltz + carry_r40
+            } else {
+                raw_ppms[k] - carry_ltz
+            }
+        } else if apply_r40_comp {
+            raw_ppms[k] - carry_r40
+        } else {
+            raw_ppms[k]
+        };
+        dejumped_ppms.push(adj);
     }
 
     // Modal temperature (0.5 °C histogram peak) & reference temperature
@@ -434,11 +690,11 @@ pub fn analyze_slot_deep(
     let ref_temp_c = spec.reference_temp_c.unwrap_or(modal_c);
 
     // 2. Bivariate OLS + Student-t / AR(1) HAC Standard Errors (95% CI, VIF <= 10 guard)
-    let biv = fit_bivariate_time_temp_full(&t_days_rel, &temps, &raw_ppms, ref_temp_c);
-    let simple_time = fit_univariate_ols_with_ci95(&t_days_rel, &raw_ppms);
+    let biv = fit_bivariate_time_temp_full(&t_days_rel, &temps, &dejumped_ppms, ref_temp_c);
+    let simple_time = fit_univariate_ols_with_ci95(&t_days_rel, &dejumped_ppms);
 
-    let raw_endpoint_ppm_per_day = if win_span_days >= (5.0 / 1440.0) && raw_ppms.len() >= 2 {
-        Some((raw_ppms[raw_ppms.len() - 1] - raw_ppms[0]) / win_span_days)
+    let raw_endpoint_ppm_per_day = if win_span_days >= (5.0 / 1440.0) && dejumped_ppms.len() >= 2 {
+        Some((dejumped_ppms[dejumped_ppms.len() - 1] - dejumped_ppms[0]) / win_span_days)
     } else {
         None
     };
@@ -459,7 +715,7 @@ pub fn analyze_slot_deep(
             (ic, sl, 0.0)
         } else {
             (
-                raw_ppms.first().copied().unwrap_or(0.0),
+                dejumped_ppms.first().copied().unwrap_or(0.0),
                 raw_endpoint_ppm_per_day.unwrap_or(0.0),
                 0.0,
             )
@@ -467,8 +723,14 @@ pub fn analyze_slot_deep(
 
     // 3. Iso-Thermal ("Matched Environmental / Same TEMP?") Analysis
     let iso_tol = spec.iso_tolerance_c.clamp(0.01, 2.0);
-    let iso_report =
-        compute_iso_thermal_report(&sliced, &raw_ppms, spec.iso_target_temp_c, iso_tol);
+    let iso_report = compute_iso_thermal_report(
+        &sliced,
+        &const_vals,
+        &dejumped_ppms,
+        apply_ltz_comp || apply_r40_comp,
+        spec.iso_target_temp_c,
+        iso_tol,
+    );
 
     // Build WindowedPoint vector with iso-matched flags, OLS fitted curve, 95% CI band, residual, and dT/dt
     let n_win = sliced.len();
@@ -476,9 +738,10 @@ pub fn analyze_slot_deep(
     let mut points = Vec::with_capacity(n_win);
     for (k, &(orig_idx, s)) in sliced.iter().enumerate() {
         let r_ppm = raw_ppms[k];
+        let dj_ppm = dejumped_ppms[k];
         let t_d = t_days_rel[k];
-        let norm_ppm = r_ppm - beta_used_for_traces * (s.temp_c - ref_temp_c);
-        let detrend_ppm = r_ppm - alpha_used_for_traces * t_d;
+        let norm_ppm = dj_ppm - beta_used_for_traces * (s.temp_c - ref_temp_c);
+        let detrend_ppm = dj_ppm - alpha_used_for_traces * t_d;
         let is_matched = (s.temp_c - iso_report.target_temp_c).abs() <= iso_tol;
         let fitted_norm_ppm = intercept_for_traces + alpha_used_for_traces * t_d;
         let ols_residual_ppm = norm_ppm - fitted_norm_ppm;
@@ -524,8 +787,12 @@ pub fn analyze_slot_deep(
             timestamp_utc: s.timestamp_utc,
             hours: s.elapsed_hours - h_offset,
             temp_c: s.temp_c,
-            cal72: s.cal72,
+            cal72: const_vals[k],
             raw_ppm: r_ppm,
+            ltz_shift_ppm: ltz_opt_ppms[k],
+            r40k_shift_ppm: r40k_opt_ppms[k],
+            ltz_dejumped_ppm: dj_ppm,
+            acal_temp_176_c: s.constant_value("CAL176_ACAL_TEMP"),
             temp_normalized_ppm: norm_ppm,
             time_detrended_ppm: detrend_ppm,
             is_iso_matched: is_matched,
@@ -555,7 +822,7 @@ pub fn analyze_slot_deep(
             }
         }
         destepped_norm.push(p.temp_normalized_ppm - cum_jump);
-        destepped_raw.push(p.raw_ppm - cum_jump);
+        destepped_raw.push(p.ltz_dejumped_ppm - cum_jump);
     }
 
     let destep_biv = if !stability.step_jumps.is_empty() && n_win >= 5 {
@@ -641,7 +908,7 @@ pub fn analyze_slot_deep(
     let any_hw_err = sliced
         .iter()
         .any(|(_, s)| err_codes_have_a3_fault(&s.err_codes));
-    let window_verdict = classify_u180_verdict(
+    let window_verdict = classify_u180_verdict_with_limit(
         sliced.len(),
         win_span_hours_for_verdict(win_span_h),
         any_hw_err,
@@ -653,6 +920,7 @@ pub fn analyze_slot_deep(
             .map(|b| b.beta_ppm_per_c),
         stability.live_rms_noise_mean_ppm,
         stability.aperture_offset_mean_ppm,
+        spec.drift_limit_ppm_per_day,
     );
 
     let fallback_resid_rms = biv
@@ -705,19 +973,45 @@ pub fn analyze_slot_deep(
     );
 
     // 8. Synthesize concise engineering findings
-    let expert_notes =
+    let mut expert_notes =
         build_expert_notes(&drift, &iso_report, &temp_trends, &stability, win_span_h);
+    if apply_ltz_comp {
+        if let Some(yr) = ltz_drift_ppm_per_year {
+            expert_notes.insert(
+                0,
+                format!(
+                    "LTZ1000 Step Rescaling Active: removed CAL? 2,1 external-cal shift ({ltz_span_ppm:.2} ppm span; LTZ1000 aging {yr:+.2} ppm/yr)."
+                ),
+            );
+        } else {
+            expert_notes.insert(
+                0,
+                format!(
+                    "LTZ1000 Step Rescaling Active: removed CAL? 2,1 external-cal shift ({ltz_span_ppm:.2} ppm span)."
+                ),
+            );
+        }
+    }
 
     DeepSlotAnalysis {
         slot_id: slot_id.to_string(),
         meter_id,
+        active_constant_key: active_key,
+        active_constant_label: active_label,
+        available_constants,
+        start_timestamp_utc,
         total_session_samples: total_n,
         total_session_span_hours: total_span_h,
         window_start_hours: win_start_h,
         window_end_hours: win_end_h,
         window_span_hours: win_span_h,
         baseline_cal72: active_c0,
-        latest_cal72: last_s.cal72,
+        latest_cal72: const_vals.last().copied().unwrap_or(last_s.cal72),
+        ltz_drift_ppm_per_day,
+        ltz_drift_ppm_per_year,
+        ltz_intercept_ppm,
+        ltz_ext_cal_points,
+        r40k_drift_ppm_per_year,
         points,
         drift,
         iso_thermal: iso_report,
@@ -801,7 +1095,9 @@ fn compute_modal_temp_half_c(temps: &[f64]) -> f64 {
 
 fn compute_iso_thermal_report(
     sliced: &[(usize, &Cal72Sample)],
+    const_vals: &[f64],
     raw_ppms: &[f64],
+    ref_step_compensated: bool,
     explicit_target: Option<f64>,
     tolerance_c: f64,
 ) -> IsoThermalReport {
@@ -900,13 +1196,18 @@ fn compute_iso_thermal_report(
 
     if let Some(&first_k) = matched_k.first() {
         let first_h = sliced[first_k].1.elapsed_hours;
-        let first_c = sliced[first_k].1.cal72.max(1e-12);
+        let first_c = const_vals[first_k].abs().max(1e-12);
+        let first_ppm = raw_ppms[first_k];
         let mut prev_h_ppm: Option<(f64, f64)> = None;
 
         for &k in &matched_k {
             let (orig_idx, s) = sliced[k];
             let dh = (s.elapsed_hours - first_h).max(0.0);
-            let d_ppm = ((s.cal72 - first_c) / first_c) * 1e6;
+            let d_ppm = if ref_step_compensated {
+                raw_ppms[k] - first_ppm
+            } else {
+                ((const_vals[k] - const_vals[first_k]) / first_c) * 1e6
+            };
             let step_rate = prev_h_ppm.and_then(|(ph, pp)| {
                 let dt_d = (dh - ph) / 24.0;
                 (dt_d >= (5.0 / 1440.0)).then_some((d_ppm - pp) / dt_d)
@@ -919,7 +1220,7 @@ fn compute_iso_thermal_report(
                 timestamp_utc: s.timestamp_utc,
                 hours_from_first_match: dh,
                 temp_c: s.temp_c,
-                cal72: s.cal72,
+                cal72: const_vals[k],
                 delta_ppm_from_first_match: d_ppm,
                 step_ppm_per_day_from_prev: step_rate,
             });
@@ -1835,9 +2136,13 @@ fn build_expert_notes(
     notes
 }
 
+#[allow(clippy::too_many_arguments)]
 fn empty_deep_analysis(
     slot_id: &str,
     meter_id: &str,
+    active_key: &str,
+    active_label: &str,
+    available_constants: Vec<(String, String, usize)>,
     total_n: usize,
     total_span_h: f64,
     spec: &AnalysisWindowSpec,
@@ -1846,6 +2151,10 @@ fn empty_deep_analysis(
     DeepSlotAnalysis {
         slot_id: slot_id.to_string(),
         meter_id: meter_id.to_string(),
+        active_constant_key: active_key.to_string(),
+        active_constant_label: active_label.to_string(),
+        available_constants,
+        start_timestamp_utc: None,
         total_session_samples: total_n,
         total_session_span_hours: total_span_h,
         window_start_hours: 0.0,
@@ -1853,6 +2162,11 @@ fn empty_deep_analysis(
         window_span_hours: 0.0,
         baseline_cal72: 1.0,
         latest_cal72: 1.0,
+        ltz_drift_ppm_per_day: None,
+        ltz_drift_ppm_per_year: None,
+        ltz_intercept_ppm: None,
+        ltz_ext_cal_points: Vec::new(),
+        r40k_drift_ppm_per_year: None,
         points: Vec::new(),
         drift: NormalizedDriftComparison {
             reference_temp_c: ref_t,
@@ -1948,7 +2262,9 @@ fn empty_deep_analysis(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cal72_monitor::{ingest_external_log_str, renormalize_samples};
+    use crate::cal72_monitor::{
+        classify_u180_verdict, ingest_external_log_str, renormalize_samples,
+    };
     use chrono::TimeZone;
 
     #[test]
@@ -1987,6 +2303,7 @@ mod tests {
                 allan_dev_ppm: Some(0.007),
                 nplc1_vs_100_ppm: Some(0.02),
                 err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2018,6 +2335,7 @@ mod tests {
             iso_target_temp_c: Some(39.5),
             iso_tolerance_c: 0.055,
             lab_temp_guard_plus_minus_c: 1.0,
+            ..AnalysisWindowSpec::default()
         };
         let clean = analyze_slot_deep("slot_1", &samples, &clean_spec);
         assert!(clean.stability.step_jumps.is_empty());
@@ -2077,6 +2395,7 @@ mod tests {
                 allan_dev_ppm: None,
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2156,6 +2475,7 @@ mod tests {
                 allan_dev_ppm: None,
                 nplc1_vs_100_ppm: None,
                 err_codes: "1140:NON_A3_INFO".into(), // Must NOT false-match A3 fault 114!
+                extra_constants: BTreeMap::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2276,6 +2596,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 allan_dev_ppm: None,
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
             });
         }
         renormalize_samples(&mut step_samples);

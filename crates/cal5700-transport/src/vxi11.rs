@@ -1,7 +1,7 @@
 use crate::gate::check_gate;
 use crate::journal::BusMonitor;
 use crate::{BusDirection, BusEvent, EndpointConfig, GpibSession, TransportError, WriteGateMode};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -44,6 +44,14 @@ fn read_xdr_string(buf: &[u8], off: usize) -> Result<(&[u8], usize), TransportEr
     Ok((&buf[data_start..data_end], data_end + pad))
 }
 
+fn map_socket_err(err: std::io::Error, timeout: Duration) -> TransportError {
+    if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+        TransportError::Timeout(timeout)
+    } else {
+        TransportError::Io(err.to_string())
+    }
+}
+
 fn send_rpc(
     stream: &mut TcpStream,
     xid: u32,
@@ -51,7 +59,12 @@ fn send_rpc(
     vers: u32,
     proc: u32,
     args: &[u8],
+    socket_timeout: Duration,
 ) -> Result<Vec<u8>, TransportError> {
+    let eff_timeout = socket_timeout.max(Duration::from_millis(250));
+    let _ = stream.set_read_timeout(Some(eff_timeout));
+    let _ = stream.set_write_timeout(Some(eff_timeout));
+
     let mut payload = Vec::new();
     payload.extend_from_slice(&xid.to_be_bytes());
     payload.extend_from_slice(&0u32.to_be_bytes()); // CALL
@@ -72,22 +85,27 @@ fn send_rpc(
 
     stream
         .write_all(&frame)
-        .map_err(|e| TransportError::Io(e.to_string()))?;
+        .map_err(|e| map_socket_err(e, eff_timeout))?;
 
     let mut reply = Vec::new();
     loop {
         let mut len_buf = [0u8; 4];
         stream
             .read_exact(&mut len_buf)
-            .map_err(|e| TransportError::Io(e.to_string()))?;
+            .map_err(|e| map_socket_err(e, eff_timeout))?;
         let len_word = u32::from_be_bytes(len_buf);
         let last_frag = (len_word & 0x8000_0000) != 0;
         let frag_len = (len_word & 0x7FFF_FFFF) as usize;
+        if frag_len > 16 * 1024 * 1024 {
+            return Err(TransportError::Io(format!(
+                "VXI-11 RPC fragment too large ({frag_len} bytes)"
+            )));
+        }
 
         let mut frag = vec![0u8; frag_len];
         stream
             .read_exact(&mut frag)
-            .map_err(|e| TransportError::Io(e.to_string()))?;
+            .map_err(|e| map_socket_err(e, eff_timeout))?;
         reply.extend_from_slice(&frag);
 
         if last_frag {
@@ -127,6 +145,7 @@ pub struct Vxi11Session {
     target_name: String,
     gate_mode: WriteGateMode,
     desync_suspected: bool,
+    io_broken: bool,
     monitor: BusMonitor,
     stream: TcpStream,
     lid: u32,
@@ -152,6 +171,25 @@ impl Vxi11Session {
         pad: u8,
         monitor: BusMonitor,
     ) -> Result<Self, TransportError> {
+        Self::new_for_target_with_timeout(
+            target_name,
+            host,
+            interface,
+            pad,
+            Duration::from_secs(5),
+            monitor,
+        )
+    }
+
+    pub fn new_for_target_with_timeout(
+        target_name: &str,
+        host: &str,
+        interface: &str,
+        pad: u8,
+        connect_timeout: Duration,
+        monitor: BusMonitor,
+    ) -> Result<Self, TransportError> {
+        let conn_tmo = connect_timeout.max(Duration::from_millis(300));
         let (addr, _core_port) = if let Some(idx) = host.find(':') {
             let port = host[idx + 1..]
                 .parse::<u16>()
@@ -173,9 +211,9 @@ impl Vxi11Session {
                 .next()
                 .ok_or_else(|| TransportError::Io("No addresses for portmapper".into()))?;
 
-            let mut pmap_stream = TcpStream::connect_timeout(&pmap_addr, Duration::from_secs(5))
-                .map_err(|e| TransportError::Io(e.to_string()))?;
-            pmap_stream.set_nodelay(true).unwrap();
+            let mut pmap_stream = TcpStream::connect_timeout(&pmap_addr, conn_tmo)
+                .map_err(|e| map_socket_err(e, conn_tmo))?;
+            let _ = pmap_stream.set_nodelay(true);
 
             let mut args = Vec::new();
             args.extend_from_slice(&CORE_PROG.to_be_bytes());
@@ -190,6 +228,7 @@ impl Vxi11Session {
                 PORTMAP_VERS,
                 PORTMAP_GETPORT,
                 &args,
+                conn_tmo,
             )?;
             if reply.len() < 4 {
                 return Err(TransportError::Io("Portmapper reply too short".into()));
@@ -198,19 +237,20 @@ impl Vxi11Session {
             if port == 0 {
                 return Err(TransportError::Io("Portmapper returned port 0".into()));
             }
+            let mut resolved = format!("{}:{}", host, port)
+                .to_socket_addrs()
+                .map_err(|e| TransportError::Io(e.to_string()))?;
             (
-                format!("{}:{}", host, port)
-                    .to_socket_addrs()
-                    .unwrap()
+                resolved
                     .next()
-                    .unwrap(),
+                    .ok_or_else(|| TransportError::Io("No VXI-11 core address".into()))?,
                 port as u16,
             )
         };
 
-        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-            .map_err(|e| TransportError::Io(e.to_string()))?;
-        stream.set_nodelay(true).unwrap();
+        let mut stream =
+            TcpStream::connect_timeout(&addr, conn_tmo).map_err(|e| map_socket_err(e, conn_tmo))?;
+        let _ = stream.set_nodelay(true);
 
         let device = format!("{},{}", interface, pad);
         let mut args = Vec::new();
@@ -220,7 +260,15 @@ impl Vxi11Session {
         args.extend_from_slice(&xdr_string(device.as_bytes()));
 
         let xid = 2;
-        let reply = send_rpc(&mut stream, xid, CORE_PROG, CORE_VERS, CREATE_LINK, &args)?;
+        let reply = send_rpc(
+            &mut stream,
+            xid,
+            CORE_PROG,
+            CORE_VERS,
+            CREATE_LINK,
+            &args,
+            conn_tmo,
+        )?;
         if reply.len() < 16 {
             return Err(TransportError::Io("create_link reply too short".into()));
         }
@@ -249,6 +297,7 @@ impl Vxi11Session {
             target_name,
             gate_mode: WriteGateMode::ReadOnly,
             desync_suspected: false,
+            io_broken: false,
             monitor,
             stream,
             lid,
@@ -289,6 +338,7 @@ impl Vxi11Session {
             PORTMAP_VERS,
             PORTMAP_GETPORT,
             &args,
+            Duration::from_secs(5),
         )?;
         if reply.len() < 4 {
             return Err(TransportError::Io("Portmapper reply too short".into()));
@@ -315,7 +365,15 @@ impl Vxi11Session {
         args.extend_from_slice(&xdr_string(device.as_bytes()));
 
         let xid = 2;
-        let reply = send_rpc(&mut stream, xid, CORE_PROG, CORE_VERS, CREATE_LINK, &args)?;
+        let reply = send_rpc(
+            &mut stream,
+            xid,
+            CORE_PROG,
+            CORE_VERS,
+            CREATE_LINK,
+            &args,
+            Duration::from_secs(5),
+        )?;
         let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
         if error != 0 {
             return Err(TransportError::Io(format!("create_link error {}", error)));
@@ -335,6 +393,7 @@ impl Vxi11Session {
             target_name,
             gate_mode: WriteGateMode::ReadOnly,
             desync_suspected: false,
+            io_broken: false,
             monitor,
             stream,
             lid,
@@ -343,9 +402,29 @@ impl Vxi11Session {
         })
     }
 
-    fn rpc_call(&mut self, proc: u32, args: &[u8]) -> Result<Vec<u8>, TransportError> {
+    fn rpc_call(
+        &mut self,
+        proc: u32,
+        args: &[u8],
+        socket_timeout: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
         let xid = self.xid.fetch_add(1, Ordering::SeqCst);
-        send_rpc(&mut self.stream, xid, CORE_PROG, CORE_VERS, proc, args)
+        match send_rpc(
+            &mut self.stream,
+            xid,
+            CORE_PROG,
+            CORE_VERS,
+            proc,
+            args,
+            socket_timeout,
+        ) {
+            Ok(bytes) => Ok(bytes),
+            Err(err) => {
+                self.io_broken = true;
+                self.desync_suspected = true;
+                Err(err)
+            }
+        }
     }
 
     fn emit(&self, dir: BusDirection, payload: &str, elapsed: Duration) {
@@ -365,9 +444,12 @@ impl Vxi11Session {
 
 impl Drop for Vxi11Session {
     fn drop(&mut self) {
+        if self.io_broken {
+            return;
+        }
         let mut args = Vec::new();
         args.extend_from_slice(&self.lid.to_be_bytes());
-        let _ = self.rpc_call(DESTROY_LINK, &args);
+        let _ = self.rpc_call(DESTROY_LINK, &args, Duration::from_millis(1500));
     }
 }
 
@@ -413,6 +495,7 @@ impl GpibSession for Vxi11Session {
         let payload = wire.as_bytes();
         let mut offset = 0;
         let timeout_ms = timeout.as_millis() as u32;
+        let rpc_tmo = timeout + Duration::from_secs(2);
 
         if payload.is_empty() {
             let mut args = Vec::new();
@@ -421,7 +504,7 @@ impl GpibSession for Vxi11Session {
             args.extend_from_slice(&0u32.to_be_bytes());
             args.extend_from_slice(&0x08u32.to_be_bytes());
             args.extend_from_slice(&xdr_string(b""));
-            let reply = self.rpc_call(DEVICE_WRITE, &args)?;
+            let reply = self.rpc_call(DEVICE_WRITE, &args, rpc_tmo)?;
             if reply.len() < 8 {
                 self.emit(BusDirection::Error, cmd, start.elapsed());
                 return Err(TransportError::Io("device_write reply too short".into()));
@@ -450,7 +533,7 @@ impl GpibSession for Vxi11Session {
             args.extend_from_slice(&flags.to_be_bytes()); // flags
             args.extend_from_slice(&xdr_string(&payload[offset..offset + chunk_size]));
 
-            let reply = self.rpc_call(DEVICE_WRITE, &args)?;
+            let reply = self.rpc_call(DEVICE_WRITE, &args, rpc_tmo)?;
             if reply.len() < 8 {
                 self.emit(BusDirection::Error, cmd, start.elapsed());
                 return Err(TransportError::Io("device_write reply too short".into()));
@@ -481,6 +564,7 @@ impl GpibSession for Vxi11Session {
         let start = Instant::now();
         let mut data_out = Vec::new();
         let timeout_ms = timeout.as_millis() as u32;
+        let rpc_tmo = timeout + Duration::from_secs(2);
 
         let use_lf_term = self.target_name.to_ascii_uppercase().contains("3458");
         let (read_flags, term_char) = if use_lf_term {
@@ -498,7 +582,7 @@ impl GpibSession for Vxi11Session {
             args.extend_from_slice(&read_flags.to_be_bytes()); // flags
             args.extend_from_slice(&term_char.to_be_bytes()); // term_char
 
-            let reply = self.rpc_call(DEVICE_READ, &args)?;
+            let reply = self.rpc_call(DEVICE_READ, &args, rpc_tmo)?;
             if reply.len() < 8 {
                 self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
                 return Err(TransportError::Io("device_read reply too short".into()));
@@ -546,9 +630,9 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&self.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        args.extend_from_slice(&10000u32.to_be_bytes()); // io_timeout
+        args.extend_from_slice(&5000u32.to_be_bytes()); // io_timeout
 
-        let reply = self.rpc_call(DEVICE_READSTB, &args)?;
+        let reply = self.rpc_call(DEVICE_READSTB, &args, Duration::from_secs(7))?;
         if reply.len() < 8 {
             self.emit(BusDirection::Error, "read_stb", start.elapsed());
             return Err(TransportError::Io("device_readstb reply too short".into()));
@@ -590,9 +674,9 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&self.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        args.extend_from_slice(&10000u32.to_be_bytes()); // io_timeout
+        args.extend_from_slice(&5000u32.to_be_bytes()); // io_timeout
 
-        let reply = self.rpc_call(DEVICE_CLEAR, &args)?;
+        let reply = self.rpc_call(DEVICE_CLEAR, &args, Duration::from_secs(7))?;
         if reply.len() < 4 {
             self.emit(BusDirection::Error, "clear", start.elapsed());
             return Err(TransportError::Io("device_clear reply too short".into()));
@@ -616,7 +700,7 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
         args.extend_from_slice(&3000u32.to_be_bytes()); // io_timeout
 
-        let reply = self.rpc_call(DEVICE_LOCAL, &args)?;
+        let reply = self.rpc_call(DEVICE_LOCAL, &args, Duration::from_secs(4))?;
         if reply.len() >= 4 {
             let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
             // VXI-11 error 8 == "operation not supported"; ignore cleanly if gateway omits GTL.
@@ -791,5 +875,33 @@ mod tests {
         assert!(!session.is_desync_suspected());
 
         // Drop sends destroy_link implicitly
+    }
+
+    #[test]
+    fn vxi11_blackhole_gateway_times_out_and_drops_without_hanging() {
+        let blackhole = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = blackhole.local_addr().unwrap().port();
+        let _holder = thread::spawn(move || {
+            if let Ok((_sock, _)) = blackhole.accept() {
+                thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let start = Instant::now();
+        let monitor = BusMonitor::new();
+        let host_port = format!("127.0.0.1:{port}");
+        let res = Vxi11Session::new_for_target_with_timeout(
+            "3458A_test",
+            &host_port,
+            "gpib0",
+            11,
+            Duration::from_millis(400),
+            monitor,
+        );
+        assert!(matches!(res, Err(TransportError::Timeout(_))));
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "VXI-11 socket read timeout must abort promptly without hanging"
+        );
     }
 }

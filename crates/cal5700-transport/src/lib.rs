@@ -70,6 +70,109 @@ impl EndpointConfig {
             resource: "GPIB0::22::INSTR".to_string(),
         }
     }
+
+    /// Returns structured `(gateway_or_host, bus_or_interface, pad)` strings for UI tables and error messages.
+    pub fn address_columns(&self) -> (String, String, String) {
+        match self {
+            Self::Visa { resource } => {
+                let r = resource.trim();
+                let parts: Vec<&str> = r.split("::").collect();
+                if r.to_ascii_uppercase().starts_with("TCPIP") && parts.len() >= 3 {
+                    let host = parts[1].to_string();
+                    let sub = parts[2];
+                    if let Some((bus, pad)) = sub.split_once(',') {
+                        (host, bus.to_string(), pad.to_string())
+                    } else {
+                        (host, sub.to_string(), "—".to_string())
+                    }
+                } else if parts.len() >= 2 {
+                    (
+                        "Host VISA".to_string(),
+                        parts[0].to_string(),
+                        parts[1].to_string(),
+                    )
+                } else {
+                    ("Host VISA".to_string(), r.to_string(), "—".to_string())
+                }
+            }
+            Self::PrologixEthernet {
+                host,
+                port,
+                pad,
+                sad,
+            } => {
+                let p = match sad {
+                    Some(s) => format!("{pad},{s}"),
+                    None => pad.to_string(),
+                };
+                (format!("{host}:{port}"), "gpib0".to_string(), p)
+            }
+            Self::PrologixUsb {
+                port_name,
+                baud_rate,
+                pad,
+                sad,
+            } => {
+                let p = match sad {
+                    Some(s) => format!("{pad},{s}"),
+                    None => pad.to_string(),
+                };
+                (port_name.clone(), format!("USB {baud_rate}"), p)
+            }
+            Self::Vxi11Lan {
+                host,
+                interface,
+                pad,
+            } => (host.clone(), interface.clone(), pad.to_string()),
+            Self::Simulated { profile, pad } => {
+                ("SimBench".to_string(), profile.clone(), pad.to_string())
+            }
+        }
+    }
+
+    /// Human-readable one-line summary for operator status and timeout diagnostics,
+    /// e.g. `"VXI-11 192.168.1.12 (gpib0, PAD 11)"`.
+    pub fn bus_summary(&self) -> String {
+        match self {
+            Self::Visa { resource } => format!("VISA {}", resource.trim()),
+            Self::PrologixEthernet {
+                host,
+                port,
+                pad,
+                sad,
+            } => match sad {
+                Some(s) => format!("Prologix {host}:{port} (PAD {pad}, SAD {s})"),
+                None => format!("Prologix {host}:{port} (PAD {pad})"),
+            },
+            Self::PrologixUsb {
+                port_name,
+                pad,
+                sad,
+                ..
+            } => match sad {
+                Some(s) => format!("Prologix USB {port_name} (PAD {pad}, SAD {s})"),
+                None => format!("Prologix USB {port_name} (PAD {pad})"),
+            },
+            Self::Vxi11Lan {
+                host,
+                interface,
+                pad,
+            } => format!("VXI-11 {host} ({interface}, PAD {pad})"),
+            Self::Simulated { profile, pad } => format!("Simulated {profile} (PAD {pad})"),
+        }
+    }
+
+    /// Encodes both human-readable instrument identity and `[gateway|bus|pad]` into `target_name`
+    /// while preserving `"3458"` substring detection for LF EOI framing on 3458A links.
+    pub fn format_bus_target(&self, display_label: &str, is_3458a: bool) -> String {
+        let (gw, bus, pad) = self.address_columns();
+        let prefix = if is_3458a && !display_label.to_ascii_uppercase().contains("3458") {
+            format!("3458A {display_label}")
+        } else {
+            display_label.to_string()
+        };
+        format!("{prefix} [{gw}|{bus}|{pad}]")
+    }
 }
 
 /// Discovered VISA or gateway instrument entry for the GUI Connection Picker.
@@ -106,6 +209,43 @@ pub struct BusEvent {
     pub eoi: bool,
     pub stb: Option<u8>,
     pub elapsed_us: u64,
+}
+
+impl BusEvent {
+    /// Extracts `(instrument_label, gateway_host, bus_interface, pad)` for the GPIB Bus Monitor table.
+    pub fn display_address_columns(&self) -> (String, String, String, String) {
+        if let Some((head, tail)) = self.target.rsplit_once(" [") {
+            if let Some(inner) = tail.strip_suffix(']') {
+                let mut parts = inner.splitn(3, '|');
+                if let (Some(gw), Some(bus), Some(pad)) = (parts.next(), parts.next(), parts.next())
+                {
+                    return (
+                        head.trim().to_string(),
+                        gw.to_string(),
+                        bus.to_string(),
+                        pad.to_string(),
+                    );
+                }
+            }
+        }
+        // Fallback for legacy target strings such as `VXI11_gpib0_22` or `GPIB0::22::INSTR`
+        if let Some(rest) = self.target.strip_prefix("VXI11_") {
+            if let Some((intf, pad)) = rest.rsplit_once('_') {
+                return (
+                    self.target.clone(),
+                    "VXI-11".to_string(),
+                    intf.to_string(),
+                    pad.to_string(),
+                );
+            }
+        }
+        (
+            self.target.clone(),
+            self.backend.clone(),
+            "—".to_string(),
+            "—".to_string(),
+        )
+    }
 }
 
 /// Write-protection posture enforced by the session gate before bytes leave the host.

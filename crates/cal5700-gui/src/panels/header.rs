@@ -155,15 +155,22 @@ impl HeaderPanel {
 
             // Dedicated Configuration Menu (Save / Export / Import / Web & PIN Settings)
             ui.menu_button(
-                RichText::new("Configuration v")
-                    .size(12.8)
+                RichText::new("Config v")
+                    .size(12.6)
                     .strong()
                     .color(top_fg),
                 |ui| {
                     *ui.style_mut() = base_style.clone();
                     ui.set_min_width(275.0);
                     if ui
-                        .button(RichText::new("System, Web & PIN Settings...").strong())
+                        .button(RichText::new("Web, PIN & OS Service Tab...").strong())
+                        .clicked()
+                    {
+                        app.open_web_and_service_tab();
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button("System & Display Settings...")
                         .clicked()
                     {
                         app.config_modal_open = true;
@@ -229,79 +236,97 @@ impl HeaderPanel {
 
             if app.flavor == AppFlavor::Study3458a {
                 ui.menu_button(
-                    RichText::new("Import 3458A Log v")
-                        .size(12.8)
+                    RichText::new("Import Log v")
+                        .size(12.6)
                         .strong()
                         .color(top_fg),
                     |ui| {
                         *ui.style_mut() = base_style.clone();
-                        ui.set_min_width(290.0);
+                        ui.set_min_width(310.0);
                         ui.label(
-                            RichText::new("Import External Tool Data (Analyze or Seed Session)")
+                            RichText::new("Import External 3458A Log / DSV")
                                 .size(11.5)
                                 .color(pal.text_muted),
                         );
                         ui.separator();
                         for fmt in [
+                            ExternalLogFormat::AutoDetect,
                             ExternalLogFormat::IanJohnstonWinGpib,
                             ExternalLogFormat::Tin3458aDiag,
                             ExternalLogFormat::XdevsX18Dsv,
+                            ExternalLogFormat::XdevsLegacyKeyValDsv,
                             ExternalLogFormat::TestController,
                             ExternalLogFormat::GenericDelimited,
-                            ExternalLogFormat::AutoDetect,
                         ] {
                             if ui.button(fmt.menu_label()).clicked() {
                                 app.open_import_modal_for_format(fmt);
                                 ui.close_menu();
                             }
                         }
+                        ui.separator();
+                        ui.menu_button("Save Example Import Template ->", |ui| {
+                            ui.set_min_width(275.0);
+                            for fmt in [
+                                ExternalLogFormat::GenericDelimited,
+                                ExternalLogFormat::IanJohnstonWinGpib,
+                                ExternalLogFormat::Tin3458aDiag,
+                                ExternalLogFormat::XdevsX18Dsv,
+                                ExternalLogFormat::XdevsLegacyKeyValDsv,
+                                ExternalLogFormat::TestController,
+                            ] {
+                                if ui.button(fmt.menu_label()).clicked() {
+                                    app.save_import_format_template(fmt);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                     },
                 );
             }
 
-            // Direct visible "New Fresh Session..." button so operators never hunt for it
-            let fresh_btn = egui::Button::new(
-                RichText::new("New Fresh Session...")
-                    .size(12.2)
-                    .strong()
-                    .color(Color32::from_rgb(186, 230, 253)),
-            )
-            .fill(Color32::from_rgb(17, 44, 74))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)));
-            if ui
-                .add(fresh_btn)
-                .on_hover_text(match app.flavor {
-                    AppFlavor::Study3458a => {
-                        "Archives existing CSV logs into a timestamped backup folder and starts a clean Day-0 baseline"
-                    }
-                    AppFlavor::Cal57xx => {
-                        "Clears in-memory test points to begin a fresh calibration or verification session"
-                    }
-                })
-                .clicked()
-            {
-                app.fresh_session_modal_open = true;
-            }
-
             if app.flavor == AppFlavor::Cal57xx {
-                let help_btn = egui::Button::new(
-                    RichText::new("Help & Wiring ↗")
+                // Direct visible "New Fresh Session..." button for 57xxCal
+                let fresh_btn = egui::Button::new(
+                    RichText::new("New Fresh Session...")
                         .size(12.2)
                         .strong()
-                        .color(Color32::from_rgb(167, 243, 208)),
+                        .color(Color32::from_rgb(186, 230, 253)),
                 )
-                .fill(Color32::from_rgb(16, 48, 42))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 211, 153)));
+                .fill(Color32::from_rgb(17, 44, 74))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)));
                 if ui
-                    .add(help_btn)
+                    .add(fresh_btn)
                     .on_hover_text(
-                        "Open the illustrated HTML Bench Wiring & Calibration Procedure Help guide (Pentahose, Hexahose, HV >200 Vpk, Shunt, and Artifacts)",
+                        "Clears in-memory test points to begin a fresh calibration or verification session",
                     )
                     .clicked()
                 {
-                    let ctx = ui.ctx().clone();
-                    app.open_wiring_help_guide(&ctx, "#overview");
+                    app.fresh_session_modal_open = true;
                 }
+            }
+
+            // Self-contained Integrated Help button in BOTH 57xxCal and 3458aStudy
+            let help_lbl = match app.flavor {
+                AppFlavor::Cal57xx => "Help & Wiring",
+                AppFlavor::Study3458a => "Help",
+            };
+            let help_btn = egui::Button::new(
+                RichText::new(help_lbl)
+                    .size(12.2)
+                    .strong()
+                    .color(Color32::from_rgb(167, 243, 208)),
+            )
+            .fill(Color32::from_rgb(16, 48, 42))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 211, 153)));
+            if ui
+                .add(help_btn)
+                .on_hover_text(
+                    "Open the self-contained Integrated Help & Reference Manual (built directly into this binary)",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                app.open_wiring_help_guide(&ctx, "#overview");
             }
             // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -367,21 +392,67 @@ impl HeaderPanel {
                     app.persist_local_state();
                 }
 
-                if let Some(bind) = app.web_running_bind() {
+                // Clickable Web URL Pill + 1-Click Web/Service Config Button
+                let web_cfg_btn = egui::Button::new(
+                    RichText::new("Service")
+                        .size(11.6)
+                        .color(top_fg),
+                )
+                .fill(inactive_tab_bg)
+                .stroke(Stroke::new(1.0_f32, inactive_tab_border));
+                if ui
+                    .add(web_cfg_btn)
+                    .on_hover_text(
+                        "Open Web & OS Service tab (configure localhost vs 0.0.0.0, port 6380, PIN 901, systemd & Windows Service)",
+                    )
+                    .clicked()
+                {
+                    app.open_web_and_service_tab();
+                }
+
+                let display_url = app
+                    .clickable_lan_web_url()
+                    .unwrap_or_else(|| app.clickable_local_web_url());
+                if app.web_running_bind().is_some() {
                     let web_pill = egui::Button::new(
-                        RichText::new(format!("Web: {bind}"))
+                        RichText::new(format!("{display_url} ↗"))
+                            .monospace()
                             .size(11.8)
                             .strong()
                             .color(Color32::from_rgb(74, 222, 128)),
                     )
                     .fill(Color32::from_rgb(10, 42, 30))
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 197, 94)));
-                    if ui
-                        .add(web_pill)
-                        .on_hover_text("Embedded Web UI active — click to open Web & PIN settings")
-                        .clicked()
-                    {
-                        app.config_modal_open = true;
+                    let resp = ui.add(web_pill).on_hover_text(format!(
+                        "Embedded Web Console LIVE at {display_url} (default PIN: 901) — Left-click to open in browser, Right-click to configure",
+                    ));
+                    if resp.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&display_url));
+                    } else if resp.secondary_clicked() {
+                        app.open_web_and_service_tab();
+                    }
+                } else {
+                    let (_, port_num) = app.web_security.host_and_port();
+                    let web_off = egui::Button::new(
+                        RichText::new(format!("Web: Off (:{port_num})"))
+                            .monospace()
+                            .size(11.5)
+                            .color(top_muted),
+                    )
+                    .fill(inactive_tab_bg)
+                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
+                    let resp = ui.add(web_off).on_hover_text(format!(
+                        "Embedded Web Console stopped ({display_url}, default PIN: 901) — Left-click to start & open in browser, Right-click or click 'Service' to configure",
+                    ));
+                    if resp.clicked() {
+                        app.web_security.enabled = true;
+                        app.start_or_restart_web_server();
+                        let live_u = app
+                            .clickable_lan_web_url()
+                            .unwrap_or_else(|| app.clickable_local_web_url());
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&live_u));
+                    } else if resp.secondary_clicked() {
+                        app.open_web_and_service_tab();
                     }
                 }
 
@@ -393,7 +464,7 @@ impl HeaderPanel {
                         .unwrap_or_else(|e| e.into_inner());
                     match &*guard {
                         UpdateUiState::Idle => (
-                            "Check Updates".to_string(),
+                            "Updates".to_string(),
                             top_fg,
                             inactive_tab_bg,
                             inactive_tab_border,
@@ -453,18 +524,6 @@ impl HeaderPanel {
                     } else {
                         app.about_modal_open = true;
                     }
-                } else {
-                    let web_off =
-                        egui::Button::new(RichText::new("Web: Off").size(11.8).color(top_muted))
-                            .fill(inactive_tab_bg)
-                            .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                    if ui
-                        .add(web_off)
-                        .on_hover_text("Click to configure & start the embedded Web Interface")
-                        .clicked()
-                    {
-                        app.config_modal_open = true;
-                    }
                 }
 
                 if app.flavor == AppFlavor::Study3458a {
@@ -485,15 +544,23 @@ impl HeaderPanel {
                             .send(EngineCommand::TriggerCal72PollNow { config: cfg });
                     }
 
-                    if app.cal72_active {
+                    if app.cal72_active || app.cal72_polling_now {
                         let stop_btn = egui::Button::new(
-                            RichText::new("Stop (Local)")
-                                .size(12.2)
+                            RichText::new("STOP ALL (Esc)")
+                                .size(12.4)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
-                        .fill(Color32::from_rgb(217, 70, 20));
-                        if ui.add(stop_btn).clicked() {
+                        .fill(Color32::from_rgb(220, 38, 38))
+                        .stroke(Stroke::new(1.2_f32, Color32::from_rgb(248, 113, 113)));
+                        if ui
+                            .add(stop_btn)
+                            .on_hover_text(
+                                "Immediately aborts any active ACAL wait or scheduled cycle (< 250 ms) and returns 3458As to LOCAL",
+                            )
+                            .clicked()
+                        {
+                            app.channels.trigger_emergency_standby();
                             let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
                         }
                     } else {
@@ -513,9 +580,9 @@ impl HeaderPanel {
                         if ui
                             .add(start_btn)
                             .on_hover_text(if has_existing {
-                                "Resumes scheduled CAL? 72 polling while preserving your existing Day-1 CSV baseline"
+                                "Resumes scheduled ACAL / CAL? polling while preserving your existing Day-0 CSV baseline"
                             } else {
-                                "Starts scheduled CAL? 72 polling on this clean Day-0 session"
+                                "Starts scheduled ACAL / CAL? polling on all enabled 3458A units"
                             })
                             .clicked()
                         {

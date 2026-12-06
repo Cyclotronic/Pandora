@@ -208,6 +208,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     }
                     EngineCommand::EmergencyStandby => {
                         emergency_stop_router.store(true, Ordering::SeqCst);
+                        cal72_stop_router.store(true, Ordering::SeqCst);
                         let _ = cal_cmd_tx.send(EngineCommand::EmergencyStandby);
                     }
                     EngineCommand::StopCal72Monitor => {
@@ -542,65 +543,25 @@ impl EngineWorker {
                 target_is_meter,
                 query,
             } => {
-                let target = if target_is_meter {
-                    "hp3458a"
+                let label = if target_is_meter {
+                    "HP 3458A"
                 } else {
-                    "fluke5700"
+                    "Fluke 5700/5720A"
                 };
                 let ep = if target_is_meter {
-                    &config.meter_endpoint
+                    config.meter_endpoint.clone()
                 } else {
-                    &config.calibrator_endpoint
+                    config.calibrator_endpoint.clone()
                 };
-                if target_is_meter && query.to_ascii_uppercase().contains("*IDN?") {
-                    let msg = "Refused `*IDN?` to HP 3458A (HPL instrument; use `ID?` instead)"
-                        .to_string();
-                    self.log(LogLevel::Warn, msg.clone());
-                    let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
-                        target: target.to_string(),
-                        query,
-                        reply: Err(msg),
-                    });
-                    return;
-                }
-
-                let reply = match self
-                    .hub
-                    .open_session(target, ep.clone(), WriteGateMode::ReadOnly)
-                {
-                    Ok(mut sess) => {
-                        let q_trimmed = query.trim();
-                        if target_is_meter {
-                            let mut meter = Hp3458ADriver::new(sess);
-                            let res = if q_trimmed.eq_ignore_ascii_case("ID?") {
-                                meter.query_id_only().map_err(|e| e.to_string())
-                            } else {
-                                meter
-                                    .prepare_for_queries()
-                                    .map_err(|e| e.to_string())
-                                    .and_then(|()| {
-                                        meter
-                                            .session_mut()
-                                            .query(q_trimmed, Duration::from_secs(5))
-                                            .map(|s| s.trim().to_string())
-                                            .map_err(|e| e.to_string())
-                                    })
-                            };
-                            meter.release_to_free_run();
-                            res
-                        } else {
-                            sess.query(q_trimmed, Duration::from_secs(5))
-                                .map(|s| s.trim().to_string())
-                                .map_err(|e| e.to_string())
-                        }
-                    }
-                    Err(e) => Err(e.to_string()),
-                };
-                let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
-                    target: target.to_string(),
-                    query,
-                    reply,
-                });
+                self.execute_manual_endpoint_query(ep, label.to_string(), target_is_meter, query);
+            }
+            EngineCommand::ManualEndpointQuery {
+                endpoint,
+                label,
+                is_3458a,
+                query,
+            } => {
+                self.execute_manual_endpoint_query(endpoint, label, is_3458a, query);
             }
             EngineCommand::CaptureCalibratorBackup { config } => {
                 self.last_config = config.clone();
@@ -2113,6 +2074,73 @@ impl EngineWorker {
         }
     }
 
+    fn execute_manual_endpoint_query(
+        &mut self,
+        endpoint: EndpointConfig,
+        label: String,
+        is_3458a: bool,
+        query: String,
+    ) {
+        let bus_target = endpoint.format_bus_target(&label, is_3458a);
+        let reply_label = format!("{} [{}]", label.trim(), endpoint.bus_summary());
+        if is_3458a && query.to_ascii_uppercase().contains("*IDN?") {
+            let msg = "Refused `*IDN?` to HP 3458A (HPL instrument; use `ID?` instead)".to_string();
+            self.log(LogLevel::Warn, msg.clone());
+            let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
+                target: reply_label,
+                query,
+                reply: Err(msg),
+            });
+            return;
+        }
+
+        let bus_lock = self.hub.bus_lock_for(&endpoint);
+        let _bus_guard = bus_lock.lock();
+        let io_timeout = Duration::from_secs(8);
+        let reply = match self.hub.open_session_with_timeout(
+            &bus_target,
+            endpoint,
+            WriteGateMode::ReadOnly,
+            io_timeout,
+        ) {
+            Ok(mut sess) => {
+                let q_trimmed = query.trim();
+                if is_3458a {
+                    let mut meter = Hp3458ADriver::new(sess);
+                    let res = if q_trimmed.eq_ignore_ascii_case("ID?") {
+                        meter
+                            .prepare_for_queries_with_timeout(io_timeout)
+                            .map_err(|e| e.to_string())
+                            .and_then(|()| meter.query_id_only().map_err(|e| e.to_string()))
+                    } else {
+                        meter
+                            .prepare_for_queries_with_timeout(io_timeout)
+                            .map_err(|e| e.to_string())
+                            .and_then(|()| {
+                                meter
+                                    .session_mut()
+                                    .query(q_trimmed, io_timeout)
+                                    .map(|s| s.trim().to_string())
+                                    .map_err(|e| e.to_string())
+                            })
+                    };
+                    meter.release_to_free_run();
+                    res
+                } else {
+                    sess.query(q_trimmed, io_timeout)
+                        .map(|s| s.trim().to_string())
+                        .map_err(|e| e.to_string())
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
+            target: reply_label,
+            query,
+            reply,
+        });
+    }
+
     fn emit_phase(
         &self,
         phase: Option<CalibrationPhase>,
@@ -2152,8 +2180,12 @@ impl EngineWorker {
 impl Cal72MonitorWorker {
     fn run(mut self) {
         loop {
+            if self.active && self.stop_flag.load(Ordering::SeqCst) {
+                self.handle_stop();
+                continue;
+            }
             let next_cmd = if self.active {
-                match self.cmd_rx.recv_timeout(Duration::from_millis(400)) {
+                match self.cmd_rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(cmd) => Some(cmd),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
@@ -2317,7 +2349,11 @@ impl Cal72MonitorWorker {
             let csv_path = slot.resolved_csv_path(&effective_cfg.log_dir);
             let samples =
                 cal72_monitor::load_slot_csv(&csv_path, &slot.slot_id).unwrap_or_default();
-            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &samples);
+            let analysis = cal72_monitor::analyze_slot_with_limit(
+                &slot.slot_id,
+                &samples,
+                effective_cfg.drift_limit_ppm_per_day,
+            );
             self.histories.insert(slot.slot_id.clone(), samples.clone());
             slot_data.push((slot.slot_id.clone(), csv_path, samples, analysis));
         }
@@ -2370,7 +2406,11 @@ impl Cal72MonitorWorker {
                 .get(&slot.slot_id)
                 .cloned()
                 .unwrap_or_default();
-            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &samples);
+            let analysis = cal72_monitor::analyze_slot_with_limit(
+                &slot.slot_id,
+                &samples,
+                self.config.drift_limit_ppm_per_day,
+            );
             let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
                 slot_id: slot.slot_id.clone(),
                 csv_path,
@@ -2398,34 +2438,110 @@ impl Cal72MonitorWorker {
         self.active = false;
         self.next_due_utc = None;
         self.save_checkpoint();
+        // Emit stopped state BEFORE touching network/VXI-11 sockets so the UI responds instantaneously (< 10 ms)
+        // even if a gateway was powered off or slow to close.
+        self.emit_status(false, "Monitoring stopped");
+        self.log(
+            LogLevel::Info,
+            "Stopped 3458A stability monitor; returning idle meters to LOCAL control".into(),
+        );
 
         let leased = self
             .leased_campaign_meter
             .lock()
             .ok()
             .and_then(|g| g.clone());
+        let quick_timeout = Duration::from_millis(1200);
 
         for slot in &self.config.slots {
             if !slot.enabled || leased.as_ref() == Some(&slot.endpoint) {
                 continue;
             }
             let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
-            let _bus_guard = bus_lock.lock();
-            if let Ok(sess) = self.hub.open_session(
-                &format!("hp3458a_{}", slot.slot_id),
+            let Some(_bus_guard) = bus_lock.try_lock_for(Duration::from_millis(300)) else {
+                continue;
+            };
+            let target_name = slot.endpoint.format_bus_target(&slot.label, true);
+            if let Ok(sess) = self.hub.open_session_with_timeout(
+                &target_name,
                 slot.endpoint.clone(),
                 WriteGateMode::ReadOnly,
+                quick_timeout,
             ) {
                 let mut dmm = Hp3458ADriver::new(sess);
                 let _ = dmm.disconnect_local();
             }
         }
         self.emit_status(false, "Monitoring stopped (idle 3458As returned to LOCAL)");
-        self.log(
-            LogLevel::Info,
-            "Stopped background CAL? 72 drift monitor and returned idle 3458As to local control"
-                .into(),
+    }
+
+    fn abort_all_on_comm_failure(
+        &mut self,
+        slot: &cal72_monitor::Cal72SlotConfig,
+        stage: &str,
+        err: &str,
+    ) {
+        let msg = format!(
+            "Check communication with '{}' on {} ({stage} failed / timed out after {}s: {err}). All monitoring operations aborted.",
+            slot.label,
+            slot.endpoint.bus_summary(),
+            self.config.io_timeout_secs.max(2),
         );
+        self.active = false;
+        self.next_due_utc = None;
+        self.save_checkpoint();
+        self.emit_error(
+            &format!("Communication timeout — {}", slot.label),
+            msg.clone(),
+        );
+        self.emit_status(false, format!("ABORTED: {msg}"));
+    }
+
+    /// Waits up to `wait_secs` in `200 ms` interruptible ticks, returning `false` immediately if
+    /// `stop_flag` or `StopCal72Monitor` / `Shutdown` is signaled.
+    fn wait_acal_interruptible(&mut self, wait_secs: u32, banner_prefix: &str) -> bool {
+        if wait_secs == 0 {
+            return !self.stop_flag.load(Ordering::SeqCst);
+        }
+        let total = Duration::from_secs(u64::from(wait_secs));
+        let start = Instant::now();
+        let mut last_ui_tick = Instant::now() - Duration::from_secs(2);
+        while start.elapsed() < total {
+            if self.stop_flag.load(Ordering::SeqCst) {
+                self.handle_stop();
+                return false;
+            }
+            while let Ok(cmd) = self.cmd_rx.try_recv() {
+                match cmd {
+                    EngineCommand::StopCal72Monitor | EngineCommand::Shutdown => {
+                        self.stop_flag.store(true, Ordering::SeqCst);
+                        self.handle_stop();
+                        return false;
+                    }
+                    other => self.handle_command(other),
+                }
+            }
+            if last_ui_tick.elapsed() >= Duration::from_millis(950) {
+                let rem = total.saturating_sub(start.elapsed()).as_secs();
+                self.emit_status(
+                    true,
+                    format!(
+                        "{banner_prefix} — {:02}:{:02} remaining (click Stop to abort)",
+                        rem / 60,
+                        rem % 60
+                    ),
+                );
+                let _ = self.ev_tx.send(EngineEvent::SettlingCountdown {
+                    point_label: banner_prefix.to_string(),
+                    remaining_secs: rem as f64,
+                    total_secs: wait_secs as f64,
+                });
+                last_ui_tick = Instant::now();
+            }
+            let rem_dur = total.saturating_sub(start.elapsed());
+            thread::sleep(Duration::from_millis(200).min(rem_dur));
+        }
+        true
     }
 
     fn handle_import_external(
@@ -2465,7 +2581,11 @@ impl Cal72MonitorWorker {
                     return;
                 }
                 let last_imported_ts = imported.last().map(|s| s.timestamp_utc);
-                let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &imported);
+                let analysis = cal72_monitor::analyze_slot_with_limit(
+                    &slot.slot_id,
+                    &imported,
+                    self.config.drift_limit_ppm_per_day,
+                );
                 self.histories
                     .insert(slot.slot_id.clone(), imported.clone());
                 if start_session_after_import {
@@ -2690,6 +2810,8 @@ impl Cal72MonitorWorker {
         let run_ap_lin = self.config.run_aperture_linearity_probe;
         let log_dir = self.config.log_dir.clone();
         let all_sim = self.config.all_enabled_are_simulated();
+        let io_timeout = Duration::from_secs(u64::from(self.config.io_timeout_secs.clamp(2, 120)));
+        let drift_limit = self.config.drift_limit_ppm_per_day;
 
         let gate_mode = if poll_mode.runs_acal() || run_noise {
             WriteGateMode::VerificationOutput {
@@ -2699,22 +2821,10 @@ impl Cal72MonitorWorker {
             WriteGateMode::ReadOnly
         };
 
-        let mut polled_count = 0usize;
+        // Partition out any meter currently leased by a foreground 57xxCal calibration campaign
+        let mut ready_slots = Vec::with_capacity(enabled_slots.len());
         let mut deferred_busy_count = 0usize;
-
-        for (idx, slot) in enabled_slots.iter().enumerate() {
-            if self.stop_flag.load(Ordering::SeqCst) {
-                self.active = false;
-                self.next_due_utc = None;
-                self.save_checkpoint();
-                self.emit_status(false, "Monitoring stopped");
-                return;
-            }
-
-            // If this exact 3458A is currently leased by an active foreground Calibration Campaign,
-            // defer just this meter so `ACAL DCV` never collides with `CAL_RNG`, while continuing to
-            // poll all other monitored 3458As uninterrupted! As soon as the campaign finishes, the
-            // lease clears and this meter resumes automatically on the next cycle.
+        for slot in enabled_slots {
             let is_leased = self
                 .leased_campaign_meter
                 .lock()
@@ -2730,176 +2840,319 @@ impl Cal72MonitorWorker {
                         slot.label
                     ),
                 );
-                continue;
-            }
-
-            self.emit_status(
-                true,
-                format!(
-                    "Background polling {} ({}/{}) — {}...",
-                    slot.label,
-                    idx + 1,
-                    enabled_slots.len(),
-                    poll_mode.event_tag()
-                ),
-            );
-
-            // Serialize at the physical GPIB interface / gateway level so concurrent threads never
-            // interleave IEEE-488 commands on a shared cable.
-            let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
-            let _bus_guard = bus_lock.lock();
-
-            let target_name = format!("hp3458a_{}", slot.slot_id);
-            let sess = match self
-                .hub
-                .open_session(&target_name, slot.endpoint.clone(), gate_mode)
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    self.emit_error(&format!("{} connect", slot.label), e.to_string());
-                    continue;
-                }
-            };
-
-            let mut dmm = Hp3458ADriver::new(sess);
-            let (id_str, rev_str) = match dmm.identify() {
-                Ok(pair) => pair,
-                Err(e) => {
-                    self.emit_error(&format!("{} identify", slot.label), e.to_string());
-                    continue;
-                }
-            };
-
-            let mut collected_errs = dmm.drain_errors().unwrap_or_default();
-
-            let temp_res = match poll_mode {
-                Cal72PollMode::AcalDcvAndQuery => dmm.run_acal(AcalKind::DcVolts),
-                Cal72PollMode::AcalAllAndQuery => dmm.run_acal(AcalKind::All),
-                Cal72PollMode::PassiveReadOnly => dmm.query_temp_c(),
-            };
-            let temp_c = match temp_res {
-                Ok(t) => t,
-                Err(e) => {
-                    self.emit_error(&format!("{} ACAL/TEMP?", slot.label), e.to_string());
-                    dmm.release_to_free_run();
-                    continue;
-                }
-            };
-
-            let cal72 = match dmm.query_cal_constant(72, None) {
-                Ok(v) => v,
-                Err(e) => {
-                    self.emit_error(&format!("{} CAL? 72", slot.label), e.to_string());
-                    dmm.release_to_free_run();
-                    continue;
-                }
-            };
-            let cal73 = dmm.query_cal_constant(73, None).ok();
-            let cal_40k_ohm = dmm.query_cal_constant(1, Some(1)).ok();
-            let cal_7v_ref = dmm.query_cal_constant(2, Some(1)).ok();
-            let calnum = dmm.query_calnum().ok();
-
-            let (dcv_mean_v, rms_noise_ppm, allan_dev_ppm, nplc1_vs_100_ppm) = if run_noise {
-                match dmm.measure_dcv_noise_and_aperture_linearity(
-                    10.0,
-                    noise_nplc,
-                    noise_samples,
-                    run_ap_lin,
-                ) {
-                    Ok(probe) => {
-                        collected_errs.extend(probe.hardware_errors);
-                        (
-                            Some(probe.mean_v),
-                            Some(probe.rms_noise_ppm),
-                            Some(probe.allan_dev_ppm),
-                            probe.nplc1_vs_100_offset_ppm,
-                        )
-                    }
-                    Err(e) => {
-                        self.log(
-                            LogLevel::Warn,
-                            format!("{} noise/aperture probe warning: {e}", slot.label),
-                        );
-                        (None, None, None, None)
-                    }
-                }
             } else {
-                (None, None, None, None)
-            };
-
-            if let Ok(post_errs) = dmm.drain_errors() {
-                collected_errs.extend(post_errs);
+                ready_slots.push(slot);
             }
-            dmm.release_to_free_run();
-            drop(_bus_guard);
+        }
 
-            let err_codes = collected_errs
-                .iter()
-                .map(|(c, m)| format!("{c}:{m}"))
-                .collect::<Vec<_>>()
-                .join(" | ");
+        let mut polled_count = 0usize;
 
-            let hist = self.histories.entry(slot.slot_id.clone()).or_default();
-
-            let sample_ts = if all_sim && matches!(slot.endpoint, EndpointConfig::Simulated { .. })
-            {
-                match hist.last() {
-                    Some(prev) => prev.timestamp_utc + chrono::Duration::hours(6),
-                    None => Utc::now(),
+        if !ready_slots.is_empty() {
+            // Phase 1: Connect, verify `ID?`, and (when ACAL is requested) trigger non-blocking
+            // `INBUF ON` + `ACAL` across ALL enabled meters first so N meters run ACAL in parallel
+            // instead of 5x slower sequentially!
+            let mut prepared_units = Vec::with_capacity(ready_slots.len());
+            for (idx, slot) in ready_slots.iter().enumerate() {
+                if self.stop_flag.load(Ordering::SeqCst) {
+                    self.handle_stop();
+                    return;
                 }
-            } else {
-                Utc::now()
-            };
-
-            let (elapsed_hours, cal72_ppm) = if let Some(first) = hist.first() {
-                let dt_h =
-                    ((sample_ts - first.timestamp_utc).num_milliseconds() as f64) / 3_600_000.0;
-                let c0 = if first.cal72.abs() > 1e-12 {
-                    first.cal72
+                let action_lbl = if poll_mode.runs_acal() {
+                    format!("Triggering {}", poll_mode.event_tag())
                 } else {
-                    1.0
+                    "Connecting".to_string()
                 };
-                (dt_h.max(0.0), ((cal72 - c0) / c0) * 1e6)
-            } else {
-                (0.0, 0.0)
-            };
+                self.emit_status(
+                    true,
+                    format!(
+                        "{action_lbl} on {} ({}/{}) [{}]...",
+                        slot.label,
+                        idx + 1,
+                        ready_slots.len(),
+                        slot.endpoint.bus_summary()
+                    ),
+                );
 
-            let sample = Cal72Sample {
-                timestamp_utc: sample_ts,
-                elapsed_hours,
-                slot_id: slot.slot_id.clone(),
-                meter_id: format!("{id_str} REV {rev_str}"),
-                event_kind: poll_mode.event_tag().to_string(),
-                temp_c,
-                cal72,
-                cal72_ppm,
-                cal73,
-                cal_40k_ohm,
-                cal_7v_ref,
-                calnum,
-                dcv_mean_v,
-                rms_noise_ppm,
-                allan_dev_ppm,
-                nplc1_vs_100_ppm,
-                err_codes,
-            };
+                let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
+                let _bus_guard = bus_lock.lock();
+                let target_name = slot.endpoint.format_bus_target(&slot.label, true);
+                let sess = match self.hub.open_session_with_timeout(
+                    &target_name,
+                    slot.endpoint.clone(),
+                    gate_mode,
+                    io_timeout,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        drop(_bus_guard);
+                        self.abort_all_on_comm_failure(slot, "connect", &e.to_string());
+                        return;
+                    }
+                };
 
-            let csv_path = slot.resolved_csv_path(&log_dir);
-            let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
-            hist.push(sample);
-            let samples_snapshot = hist.clone();
-            if let Err(e) = csv_res {
-                self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
+                let mut dmm = Hp3458ADriver::new(sess);
+                let (id_str, rev_str) = match dmm.identify_with_timeout(io_timeout) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        drop(_bus_guard);
+                        self.abort_all_on_comm_failure(slot, "ID?", &e.to_string());
+                        return;
+                    }
+                };
+
+                let pre_errs = dmm.drain_errors().unwrap_or_default();
+                if let Some(acal_kind) = match poll_mode {
+                    Cal72PollMode::AcalDcvAndQuery => Some(AcalKind::DcVolts),
+                    Cal72PollMode::AcalAllAndQuery => Some(AcalKind::All),
+                    Cal72PollMode::PassiveReadOnly => None,
+                } {
+                    if let Err(e) = dmm.start_acal_nonblocking(acal_kind, io_timeout) {
+                        dmm.release_to_free_run();
+                        drop(_bus_guard);
+                        self.abort_all_on_comm_failure(slot, poll_mode.event_tag(), &e.to_string());
+                        return;
+                    }
+                }
+                drop(_bus_guard);
+                prepared_units.push((slot.clone(), id_str, rev_str, pre_errs));
             }
 
-            polled_count += 1;
-            let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &samples_snapshot);
-            let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
-                slot_id: slot.slot_id.clone(),
-                csv_path,
-                samples: samples_snapshot,
-                analysis,
-            });
+            // Phase 2: Shared interruptible parallel ACAL wait across all meters (`0s` on Simulated)
+            if poll_mode.runs_acal() && !all_sim {
+                let wait_secs = match poll_mode {
+                    Cal72PollMode::AcalDcvAndQuery => self.config.acal_dcv_wait_secs.max(5),
+                    Cal72PollMode::AcalAllAndQuery => self.config.acal_all_wait_secs.max(10),
+                    Cal72PollMode::PassiveReadOnly => 0,
+                };
+                let banner = format!(
+                    "Parallel {} running across {} meter(s)",
+                    poll_mode.event_tag(),
+                    prepared_units.len()
+                );
+                if !self.wait_acal_interruptible(wait_secs, &banner) {
+                    return;
+                }
+            }
+
+            // Phase 3: Poll IEEE-488 STB Ready (`0x10`) and sequentially read `ERRSTR?`, `TEMP?`,
+            // and the full multi-domain `CAL?` constant suite from every meter!
+            let total_prepared = prepared_units.len();
+            for (idx, (slot, id_str, rev_str, mut collected_errs)) in
+                prepared_units.into_iter().enumerate()
+            {
+                if self.stop_flag.load(Ordering::SeqCst) {
+                    self.handle_stop();
+                    return;
+                }
+                self.emit_status(
+                    true,
+                    format!(
+                        "Reading {} constants from {} ({}/{}) [{}]...",
+                        poll_mode.event_tag(),
+                        slot.label,
+                        idx + 1,
+                        total_prepared,
+                        slot.endpoint.bus_summary()
+                    ),
+                );
+
+                let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
+                let _bus_guard = bus_lock.lock();
+                let target_name = slot.endpoint.format_bus_target(&slot.label, true);
+                let sess = match self.hub.open_session_with_timeout(
+                    &target_name,
+                    slot.endpoint.clone(),
+                    gate_mode,
+                    io_timeout,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        drop(_bus_guard);
+                        self.abort_all_on_comm_failure(&slot, "reconnect", &e.to_string());
+                        return;
+                    }
+                };
+                let mut dmm = Hp3458ADriver::new(sess);
+
+                if poll_mode.runs_acal() && !all_sim {
+                    // Confirm STB bit 4 (`0x10` = Ready for Instructions) in interruptible 500 ms ticks
+                    // so slightly slower individual 3458As finish cleanly before we query `TEMP?`.
+                    let grace = Duration::from_secs(
+                        u64::from(self.config.io_timeout_secs.max(10))
+                            .saturating_mul(12)
+                            .min(240),
+                    );
+                    let stb_start = Instant::now();
+                    loop {
+                        if self.stop_flag.load(Ordering::SeqCst) {
+                            drop(_bus_guard);
+                            self.handle_stop();
+                            return;
+                        }
+                        match dmm.is_ready_for_instructions() {
+                            Ok(true) => break,
+                            Ok(false) => {
+                                if stb_start.elapsed() >= grace {
+                                    drop(_bus_guard);
+                                    self.abort_all_on_comm_failure(
+                                        &slot,
+                                        "ACAL completion STB ready",
+                                        "meter did not assert Ready bit 0x10 within grace window",
+                                    );
+                                    return;
+                                }
+                            }
+                            Err(e) => {
+                                drop(_bus_guard);
+                                self.abort_all_on_comm_failure(
+                                    &slot,
+                                    "IEEE-488 STB poll",
+                                    &e.to_string(),
+                                );
+                                return;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                } else if !poll_mode.runs_acal() {
+                    if let Err(e) = dmm.prepare_for_queries_with_timeout(io_timeout) {
+                        drop(_bus_guard);
+                        self.abort_all_on_comm_failure(&slot, "prepare", &e.to_string());
+                        return;
+                    }
+                }
+
+                let (
+                    temp_c,
+                    cal72,
+                    cal73,
+                    cal_40k_ohm,
+                    cal_7v_ref,
+                    calnum,
+                    extra_constants,
+                    post_acal_errs,
+                ) = match dmm.read_post_acal_suite(io_timeout) {
+                    Ok(suite) => suite,
+                    Err(e) => {
+                        dmm.release_to_free_run();
+                        drop(_bus_guard);
+                        self.abort_all_on_comm_failure(
+                            &slot,
+                            "CAL? suite readback",
+                            &e.to_string(),
+                        );
+                        return;
+                    }
+                };
+                collected_errs.extend(post_acal_errs);
+
+                let (dcv_mean_v, rms_noise_ppm, allan_dev_ppm, nplc1_vs_100_ppm) = if run_noise {
+                    match dmm.measure_dcv_noise_and_aperture_linearity(
+                        10.0,
+                        noise_nplc,
+                        noise_samples,
+                        run_ap_lin,
+                    ) {
+                        Ok(probe) => {
+                            collected_errs.extend(probe.hardware_errors);
+                            (
+                                Some(probe.mean_v),
+                                Some(probe.rms_noise_ppm),
+                                Some(probe.allan_dev_ppm),
+                                probe.nplc1_vs_100_offset_ppm,
+                            )
+                        }
+                        Err(e) => {
+                            self.log(
+                                LogLevel::Warn,
+                                format!("{} noise/aperture probe warning: {e}", slot.label),
+                            );
+                            (None, None, None, None)
+                        }
+                    }
+                } else {
+                    (None, None, None, None)
+                };
+
+                if let Ok(post_errs) = dmm.drain_errors() {
+                    collected_errs.extend(post_errs);
+                }
+                dmm.release_to_free_run();
+                drop(_bus_guard);
+
+                let err_codes = collected_errs
+                    .iter()
+                    .map(|(c, m)| format!("{c}:{m}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+
+                let hist = self.histories.entry(slot.slot_id.clone()).or_default();
+
+                let sample_ts =
+                    if all_sim && matches!(slot.endpoint, EndpointConfig::Simulated { .. }) {
+                        match hist.last() {
+                            Some(prev) => prev.timestamp_utc + chrono::Duration::hours(6),
+                            None => Utc::now(),
+                        }
+                    } else {
+                        Utc::now()
+                    };
+
+                let (elapsed_hours, cal72_ppm) = if let Some(first) = hist.first() {
+                    let dt_h =
+                        ((sample_ts - first.timestamp_utc).num_milliseconds() as f64) / 3_600_000.0;
+                    let c0 = if first.cal72.abs() > 1e-12 {
+                        first.cal72
+                    } else {
+                        1.0
+                    };
+                    (dt_h.max(0.0), ((cal72 - c0) / c0) * 1e6)
+                } else {
+                    (0.0, 0.0)
+                };
+
+                let sample = Cal72Sample {
+                    timestamp_utc: sample_ts,
+                    elapsed_hours,
+                    slot_id: slot.slot_id.clone(),
+                    meter_id: format!("{id_str} REV {rev_str}"),
+                    event_kind: poll_mode.event_tag().to_string(),
+                    temp_c,
+                    cal72,
+                    cal72_ppm,
+                    cal73,
+                    cal_40k_ohm,
+                    cal_7v_ref,
+                    calnum,
+                    dcv_mean_v,
+                    rms_noise_ppm,
+                    allan_dev_ppm,
+                    nplc1_vs_100_ppm,
+                    err_codes,
+                    extra_constants,
+                };
+
+                let csv_path = slot.resolved_csv_path(&log_dir);
+                let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
+                hist.push(sample);
+                let samples_snapshot = hist.clone();
+                if let Err(e) = csv_res {
+                    self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
+                }
+
+                polled_count += 1;
+                let analysis = cal72_monitor::analyze_slot_with_limit(
+                    &slot.slot_id,
+                    &samples_snapshot,
+                    drift_limit,
+                );
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+                    slot_id: slot.slot_id.clone(),
+                    csv_path,
+                    samples: samples_snapshot,
+                    analysis,
+                });
+            }
         }
 
         let now = Utc::now();
@@ -3796,5 +4049,154 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn parallel_acal_broadcasts_before_readback_records_all_constants_and_aborts_on_blackhole_vxi11(
+    ) {
+        let hub = TransportHub::new();
+        let bus_rx = hub.monitor.subscribe();
+        let ch = spawn_engine_with_hub(hub);
+        let log_dir = std::env::temp_dir().join(format!(
+            "cal5700_parallel_acal_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(204)
+        ));
+
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = log_dir.clone();
+        cfg.poll_mode = Cal72PollMode::AcalAllAndQuery;
+        cfg.run_noise_probe = false;
+
+        ch.cmd_tx
+            .send(EngineCommand::TriggerCal72PollNow {
+                config: cfg.clone(),
+            })
+            .unwrap();
+
+        let mut slot_samples = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && slot_samples.len() < 4 {
+            if let Ok(EngineEvent::Cal72SlotUpdated { samples, .. }) =
+                ch.event_rx.recv_timeout(Duration::from_millis(100))
+            {
+                slot_samples.push(samples);
+            }
+        }
+        assert_eq!(slot_samples.len(), 4);
+        // Full constant suite must be recorded on every slot!
+        assert!(slot_samples[0][0].constant_value("CAL78_R10k").is_some());
+        assert!(slot_samples[0][0].constant_value("CAL71_DCV1V").is_some());
+        assert!(slot_samples[0][0]
+            .constant_value("CAL176_ACAL_TEMP")
+            .is_some());
+
+        // Verify bus ordering: all 4 `ACAL ALL` commands MUST be sent before ANY `CAL? 72` query!
+        let mut bus_cmds = Vec::new();
+        while let Ok(b) = bus_rx.try_recv() {
+            bus_cmds.push(b.payload);
+        }
+        let acal_positions: Vec<usize> = bus_cmds
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.trim() == "ACAL ALL").then_some(i))
+            .collect();
+        let first_cal72_pos = bus_cmds
+            .iter()
+            .position(|p| p.trim() == "CAL? 72")
+            .expect("CAL? 72 query present");
+        assert_eq!(acal_positions.len(), 4, "4 ACAL ALL commands expected");
+        assert!(
+            *acal_positions.last().unwrap() < first_cal72_pos,
+            "All 4 meters must receive ACAL ALL before the first meter's CAL? 72 is read!"
+        );
+
+        // Verify ManualEndpointQuery populates structured BusEvent address columns:
+        ch.cmd_tx
+            .send(EngineCommand::ManualEndpointQuery {
+                endpoint: EndpointConfig::Simulated {
+                    profile: "hp3458a_ref".into(),
+                    pad: 22,
+                },
+                label: "3458A Golden".into(),
+                is_3458a: true,
+                query: "TEMP?".into(),
+            })
+            .unwrap();
+        let mut got_manual = false;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(2)) {
+            if let EngineEvent::ManualQueryReply { target, reply, .. } = ev {
+                assert!(target.contains("3458A Golden") && target.contains("PAD 22"));
+                assert!(reply.unwrap().parse::<f64>().is_ok());
+                got_manual = true;
+                break;
+            }
+        }
+        assert!(got_manual);
+
+        // Verify blackhole VXI-11 gateway times out cleanly and aborts with device/bus message!
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _blackhole_srv = std::thread::spawn(move || {
+            if let Ok((_sock, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+        let mut bad_cfg = Cal72MonitorConfig::new_with_mode(false);
+        bad_cfg.log_dir = log_dir.clone();
+        bad_cfg.io_timeout_secs = 2;
+        bad_cfg.slots = vec![cal72_monitor::Cal72SlotConfig {
+            slot_id: "slot_x".into(),
+            label: "3459X".into(),
+            enabled: true,
+            endpoint: EndpointConfig::Vxi11Lan {
+                host: format!("127.0.0.1:{}", addr.port()),
+                interface: "gpib0".into(),
+                pad: 11,
+            },
+            csv_override: None,
+        }];
+        let t_abort = Instant::now();
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: bad_cfg,
+                capture_immediately: true,
+            })
+            .unwrap();
+        let mut saw_comm_err = false;
+        let mut saw_stopped_status = false;
+        while Instant::now() < t_abort + Duration::from_secs(6) {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                match ev {
+                    EngineEvent::Error { message, .. } => {
+                        if message.contains("Check communication with '3459X'")
+                            && message.contains("PAD 11")
+                        {
+                            saw_comm_err = true;
+                        }
+                    }
+                    EngineEvent::Cal72Status {
+                        active: false,
+                        status_text,
+                        ..
+                    } if status_text.starts_with("ABORTED:") => {
+                        saw_stopped_status = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_comm_err,
+            "Expected clear device/bus communication error"
+        );
+        assert!(
+            saw_stopped_status,
+            "Expected monitor to abort & stop cleanly"
+        );
+        assert!(t_abort.elapsed() < Duration::from_secs(5));
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&log_dir);
     }
 }

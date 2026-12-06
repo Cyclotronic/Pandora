@@ -417,13 +417,18 @@ pub struct CalibratorBackupManifest {
     pub payload_sha256: String,
 }
 
+/// Default TCP port for the embedded HTTP/JSON Web UI (`http://127.0.0.1:6380`).
+pub const DEFAULT_WEB_PORT: u16 = 6380;
+/// Factory-default Control Unlock PIN (`"901"`, with `"0901"` also accepted while at default).
+pub const DEFAULT_WEB_PIN: &str = "901";
+
 /// Optional embedded HTTP/JSON web-interface & PIN security configuration,
-/// persisted inside `cal5700.local.json` and portable `.cal5700-config.json` bundles.
+/// persisted inside `<app>.local.json` and portable `.config.json` bundles.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebSecurityConfig {
     /// Automatically start the embedded web interface on launch.
     pub enabled: bool,
-    /// Socket bind address (`"127.0.0.1:8750"` for localhost only, or `"0.0.0.0:8750"` for LAN).
+    /// Socket bind address (`"127.0.0.1:6380"` for localhost only, or `"0.0.0.0:6380"` for all interfaces).
     pub bind_addr: String,
     /// Per-config salt (`hex`) used when hashing the operator's control unlock PIN.
     pub pin_salt_hex: String,
@@ -433,12 +438,14 @@ pub struct WebSecurityConfig {
 
 impl Default for WebSecurityConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            bind_addr: "127.0.0.1:8750".to_string(),
+        let mut cfg = Self {
+            enabled: true,
+            bind_addr: format!("127.0.0.1:{DEFAULT_WEB_PORT}"),
             pin_salt_hex: "63616c353730302d7765622d73616c74".to_string(),
             pin_sha256_hex: None,
-        }
+        };
+        cfg.pin_sha256_hex = Some(cfg.compute_digest(DEFAULT_WEB_PIN));
+        cfg
     }
 }
 
@@ -451,6 +458,59 @@ impl WebSecurityConfig {
 
     pub fn clear_pin(&mut self) {
         self.pin_sha256_hex = None;
+    }
+
+    pub fn reset_default_pin(&mut self) {
+        self.set_pin(DEFAULT_WEB_PIN);
+    }
+
+    pub fn is_using_default_pin(&self) -> bool {
+        self.has_pin() && self.matches_exact(DEFAULT_WEB_PIN)
+    }
+
+    pub fn host_and_port(&self) -> (String, u16) {
+        let trimmed = self.bind_addr.trim();
+        if let Some((h, p_str)) = trimmed.rsplit_once(':') {
+            if let Ok(port) = p_str.trim().parse::<u16>() {
+                let host = h.trim();
+                return (
+                    if host.is_empty() {
+                        "127.0.0.1".to_string()
+                    } else {
+                        host.to_string()
+                    },
+                    port,
+                );
+            }
+        }
+        (
+            if trimmed.is_empty() {
+                "127.0.0.1".to_string()
+            } else {
+                trimmed.to_string()
+            },
+            DEFAULT_WEB_PORT,
+        )
+    }
+
+    pub fn set_host_and_port(&mut self, host: &str, port: u16) {
+        let clean_host = host.trim();
+        let h = if clean_host.is_empty() {
+            "127.0.0.1"
+        } else {
+            clean_host
+        };
+        self.bind_addr = format!("{h}:{}", port.max(1));
+    }
+
+    pub fn is_all_interfaces(&self) -> bool {
+        let (h, _) = self.host_and_port();
+        matches!(h.as_str(), "0.0.0.0" | "::" | "[::]")
+    }
+
+    pub fn is_localhost(&self) -> bool {
+        let (h, _) = self.host_and_port();
+        h == "127.0.0.1" || h.eq_ignore_ascii_case("localhost") || h == "::1" || h == "[::1]"
     }
 
     pub fn set_pin(&mut self, plaintext_pin: &str) {
@@ -469,7 +529,7 @@ impl WebSecurityConfig {
         self.pin_sha256_hex = Some(self.compute_digest(trimmed));
     }
 
-    pub fn verify_pin(&self, candidate: &str) -> bool {
+    fn matches_exact(&self, candidate: &str) -> bool {
         let Some(ref expected) = self.pin_sha256_hex else {
             return true;
         };
@@ -482,6 +542,21 @@ impl WebSecurityConfig {
             diff |= a ^ b;
         }
         diff == 0
+    }
+
+    pub fn verify_pin(&self, candidate: &str) -> bool {
+        if !self.has_pin() {
+            return true;
+        }
+        let trimmed = candidate.trim();
+        if self.matches_exact(trimmed) {
+            return true;
+        }
+        // Accept leading-zero 4-digit equivalent `"0901"` when PIN is `"901"`
+        if trimmed == "0901" && self.matches_exact(DEFAULT_WEB_PIN) {
+            return true;
+        }
+        false
     }
 
     pub fn session_token(&self) -> String {

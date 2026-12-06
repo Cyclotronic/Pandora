@@ -5,6 +5,7 @@
 use cal5700_transport::EndpointConfig;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,11 @@ use thiserror::Error;
 /// after thermal stabilization fail SN18A and indicate secular drift in the A3 `U180` hybrid.
 pub const SN18A_MAX_DRIFT_PPM_PER_DAY: f64 = 0.43;
 
+/// Default metrological daily drift limit (`ppm/day`) for healthy reference-lab 3458A operation (`~18 ppm/yr`).
+pub const DEFAULT_DRIFT_LIMIT_PPM_PER_DAY: f64 = 0.05;
+
 /// Reference-grade daily `CAL? 72` stability threshold (`ppm/day`, thermally decoupled).
-pub const REFERENCE_GRADE_PPM_PER_DAY: f64 = 0.05;
+pub const REFERENCE_GRADE_PPM_PER_DAY: f64 = 0.025;
 
 /// Watch threshold (`ppm/day`) between healthy aging (`<= 0.20`) and the SN18A failure limit (`0.43`).
 pub const WATCH_DRIFT_PPM_PER_DAY: f64 = 0.20;
@@ -128,6 +132,22 @@ impl Cal72SlotConfig {
     }
 }
 
+fn default_io_timeout_secs() -> u32 {
+    10
+}
+
+fn default_acal_dcv_wait_secs() -> u32 {
+    130
+}
+
+fn default_acal_all_wait_secs() -> u32 {
+    780
+}
+
+fn default_drift_limit_ppm_per_day() -> f64 {
+    DEFAULT_DRIFT_LIMIT_PPM_PER_DAY
+}
+
 /// Complete configuration for a multi-3458A `CAL? 72` monitoring campaign.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Cal72MonitorConfig {
@@ -139,7 +159,8 @@ pub struct Cal72MonitorConfig {
     /// ticks every `sim_accelerated_secs` wall-clock seconds so offline testing builds multi-day
     /// curves interactively without waiting hours.
     pub sim_accelerated_secs: u32,
-    /// Capture short-term `10 V` DCV RMS noise and 1-step Allan deviation on each cycle.
+    /// Capture short-term `10 V` DCV RMS noise and 1-step Allan deviation on each cycle
+    /// (requires a low-thermal short or stable 10 V DC standard across front INPUT HI/LO).
     pub run_noise_probe: bool,
     pub noise_nplc: f64,
     pub noise_samples: usize,
@@ -149,6 +170,18 @@ pub struct Cal72MonitorConfig {
     /// Automatically reload CSV history and resume active scheduled polling if `cal5700` restarts
     /// (e.g. after OS patching or power interruption).
     pub auto_resume_on_launch: bool,
+    /// Per-command GPIB / VXI-11 / VISA I/O timeout (`seconds`) before aborting and alerting the user.
+    #[serde(default = "default_io_timeout_secs")]
+    pub io_timeout_secs: u32,
+    /// Parallel multi-meter wait duration (`seconds`) after broadcasting `ACAL DCV` before reading results.
+    #[serde(default = "default_acal_dcv_wait_secs")]
+    pub acal_dcv_wait_secs: u32,
+    /// Parallel multi-meter wait duration (`seconds`) after broadcasting `ACAL ALL` before reading results.
+    #[serde(default = "default_acal_all_wait_secs")]
+    pub acal_all_wait_secs: u32,
+    /// User-configurable daily drift watch limit (`ppm/day`, default `0.05 ppm/day`).
+    #[serde(default = "default_drift_limit_ppm_per_day")]
+    pub drift_limit_ppm_per_day: f64,
 }
 
 impl Default for Cal72MonitorConfig {
@@ -164,12 +197,16 @@ impl Cal72MonitorConfig {
             poll_mode: Cal72PollMode::AcalDcvAndQuery,
             interval_minutes: 240, // 4 hours (6 points/day for clean diurnal tempco separation)
             sim_accelerated_secs: 4,
-            run_noise_probe: true,
+            run_noise_probe: sim,
             noise_nplc: if sim { 10.0 } else { 100.0 },
             noise_samples: if sim { 8 } else { 10 },
-            run_aperture_linearity_probe: true,
+            run_aperture_linearity_probe: sim,
             log_dir: PathBuf::from("cal72_logs"),
             auto_resume_on_launch: true,
+            io_timeout_secs: default_io_timeout_secs(),
+            acal_dcv_wait_secs: default_acal_dcv_wait_secs(),
+            acal_all_wait_secs: default_acal_all_wait_secs(),
+            drift_limit_ppm_per_day: default_drift_limit_ppm_per_day(),
         }
     }
 
@@ -268,9 +305,14 @@ pub struct Cal72Sample {
     pub nplc1_vs_100_ppm: Option<f64>,
     /// Semicolon/pipe-separated HPL hardware error codes (`114`, `205`, `209`, etc.), empty if clean.
     pub err_codes: String,
+    /// Additional `CAL?` constants captured after `ACAL` or imported from full-suite logs
+    /// (`CAL78_R10k`, `CAL79_R100k`, `CAL71_DCV1V`, `CAL70_DCV100mV`, `CAL86_R1kO`, `CAL87_R10kO`,
+    /// `CAL97_DCI1mA`, `CAL176_ACAL_TEMP`, `CAL59_CAL10V_TEMP`, etc.).
+    #[serde(default)]
+    pub extra_constants: BTreeMap<String, f64>,
 }
 
-pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes";
+pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants";
 
 fn csv_escape(s: &str) -> String {
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -296,8 +338,18 @@ fn fmt_opt_sci(v: Option<f64>, prec: usize) -> String {
 
 impl Cal72Sample {
     pub fn to_csv_line(&self) -> String {
+        let extra_str = if self.extra_constants.is_empty() {
+            String::new()
+        } else {
+            self.extra_constants
+                .iter()
+                .filter(|(_, v)| v.is_finite())
+                .map(|(k, v)| format!("{k}={v:+.9E}"))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
         format!(
-            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{}",
+            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{},{}",
             self.timestamp_utc.to_rfc3339(),
             self.elapsed_hours,
             csv_escape(&self.slot_id),
@@ -315,12 +367,143 @@ impl Cal72Sample {
             fmt_opt_f64(self.allan_dev_ppm, 5),
             fmt_opt_f64(self.nplc1_vs_100_ppm, 4),
             csv_escape(&self.err_codes),
+            csv_escape(&extra_str),
         )
+    }
+
+    /// Looks up a monitored 3458A calibration constant by canonical key (`"CAL72"`, `"CAL73"`,
+    /// `"CAL2"`, `"CAL1"`, `"CAL78_R10k"`, `"CAL71_DCV1V"`, etc.).
+    pub fn constant_value(&self, key: &str) -> Option<f64> {
+        match key {
+            "" | "CAL72" => Some(self.cal72).filter(|v| v.is_finite()),
+            "CAL73" => self
+                .cal73
+                .or_else(|| self.extra_constants.get("CAL73").copied())
+                .filter(|v| v.is_finite()),
+            "CAL1" | "CAL_40K" => self
+                .cal_40k_ohm
+                .or_else(|| self.extra_constants.get("CAL1").copied())
+                .filter(|v| v.is_finite()),
+            "CAL2" | "CAL_7V" => self
+                .cal_7v_ref
+                .or_else(|| self.extra_constants.get("CAL2").copied())
+                .filter(|v| v.is_finite()),
+            other => self
+                .extra_constants
+                .get(other)
+                .copied()
+                .filter(|v| v.is_finite()),
+        }
     }
 
     pub fn has_a3_hardware_fault(&self) -> bool {
         err_codes_have_a3_fault(&self.err_codes)
     }
+}
+
+/// Human-readable label for a canonical 3458A `CAL?` constant key.
+pub fn constant_display_label(key: &str) -> String {
+    match key {
+        "" | "CAL72" => "CAL? 72 (10 V DCV A3 Gain)".to_string(),
+        "CAL2" | "CAL_7V" => "CAL? 2,1 (7 V LTZ1000 Ref)".to_string(),
+        "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kOhm Internal Ref)".to_string(),
+        "CAL73" => "CAL? 73 (100 V / HV Divider Gain)".to_string(),
+        "CAL71_DCV1V" => "CAL? 71 (1 V DCV Gain)".to_string(),
+        "CAL70_DCV100mV" => "CAL? 70 (100 mV DCV Gain)".to_string(),
+        "CAL78_R10k" => "CAL? 78 (10 kOhm 2W Ohms Gain)".to_string(),
+        "CAL79_R100k" => "CAL? 79 (100 kOhm 2W Ohms Gain)".to_string(),
+        "CAL86_R1kO" => "CAL? 86 (1 kOhm OCOMP Ohms Gain)".to_string(),
+        "CAL87_R10kO" => "CAL? 87 (10 kOhm OCOMP Ohms Gain)".to_string(),
+        "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI Gain)".to_string(),
+        "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Internal Temp C)".to_string(),
+        "CAL59_CAL10V_TEMP" => "CAL? 59 (Ext 10 V Cal Temp C)".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Short compact chart title token for a canonical 3458A `CAL?` constant key.
+pub fn constant_short_title(key: &str) -> String {
+    match key {
+        "" | "CAL72" => "CAL72 (10 V DCV)".to_string(),
+        "CAL2" | "CAL_7V" => "CAL? 2,1 (LTZ1000 7V)".to_string(),
+        "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kOhm Ref)".to_string(),
+        "CAL73" => "CAL73 (100 V DCV)".to_string(),
+        "CAL71_DCV1V" => "CAL71 (1 V DCV)".to_string(),
+        "CAL70_DCV100mV" => "CAL70 (100 mV DCV)".to_string(),
+        "CAL78_R10k" => "CAL78 (10 kOhm)".to_string(),
+        "CAL79_R100k" => "CAL79 (100 kOhm)".to_string(),
+        "CAL86_R1kO" => "CAL86 (1 kOhm OCOMP)".to_string(),
+        "CAL87_R10kO" => "CAL87 (10 kOhm OCOMP)".to_string(),
+        "CAL97_DCI1mA" => "CAL97 (1 mA DCI)".to_string(),
+        "CAL176_ACAL_TEMP" => "CAL176 (ACAL Temp)".to_string(),
+        "CAL59_CAL10V_TEMP" => "CAL59 (Cal 10V Temp)".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// True when `ACAL` computes this constant directly against the A9 7 V LTZ1000 reference (`CAL? 2,1`),
+/// so external 10 V calibration updates to `CAL? 2,1` introduce a 1:1 scale step `((vref_i - vref_0) / vref_0) * 1e6`.
+pub fn constant_uses_ltz_ref(key: &str) -> bool {
+    matches!(
+        key,
+        "" | "CAL72" | "CAL73" | "CAL71_DCV1V" | "CAL70_DCV100mV" | "CAL97_DCI1mA"
+    )
+}
+
+/// True when `ACAL` computes this constant against the internal 40 kOhm reference (`CAL? 1,1`).
+pub fn constant_uses_40k_ref(key: &str) -> bool {
+    matches!(
+        key,
+        "CAL78_R10k" | "CAL79_R100k" | "CAL86_R1kO" | "CAL87_R10kO"
+    )
+}
+
+/// Lists all constants present (`>= 2` valid samples) in `samples` in canonical metrology order:
+/// `(canonical_key, display_label, sample_count)`.
+pub fn available_constants_in_samples(samples: &[Cal72Sample]) -> Vec<(String, String, usize)> {
+    let preferred = [
+        "CAL72",
+        "CAL73",
+        "CAL71_DCV1V",
+        "CAL70_DCV100mV",
+        "CAL78_R10k",
+        "CAL79_R100k",
+        "CAL86_R1kO",
+        "CAL87_R10kO",
+        "CAL97_DCI1mA",
+        "CAL2",
+        "CAL1",
+    ];
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for &k in &preferred {
+        let cnt = samples
+            .iter()
+            .filter(|s| s.constant_value(k).is_some())
+            .count();
+        if k == "CAL72" || cnt >= 1 {
+            seen.insert(k.to_string());
+            out.push((k.to_string(), constant_display_label(k), cnt));
+        }
+    }
+    let mut dynamic_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for s in samples {
+        for (k, v) in &s.extra_constants {
+            if v.is_finite()
+                && !seen.contains(k)
+                && !matches!(k.as_str(), "CAL176_ACAL_TEMP" | "CAL59_CAL10V_TEMP")
+            {
+                *dynamic_counts.entry(k.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    for (k, cnt) in dynamic_counts {
+        if cnt >= 1 {
+            let lbl = constant_display_label(&k);
+            out.push((k, lbl, cnt));
+        }
+    }
+    out
 }
 
 /// Tokenized check for HP 3458A A3 ADC / `CAL? 72` hardware fault codes (`114`, `204`, `205`, `209`),
@@ -462,6 +645,21 @@ pub fn load_slot_csv(
                 cols.get(i)
                     .and_then(|s| (!s.is_empty()).then(|| s.parse::<f64>().ok()).flatten())
             };
+            let mut extra_constants = BTreeMap::new();
+            if let Some(extra_raw) = cols.get(17) {
+                for kv in extra_raw.split(';') {
+                    if let Some((k, v)) = kv.split_once('=') {
+                        let kt = k.trim();
+                        if !kt.is_empty() {
+                            if let Ok(fv) = v.trim().parse::<f64>() {
+                                if fv.is_finite() {
+                                    extra_constants.insert(kt.to_string(), fv);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             out.push(Cal72Sample {
                 timestamp_utc: ts,
                 elapsed_hours,
@@ -484,6 +682,7 @@ pub fn load_slot_csv(
                 allan_dev_ppm: parse_opt(14),
                 nplc1_vs_100_ppm: parse_opt(15),
                 err_codes: cols.get(16).cloned().unwrap_or_default(),
+                extra_constants,
             });
         }
         renormalize_samples(&mut out);
@@ -772,8 +971,8 @@ fn infer_slash_date_order(rows: &[Vec<String>], col_idx: usize, delim: char) -> 
 /// Explicit source format selector for the UI's `Import Data` menu items.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum ExternalLogFormat {
-    /// Automatically detects `tin-/3458a_diag` transcripts/dumps, `X18` pipe/semicolon DSVs,
-    /// Ian Johnston `WinGPIB` CSVs, `TestController` exports, or generic CSV/TSV logs.
+    /// Automatically detects `tin-/3458a_diag` transcripts/dumps, xDevs legacy `ts;KEY = VAL|` DSVs,
+    /// `X18` pipe/semicolon DSVs, Ian Johnston `WinGPIB` CSVs, `TestController` exports, or generic CSV/TSV logs.
     #[default]
     AutoDetect,
     /// Ian Johnston's `WinGPIB` 3458A `CAL? 72` CSV log (`SerialNumber` preamble + `Day,Date,Time,Temp,CAL? 72,...`).
@@ -782,6 +981,8 @@ pub enum ExternalLogFormat {
     Tin3458aDiag,
     /// xDevs `X18` 14-column Textile pipe (`|...|`) or semicolon (`;`) DSV stability log.
     XdevsX18Dsv,
+    /// Legacy xDevs internal Python 2.7 self-tagged pipe DSV (`DD/MM/YYYY-HH:MM:SS;CAL? ... = VAL|...`).
+    XdevsLegacyKeyValDsv,
     /// TestController exported `.csv` or `.tab` datalog.
     TestController,
     /// Generic comma-, semicolon-, or tab-delimited `Timestamp + TEMP? + CAL? 72` file.
@@ -795,9 +996,58 @@ impl ExternalLogFormat {
             Self::IanJohnstonWinGpib => "Ian Johnston WinGPIB 3458A CSV",
             Self::Tin3458aDiag => "tin-/3458a_diag Log / Cal Dump",
             Self::XdevsX18Dsv => "xDevs X18 Pipe / Semicolon DSV",
+            Self::XdevsLegacyKeyValDsv => "xDevs legacy (do not use)",
             Self::TestController => "TestController CSV / TAB Export",
             Self::GenericDelimited => "Generic Timestamp + CAL? 72 CSV",
         }
+    }
+}
+
+/// Generates a ready-to-edit example template file `(suggested_filename, contents)` for importing
+/// historical 3458A calibration constants into `3458aStudy`.
+pub fn generate_example_log_template(format: ExternalLogFormat) -> (&'static str, String) {
+    match format {
+        ExternalLogFormat::IanJohnstonWinGpib => (
+            "3458a_wingpib_template.csv",
+            "\
+SerialNumber,MY45000001
+Day,Date,Time,Temp,CAL? 72,\"CAL? 1,1 40k\",\"CAL? 2,1 Vref\",Notes
+1,2026-11-01,08:00:00,35.2,0.997711420,39999.7232,7.18736439,[AUTO] ACAL DCV
+2,2026-11-02,08:00:00,35.4,0.997711395,39999.7232,7.18736439,[AUTO] ACAL DCV
+3,2026-11-03,08:00:00,35.1,0.997711450,39999.7232,7.18736439,[AUTO] ACAL DCV
+"
+            .to_string(),
+        ),
+        ExternalLogFormat::XdevsX18Dsv => (
+            "3458a_xdevs_x18_template.dsv",
+            "\
+|_. Date/time |_. TEMP? |_. CAL? 1,1 40k |_. 2,1 LTZ |_. 78 R10kG |_. 79 R100kG |_. 71 DCV 1G |_. 70 DCV 100mV G |_. 86 R1k GO |_. 87 R10kGO |_. 176 ACAL T |_. 59 CAL 10V T |_. 97 DCI1mAG |_. CAL? 72 |
+|01/11/2026-08:00:00| 35.2 | 39999.7232 | 7.18736439 | 1.00334496 | 1.00012594 | 1.00105381 | 0.99850120 | 1.00298709 | 1.00334551 | 35.18 | 35.548 | 0.99905562 | 1.00100395 |
+|02/11/2026-08:00:00| 35.5 | 39999.7232 | 7.18736439 | 1.00334502 | 1.00012601 | 1.00105375 | 0.99850114 | 1.00298712 | 1.00334558 | 35.46 | 35.548 | 0.99905558 | 1.00100388 |
+"
+            .to_string(),
+        ),
+        ExternalLogFormat::XdevsLegacyKeyValDsv => (
+            "3458a_xdevs_legacy_template.dsv",
+            "\
+01/11/2026-08:00:00;TEMP? = 35.2|01/11/2026-08:00:00;CAL? 1,1 = 39.9997232E+03|01/11/2026-08:00:00;CAL? 2,1 = 7.18736439E+00|01/11/2026-08:00:00;CAL? 78 R10kG = 1.00334496E+00|01/11/2026-08:00:00;CAL? 72 = 1.00100395E+00|
+02/11/2026-08:00:00;TEMP? = 35.5|02/11/2026-08:00:00;CAL? 1,1 = 39.9997232E+03|02/11/2026-08:00:00;CAL? 2,1 = 7.18736439E+00|02/11/2026-08:00:00;CAL? 78 R10kG = 1.00334502E+00|02/11/2026-08:00:00;CAL? 72 = 1.00100388E+00|
+"
+            .to_string(),
+        ),
+        _ => (
+            "3458a_import_template.csv",
+            "\
+# 3458aStudy Multi-Constant CSV Import Template
+# Accepted timestamps: ISO-8601 (2026-11-01T08:00:00Z), YYYY-MM-DD HH:MM:SS, DD/MM/YYYY-HH:MM:SS, or Unix epoch seconds.
+# Required columns: Timestamp, Temp_C, CAL72. Optional columns: CAL1_40k, CAL2_7V, CAL73, CAL78_R10k, CAL79_R100k, CAL71_DCV1V, CAL70_DCV100mV, CAL86_R1kO, CAL87_R10kO, CAL97_DCI1mA, Notes
+Timestamp,Temp_C,CAL72,CAL1_40k,CAL2_7V,CAL73,CAL78_R10k,CAL71_DCV1V,Notes
+2026-11-01T08:00:00Z,35.2,0.997711420,39999.7232,7.18736439,0.99785010,1.00024562,0.99776100,ACAL_ALL
+2026-11-01T12:00:00Z,35.6,0.997711305,39999.7232,7.18736439,0.99785004,1.00024570,0.99776091,ACAL_ALL
+2026-11-01T16:00:00Z,35.1,0.997711455,39999.7232,7.18736439,0.99785014,1.00024559,0.99776105,ACAL_ALL
+"
+            .to_string(),
+        ),
     }
 }
 
@@ -978,6 +1228,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                 allan_dev_ppm: None,
                                 nplc1_vs_100_ppm: None,
                                 err_codes: std::mem::take(&mut cur_errs).join("|"),
+                                extra_constants: BTreeMap::new(),
                             });
                         }
                     }
@@ -1016,6 +1267,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                         allan_dev_ppm: None,
                                         nplc1_vs_100_ppm: None,
                                         err_codes: String::new(),
+                                        extra_constants: BTreeMap::new(),
                                     });
                                 }
                             }
@@ -1097,11 +1349,223 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                 allan_dev_ppm: None,
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
             }]);
         }
     }
 
     None
+}
+
+/// Maps header or legacy self-tagged `CAL? ...` labels to canonical `extra_constants` keys,
+/// disambiguating historical `CAL? 87 R1kGO` vs `CAL? 87 R10kGO` labels cleanly.
+fn map_header_or_tag_to_extra_constant_key(raw_label: &str) -> Option<String> {
+    let low = raw_label.trim().to_ascii_lowercase();
+    if low.is_empty()
+        || low.contains("dev")
+        || low.contains("ppm")
+        || low.contains("days ")
+        || low == "date"
+        || low == "time"
+        || low.contains("timestamp")
+    {
+        return None;
+    }
+    if low.contains("r10kgo") || low.contains("87 r10k") || low == "cal87_r10ko" {
+        return Some("CAL87_R10kO".to_string());
+    }
+    if low.contains("r1kgo")
+        || low.contains("r1k go")
+        || low.contains("86 ")
+        || low == "cal? 86"
+        || low == "cal86"
+        || low == "cal86_r1ko"
+    {
+        return Some("CAL86_R1kO".to_string());
+    }
+    if low == "cal? 87" || low == "cal87" {
+        return Some("CAL87_R10kO".to_string());
+    }
+    if low.contains("r10kg")
+        || low.contains("78 ")
+        || low == "cal? 78"
+        || low == "cal78"
+        || low == "cal78_r10k"
+    {
+        return Some("CAL78_R10k".to_string());
+    }
+    if low.contains("r100kg")
+        || low.contains("79 ")
+        || low == "cal? 79"
+        || low == "cal79"
+        || low == "cal79_r100k"
+    {
+        return Some("CAL79_R100k".to_string());
+    }
+    if low.contains("dcv 1g")
+        || low.contains("dcv1g")
+        || low.contains("71 ")
+        || low == "cal? 71"
+        || low == "cal71"
+        || low == "cal71_dcv1v"
+    {
+        return Some("CAL71_DCV1V".to_string());
+    }
+    if low.contains("100mv")
+        || low.contains("70 ")
+        || low == "cal? 70"
+        || low == "cal70"
+        || low == "cal70_dcv100mv"
+    {
+        return Some("CAL70_DCV100mV".to_string());
+    }
+    if low.contains("dci1ma")
+        || low.contains("97 ")
+        || low == "cal? 97"
+        || low == "cal97"
+        || low == "cal97_dci1ma"
+    {
+        return Some("CAL97_DCI1mA".to_string());
+    }
+    if low.contains("acal temp") || low.contains("acal t") || low.contains("176") {
+        return Some("CAL176_ACAL_TEMP".to_string());
+    }
+    if low.contains("cal 10v t")
+        || low.contains("59 ")
+        || low == "cal? 59"
+        || low == "cal59"
+        || low == "cal59_cal10v_temp"
+    {
+        return Some("CAL59_CAL10V_TEMP".to_string());
+    }
+    if low.contains("cal? 73") || low == "cal73" || low == "cal_73" || low.starts_with("73 ") {
+        return Some("CAL73".to_string());
+    }
+    if let Some(rest) = low.strip_prefix("cal?") {
+        let digits: String = rest
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !digits.is_empty() && !matches!(digits.as_str(), "1" | "2" | "72") {
+            return Some(format!("CAL{digits}"));
+        }
+    }
+    None
+}
+
+/// Parses one row of TiN's legacy Python 2.7 self-tagged pipe DSV format (`"xDevs legacy (do not use)"`):
+/// `20/08/2026-19:56:59;TEMP? = 32.8|20/08/2026-19:56:59;CAL? 1,1 = 39.9997232E+03|...|20/08/2026-19:56:59;CAL? 72 = 1.00100395E+00|`
+/// Handles arbitrary column ordering and mid-file column additions/removals cleanly per row.
+fn try_parse_xdevs_tagged_dsv_row(
+    raw_line: &str,
+    slot_id: &str,
+    meter_id: &str,
+    base_epoch: DateTime<Utc>,
+) -> Option<Cal72Sample> {
+    if !raw_line.contains('=') || (!raw_line.contains('|') && !raw_line.contains("CAL?")) {
+        return None;
+    }
+    let mut row_ts: Option<DateTime<Utc>> = None;
+    let mut temp_c: Option<f64> = None;
+    let mut cal72: Option<f64> = None;
+    let mut cal73: Option<f64> = None;
+    let mut cal_40k: Option<f64> = None;
+    let mut cal_7v: Option<f64> = None;
+    let mut extra = BTreeMap::new();
+
+    for cell_raw in raw_line.split('|') {
+        let cell = cell_raw.trim();
+        if cell.is_empty() {
+            continue;
+        }
+        let (opt_ts_str, kv_part) = if let Some((lhs_sc, rhs_sc)) = cell.split_once(';') {
+            if rhs_sc.contains('=') {
+                (Some(lhs_sc.trim()), rhs_sc.trim())
+            } else {
+                (None, cell)
+            }
+        } else {
+            (None, cell)
+        };
+        if row_ts.is_none() {
+            if let Some(ts_s) = opt_ts_str {
+                row_ts = parse_flexible_timestamp_ordered(
+                    ts_s,
+                    base_epoch,
+                    SlashDateOrder::DayMonthYear,
+                );
+            }
+        }
+        let Some((k_raw, v_raw)) = kv_part.split_once('=') else {
+            continue;
+        };
+        let k_low = k_raw.trim().to_ascii_lowercase();
+        let val_clean: String = v_raw
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))
+            .collect();
+        let Ok(val) = val_clean.parse::<f64>() else {
+            continue;
+        };
+        if !val.is_finite() {
+            continue;
+        }
+
+        if k_low == "temp?" || k_low == "temp" {
+            temp_c = Some(val);
+        } else if k_low == "cal? 72" || k_low.starts_with("cal? 72 ") || k_low == "cal72" {
+            cal72 = Some(val);
+        } else if k_low == "cal? 1,1"
+            || k_low.starts_with("cal? 1,1 ")
+            || k_low == "cal? 1"
+            || k_low == "cal1"
+        {
+            cal_40k = Some(val);
+        } else if k_low == "cal? 2,1"
+            || k_low.starts_with("cal? 2,1 ")
+            || k_low == "cal? 2"
+            || k_low == "cal2"
+        {
+            cal_7v = Some(val);
+        } else if k_low == "cal? 73" || k_low.starts_with("cal? 73 ") || k_low == "cal73" {
+            cal73 = Some(val);
+        } else if let Some(canon_key) = map_header_or_tag_to_extra_constant_key(k_raw) {
+            if canon_key == "CAL73" {
+                cal73 = Some(val);
+            } else {
+                extra.insert(canon_key, val);
+            }
+        }
+    }
+
+    let c72 = cal72?;
+    let ts = row_ts?;
+    let resolved_temp = temp_c
+        .or_else(|| extra.get("CAL176_ACAL_TEMP").copied())
+        .unwrap_or(f64::NAN);
+
+    Some(Cal72Sample {
+        timestamp_utc: ts,
+        elapsed_hours: 0.0,
+        slot_id: slot_id.to_string(),
+        meter_id: meter_id.to_string(),
+        event_kind: "XDEVS_LEGACY".to_string(),
+        temp_c: resolved_temp,
+        cal72: c72,
+        cal72_ppm: 0.0,
+        cal73,
+        cal_40k_ohm: cal_40k,
+        cal_7v_ref: cal_7v,
+        calnum: None,
+        dcv_mean_v: None,
+        rms_noise_ppm: None,
+        allan_dev_ppm: None,
+        nplc1_vs_100_ppm: None,
+        err_codes: String::new(),
+        extra_constants: extra,
+    })
 }
 
 pub fn ingest_external_log_str_with_format(
@@ -1126,12 +1590,35 @@ pub fn ingest_external_log_str_with_format(
         }
     }
 
-    let candidate_lines: Vec<&str> = raw
+    let all_non_comment: Vec<&str> = raw
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
         .collect();
+    if all_non_comment.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Row-by-row pass for self-tagged `"xDevs legacy (do not use)"` rows (`ts;CAL? ... = VAL|...`).
+    // Any remaining untagged lines in a mixed file continue through the tabular/positional parser below!
+    let base_epoch = Utc::now() - chrono::Duration::days(7);
+    let mut tagged_samples: Vec<Cal72Sample> = Vec::new();
+    let mut candidate_lines: Vec<&str> = Vec::with_capacity(all_non_comment.len());
+    for line in all_non_comment {
+        if let Some(s) =
+            try_parse_xdevs_tagged_dsv_row(line, slot_id, "HP3458A (xDevs DSV)", base_epoch)
+        {
+            tagged_samples.push(s);
+        } else {
+            candidate_lines.push(line);
+        }
+    }
     if candidate_lines.is_empty() {
+        if !tagged_samples.is_empty() {
+            backfill_missing_imported_temps(&mut tagged_samples);
+            renormalize_samples(&mut tagged_samples);
+            return Ok(tagged_samples);
+        }
         return Ok(Vec::new());
     }
 
@@ -1208,7 +1695,9 @@ pub fn ingest_external_log_str_with_format(
     let mut noise_col: Option<usize> = None;
     let mut c40k_col: Option<usize> = None;
     let mut c7v_col: Option<usize> = None;
+    let mut c73_col: Option<usize> = None;
     let mut notes_col: Option<usize> = None;
+    let mut extra_col_map: Vec<(usize, String)> = Vec::new();
     let mut timestamp_is_hours = false;
     let mut timestamp_is_days = false;
 
@@ -1266,6 +1755,12 @@ pub fn ingest_external_log_str_with_format(
                     || h.contains("cal?2"))
             {
                 c7v_col = Some(idx);
+            } else if let Some(extra_key) = map_header_or_tag_to_extra_constant_key(h_raw) {
+                if extra_key == "CAL73" && c73_col.is_none() {
+                    c73_col = Some(idx);
+                } else {
+                    extra_col_map.push((idx, extra_key));
+                }
             } else if temp_col.is_none() && (h.contains("temp") || h == "t_c" || h.ends_with("_c"))
             {
                 temp_col = Some(idx);
@@ -1319,6 +1814,17 @@ pub fn ingest_external_log_str_with_format(
                 c40k_col = Some(2);
                 c7v_col = Some(3);
                 cal72_col = Some(13);
+                extra_col_map.extend([
+                    (4, "CAL78_R10k".to_string()),
+                    (5, "CAL79_R100k".to_string()),
+                    (6, "CAL71_DCV1V".to_string()),
+                    (7, "CAL70_DCV100mV".to_string()),
+                    (8, "CAL86_R1kO".to_string()),
+                    (9, "CAL87_R10kO".to_string()),
+                    (10, "CAL176_ACAL_TEMP".to_string()),
+                    (11, "CAL59_CAL10V_TEMP".to_string()),
+                    (12, "CAL97_DCI1mA".to_string()),
+                ]);
             } else {
                 for (idx, tok) in first_cols.iter().enumerate().skip(1) {
                     if let Ok(v) = tok.parse::<f64>() {
@@ -1419,6 +1925,13 @@ pub fn ingest_external_log_str_with_format(
         let rms_noise_ppm = parse_at(noise_col);
         let cal_40k_ohm = parse_at(c40k_col);
         let cal_7v_ref = parse_at(c7v_col);
+        let cal73 = parse_at(c73_col);
+        let mut extra_constants = BTreeMap::new();
+        for (e_idx, e_key) in &extra_col_map {
+            if let Some(ev) = parse_at(Some(*e_idx)) {
+                extra_constants.insert(e_key.clone(), ev);
+            }
+        }
         let ev_kind = notes_col
             .and_then(|ni| cols.get(ni))
             .map(|s| s.trim())
@@ -1435,7 +1948,7 @@ pub fn ingest_external_log_str_with_format(
             temp_c,
             cal72: cal72_val,
             cal72_ppm: 0.0,
-            cal73: None,
+            cal73,
             cal_40k_ohm,
             cal_7v_ref,
             calnum: None,
@@ -1444,8 +1957,11 @@ pub fn ingest_external_log_str_with_format(
             allan_dev_ppm: None,
             nplc1_vs_100_ppm: None,
             err_codes: String::new(),
+            extra_constants,
         });
     }
+
+    samples.extend(tagged_samples);
 
     if samples.is_empty() {
         return Err(Cal72Error::Parse(
@@ -1858,6 +2374,7 @@ pub(crate) fn fit_bivariate_time_temp_full(
 
 /// Unified CI-, span-, and sample-count-aware Service Note 3458A-18A verdict classifier
 /// shared across both [`analyze_slot`] and [`crate::cal72_analyzer::analyze_slot_deep`].
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn classify_u180_verdict(
     n: usize,
@@ -1868,6 +2385,31 @@ pub(crate) fn classify_u180_verdict(
     tempco_ppm_per_c: Option<f64>,
     mean_rms_noise_ppm: Option<f64>,
     mean_aperture_offset_ppm: Option<f64>,
+) -> U180HealthVerdict {
+    classify_u180_verdict_with_limit(
+        n,
+        span_hours,
+        any_hw_err,
+        drift_ppm_per_day,
+        ci95_ppm_per_day,
+        tempco_ppm_per_c,
+        mean_rms_noise_ppm,
+        mean_aperture_offset_ppm,
+        WATCH_DRIFT_PPM_PER_DAY,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn classify_u180_verdict_with_limit(
+    n: usize,
+    span_hours: f64,
+    any_hw_err: bool,
+    drift_ppm_per_day: Option<f64>,
+    ci95_ppm_per_day: Option<f64>,
+    tempco_ppm_per_c: Option<f64>,
+    mean_rms_noise_ppm: Option<f64>,
+    mean_aperture_offset_ppm: Option<f64>,
+    drift_limit_ppm_per_day: f64,
 ) -> U180HealthVerdict {
     if any_hw_err {
         return U180HealthVerdict::CriticalHardwareFault;
@@ -1909,21 +2451,23 @@ pub(crate) fn classify_u180_verdict(
         return U180HealthVerdict::MarginalWatch;
     };
 
+    let watch_lim = if drift_limit_ppm_per_day.is_finite() && drift_limit_ppm_per_day > 0.0 {
+        drift_limit_ppm_per_day.min(SN18A_MAX_DRIFT_PPM_PER_DAY)
+    } else {
+        WATCH_DRIFT_PPM_PER_DAY
+    };
+
     let noisy = mean_rms_noise_ppm.is_some_and(|v| v > NOISE_WATCH_NPLC100_PPM);
     let ap_high = mean_aperture_offset_ppm.is_some_and(|v| v > APERTURE_OFFSET_WATCH_PPM);
     let tc_high = tempco_ppm_per_c.is_some_and(|b| b.abs() > 0.50);
 
-    if rate > WATCH_DRIFT_PPM_PER_DAY
-        || (rate + ci) > SN18A_MAX_DRIFT_PPM_PER_DAY
-        || noisy
-        || ap_high
-        || tc_high
+    if rate > watch_lim || (rate + ci) > SN18A_MAX_DRIFT_PPM_PER_DAY || noisy || ap_high || tc_high
     {
         U180HealthVerdict::MarginalWatch
     } else if n >= 8
         && (rate + ci) <= 0.10
         && rate <= REFERENCE_GRADE_PPM_PER_DAY
-        && mean_rms_noise_ppm.is_some_and(|v| v <= 0.015)
+        && mean_rms_noise_ppm.map_or(true, |v| v <= 0.015)
     {
         U180HealthVerdict::ReferenceGrade
     } else {
@@ -2109,8 +2653,53 @@ fn summarize_window(label: &str, slice: &[Cal72Sample]) -> WindowRegressionSumma
     }
 }
 
-/// Computes the complete `Cal72SlotAnalysis` for a monitored 3458A unit.
+/// Computes LTZ1000 (`CAL? 2,1`) external-calibration step shifts `((vref_i - vref_0) / vref_0) * 1e6`
+/// when `CAL? 2,1` changed across the sample slice (`span > 0.05 ppm`), returning `(per_sample_ltz_shift_ppm, epoch_count, net_ltz_shift_ppm)`.
+pub fn compute_ltz_step_shifts_ppm(samples: &[Cal72Sample]) -> (Vec<f64>, usize, f64) {
+    let n = samples.len();
+    let mut shifts = vec![0.0; n];
+    let Some(v0) = samples
+        .iter()
+        .find_map(|s| s.cal_7v_ref.filter(|v| v.is_finite() && v.abs() > 1.0))
+    else {
+        return (shifts, 1, 0.0);
+    };
+    let mut carry = v0;
+    let mut prev = v0;
+    let mut epochs = 1usize;
+    let mut min_s = 0.0_f64;
+    let mut max_s = 0.0_f64;
+    for (i, s) in samples.iter().enumerate() {
+        if let Some(v) = s.cal_7v_ref.filter(|v| v.is_finite() && v.abs() > 1.0) {
+            if ((v - prev).abs() / v0) * 1e6 > 0.05 {
+                epochs += 1;
+            }
+            prev = v;
+            carry = v;
+        }
+        let sh = ((carry - v0) / v0) * 1e6;
+        min_s = min_s.min(sh);
+        max_s = max_s.max(sh);
+        shifts[i] = sh;
+    }
+    if (max_s - min_s) <= 0.05 {
+        return (vec![0.0; n], 1, 0.0);
+    }
+    let net = shifts.last().copied().unwrap_or(0.0);
+    (shifts, epochs, net)
+}
+
+/// Computes the complete `Cal72SlotAnalysis` for a monitored 3458A unit using standard watch thresholds.
 pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis {
+    analyze_slot_with_limit(slot_id, samples, WATCH_DRIFT_PPM_PER_DAY)
+}
+
+/// Computes the complete `Cal72SlotAnalysis` with a configurable daily drift watch limit (`ppm/day`).
+pub fn analyze_slot_with_limit(
+    slot_id: &str,
+    samples: &[Cal72Sample],
+    drift_limit_ppm_per_day: f64,
+) -> Cal72SlotAnalysis {
     let n = samples.len();
     if n == 0 {
         return Cal72SlotAnalysis {
@@ -2186,10 +2775,12 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
 
     let t_days: Vec<f64> = samples.iter().map(|s| s.elapsed_hours / 24.0).collect();
     let temps: Vec<f64> = samples.iter().map(|s| s.temp_c).collect();
-    let y_ppm: Vec<f64> = samples.iter().map(|s| s.cal72_ppm).collect();
+    let raw_y_ppm: Vec<f64> = samples.iter().map(|s| s.cal72_ppm).collect();
+    let (ltz_shifts_ppm, ltz_epochs, ltz_net_shift_ppm) = compute_ltz_step_shifts_ppm(samples);
+    let y_ppm: Vec<f64> = (0..n).map(|i| raw_y_ppm[i] - ltz_shifts_ppm[i]).collect();
 
     let sn18a_endpoint_ppm_per_day = if elapsed_days >= 0.04 {
-        Some(net_delta_ppm / elapsed_days)
+        Some((net_delta_ppm - ltz_net_shift_ppm) / elapsed_days)
     } else {
         None
     };
@@ -2283,11 +2874,12 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         };
 
     let beta_for_comp = eff_beta.unwrap_or(0.0);
-    let temp_compensated_trace: Vec<(f64, f64)> = if is_biv_decoupled {
+    let temp_compensated_trace: Vec<(f64, f64)> = if is_biv_decoupled || ltz_epochs > 1 {
         samples
             .iter()
-            .map(|s| {
-                let comp = s.cal72_ppm - beta_for_comp * (s.temp_c - modal_temp_c);
+            .enumerate()
+            .map(|(i, s)| {
+                let comp = y_ppm[i] - beta_for_comp * (s.temp_c - modal_temp_c);
                 (s.elapsed_hours, comp)
             })
             .collect()
@@ -2408,6 +3000,11 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         "Unadjusted time OLS drift"
     };
 
+    if ltz_epochs > 1 {
+        findings.push(format!(
+            "Compensated external 10 V cal LTZ1000 (CAL? 2,1) scale shift of {ltz_net_shift_ppm:+.2} ppm across {ltz_epochs} cal epochs."
+        ));
+    }
     if calnum_changed_count > 0 {
         findings.push(format!(
             "CALNUM? incremented {calnum_changed_count} time(s) during this log; external CAL resets baseline continuity."
@@ -2425,7 +3022,7 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         ));
     }
 
-    let verdict = classify_u180_verdict(
+    let verdict = classify_u180_verdict_with_limit(
         n,
         last.elapsed_hours.max(0.0),
         hardware_fault_count > 0,
@@ -2434,6 +3031,7 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
         eff_beta,
         mean_rms_noise_ppm,
         mean_aperture_offset_ppm,
+        drift_limit_ppm_per_day,
     );
 
     match verdict {
@@ -2585,6 +3183,7 @@ mod tests {
                 allan_dev_ppm: Some(0.020),
                 nplc1_vs_100_ppm: Some(0.38),
                 err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2629,6 +3228,7 @@ mod tests {
                 allan_dev_ppm: Some(0.007),
                 nplc1_vs_100_ppm: Some(0.03),
                 err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2666,6 +3266,7 @@ mod tests {
             allan_dev_ppm: Some(0.0062),
             nplc1_vs_100_ppm: Some(0.025),
             err_codes: String::new(),
+            extra_constants: BTreeMap::from([("CAL78_R10k".to_string(), 1.003_344_96)]),
         };
         let s2 = Cal72Sample {
             timestamp_utc: t0 + chrono::Duration::hours(12),
@@ -2821,5 +3422,72 @@ CAL? 176 = 39.56
         assert!((from_x18[1].elapsed_hours - 48.0).abs() < 1e-4);
         assert!((from_x18[0].cal72 - 0.982_331_213).abs() < 1e-9);
         assert!((from_x18[1].temp_c - 37.0).abs() < 1e-4);
+        assert!((from_x18[0].constant_value("CAL78_R10k").unwrap() - 1.000_245_62).abs() < 1e-8);
+        assert!((from_x18[0].constant_value("CAL71_DCV1V").unwrap() - 0.982_396_017).abs() < 1e-8);
+    }
+
+    #[test]
+    fn xdevs_legacy_self_tagged_dsv_mixed_columns_and_ltz1000_step_compensation_work() {
+        // Exact format from TiN's Python 2.7 script (`sn20b_3459ll_asreceived.dsv`), including
+        // historical `CAL? 87 R1kGO` vs `CAL? 87 R10kGO` quirk AND mid-file column count changes:
+        let legacy_dsv = "\
+20/08/2026-19:56:59;TEMP? = 32.8|20/08/2026-19:56:59;CAL? 1,1 =  39.9997232E+03|20/08/2026-19:56:59;CAL? 2,1 =  7.18736439E+00|20/08/2026-19:56:59;CAL? 78 R10kG =  1.00334496E+00|20/08/2026-19:56:59;CAL? 79 R100kG =  1.00012594E+00|20/08/2026-19:56:59;CAL? 71 DCV1G =  1.00105381E+00|20/08/2026-19:56:59;CAL? 70 DCV100mVG =  998.501200E-03|20/08/2026-19:56:59;CAL? 87 R1kGO =  1.00298709E+00|20/08/2026-19:56:59;CAL? 87 R10kGO =  1.00334551E+00|20/08/2026-19:56:59;CAL? 176 ACAL TEMP =  32.4475543E+00|20/08/2026-19:56:59;CAL? 59 CAL 10V TEMP =  35.5486512E+00|20/08/2026-19:56:59;CAL? 97 DCI1mAG =  999.055624E-03|20/08/2026-19:56:59;CAL? 72 =  1.00100395E+00|
+21/08/2026-19:56:59;TEMP? = 33.4|21/08/2026-19:56:59;CAL? 2,1 =  7.18736439E+00|21/08/2026-19:56:59;CAL? 72 =  1.00100375E+00|
+22/08/2026-19:56:59;CAL? 72 =  1.00100385E+00|22/08/2026-19:56:59;TEMP? = 33.1|22/08/2026-19:56:59;CAL? 2,1 =  7.18731192E+00|
+";
+        assert_eq!(
+            ExternalLogFormat::XdevsLegacyKeyValDsv.menu_label(),
+            "xDevs legacy (do not use)"
+        );
+        let rows = ingest_external_log_str_with_format(
+            legacy_dsv,
+            "slot_1",
+            ExternalLogFormat::AutoDetect,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!((rows[0].cal72 - 1.001_003_95).abs() < 1e-8);
+        assert!((rows[0].constant_value("CAL86_R1kO").unwrap() - 1.002_987_09).abs() < 1e-8);
+        assert!((rows[0].constant_value("CAL87_R10kO").unwrap() - 1.003_345_51).abs() < 1e-8);
+        assert!((rows[0].constant_value("CAL78_R10k").unwrap() - 1.003_344_96).abs() < 1e-8);
+        assert!((rows[0].constant_value("CAL97_DCI1mA").unwrap() - 0.999_055_624).abs() < 1e-8);
+        assert!((rows[2].elapsed_hours - 48.0).abs() < 1e-4);
+
+        // Verify LTZ1000 (`CAL? 2,1`) step compensation stitches external 10V calibration steps:
+        let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let c0 = 1.000_000_00_f64;
+        let v0 = 7.150_000_00_f64;
+        let mut ltz_samples = Vec::new();
+        for d in 0..12 {
+            let temp = 35.0 + if d % 2 == 0 { -0.4 } else { 0.4 };
+            // At day 6, external 10 V cal adjusts CAL? 2,1 by -7.30 ppm (which shifts raw CAL? 72 by -7.30 ppm!)
+            let ltz_ppm = if d >= 6 { -7.30 } else { 0.0 };
+            let true_u180_ppm = 0.010 * (d as f64) - 0.25 * (temp - 35.0);
+            let raw_72_ppm = true_u180_ppm + ltz_ppm;
+            ltz_samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::days(d),
+                elapsed_hours: (d as f64) * 24.0,
+                slot_id: "golden".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_ALL".into(),
+                temp_c: temp,
+                cal72: c0 * (1.0 + raw_72_ppm * 1e-6),
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: Some(40_000.0),
+                cal_7v_ref: Some(v0 * (1.0 + ltz_ppm * 1e-6)),
+                calnum: Some(if d >= 6 { 11 } else { 10 }),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
+            });
+        }
+        renormalize_samples(&mut ltz_samples);
+        let ana = analyze_slot_with_limit("golden", &ltz_samples, DEFAULT_DRIFT_LIMIT_PPM_PER_DAY);
+        assert!((ana.temp_decoupled_ppm_per_day.unwrap() - 0.010).abs() < 0.005);
+        assert_eq!(ana.verdict, U180HealthVerdict::ReferenceGrade);
     }
 }

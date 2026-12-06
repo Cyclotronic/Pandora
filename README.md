@@ -18,7 +18,7 @@ checksums are published on the
 > [!CAUTION]
 > Hardware safety notice for versions `0.2.0` and earlier: if you downloaded
 > `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`, replace them with
-> [`v0.2.4`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.4) before
+> [`v0.3.0`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.3.0) before
 > running high-voltage ACV or closed-loop range adjustment against a physical HP
 > 3458A. Earlier builds included Fluke Service Manual ACV points at `750 V` RMS
 > (`1,061 V` peak on `AC1100V`) and `1,000 V` RMS (`1,414 V` peak in `ACV`
@@ -31,21 +31,23 @@ checksums are published on the
 
 ## The two tools and where they live
 
-`crates/cal5700-gui` builds two standalone executables so Fluke calibrator
-adjustment/verification and long-running 3458A stability studies stay separated
-in their own windows, configuration files, and web ports:
+`crates/cal5700-gui` builds two self-contained single-file executables (with all
+help guides, vector diagrams, web UI assets, and service installers compiled in)
+so Fluke calibrator adjustment/verification and long-running 3458A stability
+studies stay separated in their own windows and configuration files:
 
 | Tool | Windows binary | Linux binary | Release asset names | State file | Default `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `57xxCal` | `target\release\57xxCal.exe` | `target/release/57xxCal` | `57xxCal-windows-amd64.exe`, `57xxCal-linux-amd64` | `57xxCal.local.json` | `127.0.0.1:8750` | Fluke 5700A, 5720A, and 5730A calibration, range adjustment, verification, Cal Data Vault, PDF reports, and GPIB monitor |
-| `3458aStudy` | `target\release\3458aStudy.exe` | `target/release/3458aStudy` | `3458aStudy-windows-amd64.exe`, `3458aStudy-linux-amd64` | `3458aStudy.local.json` | `127.0.0.1:8758` | Multi-unit HP, Agilent, and Keysight 3458A `CAL? 72` and `U180` drift, tempco, noise, aperture linearity, log import, and Deep Analyzer |
+| `57xxCal` | `target\release\57xxCal.exe` | `target/release/57xxCal` | `57xxCal-windows-amd64.exe`, `57xxCal-linux-amd64` | `57xxCal.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5720A, and 5730A calibration, range adjustment, verification, Cal Data Vault, PDF reports, GPIB monitor, and OS service |
+| `3458aStudy` | `target\release\3458aStudy.exe` | `target/release/3458aStudy` | `3458aStudy-windows-amd64.exe`, `3458aStudy-linux-amd64` | `3458aStudy.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, multi-constant stability, `2x2` xDevs Golden charts, LTZ1000 step rescaling, log import, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
 repository root). Because the Windows `.exe` binaries and Linux ELF binaries do
 not share extensions, prebuilt Windows x86-64 and Linux x86-64 binaries can sit
-side by side in `target/release/` on a shared workspace drive. Because each tool
-uses its own state file and default web port, `57xxCal` and `3458aStudy` can run
-simultaneously on the same machine.
+side by side in `target/release/` on a shared workspace drive. When both tools
+run simultaneously on the same machine, the first binds port `6380` and the
+second automatically steps to `6381` (showing its live clickable URL in the top
+bar).
 
 ### 1. `57xxCal`: Fluke 5700A, 5720A, and 5730A calibration and verification
 
@@ -75,9 +77,10 @@ REAR` switch set to `FRONT`):
 Select `5-Wire Pentahose (AUX -> 3458A I)` or `6-Wire Hexahose (+ Guard /
 Shield)` under `Test Lead Harness` in `57xxCal` before starting, or pick/switch
 your cable setup directly inside the live `Operator Safety Gate` prompt when a
-run starts (on both the desktop UI and the `:8750` web UI). Click `Help &
-Wiring` in the top bar or inside any safety gate to open the standalone
-illustrated vector HTML guide (`/help`, also documented in
+run starts (on both the desktop UI and the `:6380` web UI). Click `Help &
+Wiring` in the top bar or inside any safety gate to open the built-in vector
+manual right inside the application (no external files required; also served in
+printable form at `/help` and documented in
 [docs/WIRING-AND-PROCEDURES-HELP.md](docs/WIRING-AND-PROCEDURES-HELP.md)):
 
 - Hands-free coverage up to `200 V` peak: all `DCV` points up to `200 V`, `ACV`
@@ -113,19 +116,21 @@ Compiled Windows binaries (`target\release\57xxCal.exe` and
 and require no installer or Visual C++ Redistributable:
 
 ```powershell
-# Launch desktop GUIs (Obsidian Dark default)
+# Launch desktop GUIs (Obsidian Dark default, local Web UI live on http://127.0.0.1:6380)
 .\target\release\57xxCal.exe
 .\target\release\3458aStudy.exe
 
-# Launch with the built-in Virtual Bench and local browser UI (:8750 and :8758)
-.\target\release\57xxCal.exe --sim --web
-.\target\release\3458aStudy.exe --sim --web
+# Launch with the built-in Virtual Bench
+.\target\release\57xxCal.exe --sim
+.\target\release\3458aStudy.exe --sim
 
 # Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
 .\target\release\3458aStudy.exe --fresh-session
 
-# Run headless in the background with a LAN web port and salted SHA-256 PIN
-.\target\release\3458aStudy.exe --config 3458aStudy-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8758
+# Install, start, query, or stop as a native Windows Service (default PIN: 901)
+.\target\release\3458aStudy.exe --install-service --web 0.0.0.0:6380
+.\target\release\3458aStudy.exe --start-service
+.\target\release\3458aStudy.exe --service-status
 ```
 
 ### Linux and Raspberry Pi (`sh` / `bash`)
@@ -143,13 +148,14 @@ chmod +x ./target/release/57xxCal ./target/release/3458aStudy
 ./target/release/57xxCal
 ./target/release/3458aStudy
 
-# Launch with the built-in Virtual Bench and local browser UI (:8750 and :8758)
-./target/release/57xxCal --sim --web
-./target/release/3458aStudy --sim --web
+# Run as a lightweight headless daemon (< 15 MB RSS, default port 6380, default PIN 901)
+./target/release/57xxCal --headless --web 0.0.0.0:6380
+./target/release/3458aStudy --headless --web 0.0.0.0:6380
 
-# Run as a lightweight headless daemon (< 15 MB RSS, no X11/Wayland/OpenGL)
-./target/release/57xxCal --config 57xxCal-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8750
-./target/release/3458aStudy --config 3458aStudy-bench.config.json --set-pin 4829 --headless --web 0.0.0.0:8758
+# Generate Linux systemd unit files or install & enable directly
+./target/release/57xxCal --write-systemd ./57xxcal.service --web 0.0.0.0:6380
+./target/release/3458aStudy --write-systemd ./3458astudy.service --web 0.0.0.0:6380
+./target/release/3458aStudy --install-service --web 0.0.0.0:6380
 ```
 
 For Prologix GPIB-USB or AR488 serial adapters on Linux (`/dev/ttyUSB0` or
@@ -164,31 +170,46 @@ Both `57xxCal` and `3458aStudy` accept the same flags:
 | :--- | :--- |
 | `--sim` | Start connected to the built-in `Sim5720A` + `Sim3458A` virtual bench |
 | `--fresh-session` | Move prior session logs into `archive_<UTC>/` and start a clean Day-0 session |
-| `--web [ADDR:PORT]` | Start the embedded HTTP/1.1 + JSON web console (defaults: `127.0.0.1:8750` for `57xxCal`, `127.0.0.1:8758` for `3458aStudy`) |
-| `--headless` | Run without a desktop window or OpenGL context and serve the web interface until stopped (`Ctrl+C`) |
+| `--web [ADDR:PORT]` | Bind address and port for the embedded HTTP/1.1 + JSON web console (default `127.0.0.1:6380`) |
+| `--headless` | Run without a desktop window or OpenGL context and serve the web interface until stopped |
+| `--run-service` | Windows Service Control Manager (`SCM`) worker entrypoint |
+| `--install-service` | Install background OS service (`Windows Service` or Linux `systemd` unit) |
+| `--uninstall-service` | Stop and remove background OS service |
+| `--start-service` | Start installed background OS service |
+| `--stop-service` | Stop installed background OS service |
+| `--service-status` | Query live status of the background OS service |
+| `--write-systemd <PATH>` | Write a Linux `systemd` `.service` unit file to `<PATH>` and exit |
 | `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `57xxCal.local.json` or `3458aStudy.local.json` |
-| `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store before starting |
+| `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store (factory default PIN is `901`) |
 | `--clear-pin` | Clear any saved Web Control PIN from the active config store |
 | `--smoke` | Run the headless Dark/Light UI, modal, and metrology verification self-test and exit |
 | `--capture-screenshots <DIR>` | Render the automated Dark/Light UI screenshot tour to `<DIR>` and exit |
 | `-h`, `--help` | Print command-line usage |
 
-## Embedded web interface and Control PIN
+## Embedded web interface, clickable URLs, and OS services
 
-Each binary embeds a zero-dependency pure-Rust HTTP/1.1 + JSON web server and
-single-page browser console (`crates/cal5700-gui/src/web_server.rs` and
-`web_ui.html`). No Node.js runtime, reverse proxy, or external static assets are
-needed.
+Each binary embeds a zero-dependency pure-Rust HTTP/1.1 + JSON web server,
+printable help manual (`/help`), and background OS service controller
+(`crates/cal5700-gui/src/web_server.rs` and `service_manager.rs`). No external
+files, Node.js runtime, or reverse proxy are required when distributing the
+single binary.
 
-### Enabling the web interface
+### Configuring localhost vs all interfaces, port 6380, and PIN 901
 
-1. Desktop + Web together: pass `--web` (loopback `127.0.0.1:8750` or
-   `127.0.0.1:8758`) or `--web 0.0.0.0:8750` / `--web 0.0.0.0:8758` for LAN
-   access, or open `Configuration` in the top bar to start, stop, rebind, or
-   enable `Auto-Start Web Server on Launch`.
-2. Pure headless server: pass `--headless` (optionally paired with
-   `--web 0.0.0.0:<port>` and `--config <bundle.json>`) on a Raspberry Pi or
-   lab server with no monitor attached.
+1. By default, the embedded web server starts automatically on
+   `http://127.0.0.1:6380` with factory-default Control PIN `901` (`0901` is
+   also accepted while at default), and displays a clickable live URL pill in
+   the top bar.
+2. Open the `Web & OS Service` tab in the left rail (step `6` in `57xxCal`,
+   step `5` in `3458aStudy`) to switch between `Localhost Only (127.0.0.1)`,
+   `All IPs / Interfaces (0.0.0.0)` (which also displays your detected LAN IPv4
+   URL as a clickable link), or a specific interface IP, change the TCP port,
+   and update or disable the Control PIN.
+3. From the same `Web & OS Service` tab (or via `--install-service`,
+   `--start-service`, `--stop-service`, `--uninstall-service`, and
+   `--write-systemd`), both tools can be installed and controlled as a native
+   Windows Service (`57xxCalService` / `3458aStudyService`) or a Linux `systemd`
+   service (`57xxcal.service` / `3458astudy.service`).
 
 ### Browser capabilities and HTTP endpoints
 
@@ -210,11 +231,11 @@ needed.
 
 ### Control PIN and Emergency Standby safety model
 
-- Configure a Control PIN via `--set-pin <PIN>` or inside `Configuration ->
-  System, Web & PIN`. Only a random salt and `SHA-256` digest are written to
-  disk.
-- When no PIN is set (suitable for `127.0.0.1` local use), browser controls are
-  unlocked immediately.
+- Configure a Control PIN via `--set-pin <PIN>` or inside `Web & OS Service`.
+  The factory-default PIN is `901` (`0901` also accepted), stored only as a
+  salted `SHA-256` digest.
+- When the PIN is disabled (`Disable PIN` or `--clear-pin`), browser controls
+  are unlocked immediately.
 - When a PIN is configured (recommended whenever binding to `0.0.0.0` on a LAN),
   browsers open in Read-Only Viewer mode: live telemetry, charts, Deep Analyzer
   windowing, and CSV downloads work without logging in, while mutating actions
@@ -291,29 +312,27 @@ linearity methodology.
   git revision in the top bar (and via `-V` / `--version`), and include an
   on-demand `About & Check for Updates` dialog on both the desktop UI and the
   embedded web UI (`POST /api/check-updates`).
-- Optional embedded HTTP/1.1 + JSON Web Interface (`--web [addr:port]`,
-  defaulting to `127.0.0.1:8750` for `57xxCal` and `127.0.0.1:8758` for
-  `3458aStudy`) and pure `--headless` daemon mode (`< 15 MB` RAM, no X11,
-  Wayland, or OpenGL required) for Raspberry Pi, Linux lab servers, or remote
-  browser access. When a Control PIN is configured (stored only as a salted
-  `SHA-256` digest), browsers open in Read-Only Viewer mode with full plotting,
-  Deep Analyzer windowing, and CSV downloads until unlocked, while physical
-  Emergency `STBY` remains accessible at all times without a PIN.
-- Continuous background multi-3458A `CAL? 72` and `U180` drift monitor
-  supporting four primary slots (expandable to any number of units), stacked
-  synchronized drift/temperature/noise/tempco graphs, per-unit Deep Stability
-  Analyzer (`Analyze` link and left-rail unit menu with custom time windows,
-  iso-thermal same-`TEMP?` record matching, multi-band fixed-effects and
-  step-immune Theil-Sen drift estimators, forward `+1d` to `+365d` spec-budget
-  projections, true block-averaged overlapping Allan deviation with gap guard
-  and chi-squared 95% confidence bars, `dt`-aware persistence-verified
-  step-jump detection, Student-t and AR(1)/HAC autocorrelation-adjusted 95%
-  confidence intervals, `VIF <= 10` collinearity guard, quadratic tempco
-  `beta_2 * dT^2` modeling, and Hampel/MAD burst outlier detection),
-  `NPLC 1` vs `NPLC 100` aperture-linearity probes, dedicated `Import 3458A Log`
-  menu items for Ian Johnston WinGPIB CSVs, `tin-/3458a_diag` logs and cal
-  dumps, xDevs `X18` pipe/DSV logs, and TestController exports, and crash- or
-  reboot-resilient CSV auto-resume.
+- Embedded HTTP/1.1 + JSON Web Interface (`127.0.0.1:6380` default, clickable
+  URL in the top bar, default PIN `901`), pure `--headless` daemon mode (`< 15 MB`
+  RAM, no X11, Wayland, or OpenGL required), and built-in Windows Service (`SCM`
+  `--run-service`) and Linux `systemd` (`.service`) installation and control in
+  both tools.
+- Parallel multi-3458A `ACAL` and multi-constant stability lab: broadcasts
+  `INBUF ON; ACAL ...` across all enabled meters first, waits in parallel with
+  `< 250 ms` `STOP ALL` interruptibility, verifies IEEE-488 `STB` bit 4, and
+  logs `CAL? 72` (10V), `CAL? 2,1` (7V LTZ1000), `CAL? 1,1` (40 kΩ), `CAL? 73`
+  (100V), `CAL? 71` (1V), `CAL? 70` (100mV), `CAL? 78` (10 kΩ), `CAL? 79`
+  (100 kΩ), `CAL? 86/87` (OHMF), `CAL? 97` (DCI), `CAL? 176`, and `CAL? 59`,
+  with configurable VXI-11 / Prologix / VISA I/O timeouts (`10 s` default) and
+  explicit device/gateway/GPIB/PAD error aborts and GPIB monitor columns.
+- Per-unit `2x2` xDevs Golden Stability & Tempco Analyzer with selectable
+  calibration constant, automatic `LTZ1000` (`CAL? 2,1`) and `40 kΩ` (`CAL? 1,1`)
+  external-cal step rescaling, external vector legends, meter-named chart
+  titles, independent X and Y rescaling (`Wheel`, `Shift+Wheel`, `Alt+Wheel`,
+  box zoom, and explicit presets), iso-thermal same-`TEMP?` matching, Theil-Sen
+  and AR(1)/HAC drift estimators, log-log Allan deviation, and external log
+  importers (WinGPIB, `tin-/3458a_diag`, xDevs `X18`, `xDevs legacy (do not use)`,
+  and TestController, plus saveable format templates).
 - Vector binding-post wiring diagrams (`egui::Painter`) that pause execution in
   verified `STBY` whenever physical 2-wire, 4-wire Kelvin, reversed-polarity
   10 V, or external current-shunt connections change.
@@ -371,15 +390,17 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.2.4 passes 78 automated unit and integration tests covering transport
-framing and HP 3458A input-protection write gates (`<= 1000 V DC`, `<= 700 V RMS`
-and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct
-current), live in-gate 5-wire Pentahose and 6-wire Hexahose selection with
-automatic `> 200 V` peak `SENSE` disconnect gating, HPL `FUNC?` and Series II
-`OUT?` pre-`OPER` verification, `0.5%` open-lead range trim protection, 40-range
-closed-loop adjustment and 104-point verification tables, multi-3458A `CAL? 72`
-and `U180` windowed/iso-thermal analysis, external log ingestion, salted
-`SHA-256` Web PIN authentication and Emergency `STBY` safety bypass, `SHA-256`
+Version 0.3.0 passes 82 automated unit and integration tests covering transport
+framing, VXI-11 I/O timeout recovery, and HP 3458A input-protection write gates
+(`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz`
+HV AC, `<= 1.05 A` direct current), live in-gate 5-wire Pentahose and 6-wire
+Hexahose selection with automatic `> 200 V` peak `SENSE` disconnect gating, HPL
+`FUNC?` and Series II `OUT?` pre-`OPER` verification, `0.5%` open-lead range
+trim protection, 40-range closed-loop adjustment and 104-point verification
+tables, parallel multi-3458A `ACAL` broadcast and full `CAL?` constant capture,
+`LTZ1000` (`CAL? 2,1`) step rescaling, `xDevs legacy (do not use)` mixed DSV
+ingestion, salted `SHA-256` Web PIN (`901`) authentication and Emergency `STBY`
+safety bypass, Windows Service and Linux `systemd` unit generation, `SHA-256`
 backup tamper detection and guarded `SETCCO` restore, vector PDF generation, and
 headless UI rendering across Dark and Light themes. Live bench runs require a
 compatible VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup

@@ -195,14 +195,14 @@ impl UserProfilesStore {
                 let mut migrated = Self::load_from(&legacy);
                 if flavor == AppFlavor::Study3458a {
                     if let Some(ref mut snap) = migrated.last_session {
-                        // Always assign `3458aStudy`'s non-colliding port (`:8758`) on legacy migration
                         let host = snap
                             .web_security
                             .bind_addr
                             .rsplit_once(':')
                             .map(|(h, _)| h)
                             .unwrap_or("127.0.0.1");
-                        snap.web_security.bind_addr = format!("{host}:8758");
+                        snap.web_security.bind_addr =
+                            format!("{host}:{}", cal5700_core::DEFAULT_WEB_PORT);
                         if snap.cal72_log_dir_text.trim().is_empty()
                             || snap.cal72_log_dir_text.trim() == "cal72_logs"
                         {

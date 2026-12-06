@@ -3,6 +3,7 @@
 
 use crate::app::Cal5700App;
 use crate::theme::{draw_pill, Palette};
+use crate::AppFlavor;
 use cal5700_core::{
     describe_wiring_group, help_anchor_for_wiring_group, CableHarnessMode, EngineCommand,
     GateDecision, OperatorGate, WiringGroup,
@@ -469,161 +470,301 @@ impl Modals {
     fn show_wiring_guide_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
         let screen_rect = ctx.screen_rect();
         egui::Area::new(egui::Id::new("cal5700_wiring_guide_scrim"))
-            .order(Order::Middle)
+            .order(Order::Foreground)
             .fixed_pos(screen_rect.min)
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
                 ui.painter()
-                    .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(125));
+                    .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(145));
             });
 
-        egui::Window::new("Cable Harness Reference (Pentahose & Hexahose)")
-            .order(Order::Foreground)
+        egui::Window::new("Integrated Help & Metrology Reference")
+            .order(Order::Tooltip)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(680.0)
+            .default_width(780.0)
             .frame(
                 Frame::NONE
                     .fill(pal.card_bg)
                     .stroke(Stroke::new(1.5_f32, pal.border_strong))
                     .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(24, 20)),
+                    .inner_margin(Margin::symmetric(22, 18)),
             )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    draw_pill(ui, "BEGINNER WIRING GUIDE", Color32::WHITE, pal.accent);
-                    draw_pill(ui, "MFC <-> HP 3458A", Color32::WHITE, pal.good);
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Pentahose (5-Wire) & Hexahose (6-Wire + Guard) Connections")
+            .show(ctx, |ui| match app.flavor {
+                AppFlavor::Cal57xx => {
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
+                        draw_pill(ui, "FLUKE 5700 / 5720 / 5730A <-> HP 3458A", Color32::WHITE, pal.good);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Close (Esc)").clicked() {
+                                app.wiring_guide_modal_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(
+                            "Bench Wiring, Calibration Manual Chapter 3 Steps & Safety Reference",
+                        )
                         .strong()
                         .size(18.0),
-                );
-                ui.add_space(6.0);
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(
-                        &mut app.wiring_guide_tab,
-                        0,
-                        "5-Wire Pentahose (AUX -> I)",
                     );
-                    ui.selectable_value(
-                        &mut app.wiring_guide_tab,
-                        1,
-                        "6-Wire Hexahose (+ V-GUARD / Shield)",
-                    );
-                    ui.selectable_value(
-                        &mut app.wiring_guide_tab,
-                        2,
-                        "HV > 200 Vpk (Unplug Sense!)",
-                    );
-                    ui.selectable_value(&mut app.wiring_guide_tab, 3, "> 1 A External Shunt");
-                });
-                ui.add_space(8.0);
+                    ui.add_space(6.0);
 
-                let (preview_group, notes): (WiringGroup, &[&str]) = match app.wiring_guide_tab {
-                    0 => (
-                        WiringGroup::DmmPentahose5Wire,
-                        &[
-                            "1. OUTPUT HI / LO (Red / Black): Fluke 5700/5720A OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
-                            "2. SENSE HI / LO (Orange / Blue): Fluke 5700/5720A SENSE HI/LO -> HP 3458A Front SENSE HI/LO (4W Kelvin).",
-                            "3. MFC AUX -> AMPS I (Amber): Fluke 5700/5720A AUX current post -> HP 3458A AMPS (I, 1 A fused) post.",
-                            "4. Runs DCV (<= 200 V), ACV (<= 140 V RMS), OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) hands-free with zero lead swaps.",
-                        ],
-                    ),
-                    1 => (
-                        WiringGroup::DmmHexahose6Wire,
-                        &[
-                            "1. Wires 1..5: Same 5 low-thermal PTFE conductors as Pentahose (OUTPUT HI/LO, SENSE HI/LO, and MFC AUX -> 3458A AMPS I).",
-                            "2. Wire 6 (Emerald — Guard / Shield): Fluke 5700/5720A V-GUARD (plus outer braided shield drain, tied at one end) -> HP 3458A GUARD.",
-                            "3. Minimizes common-mode pickup and cable leakage on 10 MOhm / 100 MOhm and sub-mV ranges.",
-                            "4. Before any > 200 V peak step (200 V AC = 283 Vpk, 1000 V DC), 57xxCal pauses in STBY so you can unplug 3458A SENSE HI/LO.",
-                        ],
-                    ),
-                    2 => (
-                        WiringGroup::DmmHighVoltage2WireLeads,
-                        &[
-                            "1. WHY UNPLUG SENSE ABOVE 200 V PEAK: When 5700/5720A EXTSENSE is OFF, MFC SENSE HI is internally tied to OUTPUT HI.",
-                            "2. HP 3458A SENSE HI/LO to LO is rated <= 200 V peak (350 V peak non-destructive), whereas INPUT HI/LO is rated 1000 V DC / 700 V RMS AC.",
-                            "3. Unclip SENSE HI and SENSE LO at the HP 3458A before confirming any > 200 V peak HV step.",
-                        ],
-                    ),
-                    _ => (
-                        WiringGroup::DmmCurrentLeads {
-                            external_shunt_ohms: Some(app.shunt_ohms_val),
-                        },
-                        &[
-                            "1. Direct HP 3458A AMPS (I) input is hardware-limited to <= 1.05 A (1.25 A RMS / 1.5 A pk fuse).",
-                            "2. For 2 A (DC2_2A / AC2_2A), route MFC AUX + OUTPUT LO through an external 4-terminal current shunt and wire shunt sense to 3458A INPUT HI/LO.",
-                        ],
-                    ),
-                };
-
-                draw_wiring_diagram(ui, preview_group);
-                ui.add_space(10.0);
-
-                Frame::NONE
-                    .fill(pal.card_alt_bg)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for line in notes {
-                            ui.label(RichText::new(*line).size(13.5).color(pal.text_primary));
-                        }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            4,
+                            "Overview & Warm-Up",
+                        );
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            0,
+                            "5-Wire Pentahose",
+                        );
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            1,
+                            "6-Wire Hexahose (+Guard)",
+                        );
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            6,
+                            "2W / 4W / Open Leads",
+                        );
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            2,
+                            "HV > 200 Vpk Safety",
+                        );
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            3,
+                            "> 1 A Ext Shunt",
+                        );
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            5,
+                            "Artifact Cal (732B/742A)",
+                        );
                     });
+                    ui.add_space(8.0);
 
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if app.wiring_guide_tab == 0 || app.wiring_guide_tab == 1 {
-                        let target_mode = if app.wiring_guide_tab == 0 {
-                            CableHarnessMode::Pentahose5Wire
-                        } else {
-                            CableHarnessMode::Hexahose6WireGuard
-                        };
-                        let use_btn = egui::Button::new(
-                            RichText::new(format!("Select {}", target_mode.label()))
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.good)
-                        .min_size(egui::vec2(270.0, 38.0));
-                        if ui.add(use_btn).clicked() {
-                            app.config.cable_harness = target_mode;
-                            app.persist_local_state();
+                    let (preview_group, notes): (WiringGroup, &[&str]) = match app.wiring_guide_tab {
+                        0 => (
+                            WiringGroup::DmmPentahose5Wire,
+                            &[
+                                "1. OUTPUT HI / LO (Red / Black): Fluke 5700/5720A OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
+                                "2. SENSE HI / LO (Orange / Blue): Fluke 5700/5720A SENSE HI/LO -> HP 3458A Front SENSE HI/LO (4W Kelvin).",
+                                "3. MFC AUX -> AMPS I (Amber): Fluke 5700/5720A AUX current post -> HP 3458A AMPS (I, 1 A fused) post.",
+                                "4. Runs DCV (<= 200 V), ACV (<= 140 V RMS), OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) hands-free with zero lead swaps.",
+                            ],
+                        ),
+                        1 => (
+                            WiringGroup::DmmHexahose6Wire,
+                            &[
+                                "1. Wires 1..5: Same 5 low-thermal PTFE conductors as Pentahose (OUTPUT HI/LO, SENSE HI/LO, and MFC AUX -> 3458A AMPS I).",
+                                "2. Wire 6 (Emerald — Guard / Shield): Fluke 5700/5720A V-GUARD (plus outer braided shield drain, tied at one end) -> HP 3458A GUARD.",
+                                "3. Minimizes common-mode pickup and cable leakage on 10 MOhm / 100 MOhm and sub-mV ranges.",
+                                "4. Before any > 200 V peak step (200 V AC = 283 Vpk, 1000 V DC), 57xxCal pauses in STBY so you can unplug 3458A SENSE HI/LO.",
+                            ],
+                        ),
+                        2 => (
+                            WiringGroup::DmmHighVoltage2WireLeads,
+                            &[
+                                "1. WHY UNPLUG SENSE ABOVE 200 V PEAK: When 5700/5720A EXTSENSE is OFF, MFC SENSE HI is internally tied to OUTPUT HI.",
+                                "2. HP 3458A SENSE HI/LO to LO is rated <= 200 V peak (350 V peak non-destructive), whereas INPUT HI/LO is rated 1000 V DC / 700 V RMS AC.",
+                                "3. Unclip SENSE HI and SENSE LO at the HP 3458A before confirming any > 200 V peak HV step (DC 220 V / 1100 V and AC >= 200 V RMS).",
+                            ],
+                        ),
+                        3 => (
+                            WiringGroup::DmmCurrentLeads {
+                                external_shunt_ohms: Some(app.shunt_ohms_val),
+                            },
+                            &[
+                                "1. Direct HP 3458A AMPS (I) input is hardware-limited to <= 1.05 A (1.25 A RMS / 1.5 A pk fuse).",
+                                "2. For 2 A (DC2_2A / AC2_2A), route MFC AUX + OUTPUT LO through an external 4-terminal current shunt (e.g. Fluke A40B / Y5020).",
+                                "3. Connect the shunt's potential sense leads to HP 3458A INPUT HI/LO and enable External Shunt in '2. Calibrate & Verify'.",
+                            ],
+                        ),
+                        4 => (
+                            WiringGroup::OpenTerminals,
+                            &[
+                                "1. THERMAL SOAK: Warm up both the Fluke 5700/5720/5730A and HP 3458A for >= 4 hours in a draft-free lab environment.",
+                                "2. PREFLIGHT & BACKUP: Step 0 reads active & previous EEPROM banks (CAL_CLST? CAL/PREV) and writes a SHA-256 verified .cal5700.json backup.",
+                                "3. ACAL & ZERO: Run 3458A ACAL ALL (or ACAL DCV/OHMS within +-1 C) and disconnect all front-panel leads before CAL_ZERO.",
+                                "4. GUIDED GATES: Every lead change first places the calibrator in verified STANDBY (STBY) and displays the exact binding-post diagram.",
+                            ],
+                        ),
+                        5 => (
+                            WiringGroup::Artifact10V {
+                                reversed_polarity: false,
+                            },
+                            &[
+                                "1. THREE-ARTIFACT CALIBRATION: Uses calibrated +10 V / -10 V DC reference (Fluke 732B/732C), 10 kOhm (742A-10k), and 1 Ohm (742A-1).",
+                                "2. LOW-THERMAL LEADS: Use clean tellurium-copper / gold-plated PTFE spade lugs (5440A-7003) and allow 60-120 s thermal EMF settling after touching posts.",
+                                "3. REAR CAL SWITCH: Only required when committing new constants (CAL_STORE). Verification and As-Found runs keep WriteGateMode::ReadOnly enforced.",
+                            ],
+                        ),
+                        _ => (
+                            WiringGroup::DmmResistance4WLeads,
+                            &[
+                                "1. 2-WIRE VOLTAGE (<= 200 Vpk): MFC OUTPUT HI/LO -> 3458A INPUT HI/LO (leave SENSE open).",
+                                "2. 4-WIRE KELVIN RESISTANCE: MFC OUTPUT HI/LO + SENSE HI/LO -> 3458A INPUT HI/LO + SENSE HI/LO (used for 0 Ohm..19 MOhm; 100 MOhm uses 2W guarded).",
+                                "3. DIRECT CURRENT (<= 1.05 A): MFC AUX + OUTPUT LO -> 3458A AMPS (I) + INPUT LO.",
+                            ],
+                        ),
+                    };
+
+                    draw_wiring_diagram(ui, preview_group);
+                    ui.add_space(10.0);
+
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for line in notes {
+                                ui.label(RichText::new(*line).size(13.2).color(pal.text_primary));
+                            }
+                        });
+
+                    ui.add_space(12.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if app.wiring_guide_tab == 0 || app.wiring_guide_tab == 1 {
+                            let target_mode = if app.wiring_guide_tab == 0 {
+                                CableHarnessMode::Pentahose5Wire
+                            } else {
+                                CableHarnessMode::Hexahose6WireGuard
+                            };
+                            let use_btn = egui::Button::new(
+                                RichText::new(format!("Select {}", target_mode.label()))
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.good)
+                            .min_size(egui::vec2(260.0, 36.0));
+                            if ui.add(use_btn).clicked() {
+                                app.config.cable_harness = target_mode;
+                                app.persist_local_state();
+                                app.wiring_guide_modal_open = false;
+                            }
+                        }
+                        if ui
+                            .add_sized(
+                                [235.0, 36.0],
+                                egui::Button::new("Open Printable View in Browser ↗"),
+                            )
+                            .on_hover_text(
+                                "Serves the self-contained printable guide directly from memory over HTTP (/help)",
+                            )
+                            .clicked()
+                        {
+                            let anchor = help_anchor_for_wiring_group(preview_group);
+                            app.open_printable_help_in_browser(ctx, anchor);
+                        }
+                        if ui
+                            .add_sized([100.0, 36.0], egui::Button::new("Close"))
+                            .clicked()
+                        {
                             app.wiring_guide_modal_open = false;
                         }
-                    }
-                    if ui
-                        .add_sized(
-                            [215.0, 38.0],
-                            egui::Button::new("Open Full HTML Help Guide ↗"),
-                        )
-                        .clicked()
-                    {
-                        let anchor = help_anchor_for_wiring_group(preview_group);
-                        app.open_wiring_help_guide(ctx, anchor);
-                    }
-                    if ui
-                        .add_sized([110.0, 38.0], egui::Button::new("Close"))
-                        .clicked()
-                    {
-                        app.wiring_guide_modal_open = false;
-                    }
-                });
+                    });
+                }
+                AppFlavor::Study3458a => {
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
+                        draw_pill(ui, "HP / AGILENT / KEYSIGHT 3458A", Color32::WHITE, pal.good);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Close (Esc)").clicked() {
+                                app.wiring_guide_modal_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new("3458aStudy — Multi-Meter Stability, Parallel ACAL & xDevs Reference")
+                            .strong()
+                            .size(18.0),
+                    );
+                    ui.add_space(6.0);
+
+                    let cur_tab = app.wiring_guide_tab.min(4);
+                    ui.horizontal_wrapped(|ui| {
+                        for (idx, lbl) in [
+                            (0usize, "1. Parallel Multi-Meter ACAL"),
+                            (1, "2. 2x2 xDevs Charts & LTZ Rescaling"),
+                            (2, "3. Plot Zooming & Strata"),
+                            (3, "4. Log Import & Templates"),
+                            (4, "5. Web URL & OS Services"),
+                        ] {
+                            if ui.selectable_label(cur_tab == idx, lbl).clicked() {
+                                app.wiring_guide_tab = idx;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    let lines: &[&str] = match app.wiring_guide_tab.min(4) {
+                        0 => &[
+                            "• PARALLEL ACAL BROADCAST: When monitoring multiple 3458As, 3458aStudy sends 'INBUF ON; ACAL DCV' (or 'ACAL ALL') to ALL enabled meters first, waits the configured ACAL duration once in parallel, polls IEEE-488 STB bit 4 (Ready), and only then reads ERRSTR?, TEMP?, and all CAL? constants.",
+                            "• FULL CONSTANT CAPTURE: Every cycle records CAL? 72 (10V), CAL? 2,1 (7V LTZ1000), CAL? 1,1 (40 kOhm), CAL? 73 (100V), CAL? 71 (1V), CAL? 70 (100mV), CAL? 78 (10k), CAL? 79 (100k), CAL? 86/87 (OHMF), CAL? 97 (DCI), CAL? 176 (high-res ACAL temp), and CAL? 59.",
+                            "• I/O TIMEOUT & CLEAR ABORTS: Configure 'I/O Timeout (s)' (default 10 s) in '2. Meters & Schedule'. If any VXI-11, Prologix, or VISA gateway stops responding, monitoring aborts cleanly and names the exact device, gateway, GPIB bus, and PAD.",
+                            "• INSTANT STOP: Clicking 'STOP ALL (Esc)' aborts any active ACAL wait within < 250 ms and returns meters to LOCAL.",
+                        ],
+                        1 => &[
+                            "• SELECT ANY CONSTANT: In each unit's Deep Analyzer (or Stacked Monitor), use the 'Constant' dropdown to plot CAL? 72, 100V divider (CAL? 73), 10 kOhm gain (CAL? 78), LTZ1000 7V ref (CAL? 2,1), or 40 kOhm ref (CAL? 1,1).",
+                            "• LTZ1000 / 40k STEP RESCALING: External 10V / 10k adjustments shift CAL? 2,1 or CAL? 1,1 and cause an equal scale step in CAL? 72 / OHM constants. Enabling 'LTZ1000 / 40k Ext-Cal Step Rescaling' subtracts that reference shift so continuous A3 U180 health is visible across external calibrations, while plotting LTZ1000 aging (red diamonds, ppm/yr) alongside.",
+                            "• 2x2 GOLDEN LAYOUT: Top-Left = Raw (open circles) + Temp/LTZ-Corrected (green triangles + dotted trend) + LTZ1000 (red diamonds); Top-Right = Constant ppms vs TEMP? (C) tempco scatter; Bottom-Left = TEMP? (C) purple crosses; Bottom-Right = Reference Drift / Allan sigma_y / OLS Residuals.",
+                        ],
+                        2 => &[
+                            "• INDEPENDENT X & Y ZOOM: Hover any plot and spin the Mouse Wheel for 2D zoom, hold Shift + Wheel for X-axis-only zoom, or hold Alt + Wheel for Y-axis-only zoom.",
+                            "• BOX ZOOM & AXIS DRAG: Right-click and drag a rectangle to box-zoom into a specific region, left-drag to pan, drag axis numbers to stretch one axis, or double-click / press 'Reset Zoom' to auto-fit.",
+                            "• EXPLICIT SCALE PRESETS: Use the 'X / Y Scale' bar (±0.2, ±0.5, ±1, ±2, ±5, ±10 ppm, Custom Y, Custom X) for repeatable comparisons across units.",
+                        ],
+                        3 => &[
+                            "• SUPPORTED LOG FORMATS: Use 'Import 3458A Log v' in the top bar to load Ian Johnston WinGPIB CSVs, tin-/3458a_diag CSVs, xDevs X18 semicolon DSVs, 'xDevs legacy (do not use)' pipe-delimited DSVs, or TestController logs.",
+                            "• FORMAT TEMPLATES: Click 'Import 3458A Log v -> Save Example Import Template' (or in '2. Meters & Schedule') to generate a ready-to-fill sample file in your CSV folder.",
+                        ],
+                        _ => &[
+                            "• CLICKABLE WEB CONSOLE: By default the embedded Web UI listens on port 6380 with Control PIN '901' (0901 also accepted). Click the URL pill in the top bar or open '5. Web & OS Service' to switch between Localhost (127.0.0.1) and All IPs / LAN (0.0.0.0).",
+                            "• WINDOWS SERVICE & LINUX SYSTEMD: Open '5. Web & OS Service' in the left rail to install, start, stop, or uninstall 3458aStudy as a native Windows Service or Linux systemd unit, or export '3458astudy.service' / '3458aStudyService.ps1'.",
+                        ],
+                    };
+
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for line in lines {
+                                ui.label(RichText::new(*line).size(13.2).color(pal.text_primary));
+                                ui.add_space(5.0);
+                            }
+                        });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([120.0, 36.0], egui::Button::new("Close"))
+                            .clicked()
+                        {
+                            app.wiring_guide_modal_open = false;
+                        }
+                    });
+                }
             });
     }
 
     pub fn show(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
-        if app.pending_gate.is_none() {
-            if app.wiring_guide_modal_open {
-                Self::show_wiring_guide_modal(app, ctx, pal);
-            }
-            return;
+        if app.wiring_guide_modal_open {
+            Self::show_wiring_guide_modal(app, ctx, pal);
         }
         let Some(gate) = app.pending_gate.clone() else {
             return;

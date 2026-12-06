@@ -1838,15 +1838,19 @@ impl Sim3458AState {
     }
 
     pub fn stb_byte(&self) -> u8 {
-        let mut stb = 0u8;
+        // HP 3458A Status Byte (`03458-90014`):
+        // bit 4 (`0x10` = 16): Ready for Instructions (`1` when idle / ACAL finished)
+        // bit 5 (`0x20` = 32): Error in queue (`ERR`)
+        // bit 7 (`0x80` = 128): Data Available (`MAV`)
+        let mut stb = 0x10u8;
         if !self.errors.is_empty() {
-            stb |= 0x04; // Error available bit
+            stb |= 0x20 | 0x04;
         }
         if matches!(
             self.tx_queue.front(),
             Some(SimReply::Message(_) | SimReply::MessageWithoutEoi(_))
         ) {
-            stb |= 0x10; // Data / MAV ready
+            stb |= 0x80;
         }
         stb
     }
@@ -1948,9 +1952,23 @@ impl Sim3458AState {
                             (1, _) => self.cal_40k_ohm,
                             (2, 0) => 7.200_000_0,
                             (2, _) => self.cal_7v_ref,
+                            (70, _) => self.cal72_active * 0.999_538_5,
+                            (71, _) => self.cal72_active * 1.001_558_3,
                             (72, 0) => 1.0,
                             (72, _) => self.cal72_active,
                             (73, _) => self.cal72_active * 1.000_142_3,
+                            (78, _) => {
+                                let days = self.sim_elapsed_hours / 24.0;
+                                1.003_348_0 * (1.0 + (0.008 * days) * 1e-6)
+                            }
+                            (79, _) => {
+                                let days = self.sim_elapsed_hours / 24.0;
+                                1.002_449_0 * (1.0 + (0.011 * days) * 1e-6)
+                            }
+                            (87, _) => 1.003_349_2,
+                            (97, _) => 0.999_042_0,
+                            (59, _) => self.internal_temp_base_c,
+                            (176, _) => self.last_acal_temp_c.unwrap_or(self.internal_temp_base_c),
                             _ => 1.0 + ((idx as f64) * 1.37e-6),
                         };
                         let s = self.format_q("CAL", format!("{val:+.8E}"));

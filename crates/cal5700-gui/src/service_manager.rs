@@ -1,0 +1,837 @@
+//! Cross-platform OS Background Service Manager & Runtime (`Windows Service` + `Linux systemd`)
+//! for both standalone binaries (`57xxCal` and `3458aStudy`), plus local LAN IPv4 discovery.
+//!
+//! Capabilities:
+//! 1. **Windows Service (`SCM` / `advapi32.dll`)**:
+//!    - Built-in `--run-service` dispatcher (`SERVICE_WIN32_OWN_PROCESS`) with clean
+//!      `SERVICE_CONTROL_STOP` / `SERVICE_CONTROL_SHUTDOWN` handling (places instruments in
+//!      `LOCAL` / `STANDBY` before exit).
+//!    - One-click `Install`, `Start`, `Stop`, `Restart`, `Query Status`, and `Uninstall` via `sc.exe`,
+//!      with optional UAC elevation (`Start-Process -Verb RunAs`) when the GUI runs unprivileged.
+//! 2. **Linux `systemd` Service (User `--user` & System `/etc/systemd/system`)**:
+//!    - Generates hardened, ready-to-enable `57xxcal.service` and `3458astudy.service` unit files
+//!      on any OS (`--write-systemd <PATH>` or from the `Web & Service` GUI tab).
+//!    - Native `systemctl` (`--user` or `pkexec`/`sudo` system) `Install & Enable`, `Start`,
+//!      `Stop`, `Restart`, `Status`, and `Uninstall` controls on Linux hosts.
+
+use crate::AppFlavor;
+use std::net::UdpSocket;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OsServiceState {
+    Running,
+    Stopped,
+    NotInstalled,
+    Unknown(String),
+}
+
+impl OsServiceState {
+    pub fn badge_text(&self) -> &'static str {
+        match self {
+            Self::Running => "SERVICE RUNNING",
+            Self::Stopped => "INSTALLED (STOPPED)",
+            Self::NotInstalled => "NOT INSTALLED",
+            Self::Unknown(_) => "STATUS UNKNOWN",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ServiceInstallSpec {
+    pub flavor: AppFlavor,
+    pub exe_path: PathBuf,
+    pub working_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub web_bind: String,
+    pub auto_start_on_boot: bool,
+    pub linux_user_mode: bool,
+    pub linux_run_as_user: String,
+}
+
+impl ServiceInstallSpec {
+    pub fn default_for(flavor: AppFlavor, store_path: Option<&Path>, web_bind: &str) -> Self {
+        let exe_path = std::env::current_exe().unwrap_or_else(|_| {
+            if cfg!(windows) {
+                PathBuf::from(format!("{}.exe", flavor.bin_name()))
+            } else {
+                PathBuf::from(format!("/usr/local/bin/{}", flavor.bin_name()))
+            }
+        });
+        let working_dir = exe_path
+            .parent()
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let config_path = store_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| working_dir.join(flavor.default_store_filename()));
+
+        let current_user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "metrology".to_string());
+
+        Self {
+            flavor,
+            exe_path,
+            working_dir,
+            config_path,
+            web_bind: if web_bind.trim().is_empty() {
+                format!("0.0.0.0:{}", cal5700_core::DEFAULT_WEB_PORT)
+            } else {
+                web_bind.trim().to_string()
+            },
+            auto_start_on_boot: true,
+            linux_user_mode: !cfg!(windows),
+            linux_run_as_user: current_user,
+        }
+    }
+
+    pub fn windows_service_name(&self) -> &'static str {
+        match self.flavor {
+            AppFlavor::Cal57xx => "57xxCalService",
+            AppFlavor::Study3458a => "3458aStudyService",
+        }
+    }
+
+    pub fn windows_display_name(&self) -> &'static str {
+        match self.flavor {
+            AppFlavor::Cal57xx => "57xxCal Fluke 5700/5720/5730A Calibration & Web Service",
+            AppFlavor::Study3458a => "3458aStudy HP/Keysight 3458A Stability & Web Service",
+        }
+    }
+
+    pub fn systemd_unit_filename(&self) -> &'static str {
+        match self.flavor {
+            AppFlavor::Cal57xx => "57xxcal.service",
+            AppFlavor::Study3458a => "3458astudy.service",
+        }
+    }
+
+    pub fn systemd_target_path(&self) -> PathBuf {
+        if self.linux_user_mode {
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                return PathBuf::from(xdg)
+                    .join("systemd/user")
+                    .join(self.systemd_unit_filename());
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join(".config/systemd/user")
+                    .join(self.systemd_unit_filename());
+            }
+        }
+        PathBuf::from("/etc/systemd/system").join(self.systemd_unit_filename())
+    }
+}
+
+/// Pure local routing-table lookup (zero packets transmitted) to discover the host's primary LAN IPv4.
+pub fn detect_primary_lan_ipv4() -> Option<String> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    let s = ip.to_string();
+    if s == "0.0.0.0" || s.starts_with("127.") {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+/// Generates a complete, production-ready Linux `systemd` `.service` unit file for either
+/// `57xxCal` (`57xxcal.service`) or `3458aStudy` (`3458astudy.service`).
+pub fn generate_systemd_unit(spec: &ServiceInstallSpec) -> String {
+    let desc = match spec.flavor {
+        AppFlavor::Cal57xx => {
+            "57xxCal — Fluke 5700A/5720A/5730A Calibration, Verification & Web Daemon"
+        }
+        AppFlavor::Study3458a => {
+            "3458aStudy — Multi-Unit HP/Keysight 3458A Stability Monitor & Web Daemon"
+        }
+    };
+    let exe_s = spec.exe_path.display().to_string().replace('\\', "/");
+    let wd_s = spec.working_dir.display().to_string().replace('\\', "/");
+    let cfg_s = spec.config_path.display().to_string().replace('\\', "/");
+    let bind = spec.web_bind.trim();
+    let wanted_by = if spec.linux_user_mode {
+        "default.target"
+    } else {
+        "multi-user.target"
+    };
+    let user_line = if spec.linux_user_mode || spec.linux_run_as_user.trim().is_empty() {
+        String::new()
+    } else {
+        format!("User={}\n", spec.linux_run_as_user.trim())
+    };
+
+    format!(
+        "[Unit]\n\
+         Description={desc}\n\
+         Documentation=https://github.com/Cyclotronic/cal5700\n\
+         After=network-online.target\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         {user_line}\
+         WorkingDirectory=\"{wd_s}\"\n\
+         Environment=RUST_LOG=info\n\
+         ExecStart=\"{exe_s}\" --headless --web {bind} --config \"{cfg_s}\"\n\
+         Restart=always\n\
+         RestartSec=5\n\
+         TimeoutStopSec=15\n\
+         NoNewPrivileges=true\n\
+         StandardOutput=journal\n\
+         StandardError=journal\n\
+         \n\
+         [Install]\n\
+         WantedBy={wanted_by}\n"
+    )
+}
+
+/// Generates a self-contained PowerShell installer/controller script (`.ps1`) for Windows Services.
+pub fn generate_windows_service_ps1(spec: &ServiceInstallSpec) -> String {
+    let svc = spec.windows_service_name();
+    let disp = spec.windows_display_name();
+    let exe = spec.exe_path.display();
+    let cfg = spec.config_path.display();
+    let bind = spec.web_bind.trim();
+    let start_mode = if spec.auto_start_on_boot {
+        "auto"
+    } else {
+        "demand"
+    };
+
+    format!(
+        "# PowerShell Windows Service Helper for {svc}\n\
+         # Run in an elevated (Administrator) PowerShell session:\n\
+         param(\n\
+             [ValidateSet('install', 'start', 'stop', 'restart', 'status', 'uninstall')]\n\
+             [string]$Action = 'install'\n\
+         )\n\
+         $ServiceName = '{svc}'\n\
+         $DisplayName = '{disp}'\n\
+         $BinCmd = '\"{exe}\" --run-service --web {bind} --config \"{cfg}\"'\n\
+         \n\
+         switch ($Action) {{\n\
+             'install' {{\n\
+                 sc.exe create $ServiceName binPath= $BinCmd start= {start_mode} DisplayName= $DisplayName\n\
+                 sc.exe description $ServiceName 'Headless GPIB metrology engine and HTTP/JSON web interface (default port 6380, PIN 901).'\n\
+                 sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/10000\n\
+                 sc.exe start $ServiceName\n\
+             }}\n\
+             'start'     {{ sc.exe start $ServiceName }}\n\
+             'stop'      {{ sc.exe stop $ServiceName }}\n\
+             'restart'   {{ sc.exe stop $ServiceName; Start-Sleep -Seconds 2; sc.exe start $ServiceName }}\n\
+             'status'    {{ sc.exe query $ServiceName }}\n\
+             'uninstall' {{ sc.exe stop $ServiceName; Start-Sleep -Seconds 2; sc.exe delete $ServiceName }}\n\
+         }}\n"
+    )
+}
+
+pub fn write_systemd_unit_file(spec: &ServiceInstallSpec, path: &Path) -> Result<PathBuf, String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+    }
+    let content = generate_systemd_unit(spec);
+    std::fs::write(path, content.as_bytes())
+        .map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    Ok(path.to_path_buf())
+}
+
+pub fn write_windows_ps1_file(spec: &ServiceInstallSpec, path: &Path) -> Result<PathBuf, String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+    }
+    let content = generate_windows_service_ps1(spec);
+    std::fs::write(path, content.as_bytes())
+        .map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    Ok(path.to_path_buf())
+}
+
+// ============================================================================
+// Live OS Service Query & Control (Windows SCM `sc.exe` + Linux `systemctl`)
+// ============================================================================
+
+pub fn query_os_service_status(spec: &ServiceInstallSpec) -> (OsServiceState, String) {
+    if cfg!(windows) {
+        let svc = spec.windows_service_name();
+        match Command::new("sc.exe").args(["query", svc]).output() {
+            Ok(out) => {
+                let txt = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let upper = txt.to_ascii_uppercase();
+                if upper.contains("1060") || upper.contains("DOES NOT EXIST") {
+                    (
+                        OsServiceState::NotInstalled,
+                        format!("Windows Service '{svc}' is not installed."),
+                    )
+                } else if upper.contains("RUNNING") {
+                    (
+                        OsServiceState::Running,
+                        format!("Windows Service '{svc}' is RUNNING."),
+                    )
+                } else if upper.contains("STOPPED") || upper.contains("STOP_PENDING") {
+                    (
+                        OsServiceState::Stopped,
+                        format!("Windows Service '{svc}' is installed (STOPPED)."),
+                    )
+                } else {
+                    (
+                        OsServiceState::Unknown(txt.trim().to_string()),
+                        txt.lines().next().unwrap_or("Unknown state").to_string(),
+                    )
+                }
+            }
+            Err(e) => (
+                OsServiceState::Unknown(e.to_string()),
+                format!("Could not invoke sc.exe: {e}"),
+            ),
+        }
+    } else if cfg!(target_os = "linux") {
+        let unit = spec.systemd_unit_filename();
+        let mut cmd = Command::new("systemctl");
+        if spec.linux_user_mode {
+            cmd.arg("--user");
+        }
+        cmd.args(["is-active", unit]);
+        match cmd.output() {
+            Ok(out) => {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if s == "active" {
+                    (
+                        OsServiceState::Running,
+                        format!("systemd unit '{unit}' is active (running)."),
+                    )
+                } else {
+                    let unit_file = spec.systemd_target_path();
+                    if unit_file.exists() {
+                        (
+                            OsServiceState::Stopped,
+                            format!("systemd unit '{unit}' is installed ({s})."),
+                        )
+                    } else {
+                        (
+                            OsServiceState::NotInstalled,
+                            format!("systemd unit '{unit}' is not installed."),
+                        )
+                    }
+                }
+            }
+            Err(e) => (
+                OsServiceState::Unknown(e.to_string()),
+                format!("systemctl not available: {e}"),
+            ),
+        }
+    } else {
+        (
+            OsServiceState::NotInstalled,
+            "Service control targets Windows Services (SCM) and Linux systemd.".to_string(),
+        )
+    }
+}
+
+#[cfg(windows)]
+fn run_windows_elevated_powershell(ps_commands: &str) -> Result<String, String> {
+    let tmp_ps1 = std::env::temp_dir().join(format!("cal5700_svc_op_{}.ps1", std::process::id()));
+    std::fs::write(&tmp_ps1, ps_commands.as_bytes())
+        .map_err(|e| format!("Failed writing temp elevation script: {e}"))?;
+    let p_str = tmp_ps1.display().to_string().replace('\'', "''");
+    let launch = format!(
+        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{p_str}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &launch])
+        .output()
+        .map_err(|e| format!("Failed to launch UAC prompt: {e}"));
+    let _ = std::fs::remove_file(&tmp_ps1);
+    let out = out?;
+    if out.status.success() {
+        Ok("Elevated Windows Service operation completed.".to_string())
+    } else {
+        Err(format!(
+            "Elevated service command exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+pub fn install_os_service(
+    spec: &ServiceInstallSpec,
+    allow_elevate: bool,
+) -> Result<String, String> {
+    if cfg!(windows) {
+        let svc = spec.windows_service_name();
+        let disp = spec.windows_display_name();
+        let start_mode = if spec.auto_start_on_boot {
+            "auto"
+        } else {
+            "demand"
+        };
+        let bin_cmd = format!(
+            "\"{}\" --run-service --web {} --config \"{}\"",
+            spec.exe_path.display(),
+            spec.web_bind.trim(),
+            spec.config_path.display()
+        );
+
+        let out = Command::new("sc.exe")
+            .args([
+                "create",
+                svc,
+                "binPath=",
+                &bin_cmd,
+                "start=",
+                start_mode,
+                "DisplayName=",
+                disp,
+            ])
+            .output()
+            .map_err(|e| format!("Failed running sc.exe: {e}"))?;
+
+        let combined = format!(
+            "{} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if out.status.success() || combined.contains("1073") {
+            let _ = Command::new("sc.exe")
+                .args(["config", svc, "binPath=", &bin_cmd, "start=", start_mode])
+                .output();
+            let _ = Command::new("sc.exe")
+                .args([
+                    "description",
+                    svc,
+                    "Headless GPIB metrology engine and embedded Web UI (port 6380).",
+                ])
+                .output();
+            let _ = Command::new("sc.exe")
+                .args([
+                    "failure",
+                    svc,
+                    "reset=",
+                    "86400",
+                    "actions=",
+                    "restart/5000/restart/5000/restart/10000",
+                ])
+                .output();
+            return Ok(format!(
+                "Installed Windows Service '{svc}' ({disp}). Click 'Start Service' to launch it."
+            ));
+        }
+
+        #[cfg(windows)]
+        if allow_elevate
+            && (combined.contains("5")
+                || combined.to_ascii_lowercase().contains("access is denied"))
+        {
+            let exe_e = spec.exe_path.display().to_string().replace('"', "`\"");
+            let cfg_e = spec.config_path.display().to_string().replace('"', "`\"");
+            let ps = format!(
+                "$bin = '\"{exe_e}\" --run-service --web {} --config \"{cfg_e}\"'\n\
+                 sc.exe create '{svc}' binPath= $bin start= {start_mode} DisplayName= '{disp}'\n\
+                 sc.exe config '{svc}' binPath= $bin start= {start_mode}\n\
+                 sc.exe description '{svc}' 'Headless GPIB metrology engine and embedded Web UI (port 6380).'\n\
+                 sc.exe failure '{svc}' reset= 86400 actions= restart/5000/restart/5000/restart/10000\n",
+                spec.web_bind.trim()
+            );
+            return run_windows_elevated_powershell(&ps)
+                .map(|_| format!("Installed Windows Service '{svc}' via Administrator UAC."));
+        }
+        let _ = allow_elevate;
+        Err(format!("sc.exe create failed: {}", combined.trim()))
+    } else if cfg!(target_os = "linux") {
+        let target = spec.systemd_target_path();
+        write_systemd_unit_file(spec, &target)?;
+        let unit = spec.systemd_unit_filename();
+        let mut reload = Command::new("systemctl");
+        if spec.linux_user_mode {
+            reload.arg("--user");
+        }
+        let _ = reload.arg("daemon-reload").output();
+
+        let mut enable = Command::new("systemctl");
+        if spec.linux_user_mode {
+            enable.arg("--user");
+        }
+        if spec.auto_start_on_boot {
+            enable.args(["enable", "--now", unit]);
+        } else {
+            enable.args(["start", unit]);
+        }
+        let out = enable
+            .output()
+            .map_err(|e| format!("systemctl failed: {e}"))?;
+        if out.status.success() {
+            Ok(format!(
+                "Installed & started systemd unit '{}' at {}.",
+                unit,
+                target.display()
+            ))
+        } else {
+            Err(format!(
+                "Wrote {}, but systemctl returned: {}",
+                target.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    } else {
+        Err("Native service installation requires Windows or Linux.".into())
+    }
+}
+
+pub fn control_os_service(
+    spec: &ServiceInstallSpec,
+    action: &str, // "start" | "stop" | "restart" | "uninstall"
+    allow_elevate: bool,
+) -> Result<String, String> {
+    if cfg!(windows) {
+        let svc = spec.windows_service_name();
+        let run_sc = |args: &[&str]| -> Result<std::process::Output, String> {
+            Command::new("sc.exe")
+                .args(args)
+                .output()
+                .map_err(|e| format!("sc.exe error: {e}"))
+        };
+        let out = match action {
+            "start" => run_sc(&["start", svc])?,
+            "stop" => run_sc(&["stop", svc])?,
+            "restart" => {
+                let _ = run_sc(&["stop", svc]);
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                run_sc(&["start", svc])?
+            }
+            "uninstall" => {
+                let _ = run_sc(&["stop", svc]);
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                run_sc(&["delete", svc])?
+            }
+            _ => return Err(format!("Unknown service action '{action}'")),
+        };
+        let combined = format!(
+            "{} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if out.status.success()
+            || (action == "stop" && combined.contains("1062"))
+            || (action == "start" && combined.contains("1056"))
+        {
+            return Ok(format!("Windows Service '{svc}': {action} succeeded."));
+        }
+        #[cfg(windows)]
+        if allow_elevate
+            && (combined.contains("5")
+                || combined.to_ascii_lowercase().contains("access is denied"))
+        {
+            let ps = match action {
+                "start" => format!("sc.exe start '{svc}'"),
+                "stop" => format!("sc.exe stop '{svc}'"),
+                "restart" => format!(
+                    "sc.exe stop '{svc}'; Start-Sleep -Milliseconds 1200; sc.exe start '{svc}'"
+                ),
+                "uninstall" => format!(
+                    "sc.exe stop '{svc}'; Start-Sleep -Milliseconds 900; sc.exe delete '{svc}'"
+                ),
+                _ => String::new(),
+            };
+            return run_windows_elevated_powershell(&ps)
+                .map(|_| format!("Windows Service '{svc}': {action} completed via UAC."));
+        }
+        let _ = allow_elevate;
+        Err(format!("sc.exe {action} failed: {}", combined.trim()))
+    } else if cfg!(target_os = "linux") {
+        let unit = spec.systemd_unit_filename();
+        let mut cmd = Command::new("systemctl");
+        if spec.linux_user_mode {
+            cmd.arg("--user");
+        }
+        match action {
+            "start" | "stop" | "restart" => {
+                cmd.args([action, unit]);
+            }
+            "uninstall" => {
+                cmd.args(["disable", "--now", unit]);
+            }
+            _ => return Err(format!("Unknown service action '{action}'")),
+        }
+        let out = cmd.output().map_err(|e| format!("systemctl error: {e}"))?;
+        if action == "uninstall" {
+            let unit_path = spec.systemd_target_path();
+            let _ = std::fs::remove_file(&unit_path);
+            let mut rl = Command::new("systemctl");
+            if spec.linux_user_mode {
+                rl.arg("--user");
+            }
+            let _ = rl.arg("daemon-reload").output();
+        }
+        if out.status.success() {
+            Ok(format!("systemd '{unit}': {action} succeeded."))
+        } else {
+            Err(format!(
+                "systemctl {action} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    } else {
+        Err("Unsupported OS for native service control.".into())
+    }
+}
+
+// ============================================================================
+// Native Windows Service (`SCM` / `advapi32.dll`) Dispatcher (`--run-service`)
+// ============================================================================
+
+#[cfg(windows)]
+mod win_scm {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    };
+
+    const SERVICE_WIN32_OWN_PROCESS: u32 = 0x0000_0010;
+    const SERVICE_START_PENDING: u32 = 0x0000_0002;
+    const SERVICE_STOP_PENDING: u32 = 0x0000_0003;
+    const SERVICE_RUNNING: u32 = 0x0000_0004;
+    const SERVICE_STOPPED: u32 = 0x0000_0001;
+    const SERVICE_ACCEPT_STOP: u32 = 0x0000_0001;
+    const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x0000_0004;
+    const SERVICE_CONTROL_STOP: u32 = 0x0000_0001;
+    const SERVICE_CONTROL_INTERROGATE: u32 = 0x0000_0004;
+    const SERVICE_CONTROL_SHUTDOWN: u32 = 0x0000_0005;
+    const NO_ERROR: u32 = 0;
+
+    type ServiceStatusHandle = *mut c_void;
+    type LphandlerFunctionEx = unsafe extern "system" fn(u32, u32, *mut c_void, *mut c_void) -> u32;
+    type LpServiceMainFunctionW = unsafe extern "system" fn(u32, *mut *mut u16);
+
+    #[repr(C)]
+    struct ServiceTableEntryW {
+        service_name: *const u16,
+        service_proc: Option<LpServiceMainFunctionW>,
+    }
+
+    #[repr(C)]
+    struct ServiceStatus {
+        service_type: u32,
+        current_state: u32,
+        controls_accepted: u32,
+        win32_exit_code: u32,
+        service_specific_exit_code: u32,
+        check_point: u32,
+        wait_hint: u32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn StartServiceCtrlDispatcherW(lp_service_start_table: *const ServiceTableEntryW) -> i32;
+        fn RegisterServiceCtrlHandlerExW(
+            lp_service_name: *const u16,
+            lp_handler_proc: LphandlerFunctionEx,
+            lp_context: *mut c_void,
+        ) -> ServiceStatusHandle;
+        fn SetServiceStatus(
+            h_service_status: ServiceStatusHandle,
+            lp_service_status: *mut ServiceStatus,
+        ) -> i32;
+    }
+
+    struct ScmRuntimeArgs {
+        flavor: AppFlavor,
+        svc_name_wide: Vec<u16>,
+        web_bind: Option<String>,
+        start_in_sim: bool,
+        fresh_session: bool,
+        store_path: PathBuf,
+        stop_flag: std::sync::Arc<AtomicBool>,
+    }
+
+    static SCM_ARGS: OnceLock<ScmRuntimeArgs> = OnceLock::new();
+    static mut SCM_HANDLE: ServiceStatusHandle = std::ptr::null_mut();
+
+    unsafe fn set_scm_state(state: u32, controls: u32, wait_hint_ms: u32) {
+        if SCM_HANDLE.is_null() {
+            return;
+        }
+        let mut st = ServiceStatus {
+            service_type: SERVICE_WIN32_OWN_PROCESS,
+            current_state: state,
+            controls_accepted: controls,
+            win32_exit_code: NO_ERROR,
+            service_specific_exit_code: 0,
+            check_point: 0,
+            wait_hint: wait_hint_ms,
+        };
+        let _ = SetServiceStatus(SCM_HANDLE, &mut st);
+    }
+
+    unsafe extern "system" fn scm_control_handler(
+        control: u32,
+        _event_type: u32,
+        _event_data: *mut c_void,
+        _context: *mut c_void,
+    ) -> u32 {
+        match control {
+            SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+                set_scm_state(SERVICE_STOP_PENDING, 0, 10_000);
+                if let Some(args) = SCM_ARGS.get() {
+                    args.stop_flag.store(true, Ordering::SeqCst);
+                }
+                NO_ERROR
+            }
+            SERVICE_CONTROL_INTERROGATE => NO_ERROR,
+            _ => NO_ERROR,
+        }
+    }
+
+    unsafe extern "system" fn scm_service_main(_argc: u32, _argv: *mut *mut u16) {
+        let Some(args) = SCM_ARGS.get() else {
+            return;
+        };
+        let handle = RegisterServiceCtrlHandlerExW(
+            args.svc_name_wide.as_ptr(),
+            scm_control_handler,
+            std::ptr::null_mut(),
+        );
+        if handle.is_null() {
+            return;
+        }
+        SCM_HANDLE = handle;
+        set_scm_state(SERVICE_START_PENDING, 0, 5_000);
+
+        // Ensure working directory is set to binary folder when SCM launches from System32
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let _ = std::env::set_current_dir(dir);
+            }
+        }
+
+        set_scm_state(
+            SERVICE_RUNNING,
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+            0,
+        );
+
+        let _ = crate::web_server::run_headless_web_daemon_until_stop(
+            args.flavor,
+            args.web_bind.clone(),
+            args.start_in_sim,
+            args.fresh_session,
+            args.store_path.clone(),
+            args.stop_flag.clone(),
+        );
+
+        set_scm_state(SERVICE_STOPPED, 0, 0);
+    }
+
+    pub fn dispatch_windows_service(
+        flavor: AppFlavor,
+        web_bind: Option<String>,
+        start_in_sim: bool,
+        fresh_session: bool,
+        store_path: PathBuf,
+    ) -> Result<(), String> {
+        let svc_name = match flavor {
+            AppFlavor::Cal57xx => "57xxCalService",
+            AppFlavor::Study3458a => "3458aStudyService",
+        };
+        let mut wide: Vec<u16> = svc_name.encode_utf16().collect();
+        wide.push(0);
+
+        let _ = SCM_ARGS.set(ScmRuntimeArgs {
+            flavor,
+            svc_name_wide: wide,
+            web_bind,
+            start_in_sim,
+            fresh_session,
+            store_path,
+            stop_flag: std::sync::Arc::new(AtomicBool::new(false)),
+        });
+
+        let name_ptr = SCM_ARGS.get().unwrap().svc_name_wide.as_ptr();
+        let table = [
+            ServiceTableEntryW {
+                service_name: name_ptr,
+                service_proc: Some(scm_service_main),
+            },
+            ServiceTableEntryW {
+                service_name: std::ptr::null(),
+                service_proc: None,
+            },
+        ];
+
+        let ok = unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) };
+        if ok == 0 {
+            Err("StartServiceCtrlDispatcherW failed — '--run-service' must be invoked by the Windows Service Control Manager (use '--headless' for interactive console daemon).".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub fn run_os_service_dispatcher(
+    flavor: AppFlavor,
+    web_bind: Option<String>,
+    start_in_sim: bool,
+    fresh_session: bool,
+    store_path: PathBuf,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win_scm::dispatch_windows_service(flavor, web_bind, start_in_sim, fresh_session, store_path)
+    }
+    #[cfg(not(windows))]
+    {
+        crate::web_server::run_headless_web_daemon(
+            flavor,
+            web_bind,
+            start_in_sim,
+            fresh_session,
+            store_path,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_valid_systemd_units_and_windows_scripts_for_both_tools() {
+        for flavor in [AppFlavor::Cal57xx, AppFlavor::Study3458a] {
+            let mut spec = ServiceInstallSpec::default_for(
+                flavor,
+                Some(Path::new("/etc/cal5700/test.local.json")),
+                "0.0.0.0:6380",
+            );
+            spec.linux_user_mode = false;
+            spec.linux_run_as_user = "lab".into();
+
+            let unit = generate_systemd_unit(&spec);
+            assert!(unit.contains("[Unit]"));
+            assert!(unit.contains("[Service]"));
+            assert!(unit.contains("[Install]"));
+            assert!(unit.contains("--headless --web 0.0.0.0:6380"));
+            assert!(unit.contains("User=lab"));
+            assert!(unit.contains("WantedBy=multi-user.target"));
+
+            let ps1 = generate_windows_service_ps1(&spec);
+            assert!(ps1.contains(spec.windows_service_name()));
+            assert!(ps1.contains("--run-service --web 0.0.0.0:6380"));
+        }
+    }
+}

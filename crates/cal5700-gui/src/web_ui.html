@@ -204,7 +204,7 @@
 
 <header class="topbar">
   <span class="brand" id="app-brand">CAL5700</span>
-  <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.2.4</button>
+  <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.3.0</button>
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
   <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
@@ -258,10 +258,10 @@
   <div class="modal">
     <h3 style="margin-top:0">Unlock Operator Control</h3>
     <p style="color:var(--fg-sec);font-size:13px">
-      This Cal5700 instance has a Control PIN configured. Viewing live readouts, Deep Analyzer windows, iso-thermal matching, and CSV downloads work in Read-Only mode; enter your PIN to unlock instrument control and imports.
+      This instance has a Control PIN configured (factory default: <code>901</code>). Viewing live readouts, 2x2 Deep Analyzer charts, iso-thermal matching, and CSV downloads work in Read-Only mode; enter your PIN to unlock instrument control and imports.
     </p>
     <div class="toolbar">
-      <input type="password" id="pin-input" placeholder="Enter Control PIN..." style="flex:1" onkeydown="if(event.key==='Enter')submitPin()" />
+      <input type="password" id="pin-input" placeholder="Enter Control PIN (default: 901)..." style="flex:1" onkeydown="if(event.key==='Enter')submitPin()" />
       <button class="btn-accent" onclick="submitPin()">Unlock</button>
       <button onclick="closeModals()">Cancel</button>
     </div>
@@ -283,6 +283,7 @@
         <option value="wingpib">Ian Johnston WinGPIB 3458A CSV</option>
         <option value="3458a_diag">tin-/3458a_diag Log / Cal Dump</option>
         <option value="x18">xDevs X18 Pipe / Semicolon DSV</option>
+        <option value="xdevs_legacy">xDevs legacy (do not use)</option>
         <option value="testcontroller">TestController CSV / TAB</option>
         <option value="generic">Generic Timestamp + CAL? 72 CSV</option>
       </select>
@@ -314,7 +315,9 @@ let S = {
   theme: localStorage.getItem('cal5700_web_theme') || 'dark',
   vis: {},
   showTempComp: true,
-  showCone: true,
+  showCone: false,
+  constKey: 'CAL72',
+  compLtz: true,
   deepSlot: 0,
   deepSub: 0,
   winMode: 'full',
@@ -401,6 +404,8 @@ async function fetchDeepAndRender() {
   if (typeof S.driftSub !== 'number') { render(); return; }
   const req = {
     slot_idx: S.driftSub,
+    constant_key: S.constKey,
+    compensate_ltz_steps: S.compLtz,
     mode: S.winMode,
     param_a: S.winA,
     param_b: S.winB,
@@ -599,10 +604,10 @@ function renderStackedMonitor(main, st) {
         ${totSamples > 0 ? `<button class="pill-btn btn-warn" onclick="openFreshModal()">New Fresh Session...</button>` : ''}
       </div>
       <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
-        <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Decoupled U180 (dashed)</label>
-        <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> ±0.43 ppm/d SN18A Cone</label>
+        <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
+        <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
       </div>
-      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. CAL? 72 Drift from Baseline (ppm) — Solid: Raw, Dashed: Temp-Decoupled U180, Dotted Red: ±0.43 ppm/d SN18A</div>
+      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. Multi-Meter CAL? 72 Drift from Baseline (ppm)</div>
       <canvas id="cv-stack-1" class="plot" height="135"></canvas>
       <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">2. Internal Multimeter Temperature (TEMP? °C)</div>
       <canvas id="cv-stack-2" class="plot" height="92"></canvas>
@@ -660,21 +665,46 @@ function renderDeepAnalyzer(main, st, idx) {
       <td class="mono">${b.ols_drift_ppm_per_day != null ? fmtSigned(b.ols_drift_ppm_per_day,3)+' ppm/d' : '—'}</td>
       <td class="mono">${b.r2 != null ? b.r2.toFixed(3) : '—'}</td>
     </tr>`).join('');
+    const constLbl = esc(d.active_constant_label || 'CAL? 72');
+    const meterHdr = esc(sl.label + (d.meter_id ? ' [' + d.meter_id + ']' : ''));
     subBody = `
-      <div style="font-size:12px;color:var(--fg-sec);margin-bottom:4px">
-        Solid = Raw CAL? 72 • Dashed = Temp-Normalized (${dr.reference_temp_c.toFixed(1)}°C) • Shaded = OLS 95% CI • Gold Rings = Matched Same-TEMP? (${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)}°C) • Dotted Red = ±0.43 ppm/d
+      <div class="two-col">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — ${constLbl} Stability</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            ○ Raw • ▲ Temp+LTZ Corrected (${dr.bivariate_ols_ppm_per_day!=null?fmtSigned(dr.bivariate_ols_ppm_per_day*365.25,2)+' ppm/yr':'—'}) • ◆ LTZ1000 (${d.ltz_drift_ppm_per_year!=null?fmtSigned(d.ltz_drift_ppm_per_year,2)+' ppm/yr':'—'}) • TC: ${dr.tempco_ppm_per_c!=null?fmtSigned(dr.tempco_ppm_per_c,2)+' ppm/K':'—'}
+          </div>
+          <canvas id="cv-deep-drift" class="plot" height="190"></canvas>
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — ppms vs TEMP? (°C)</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            ● Detrended Points • Dashed Green = Linear Tempco Fit (${dr.tempco_ppm_per_c!=null?fmtSigned(dr.tempco_ppm_per_c,3)+' ppm/K':'—'})
+          </div>
+          <canvas id="cv-deep-tempco" class="plot" height="190"></canvas>
+        </div>
       </div>
-      <canvas id="cv-deep-drift" class="plot" height="185"></canvas>
-      <div style="font-size:11.5px;color:var(--fg-sec);margin:6px 0 3px">
-        OLS Residuals (ppm) • Dashed: ±2σ (${(2 * (dr.bivariate_residual_rms_ppm || 0)).toFixed(3)} ppm) • Durbin-Watson: ${dr.durbin_watson != null ? dr.durbin_watson.toFixed(2) : '—'} • AR(1) ρ₁: ${dr.ar1_rho != null ? dr.ar1_rho.toFixed(2) : '—'} • VIF: ${dr.collinearity_vif != null ? dr.collinearity_vif.toFixed(2) : '—'}
+      <div class="two-col" style="margin-top:8px">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — Internal Temperature TEMP? (°C)</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            Purple = TEMP? (°C) • Gold Rings = Same-TEMP? Band (${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)}°C)
+          </div>
+          <canvas id="cv-deep-temp" class="plot" height="155"></canvas>
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — LTZ1000 (CAL? 2,1) &amp; OLS Residuals (ppm)</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            Red = LTZ1000 Shift • Blue = OLS Residual (RMS ${(dr.bivariate_residual_rms_ppm || 0).toFixed(4)} ppm)
+          </div>
+          <canvas id="cv-deep-resid" class="plot" height="155"></canvas>
+        </div>
       </div>
-      <canvas id="cv-deep-resid" class="plot" height="84"></canvas>
-      <canvas id="cv-deep-temp" class="plot" height="86" style="margin-top:6px"></canvas>
       <div class="two-col" style="margin-top:10px">
         <div>
           <div style="font-weight:700;margin-bottom:4px">Matched Environmental Records (TEMP? = ${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)} °C)</div>
           <div class="tbl-wrap"><table>
-            <thead><tr><th>#</th><th>UTC</th><th>Span</th><th>TEMP?</th><th>CAL? 72</th><th>Δ First</th><th>Slope</th></tr></thead>
+            <thead><tr><th>#</th><th>UTC</th><th>Span</th><th>TEMP?</th><th>Value</th><th>Δ First</th><th>Slope</th></tr></thead>
             <tbody>${mRows}</tbody>
           </table></div>
         </div>
@@ -763,6 +793,13 @@ function renderDeepAnalyzer(main, st, idx) {
         ${esc(d.meter_id)} • Window: ${(d.window_start_hours/24).toFixed(2)}d .. ${(d.window_end_hours/24).toFixed(2)}d (${d.points.length}/${d.total_session_samples} pts) • Baseline: ${d.baseline_cal72.toFixed(8)} • Latest: ${d.latest_cal72.toFixed(8)}
       </div>
       <div class="toolbar" style="margin-top:8px">
+        <strong>Constant:</strong>
+        <select onchange="S.constKey=this.value;fetchDeepAndRender()">
+          ${(d.available_constants || [['CAL72','CAL? 72 (10V DCV Gain)']]).map(c => `<option value="${esc(c[0])}" ${S.constKey===c[0]?'selected':''}>${esc(c[1])}</option>`).join('')}
+        </select>
+        <label style="margin-left:6px"><input type="checkbox" ${S.compLtz?'checked':''} onchange="S.compLtz=this.checked;fetchDeepAndRender()" /> LTZ1000 / 40kΩ Step Rescaling</label>
+      </div>
+      <div class="toolbar" style="margin-top:4px">
         <strong>Window:</strong>
         <button class="pill-btn ${S.winMode==='full'?'sel':''}" onclick="S.winMode='full';fetchDeepAndRender()">Full</button>
         <button class="pill-btn ${S.winMode==='skip_h'&&S.winA===12?'sel':''}" onclick="S.winMode='skip_h';S.winA=12;fetchDeepAndRender()">Skip 12h Soak</button>
@@ -1187,24 +1224,36 @@ function drawDeepPlots(idx) {
   const c = slotColor(idx);
   const raw = d.points.map(p => [p.hours/24, p.raw_ppm]);
   const norm = d.points.map(p => [p.hours/24, p.temp_normalized_ppm]);
-  const iso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.raw_ppm]);
+  const ltz = d.points.map(p => [p.hours/24, p.ltz_shift_ppm || 0]);
+  const iso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_normalized_ppm]);
   const ciBand = d.points
     .filter(p => p.ols_fitted_ppm != null && p.ols_ci95_band_ppm != null)
     .map(p => [p.hours/24, p.ols_fitted_ppm - p.ols_ci95_band_ppm, p.ols_fitted_ppm + p.ols_ci95_band_ppm]);
   const olsFit = d.points
     .filter(p => p.ols_fitted_ppm != null)
     .map(p => [p.hours/24, p.ols_fitted_ppm]);
-  const x0 = raw[0][0], x1 = raw[raw.length-1][0], y0 = olsFit.length ? olsFit[0][1] : 0.0;
+  const y0 = olsFit.length ? olsFit[0][1] : 0.0;
   const s1 = [
-    { pts: raw, color: c, width: 1.4 },
-    { pts: norm, color: c, width: 2.3, dash: [7,4] },
-    ...(olsFit.length >= 2 ? [{ pts: olsFit, color: '#38bdf8', width: 1.2, dash: [2,2] }] : []),
-    { pts: [[x0, y0],[x1, y0 + 0.43*(x1-x0)]], color: '#ef4444', width: 1.3, dash: [3,4] },
-    { pts: [[x0, y0],[x1, y0 - 0.43*(x1-x0)]], color: '#ef4444', width: 1.3, dash: [3,4] },
+    { pts: raw, color: '#94a3b8', width: 1.2, dots: raw.length <= 120, openRing: true, ringWidth: 1.4, radius: 3.0 },
+    { pts: norm, color: '#22c55e', width: 2.0, dots: norm.length <= 120, radius: 3.0 },
+    ...(olsFit.length >= 2 ? [{ pts: olsFit, color: '#22c55e', width: 1.4, dash: [3,3] }] : []),
+    ...(ltz.some(p => Math.abs(p[1]) > 1e-6) ? [{ pts: ltz, color: '#ef4444', width: 1.5, dash: [4,3], dots: ltz.length <= 80, radius: 3.2 }] : []),
     { pts: iso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 2.0, radius: 5.0 }
   ];
-  const bands = ciBand.length >= 2 ? [{ pts: ciBand, color: 'rgba(56, 189, 248, 0.16)' }] : [];
+  const bands = ciBand.length >= 2 ? [{ pts: ciBand, color: 'rgba(34, 197, 94, 0.14)' }] : [];
   drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }], bands);
+
+  // [0,1] <Constant> ppms vs TEMP? (°C) Scatter + Linear Fit
+  const scPts = d.points.map(p => [p.temp_c, p.time_detrended_ppm]);
+  const scSeries = [{ pts: scPts, color: c, pointsOnly: true, dots: true, radius: 3.4 }];
+  if (dr.tempco_ppm_per_c != null && d.temp_trends && d.temp_trends.pk_to_pk_c >= 0.15) {
+    const t0 = d.temp_trends.min_c, t1 = d.temp_trends.max_c, tref = dr.reference_temp_c;
+    const meanY = scPts.reduce((a, p) => a + p[1], 0) / scPts.length;
+    const meanU = d.points.reduce((a, p) => a + (p.temp_c - tref), 0) / d.points.length;
+    const ic = meanY - dr.tempco_ppm_per_c * meanU;
+    scSeries.push({ pts: [[t0, ic + dr.tempco_ppm_per_c*(t0 - tref)], [t1, ic + dr.tempco_ppm_per_c*(t1 - tref)]], color: '#22c55e', width: 2.0, dash: [6,4] });
+  }
+  drawMultiSeries('cv-deep-tempco', scSeries, 'ppm', [{ y: 0, color: '#64748b' }]);
 
   const residPts = d.points
     .filter(p => p.ols_residual_ppm != null)
@@ -1215,14 +1264,16 @@ function drawDeepPlots(idx) {
     residHLines.push({ y: twoSigma, color: '#f59e0b', dash: [4, 4] });
     residHLines.push({ y: -twoSigma, color: '#f59e0b', dash: [4, 4] });
   }
-  drawMultiSeries('cv-deep-resid', [
-    { pts: residPts, color: c, width: 1.3, dots: residPts.length <= 120, radius: 2.2 }
-  ], 'ppm', residHLines);
+  const residSeries = [{ pts: residPts, color: c, width: 1.3, dots: residPts.length <= 120, radius: 2.2 }];
+  if (ltz.some(p => Math.abs(p[1]) > 1e-6)) {
+    residSeries.push({ pts: ltz, color: '#ef4444', width: 1.5 });
+  }
+  drawMultiSeries('cv-deep-resid', residSeries, 'ppm', residHLines);
 
   const tPts = d.points.map(p => [p.hours/24, p.temp_c]);
   const tIso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_c]);
   drawMultiSeries('cv-deep-temp', [
-    { pts: tPts, color: c, width: 1.7 },
+    { pts: tPts, color: '#a855f7', width: 1.7, dots: tPts.length <= 120, radius: 2.4 },
     { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 1.8, radius: 4.2 }
   ], 'C', [
     { y: d.iso_thermal.target_temp_c + d.iso_thermal.tolerance_c, color: '#eab308' },
@@ -1412,7 +1463,7 @@ async function submitFreshSession(startImmediately) {
 function openAboutModal() {
   const st = S.state;
   const appName = (st && st.app_flavor === 'study3458a') ? '3458aStudy' : '57xxCal';
-  const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.2.4';
+  const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.3.0';
   const hash = (st && st.git_hash) ? st.git_hash : 'release';
   const plat = (st && st.platform) ? st.platform : '';
   document.getElementById('about-title').textContent = `About ${appName} & Software Updates`;

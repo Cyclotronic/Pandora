@@ -5,16 +5,19 @@
 
 use crate::app::{Cal5700App, Cal72SlotUiState, DriftLabSubView, EndpointFormState};
 use crate::panels::cal72_analyzer_ui::Cal72AnalyzerPanel;
-use crate::theme::{card_frame, decimate_minmax_pts, draw_pill, Palette};
+use crate::theme::{
+    apply_plot_zoom_and_preset_bounds, begin_plot_safe_scroll_area, card_frame,
+    decimate_minmax_pts, draw_external_legend, draw_pill, interactive_plot, LegendGlyph, Palette,
+};
 use cal5700_core::{
-    Cal72PollMode, Cal72SlotAnalysis, EngineCommand, ExternalLogFormat, U180HealthVerdict,
-    APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM, SN18A_MAX_DRIFT_PPM_PER_DAY,
+    analyze_slot_with_limit, available_constants_in_samples, constant_short_title, Cal72PollMode,
+    Cal72SlotAnalysis, EngineCommand, ExternalLogFormat, U180HealthVerdict,
+    APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM,
 };
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
-use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{HLine, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Polygon};
+use egui_plot::{HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon};
 use std::path::PathBuf;
 
 pub struct Cal72MonitorPanel;
@@ -96,184 +99,92 @@ impl Cal72MonitorPanel {
             return;
         }
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| match app.drift_subview {
-                DriftLabSubView::StackedMonitor => {
-                    Self::show_stacked_graphs_card(app, ui, pal);
-                    if app.cal72_slots.iter().any(|slot| !slot.samples.is_empty()) {
-                        ui.add_space(10.0);
-                        Self::show_tables_and_projections_card(app, ui, pal);
-                    }
-                }
-                DriftLabSubView::SetupAndSchedule => {
-                    Self::show_top_control_bar(app, ui, pal);
+        begin_plot_safe_scroll_area(ui).show(ui, |ui| match app.drift_subview {
+            DriftLabSubView::StackedMonitor => {
+                Self::show_stacked_graphs_card(app, ui, pal);
+                if app.cal72_slots.iter().any(|slot| !slot.samples.is_empty()) {
                     ui.add_space(10.0);
-                    Self::show_setup_and_import_drawer(app, ui, pal);
-                }
-                DriftLabSubView::TempcoAndTables => {
                     Self::show_tables_and_projections_card(app, ui, pal);
                 }
-                DriftLabSubView::GpibBusMonitor => {}
-                DriftLabSubView::UnitAnalyzer(idx) => {
-                    Cal72AnalyzerPanel::show(app, ui, pal, idx);
-                }
-            });
+            }
+            DriftLabSubView::SetupAndSchedule => {
+                Self::show_setup_and_import_drawer(app, ui, pal);
+            }
+            DriftLabSubView::TempcoAndTables => {
+                Self::show_tables_and_projections_card(app, ui, pal);
+            }
+            DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
+            DriftLabSubView::UnitAnalyzer(idx) => {
+                Cal72AnalyzerPanel::show(app, ui, pal, idx);
+            }
+        });
 
         Cal72AnalyzerPanel::show_file_browser_modal(app, ui.ctx(), pal);
     }
 
-    fn show_top_control_bar(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        card_frame(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.heading("3458A CAL? 72 & U180 Stability Monitor");
-                if app.cal72_polling_now {
-                    draw_pill(
-                        ui,
-                        "POLLING ACAL DCV",
-                        Color32::from_rgb(20, 20, 20),
-                        Color32::from_rgb(251, 191, 36),
-                    );
-                } else if app.cal72_active {
-                    draw_pill(ui, "BACKGROUND LIVE", Color32::WHITE, pal.good);
-                } else {
-                    draw_pill(ui, "IDLE", pal.text_secondary, pal.card_alt_bg);
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let fresh_btn = egui::Button::new(
-                        RichText::new("New Fresh Session...").color(pal.accent_fg()).strong(),
-                    );
-                    if ui
-                        .add(fresh_btn)
-                        .on_hover_text(
-                            "Archives existing CSV logs into archive_<UTC>/ and resets all meters to a clean Day-0 baseline",
-                        )
-                        .clicked()
-                    {
-                        app.fresh_session_modal_open = true;
-                    }
-
-                    let setup_lbl = if app.cal72_setup_open {
-                        "Hide Setup & Import"
-                    } else {
-                        "Setup Meters & Import CSV"
-                    };
-                    if ui.button(RichText::new(setup_lbl).strong()).clicked() {
-                        app.cal72_setup_open = !app.cal72_setup_open;
-                    }
-
-                    let one_shot_btn =
-                        egui::Button::new(RichText::new("Capture Cycle Now").strong());
-                    if ui
-                        .add_enabled(!app.cal72_polling_now, one_shot_btn)
-                        .on_hover_text(
-                            "Immediately executes one ACAL/query pass across enabled 3458A units and appends to CSV",
-                        )
-                        .clicked()
-                    {
-                        let cfg = app.build_cal72_config();
-                        app.persist_local_state();
-                        let _ = app
-                            .channels
-                            .cmd_tx
-                            .send(EngineCommand::TriggerCal72PollNow { config: cfg });
-                    }
-
-                    if app.cal72_active {
-                        let stop_btn = egui::Button::new(
-                            RichText::new("Stop Monitor (Local)")
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.fail);
-                        if ui.add(stop_btn).clicked() {
-                            let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
-                        }
-                    } else {
-                        let start_btn = egui::Button::new(
-                            RichText::new("Start / Resume Monitor")
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.good);
-                        if ui
-                            .add(start_btn)
-                            .on_hover_text(
-                                "Starts continuous background CAL? 72 logging, preserving existing CSV baselines on disk",
-                            )
-                            .clicked()
-                        {
-                            let cfg = app.build_cal72_config();
-                            app.persist_local_state();
-                            let _ = app.channels.cmd_tx.send(EngineCommand::StartCal72Monitor {
-                                config: cfg,
-                                capture_immediately: true,
-                            });
-                        }
-                    }
-                });
-            });
-
-            ui.add_space(3.0);
-            ui.horizontal_wrapped(|ui| {
-                if app.cal72_active {
-                    if let Some(next_due) = app.cal72_next_due_utc {
-                        let rem = (next_due - Utc::now()).num_seconds().max(0);
-                        let h = rem / 3600;
-                        let m = (rem % 3600) / 60;
-                        let s = rem % 60;
-                        ui.label(
-                            RichText::new(format!("Next cycle in {h:02}h {m:02}m {s:02}s  •"))
-                                .monospace()
-                                .size(12.5)
-                                .color(pal.accent_fg()),
-                        );
-                    }
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "{}  •  Runs continuously in background during & after calibration workflows  •  CSV dir: {}",
-                        app.cal72_status_text,
-                        app.cal72_log_dir_text.trim()
-                    ))
-                    .size(12.5)
-                    .color(pal.text_secondary),
-                );
-            });
-        });
+    fn draw_help_badge(ui: &mut egui::Ui, pal: &Palette, tooltip: &str) {
+        let lbl = egui::Label::new(
+            RichText::new("(?)")
+                .monospace()
+                .size(11.6)
+                .strong()
+                .color(pal.accent_fg()),
+        )
+        .sense(egui::Sense::hover());
+        ui.add(lbl).on_hover_text(tooltip);
     }
 
     fn show_setup_and_import_drawer(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            // 1. Schedule, Mode, Probes & Crash/Patch Auto-Resume
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Meters, Parallel ACAL Schedule & I/O Timeouts");
+                if app.cal72_polling_now {
+                    draw_pill(
+                        ui,
+                        "CYCLE IN PROGRESS",
+                        Color32::from_rgb(20, 20, 20),
+                        Color32::from_rgb(251, 191, 36),
+                    );
+                } else if app.cal72_active {
+                    draw_pill(ui, "SCHEDULE ACTIVE", Color32::WHITE, pal.good);
+                } else {
+                    draw_pill(ui, "IDLE", pal.text_secondary, pal.card_alt_bg);
+                }
+                ui.label(
+                    RichText::new(format!("•  {}", app.cal72_status_text))
+                        .size(12.3)
+                        .color(pal.text_secondary),
+                );
+            });
+            ui.add_space(6.0);
+
+            // 1. Schedule, Mode, Timeouts & Parallel ACAL Wait
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Cycle Mode:").strong());
                 egui::ComboBox::from_id_salt("cal72_poll_mode")
                     .selected_text(match app.cal72_poll_mode {
-                        Cal72PollMode::AcalDcvAndQuery => "ACAL DCV + CAL? 72 (Recommended)",
-                        Cal72PollMode::AcalAllAndQuery => "ACAL ALL + CAL? 72 (~14 min)",
+                        Cal72PollMode::AcalDcvAndQuery => "Parallel ACAL DCV + All CAL? Constants",
+                        Cal72PollMode::AcalAllAndQuery => "Parallel ACAL ALL + All CAL? Constants",
                         Cal72PollMode::PassiveReadOnly => "Passive Read-Only (No ACAL)",
                     })
-                    .width(245.0)
+                    .width(265.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut app.cal72_poll_mode,
                             Cal72PollMode::AcalDcvAndQuery,
-                            "ACAL DCV + CAL? 72 (Updates U132 CalRAM)",
+                            "Parallel ACAL DCV + Read All CAL? Constants (Recommended)",
                         );
                         ui.selectable_value(
                             &mut app.cal72_poll_mode,
                             Cal72PollMode::AcalAllAndQuery,
-                            "ACAL ALL + CAL? 72 (Full DCV/OHMS/AC)",
+                            "Parallel ACAL ALL + Read All CAL? Constants (DCV + OHMS + AC)",
                         );
                         ui.selectable_value(
                             &mut app.cal72_poll_mode,
                             Cal72PollMode::PassiveReadOnly,
-                            "Passive Read-Only (TEMP? + CAL? 72 only)",
+                            "Passive Read-Only (TEMP? + All CAL? Constants, No ACAL)",
                         );
                     });
 
@@ -326,17 +237,95 @@ impl Cal72MonitorPanel {
                 }
             });
 
-            ui.add_space(4.0);
+            ui.add_space(5.0);
             ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("I/O Timeout:").strong());
+                ui.add(
+                    egui::DragValue::new(&mut app.cal72_io_timeout_secs)
+                        .range(2..=120)
+                        .suffix(" s"),
+                );
+                Self::draw_help_badge(
+                    ui,
+                    pal,
+                    "Socket/RPC timeout per command. If a VXI-11, Prologix, or VISA instrument does not reply within this limit, monitoring immediately aborts all operations and reports the exact device, gateway, GPIB bus, and PAD.",
+                );
+
+                ui.separator();
+                ui.label(RichText::new("Parallel ACAL DCV Wait:").strong());
+                ui.add(
+                    egui::DragValue::new(&mut app.cal72_acal_dcv_wait_secs)
+                        .range(10..=1800)
+                        .suffix(" s"),
+                );
+                ui.label(RichText::new("ACAL ALL Wait:").strong());
+                ui.add(
+                    egui::DragValue::new(&mut app.cal72_acal_all_wait_secs)
+                        .range(30..=3600)
+                        .suffix(" s"),
+                );
+                Self::draw_help_badge(
+                    ui,
+                    pal,
+                    "Multi-meter parallel ACAL procedure: sends INBUF ON + ACAL across all enabled 3458As first, waits this duration simultaneously (interruptible within 200 ms via STOP ALL), verifies IEEE-488 STB bit 4 (Ready), then reads ERRSTR?, TEMP?, and all CAL? constants sequentially.",
+                );
+
+                ui.separator();
+                ui.label(RichText::new("Drift Limit:").strong());
+                let mut lim_changed = false;
+                for &(preset_lim, chip) in &[
+                    (0.025_f64, "0.025"),
+                    (0.05_f64, "0.05 (Lab)"),
+                    (0.43_f64, "0.43 (SN18A)"),
+                ] {
+                    if ui
+                        .selectable_label(
+                            (app.cal72_drift_limit_ppm_day - preset_lim).abs() < 0.002,
+                            chip,
+                        )
+                        .clicked()
+                    {
+                        app.cal72_drift_limit_ppm_day = preset_lim;
+                        lim_changed = true;
+                    }
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut app.cal72_drift_limit_ppm_day)
+                            .speed(0.005)
+                            .range(0.005..=50.0)
+                            .fixed_decimals(3)
+                            .suffix(" ppm/d"),
+                    )
+                    .changed()
+                {
+                    lim_changed = true;
+                }
+                if lim_changed {
+                    app.recompute_all_slot_verdicts();
+                }
+            });
+
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Optional Front-Short Probes:").strong());
                 ui.checkbox(
                     &mut app.cal72_run_noise_probe,
-                    "10 V DCV Short-Term Noise & Allan Dev",
+                    "Zero-Short DCV 10V Noise",
+                );
+                Self::draw_help_badge(
+                    ui,
+                    pal,
+                    "Requires a low-thermal copper short on the 3458A Front HI-LO terminals! Measures N samples on the 10 V DCV range after ACAL to log A3 ADC RMS noise and 1-step Allan deviation. Keep OFF when measuring live external references or open terminals.",
                 );
                 if app.cal72_run_noise_probe {
                     ui.label("NPLC:");
                     for &nplc in &[10.0_f64, 100.0] {
                         if ui
-                            .selectable_label((app.cal72_noise_nplc - nplc).abs() < 0.1, format!("{nplc:.0}"))
+                            .selectable_label(
+                                (app.cal72_noise_nplc - nplc).abs() < 0.1,
+                                format!("{nplc:.0}"),
+                            )
                             .clicked()
                         {
                             app.cal72_noise_nplc = nplc;
@@ -345,15 +334,27 @@ impl Cal72MonitorPanel {
                     ui.label("Samples:");
                     ui.add(egui::DragValue::new(&mut app.cal72_noise_samples).range(3..=100));
                 }
+
                 ui.separator();
                 ui.checkbox(
                     &mut app.cal72_run_aperture_probe,
-                    "NPLC 1 vs 100 Aperture Linearity Probe (U180 Charge Injection)",
+                    "Zero-Short NPLC 1 vs 100 Linearity",
                 );
+                Self::draw_help_badge(
+                    ui,
+                    pal,
+                    "Requires a Front HI-LO short! Compares DCV 10V zero readings at NPLC 1 vs NPLC 100 to detect A3 U180 switch charge-injection nonlinearity (>0.25 ppm). Keep OFF unless inputs are shorted.",
+                );
+
                 ui.separator();
                 ui.checkbox(
                     &mut app.cal72_auto_resume_on_launch,
-                    "Auto-Resume After Reboot / System Patching",
+                    "Resume Schedule on App Restart",
+                );
+                Self::draw_help_badge(
+                    ui,
+                    pal,
+                    "When enabled, if the host PC reboots while a multi-week stability run is active, relaunching 3458aStudy automatically reloads the CSV history and resumes scheduled ACAL cycles.",
                 );
             });
 
@@ -384,6 +385,7 @@ impl Cal72MonitorPanel {
                     ep.vxi11_pad = pad;
                     ep.sim_pad = pad;
                     ep.sim_profile = "hp3458a_good".into();
+                    let lim = app.cal72_drift_limit_ppm_day;
                     app.cal72_slots.push(Cal72SlotUiState {
                         slot_id: format!("slot_{next_num}"),
                         label: format!("3458A #{next_num}"),
@@ -392,7 +394,7 @@ impl Cal72MonitorPanel {
                         ep_form: ep,
                         csv_path: None,
                         samples: Vec::new(),
-                        analysis: cal5700_core::analyze_slot(&format!("slot_{next_num}"), &[]),
+                        analysis: analyze_slot_with_limit(&format!("slot_{next_num}"), &[], lim),
                         confirm_reset_armed: false,
                     });
                 }
@@ -465,151 +467,44 @@ impl Cal72MonitorPanel {
             ui.separator();
             ui.add_space(6.0);
 
-            // 3. External Community Log Importer (CSV / xDevs `;` DSV / TestController)
+            // 3. Clean Single-Action External Log Import + Saveable Format Templates
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Ingest External Tool Log:").strong());
-                let sel_lbl = app
-                    .cal72_slots
-                    .get(app.cal72_import_slot_idx)
-                    .map(|s| s.label.clone())
-                    .unwrap_or_else(|| "Slot 1".into());
-                egui::ComboBox::from_id_salt("cal72_imp_slot")
-                    .selected_text(format!("Into: {sel_lbl}"))
-                    .width(175.0)
-                    .show_ui(ui, |ui| {
-                        for (i, s) in app.cal72_slots.iter().enumerate() {
-                            ui.selectable_value(&mut app.cal72_import_slot_idx, i, &s.label);
-                        }
-                    });
-
-                egui::ComboBox::from_id_salt("cal72_imp_fmt_drawer")
-                    .selected_text(app.cal72_import_format.menu_label())
-                    .width(235.0)
-                    .show_ui(ui, |ui| {
-                        for fmt in [
-                            ExternalLogFormat::AutoDetect,
-                            ExternalLogFormat::IanJohnstonWinGpib,
-                            ExternalLogFormat::Tin3458aDiag,
-                            ExternalLogFormat::XdevsX18Dsv,
-                            ExternalLogFormat::TestController,
-                            ExternalLogFormat::GenericDelimited,
-                        ] {
-                            ui.selectable_value(
-                                &mut app.cal72_import_format,
-                                fmt,
-                                fmt.menu_label(),
-                            );
-                        }
-                    });
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.cal72_import_path_text)
-                        .hint_text("WinGPIB / 3458a_diag / X18 / CSV path...")
-                        .desired_width(210.0),
-                );
+                ui.label(RichText::new("External Historical Logs & Templates:").strong());
                 if ui
-                    .button("Browse...")
-                    .on_hover_text("Open file browser to pick an Ian Johnston WinGPIB or external CSV log")
+                    .button(RichText::new("Open Log Importer (CSV / DSV / WinGPIB / xDevs)...").strong())
+                    .on_hover_text(
+                        "Import Ian Johnston WinGPIB, tin-/3458a_diag, xDevs X18, xDevs legacy (do not use), or TestController logs",
+                    )
                     .clicked()
                 {
                     app.cal72_file_browser_open = true;
                 }
-                egui::ComboBox::from_id_salt("cal72_local_csv_pick")
-                    .selected_text("Local CSV...")
-                    .width(105.0)
-                    .show_ui(ui, |ui| {
-                        let candidates = Self::discover_local_csv_files();
-                        if candidates.is_empty() {
-                            ui.label(
-                                RichText::new("No .csv/.dsv/.tsv files in ./ or ./temp")
-                                    .color(pal.text_muted),
-                            );
-                        } else {
-                            for p in candidates {
-                                let disp = p.to_string_lossy().to_string();
-                                if ui.selectable_label(false, &disp).clicked() {
-                                    app.cal72_import_path_text = disp;
-                                }
-                            }
-                        }
-                    });
-                ui.checkbox(&mut app.cal72_import_merge, "Merge");
 
-                let can_imp = !app.cal72_import_path_text.trim().is_empty();
-                if ui
-                    .add_enabled(can_imp, egui::Button::new("Import Only"))
-                    .on_hover_text("Imports the external log into this slot's CSV for analysis without starting live GPIB polling")
-                    .clicked()
-                {
-                    let cfg = app.build_cal72_config();
-                    let _ = app
-                        .channels
-                        .cmd_tx
-                        .send(EngineCommand::ImportExternalCal72Log {
-                            config: cfg,
-                            slot_index: app.cal72_import_slot_idx,
-                            external_path: PathBuf::from(app.cal72_import_path_text.trim()),
-                            format: app.cal72_import_format,
-                            merge_with_existing: app.cal72_import_merge,
-                            start_session_after_import: false,
-                        });
-                }
-                let start_imp_btn = egui::Button::new(
-                    RichText::new("Import & Start Session")
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(pal.good);
-                if ui
-                    .add_enabled(can_imp, start_imp_btn)
-                    .on_hover_text(
-                        "Imports Ian Johnston WinGPIB / 3458a_diag / external CSV history into this slot, preserves Day-1 baseline, and immediately starts continuous background monitoring",
-                    )
-                    .clicked()
-                {
-                    if let Some(s) = app.cal72_slots.get_mut(app.cal72_import_slot_idx) {
-                        s.enabled = true;
+                ui.menu_button("Save Format Template v", |ui| {
+                    ui.set_min_width(275.0);
+                    for fmt in [
+                        ExternalLogFormat::GenericDelimited,
+                        ExternalLogFormat::IanJohnstonWinGpib,
+                        ExternalLogFormat::Tin3458aDiag,
+                        ExternalLogFormat::XdevsX18Dsv,
+                        ExternalLogFormat::XdevsLegacyKeyValDsv,
+                        ExternalLogFormat::TestController,
+                    ] {
+                        if ui.button(fmt.menu_label()).clicked() {
+                            app.save_import_format_template(fmt);
+                            ui.close_menu();
+                        }
                     }
-                    let cfg = app.build_cal72_config();
-                    app.persist_local_state();
-                    let _ = app
-                        .channels
-                        .cmd_tx
-                        .send(EngineCommand::ImportExternalCal72Log {
-                            config: cfg,
-                            slot_index: app.cal72_import_slot_idx,
-                            external_path: PathBuf::from(app.cal72_import_path_text.trim()),
-                            format: app.cal72_import_format,
-                            merge_with_existing: app.cal72_import_merge,
-                            start_session_after_import: true,
-                        });
-                }
+                });
+                ui.label(
+                    RichText::new(
+                        "Writes an annotated example file to the CSV folder so custom scripts can match column names cleanly.",
+                    )
+                    .size(11.8)
+                    .color(pal.text_muted),
+                );
             });
         });
-    }
-
-    fn discover_local_csv_files() -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        for dir in [PathBuf::from("."), PathBuf::from("temp")] {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_file() {
-                    continue;
-                }
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                if matches!(ext.as_str(), "csv" | "dsv" | "tsv" | "txt") {
-                    out.push(path);
-                }
-            }
-        }
-        out.sort();
-        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -803,9 +698,28 @@ impl Cal72MonitorPanel {
                 .map(|s| s.analysis.elapsed_days)
                 .fold(0.0_f64, f64::max);
 
-            // Top Header + Explicit Session Control Cluster (Resume vs New Fresh Session)
+            // Top Header (single-source-of-truth session actions live in the global top command bar)
+            let active_const_title = constant_short_title(&app.cal72_monitor_constant_key);
+            let visible_names: Vec<String> = app
+                .cal72_slots
+                .iter()
+                .filter(|s| s.visible_on_plot && !s.samples.is_empty())
+                .map(|s| s.label.clone())
+                .collect();
+            let meters_summary = if visible_names.is_empty() {
+                "Multi-3458A Fleet".to_string()
+            } else if visible_names.len() <= 3 {
+                visible_names.join(", ")
+            } else {
+                format!("{} + {} more", visible_names[..2].join(", "), visible_names.len() - 2)
+            };
+
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Multi-3458A U180 & CAL? 72 Stability").size(22.0).strong());
+                ui.label(
+                    RichText::new(format!("{meters_summary} — {active_const_title} Stability"))
+                        .size(20.5)
+                        .strong(),
+                );
                 if app.cal72_active {
                     draw_pill(ui, "SESSION LIVE", Color32::WHITE, pal.good);
                 } else if total_samples > 0 {
@@ -818,38 +732,6 @@ impl Cal72MonitorPanel {
                 } else {
                     draw_pill(ui, "CLEAN DAY-0 SESSION", pal.accent_fg(), pal.accent_soft_bg);
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if app.cal72_active {
-                        let stop_btn = egui::Button::new(
-                            RichText::new("Pause / Local")
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.fail);
-                        if ui.add(stop_btn).clicked() {
-                            let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
-                        }
-                    } else {
-                        let lbl = if total_samples > 0 {
-                            "Resume Session"
-                        } else {
-                            "Start New Session"
-                        };
-                        let resume_btn = egui::Button::new(
-                            RichText::new(lbl).strong().color(Color32::WHITE),
-                        )
-                        .fill(pal.good);
-                        if ui.add(resume_btn).clicked() {
-                            let cfg = app.build_cal72_config();
-                            app.persist_local_state();
-                            let _ = app.channels.cmd_tx.send(EngineCommand::StartCal72Monitor {
-                                config: cfg,
-                                capture_immediately: true,
-                            });
-                        }
-                    }
-                });
             });
 
             // Metrologically ranked Hero Triage Strip (uses temperature-decoupled U180 drift + verdict severity!)
@@ -887,8 +769,8 @@ impl Cal72MonitorPanel {
                     _ => "Collecting baseline".to_string(),
                 };
                 let rate_col = match rate_opt {
-                    Some(r) if r.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY => pal.bad,
-                    Some(r) if r.abs() > 0.20 => pal.weak,
+                    Some(r) if r.abs() > app.cal72_drift_limit_ppm_day => pal.bad,
+                    Some(r) if r.abs() > app.cal72_drift_limit_ppm_day * 0.60 => pal.weak,
                     Some(_) => pal.good,
                     None => pal.text_secondary,
                 };
@@ -950,6 +832,18 @@ impl Cal72MonitorPanel {
 
             ui.add_space(7.0);
             let mut open_unit_btn: Option<usize> = None;
+            let mut available_consts: Vec<(String, String)> = Vec::new();
+            for s in &app.cal72_slots {
+                for (k, lbl, _) in available_constants_in_samples(&s.samples) {
+                    if !available_consts.iter().any(|(ek, _)| ek == &k) {
+                        available_consts.push((k, lbl));
+                    }
+                }
+            }
+            if available_consts.is_empty() {
+                available_consts.push(("CAL72".into(), "CAL? 72 (10V DCV Gain)".into()));
+            }
+
             ui.horizontal_wrapped(|ui| {
                 for (i, slot) in app.cal72_slots.iter_mut().enumerate() {
                     if slot.enabled || !slot.samples.is_empty() {
@@ -959,14 +853,37 @@ impl Cal72MonitorPanel {
                             RichText::new(&slot.label).strong().color(sc),
                         );
                         if ui
-                            .small_button("Analyze ->")
-                            .on_hover_text("Open per-unit Deep Stability & U180 Analyzer")
+                            .small_button("2x2 Analyze ->")
+                            .on_hover_text("Open per-unit 2x2 xDevs Stability & Tempco Analyzer")
                             .clicked()
                         {
                             open_unit_btn = Some(i);
                         }
                     }
                 }
+            });
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Constant:").size(12.0).strong().color(pal.text_secondary));
+                let cur_c_lbl = available_consts
+                    .iter()
+                    .find(|(k, _)| k == &app.cal72_monitor_constant_key)
+                    .map(|(_, l)| l.as_str())
+                    .unwrap_or("CAL? 72 (10V DCV Gain)");
+                egui::ComboBox::from_id_salt("stack_const_sel")
+                    .selected_text(cur_c_lbl)
+                    .width(205.0)
+                    .show_ui(ui, |ui| {
+                        for (k, l) in &available_consts {
+                            if ui
+                                .selectable_value(&mut app.cal72_monitor_constant_key, k.clone(), l)
+                                .changed()
+                            {
+                                app.reset_plot_zoom();
+                            }
+                        }
+                    });
+
                 ui.separator();
                 ui.selectable_value(
                     &mut app.cal72_stack_per_unit_cards,
@@ -980,7 +897,10 @@ impl Cal72MonitorPanel {
                 );
                 ui.separator();
                 ui.checkbox(&mut app.cal72_show_temp_decoupled, "Temp-Normalized");
-                ui.checkbox(&mut app.cal72_show_sn18a_cone, "±0.43 SN18A Cone");
+                ui.checkbox(
+                    &mut app.cal72_show_sn18a_cone,
+                    format!("±{:.3} Limit Cone", app.cal72_drift_limit_ppm_day),
+                );
                 ui.menu_button("More v", |ui| {
                     ui.checkbox(&mut app.cal72_plot_x_days, "X-Axis in Days");
                     ui.checkbox(
@@ -989,6 +909,47 @@ impl Cal72MonitorPanel {
                     );
                 });
             });
+
+            // Independent X & Y Scale Bar
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Plot Scale:").size(12.0).strong().color(pal.text_secondary));
+                let is_auto = app.cal72_y_scale_preset.is_none()
+                    && !app.cal72_custom_y_enabled
+                    && !app.cal72_custom_x_enabled;
+                if ui.selectable_label(is_auto, "Auto-Fit").clicked() {
+                    app.reset_plot_zoom();
+                }
+                for &span_ppm in &[0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0] {
+                    let active = app
+                        .cal72_y_scale_preset
+                        .is_some_and(|v| (v - span_ppm).abs() < 1e-4)
+                        && !app.cal72_custom_y_enabled;
+                    if ui
+                        .selectable_label(active, format!("±{span_ppm} ppm"))
+                        .clicked()
+                    {
+                        app.cal72_custom_y_enabled = false;
+                        app.cal72_y_scale_preset = Some(span_ppm);
+                        app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                    }
+                }
+                if ui
+                    .small_button("Reset Zoom")
+                    .on_hover_text(
+                        "Wheel: 2D Zoom • Shift+Wheel: X-Axis Zoom • Alt+Wheel: Y-Axis Zoom • Right-Drag: Box Zoom • Drag Axis Numbers: Rescale Single Axis",
+                    )
+                    .clicked()
+                {
+                    app.reset_plot_zoom();
+                }
+                ui.label(
+                    RichText::new("Wheel: Zoom • Shift+Wheel: X • Alt+Wheel: Y • Right-Drag: Box")
+                        .size(11.3)
+                        .color(pal.text_muted),
+                );
+            });
+
             if let Some(u_idx) = open_unit_btn {
                 app.open_deep_analyzer(u_idx);
                 return;
@@ -1000,7 +961,8 @@ impl Cal72MonitorPanel {
             }
 
             ui.add_space(5.0);
-            let time_link = egui::Id::new("cal72_linked_time_x");
+            let nonce = app.cal72_plot_bounds_nonce;
+            let time_link = egui::Id::new(("cal72_linked_time_x", nonce));
             let x_scale = if app.cal72_plot_x_days { 1.0 / 24.0 } else { 1.0 };
             let x_label = if app.cal72_plot_x_days {
                 "Elapsed Time (Days)"
@@ -1013,27 +975,98 @@ impl Cal72MonitorPanel {
                 .iter()
                 .filter(|s| s.visible_on_plot)
                 .flat_map(|s| s.samples.iter().map(|p| p.elapsed_hours * x_scale))
-                .fold(0.0_f64, f64::max);
+                .fold(0.0_f64, f64::max)
+                .max(0.1);
 
-            // --- STACK 1: CAL? 72 Secular Drift (ppm) + Temp-Compensated U180 + Shaded SN18A Cone ---
+            let is_cal72_key = app
+                .cal72_monitor_constant_key
+                .eq_ignore_ascii_case("CAL72");
+
+            // Build external legend entries outside the plot canvas!
+            let mut ext_legend_owned: Vec<(LegendGlyph, String)> = Vec::new();
+            let mut min_y_obs = -0.2_f64;
+            let mut max_y_obs = 0.2_f64;
+            for (i, slot) in app.cal72_slots.iter().enumerate() {
+                if !slot.visible_on_plot || slot.samples.is_empty() {
+                    continue;
+                }
+                let col = Self::slot_color(i, pal.is_dark);
+                let rate_s = slot
+                    .analysis
+                    .temp_decoupled_ppm_per_day
+                    .map(|r| format!(" ({r:+.3} ppm/d)"))
+                    .unwrap_or_default();
+                ext_legend_owned.push((
+                    LegendGlyph::SolidLine(col),
+                    format!("{}{}", slot.label, rate_s),
+                ));
+                if let Some(c0) = slot
+                    .samples
+                    .iter()
+                    .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
+                    .filter(|v| v.abs() > 1e-15)
+                {
+                    for s in &slot.samples {
+                        if let Some(cv) = s.constant_value(&app.cal72_monitor_constant_key) {
+                            let y = ((cv - c0) / c0) * 1e6;
+                            min_y_obs = min_y_obs.min(y);
+                            max_y_obs = max_y_obs.max(y);
+                        }
+                    }
+                }
+            }
+            if is_cal72_key && app.cal72_show_temp_decoupled {
+                ext_legend_owned.push((
+                    LegendGlyph::DashedLine(pal.text_secondary),
+                    "Dashed = Temp-Normalized".into(),
+                ));
+            }
+            if app.cal72_show_sn18a_cone {
+                ext_legend_owned.push((
+                    LegendGlyph::DottedLine(pal.bad),
+                    format!("±{:.3} ppm/d Limit Cone", app.cal72_drift_limit_ppm_day),
+                ));
+            }
+
+            // --- STACK 1: Selected Constant Secular Drift (ppm) ---
             ui.label(
-                RichText::new(
-                    "1. CAL? 72 Drift from Baseline (ppm)  •  Solid: Raw CAL? 72   Dashed: Temp-Normalized U180   Shaded Red Cone: ±0.43 ppm/day SN18A",
-                )
-                .size(12.5)
+                RichText::new(format!(
+                    "1. {meters_summary} — {active_const_title} Drift from Day-0 Baseline (ppm)"
+                ))
+                .size(12.6)
                 .strong()
-                .color(pal.text_secondary),
+                .color(pal.text_primary),
             );
-            Plot::new("cal72_stack_drift")
-                .height(182.0)
-                .show_background(false)
-                .show_grid([true, true])
+            let ext_refs: Vec<(LegendGlyph, &str)> = ext_legend_owned
+                .iter()
+                .map(|(g, s)| (*g, s.as_str()))
+                .collect();
+            if !ext_refs.is_empty() {
+                draw_external_legend(ui, pal, &ext_refs);
+            }
+
+            let preset_y = app.cal72_y_scale_preset.map(|sp| (-sp, sp));
+            let preset_x = app
+                .cal72_custom_x_enabled
+                .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
+
+            interactive_plot("cal72_stack_drift", nonce)
+                .height(186.0)
                 .grid_spacing(18.0..=42.0)
                 .y_axis_min_width(54.0)
                 .link_cursor(time_link, [true, false])
                 .link_axis(time_link, [true, false])
                 .y_axis_label("Δ ppm")
                 .show(ui, |plot_ui| {
+                    apply_plot_zoom_and_preset_bounds(
+                        plot_ui,
+                        "cal72_stack_drift",
+                        nonce,
+                        (0.0, max_x),
+                        (min_y_obs * 1.15, max_y_obs * 1.15),
+                        preset_x,
+                        preset_y,
+                    );
                     plot_ui.hline(
                         HLine::new(0.0)
                             .color(pal.border_strong)
@@ -1045,14 +1078,13 @@ impl Cal72MonitorPanel {
                         } else {
                             max_x / 24.0
                         };
-                        let bound = SN18A_MAX_DRIFT_PPM_PER_DAY * max_days;
+                        let bound = app.cal72_drift_limit_ppm_day * max_days;
                         plot_ui.polygon(
                             Polygon::new(PlotPoints::from(vec![
                                 [0.0, 0.0],
                                 [max_x, bound],
                                 [max_x, -bound],
                             ]))
-                            .name("±0.43 ppm/d SN18A Envelope")
                             .fill_color(pal.bad.gamma_multiply(if pal.is_dark { 0.09 } else { 0.07 }))
                             .stroke(egui::Stroke::NONE),
                         );
@@ -1074,21 +1106,34 @@ impl Cal72MonitorPanel {
                         if !slot.visible_on_plot || slot.samples.is_empty() {
                             continue;
                         }
+                        let Some(c0) = slot
+                            .samples
+                            .iter()
+                            .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
+                            .filter(|v| v.abs() > 1e-15)
+                        else {
+                            continue;
+                        };
                         let col = Self::slot_color(i, pal.is_dark);
                         let raw_pts: Vec<[f64; 2]> = slot
                             .samples
                             .iter()
-                            .map(|s| [s.elapsed_hours * x_scale, s.cal72_ppm])
+                            .filter_map(|s| {
+                                let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
+                                Some([s.elapsed_hours * x_scale, ((cv - c0) / c0) * 1e6])
+                            })
                             .collect();
                         let dec_raw = decimate_minmax_pts(&raw_pts, 450);
                         plot_ui.line(
                             Line::new(dec_raw)
                                 .name(format!("{} Raw", slot.label))
-                                .color(col.gamma_multiply(if app.cal72_show_temp_decoupled {
-                                    0.62
-                                } else {
-                                    1.0
-                                }))
+                                .color(col.gamma_multiply(
+                                    if is_cal72_key && app.cal72_show_temp_decoupled {
+                                        0.62
+                                    } else {
+                                        1.0
+                                    },
+                                ))
                                 .width(1.8_f32),
                         );
                         if raw_pts.len() <= 120 {
@@ -1100,7 +1145,8 @@ impl Cal72MonitorPanel {
                             );
                         }
 
-                        if app.cal72_show_temp_decoupled
+                        if is_cal72_key
+                            && app.cal72_show_temp_decoupled
                             && slot.analysis.temp_compensated_trace.len() >= 2
                         {
                             let comp_pts: Vec<[f64; 2]> = slot
@@ -1124,23 +1170,30 @@ impl Cal72MonitorPanel {
 
             // --- STACK 2: Internal Temperature (`TEMP?` °C) ---
             ui.label(
-                RichText::new(
-                    "2. Internal Multimeter Temperature (TEMP? °C)  •  Dotted Line: Focus Unit Modal TEMP?",
-                )
+                RichText::new(format!(
+                    "2. {meters_summary} — Internal Multimeter Temperature (TEMP? °C)"
+                ))
                 .size(12.5)
                 .strong()
-                .color(pal.text_secondary),
+                .color(pal.text_primary),
             );
-            Plot::new("cal72_stack_temp")
+            interactive_plot("cal72_stack_temp", nonce)
                 .height(92.0)
-                .show_background(false)
-                .show_grid([true, true])
                 .grid_spacing(18.0..=40.0)
                 .y_axis_min_width(54.0)
                 .link_cursor(time_link, [true, false])
                 .link_axis(time_link, [true, false])
                 .y_axis_label("°C")
                 .show(ui, |plot_ui| {
+                    apply_plot_zoom_and_preset_bounds(
+                        plot_ui,
+                        "cal72_stack_temp",
+                        nonce,
+                        (0.0, max_x),
+                        (30.0, 45.0),
+                        preset_x,
+                        None,
+                    );
                     for (i, slot) in app.cal72_slots.iter().enumerate() {
                         if !slot.visible_on_plot || slot.samples.is_empty() {
                             continue;
@@ -1170,115 +1223,141 @@ impl Cal72MonitorPanel {
                     }
                 });
 
-            ui.add_space(5.0);
-
-            // --- STACK 3: 10V Short-Term RMS Noise & NPLC 1/100 Aperture Linearity ---
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(
-                        "3. A3 ADC Short-Term Noise & NPLC Linearity (Dashed Amber: Watch Limit)",
-                    )
-                    .size(12.5)
-                    .strong()
-                    .color(pal.text_secondary),
-                );
-                ui.selectable_value(&mut app.cal72_noise_submode, 0, "10 V RMS Noise (ppm)");
-                ui.selectable_value(
-                    &mut app.cal72_noise_submode,
-                    1,
-                    "NPLC 1 vs 100 Offset (ppm)",
-                );
-                ui.selectable_value(&mut app.cal72_noise_submode, 2, "1-Step Allan σy (ppm)");
+            // Only show Stack 3 when at least one slot actually recorded front-short noise/linearity data!
+            let any_noise_data = app.cal72_slots.iter().any(|s| {
+                s.visible_on_plot
+                    && s.samples.iter().any(|p| {
+                        p.rms_noise_ppm.is_some()
+                            || p.nplc1_vs_100_ppm.is_some()
+                            || p.allan_dev_ppm.is_some()
+                    })
             });
 
-            let y3_lbl = match app.cal72_noise_submode {
-                0 => "ppm",
-                1 => "Δ ppm",
-                _ => "σy ppm",
-            };
-            Plot::new("cal72_stack_noise")
-                .height(94.0)
-                .show_background(false)
-                .show_grid([true, true])
-                .grid_spacing(18.0..=40.0)
-                .y_axis_min_width(54.0)
-                .link_cursor(time_link, [true, false])
-                .link_axis(time_link, [true, false])
-                .x_axis_label(x_label)
-                .y_axis_label(y3_lbl)
-                .show(ui, |plot_ui| {
-                    if app.cal72_noise_submode == 0 {
-                        plot_ui.hline(
-                            HLine::new(NOISE_WATCH_NPLC100_PPM)
-                                .name("0.025 ppm Watch (250 nV)")
-                                .color(pal.weak)
-                                .style(LineStyle::Dashed { length: 5.0 }),
-                        );
-                    } else if app.cal72_noise_submode == 1 {
-                        plot_ui.hline(
-                            HLine::new(APERTURE_OFFSET_WATCH_PPM)
-                                .name("+0.25 ppm Linearity Watch")
-                                .color(pal.weak)
-                                .style(LineStyle::Dashed { length: 5.0 }),
-                        );
-                        plot_ui.hline(
-                            HLine::new(-APERTURE_OFFSET_WATCH_PPM)
-                                .name("-0.25 ppm Linearity Watch")
-                                .color(pal.weak)
-                                .style(LineStyle::Dashed { length: 5.0 }),
-                        );
-                    }
-
-                    for (i, slot) in app.cal72_slots.iter().enumerate() {
-                        if !slot.visible_on_plot || slot.samples.is_empty() {
-                            continue;
-                        }
-                        let col = Self::slot_color(i, pal.is_dark);
-                        let pts: Vec<[f64; 2]> = slot
-                            .samples
-                            .iter()
-                            .filter_map(|s| {
-                                let y = match app.cal72_noise_submode {
-                                    0 => s.rms_noise_ppm?,
-                                    1 => s.nplc1_vs_100_ppm?,
-                                    _ => s.allan_dev_ppm?,
-                                };
-                                Some([s.elapsed_hours * x_scale, y])
-                            })
-                            .collect();
-                        if !pts.is_empty() {
-                            plot_ui.line(
-                                Line::new(pts.clone())
-                                    .name(slot.label.clone())
-                                    .color(col)
-                                    .width(1.9_f32),
-                            );
-                            plot_ui.points(
-                                Points::new(pts)
-                                    .color(col)
-                                    .radius(3.4_f32)
-                                    .shape(MarkerShape::Diamond),
-                            );
-                        }
-                    }
+            if any_noise_data {
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "3. {meters_summary} — Zero-Short ADC Noise & Linearity"
+                        ))
+                        .size(12.5)
+                        .strong()
+                        .color(pal.text_primary),
+                    );
+                    ui.selectable_value(&mut app.cal72_noise_submode, 0, "10 V RMS Noise (ppm)");
+                    ui.selectable_value(
+                        &mut app.cal72_noise_submode,
+                        1,
+                        "NPLC 1 vs 100 Offset (ppm)",
+                    );
+                    ui.selectable_value(&mut app.cal72_noise_submode, 2, "1-Step Allan σy (ppm)");
                 });
+
+                let y3_lbl = match app.cal72_noise_submode {
+                    0 => "ppm",
+                    1 => "Δ ppm",
+                    _ => "σy ppm",
+                };
+                interactive_plot("cal72_stack_noise", nonce)
+                    .height(92.0)
+                    .grid_spacing(18.0..=40.0)
+                    .y_axis_min_width(54.0)
+                    .link_cursor(time_link, [true, false])
+                    .link_axis(time_link, [true, false])
+                    .x_axis_label(x_label)
+                    .y_axis_label(y3_lbl)
+                    .show(ui, |plot_ui| {
+                        apply_plot_zoom_and_preset_bounds(
+                            plot_ui,
+                            "cal72_stack_noise",
+                            nonce,
+                            (0.0, max_x),
+                            (-0.3, 0.3),
+                            preset_x,
+                            None,
+                        );
+                        if app.cal72_noise_submode == 0 {
+                            plot_ui.hline(
+                                HLine::new(NOISE_WATCH_NPLC100_PPM)
+                                    .name("0.025 ppm Watch (250 nV)")
+                                    .color(pal.weak)
+                                    .style(LineStyle::Dashed { length: 5.0 }),
+                            );
+                        } else if app.cal72_noise_submode == 1 {
+                            plot_ui.hline(
+                                HLine::new(APERTURE_OFFSET_WATCH_PPM)
+                                    .name("+0.25 ppm Linearity Watch")
+                                    .color(pal.weak)
+                                    .style(LineStyle::Dashed { length: 5.0 }),
+                            );
+                            plot_ui.hline(
+                                HLine::new(-APERTURE_OFFSET_WATCH_PPM)
+                                    .name("-0.25 ppm Linearity Watch")
+                                    .color(pal.weak)
+                                    .style(LineStyle::Dashed { length: 5.0 }),
+                            );
+                        }
+
+                        for (i, slot) in app.cal72_slots.iter().enumerate() {
+                            if !slot.visible_on_plot || slot.samples.is_empty() {
+                                continue;
+                            }
+                            let col = Self::slot_color(i, pal.is_dark);
+                            let pts: Vec<[f64; 2]> = slot
+                                .samples
+                                .iter()
+                                .filter_map(|s| {
+                                    let y = match app.cal72_noise_submode {
+                                        0 => s.rms_noise_ppm?,
+                                        1 => s.nplc1_vs_100_ppm?,
+                                        _ => s.allan_dev_ppm?,
+                                    };
+                                    Some([s.elapsed_hours * x_scale, y])
+                                })
+                                .collect();
+                            if !pts.is_empty() {
+                                plot_ui.line(
+                                    Line::new(pts.clone())
+                                        .name(slot.label.clone())
+                                        .color(col)
+                                        .width(1.9_f32),
+                                );
+                                plot_ui.points(
+                                    Points::new(pts)
+                                        .color(col)
+                                        .radius(3.4_f32)
+                                        .shape(MarkerShape::Diamond),
+                                );
+                            }
+                        }
+                    });
+            }
 
             // --- STACK 4: Detrended CAL? 72 vs TEMP? Scatter & Tempco Fit ---
             if app.cal72_show_tempco_scatter {
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(
-                        "4. Time-Detrended CAL? 72 vs Internal Temperature (TEMP?) — Isolates Pure Thermal Coefficient β (ppm/°C)",
-                    )
+                    RichText::new(format!(
+                        "4. {meters_summary} — Time-Detrended {active_const_title} ppms vs TEMP? (°C)"
+                    ))
                     .size(12.5)
                     .strong()
-                    .color(pal.text_secondary),
+                    .color(pal.text_primary),
                 );
-                Plot::new("cal72_stack_tempco_scatter")
-                    .height(135.0)
+                interactive_plot("cal72_stack_tempco_scatter", nonce)
+                    .height(145.0)
                     .x_axis_label("Internal Temperature TEMP? (°C)")
-                    .y_axis_label("Time-Detrended Δ CAL? 72 (ppm)")
+                    .y_axis_label("Time-Detrended Δ ppm")
                     .show(ui, |plot_ui| {
+                        apply_plot_zoom_and_preset_bounds(
+                            plot_ui,
+                            "cal72_stack_tempco_scatter",
+                            nonce,
+                            (30.0, 45.0),
+                            (min_y_obs * 1.15, max_y_obs * 1.15),
+                            None,
+                            preset_y,
+                        );
                         for (i, slot) in app.cal72_slots.iter().enumerate() {
                             if !slot.visible_on_plot || slot.samples.is_empty() {
                                 continue;
@@ -1326,7 +1405,8 @@ impl Cal72MonitorPanel {
     }
 
     fn show_per_unit_stacked_cards(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        let time_link = egui::Id::new("cal72_per_unit_linked_x");
+        let nonce = app.cal72_plot_bounds_nonce;
+        let time_link = egui::Id::new(("cal72_per_unit_linked_x", nonce));
         let x_scale = if app.cal72_plot_x_days {
             1.0 / 24.0
         } else {
@@ -1337,6 +1417,7 @@ impl Cal72MonitorPanel {
         } else {
             "Elapsed Time (Hours)"
         };
+        let preset_y = app.cal72_y_scale_preset.map(|sp| (-sp, sp));
         let mut open_idx: Option<usize> = None;
 
         for i in 0..app.cal72_slots.len() {
@@ -1361,12 +1442,20 @@ impl Cal72MonitorPanel {
                         let (r, _) =
                             ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                         ui.painter().circle_filled(r.center(), 5.0, col);
-                        ui.label(RichText::new(&slot.label).strong().color(col));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} — {}",
+                                slot.label,
+                                constant_short_title(&app.cal72_monitor_constant_key)
+                            ))
+                            .strong()
+                            .color(col),
+                        );
                         let (v_fg, v_bg) = Self::verdict_colors(a.verdict, pal);
                         draw_pill(ui, a.verdict.badge_text(), v_fg, v_bg);
 
                         let summary_txt = format!(
-                            "Temp-Norm U180: {}  •  Tempco: {}  •  Modal T: {}  •  Noise: {}",
+                            "Temp-Norm: {}  •  Tempco: {}  •  Modal T: {}  •  Noise: {}",
                             a.temp_decoupled_ppm_per_day
                                 .map(|v| format!("{v:+.3} ppm/d"))
                                 .unwrap_or_else(|| "—".into()),
@@ -1388,7 +1477,7 @@ impl Cal72MonitorPanel {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .button(RichText::new("Open Deep Analyzer ->").strong())
+                                .button(RichText::new("Open 2x2 Analyzer ->").strong())
                                 .clicked()
                             {
                                 open_idx = Some(i);
@@ -1396,17 +1485,36 @@ impl Cal72MonitorPanel {
                         });
                     });
 
+                    let c0 = slot
+                        .samples
+                        .iter()
+                        .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
+                        .filter(|v| v.abs() > 1e-15)
+                        .unwrap_or(1.0);
                     let raw_pts: Vec<[f64; 2]> = slot
                         .samples
                         .iter()
-                        .map(|s| [s.elapsed_hours * x_scale, s.cal72_ppm])
+                        .filter_map(|s| {
+                            let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
+                            Some([s.elapsed_hours * x_scale, ((cv - c0) / c0) * 1e6])
+                        })
                         .collect();
-                    let max_x = raw_pts.last().map(|p| p[0]).unwrap_or(0.0);
+                    let max_x = raw_pts.last().map(|p| p[0]).unwrap_or(0.0).max(0.1);
+                    let max_abs_y = raw_pts.iter().map(|p| p[1].abs()).fold(0.1_f64, f64::max);
 
-                    Plot::new(format!("cal72_unit_card_plot_{i}"))
-                        .height(86.0)
-                        .show_background(false)
-                        .show_grid([true, true])
+                    let unit_plot_ids = [
+                        "cal72_unit_card_plot_0",
+                        "cal72_unit_card_plot_1",
+                        "cal72_unit_card_plot_2",
+                        "cal72_unit_card_plot_3",
+                        "cal72_unit_card_plot_4",
+                        "cal72_unit_card_plot_5",
+                        "cal72_unit_card_plot_6",
+                        "cal72_unit_card_plot_7",
+                    ];
+                    let pid = unit_plot_ids[i % unit_plot_ids.len()];
+                    interactive_plot(pid, nonce)
+                        .height(92.0)
                         .grid_spacing(18.0..=38.0)
                         .y_axis_min_width(52.0)
                         .link_cursor(time_link, [true, false])
@@ -1414,21 +1522,26 @@ impl Cal72MonitorPanel {
                         .x_axis_label(x_lbl)
                         .y_axis_label("Δ ppm")
                         .show(ui, |plot_ui| {
+                            apply_plot_zoom_and_preset_bounds(
+                                plot_ui,
+                                pid,
+                                nonce,
+                                (0.0, max_x),
+                                (-max_abs_y * 1.15, max_abs_y * 1.15),
+                                None,
+                                preset_y,
+                            );
                             plot_ui.hline(
                                 HLine::new(0.0)
                                     .color(pal.border_strong)
                                     .style(LineStyle::Dashed { length: 4.0 }),
                             );
-                            let max_abs_y =
-                                raw_pts.iter().map(|p| p[1].abs()).fold(0.0_f64, f64::max);
-                            // Draw the SN18A cone only when unit excursion approaches >= 25% of the limit
-                            // so sub-0.1 ppm reference-grade units keep full vertical resolution!
                             let max_d = if app.cal72_plot_x_days {
                                 max_x
                             } else {
                                 max_x / 24.0
                             };
-                            let bound = SN18A_MAX_DRIFT_PPM_PER_DAY * max_d;
+                            let bound = app.cal72_drift_limit_ppm_day * max_d;
                             if app.cal72_show_sn18a_cone && max_x > 0.0 && max_abs_y >= 0.25 * bound
                             {
                                 plot_ui.polygon(
@@ -1463,7 +1576,9 @@ impl Cal72MonitorPanel {
                                     plot_ui.points(Points::new(raw_pts).color(col).radius(2.8_f32));
                                 }
                             }
-                            if app.cal72_show_temp_decoupled && a.temp_compensated_trace.len() >= 2
+                            if app.cal72_monitor_constant_key.eq_ignore_ascii_case("CAL72")
+                                && app.cal72_show_temp_decoupled
+                                && a.temp_compensated_trace.len() >= 2
                             {
                                 let comp_pts: Vec<[f64; 2]> = a
                                     .temp_compensated_trace
@@ -1542,9 +1657,10 @@ impl Cal72MonitorPanel {
 
     fn show_summary_matrix(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         ui.label(
-            RichText::new(
-                "Click any unit row to inspect its modal temperature projections, rolling window fits, and CSV log. Service Note 3458A-18A fail limit: ±0.43 ppm/day.",
-            )
+            RichText::new(format!(
+                "Click any unit row to inspect its modal temperature projections, rolling window fits, and CSV log. Active drift watch limit: ±{:.3} ppm/day (HP SN18A = ±0.43 ppm/day).",
+                app.cal72_drift_limit_ppm_day
+            ))
             .size(12.5)
             .color(pal.text_muted),
         );
@@ -1635,9 +1751,9 @@ impl Cal72MonitorPanel {
                     });
                     row.col(|ui| {
                         if let Some(alpha) = a.temp_decoupled_ppm_per_day {
-                            let col = if alpha.abs() > SN18A_MAX_DRIFT_PPM_PER_DAY {
+                            let col = if alpha.abs() > app.cal72_drift_limit_ppm_day {
                                 pal.bad
-                            } else if alpha.abs() > 0.20 {
+                            } else if alpha.abs() > app.cal72_drift_limit_ppm_day * 0.60 {
                                 pal.weak
                             } else {
                                 pal.good

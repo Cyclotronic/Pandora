@@ -15,11 +15,11 @@ use crate::updater::{
 };
 use crate::AppFlavor;
 use cal5700_core::{
-    analyze_slot, analyze_slot_deep, ingest_external_log_str_with_format, renormalize_samples,
-    write_all_samples_csv, AnalysisWindowMode, AnalysisWindowSpec, CableHarnessMode,
-    Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis, CalibrationPhase, EngineChannels,
-    EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LogLevel, OperatorGate,
-    RangePointResult, RunConfiguration, WebSecurityConfig,
+    analyze_slot_deep, analyze_slot_with_limit, ingest_external_log_str_with_format,
+    renormalize_samples, write_all_samples_csv, AnalysisWindowMode, AnalysisWindowSpec,
+    CableHarnessMode, Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis, CalibrationPhase,
+    EngineChannels, EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LogLevel,
+    OperatorGate, RangePointResult, RunConfiguration, WebSecurityConfig, DEFAULT_WEB_PORT,
 };
 use cal5700_instruments::{CalibratorLiveState, Meter3458ALiveState};
 use cal5700_transport::BusEvent;
@@ -77,6 +77,7 @@ pub struct SharedWebSnapshot {
 impl SharedWebSnapshot {
     pub fn new(app_flavor: AppFlavor, start_in_sim: bool) -> Self {
         let cal72_config = Cal72MonitorConfig::new_with_mode(start_in_sim);
+        let lim = cal72_config.drift_limit_ppm_per_day;
         let cal72_slots = cal72_config
             .slots
             .iter()
@@ -85,7 +86,7 @@ impl SharedWebSnapshot {
                 label: s.label.clone(),
                 enabled: s.enabled,
                 samples: Vec::new(),
-                analysis: analyze_slot(&s.slot_id, &[]),
+                analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
             })
             .collect();
         let security = WebSecurityConfig {
@@ -186,6 +187,7 @@ impl SharedWebSnapshot {
                 slot_data,
             } => {
                 if let Some(cfg) = config {
+                    let lim = cfg.drift_limit_ppm_per_day;
                     self.cal72_config = cfg.clone();
                     self.cal72_slots = cfg
                         .slots
@@ -195,7 +197,7 @@ impl SharedWebSnapshot {
                             label: s.label.clone(),
                             enabled: s.enabled,
                             samples: Vec::new(),
-                            analysis: analyze_slot(&s.slot_id, &[]),
+                            analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
                         })
                         .collect();
                 }
@@ -259,7 +261,38 @@ impl Drop for WebServerHandle {
     }
 }
 
-/// Starts the embedded HTTP/JSON web server on `bind_addr` (e.g. `"127.0.0.1:8750"` or `"0.0.0.0:8750"`).
+/// Starts the embedded HTTP/JSON web server, automatically stepping to `6381..=6389` if the default
+/// port `6380` is already bound by a sibling tool or background OS service.
+pub fn spawn_web_server_with_port_fallback(
+    bind_addr: &str,
+    shared: Arc<RwLock<SharedWebSnapshot>>,
+    channels: EngineChannels,
+) -> Result<(WebServerHandle, Option<String>), String> {
+    match spawn_web_server(bind_addr, shared.clone(), channels.clone()) {
+        Ok(h) => Ok((h, None)),
+        Err(first_err) => {
+            if let Some((host, port_s)) = bind_addr.rsplit_once(':') {
+                if port_s.trim().parse::<u16>() == Ok(DEFAULT_WEB_PORT) {
+                    for alt_p in (DEFAULT_WEB_PORT + 1)..=(DEFAULT_WEB_PORT + 9) {
+                        let candidate = format!("{}:{alt_p}", host.trim());
+                        if let Ok(h) =
+                            spawn_web_server(&candidate, shared.clone(), channels.clone())
+                        {
+                            let note = format!(
+                                "Port {DEFAULT_WEB_PORT} already in use; bound Web UI on {}",
+                                h.bound_addr
+                            );
+                            return Ok((h, Some(note)));
+                        }
+                    }
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
+/// Starts the embedded HTTP/JSON web server on `bind_addr` (e.g. `"127.0.0.1:6380"` or `"0.0.0.0:6380"`).
 pub fn spawn_web_server(
     bind_addr: &str,
     shared: Arc<RwLock<SharedWebSnapshot>>,
@@ -313,13 +346,31 @@ pub fn spawn_web_server(
 }
 
 /// Runs `cal5700` in pure headless daemon mode (no X11/Wayland/OpenGL required — ideal for
-/// Raspberry Pi or Linux lab servers), serving the Web UI until `Ctrl+C` or process termination.
+/// Raspberry Pi, Linux `systemd`, or Windows Services), serving the Web UI until `stop_signal` or termination.
 pub fn run_headless_web_daemon(
     flavor: AppFlavor,
     bind_override: Option<String>,
     start_in_sim: bool,
     fresh_session: bool,
     store_path: PathBuf,
+) -> Result<(), String> {
+    run_headless_web_daemon_until_stop(
+        flavor,
+        bind_override,
+        start_in_sim,
+        fresh_session,
+        store_path,
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
+pub fn run_headless_web_daemon_until_stop(
+    flavor: AppFlavor,
+    bind_override: Option<String>,
+    start_in_sim: bool,
+    fresh_session: bool,
+    store_path: PathBuf,
+    stop_signal: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let store = UserProfilesStore::load_for_flavor(&store_path, flavor);
     let channels = cal5700_core::spawn_engine();
@@ -370,16 +421,17 @@ pub fn run_headless_web_daemon(
     }
 
     let bind = bind_override.unwrap_or(default_bind);
-    let _srv = spawn_web_server(&bind, shared.clone(), channels.clone())?;
+    let (mut srv, _) =
+        spawn_web_server_with_port_fallback(&bind, shared.clone(), channels.clone())?;
     println!(
         "{} headless server listening on http://{} (PIN required: {})",
         flavor.bin_name(),
-        _srv.bound_addr,
+        srv.bound_addr,
         has_pin
     );
 
-    loop {
-        match channels.recv_event_timeout(Duration::from_millis(250)) {
+    while !stop_signal.load(Ordering::SeqCst) {
+        match channels.recv_event_timeout(Duration::from_millis(200)) {
             Ok(Some(ev)) => {
                 shared
                     .write()
@@ -390,6 +442,11 @@ pub fn run_headless_web_daemon(
             Err(_) => break,
         }
     }
+
+    // Graceful service shutdown: place instruments in LOCAL / STANDBY and close HTTP socket
+    channels.trigger_emergency_standby();
+    let _ = channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
+    srv.stop();
     Ok(())
 }
 
@@ -431,6 +488,10 @@ struct AuthPinReq {
 #[derive(Deserialize)]
 struct DeepReq {
     slot_idx: usize,
+    #[serde(default = "default_const_key")]
+    constant_key: String,
+    #[serde(default = "default_true")]
+    compensate_ltz_steps: bool,
     #[serde(default)]
     mode: String,
     #[serde(default)]
@@ -443,6 +504,14 @@ struct DeepReq {
     iso_target_c: Option<f64>,
     #[serde(default = "default_iso_tol")]
     iso_tol_c: f64,
+}
+
+fn default_const_key() -> String {
+    "CAL72".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_iso_tol() -> f64 {
@@ -632,6 +701,10 @@ fn handle_http_connection(
                 iso_target_temp_c: req.iso_target_c,
                 iso_tolerance_c: req.iso_tol_c.clamp(0.01, 2.0),
                 lab_temp_guard_plus_minus_c: 1.0,
+                constant_key: req.constant_key,
+                compensate_ltz_steps: req.compensate_ltz_steps,
+                drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
+                ..AnalysisWindowSpec::default()
             };
             let deep = analyze_slot_deep(&slot.slot_id, &slot.samples, &spec);
             let js = serde_json::to_string(&deep).unwrap_or_else(|_| "{}".into());
@@ -773,6 +846,7 @@ fn handle_http_connection(
                 "wingpib" => ExternalLogFormat::IanJohnstonWinGpib,
                 "3458a_diag" => ExternalLogFormat::Tin3458aDiag,
                 "x18" => ExternalLogFormat::XdevsX18Dsv,
+                "xdevs_legacy" => ExternalLogFormat::XdevsLegacyKeyValDsv,
                 "testcontroller" => ExternalLogFormat::TestController,
                 "generic" => ExternalLogFormat::GenericDelimited,
                 _ => ExternalLogFormat::AutoDetect,
@@ -1003,20 +1077,30 @@ mod tests {
     #[test]
     fn web_security_salted_sha256_pin_hash_verify_and_clear() {
         let mut sec = WebSecurityConfig::default();
-        assert!(!sec.has_pin());
-        assert!(sec.verify_pin(""));
+        // Default port 6380, enabled on launch, with factory-default PIN "901" (and "0901" alias)
+        assert!(sec.enabled);
+        assert_eq!(sec.bind_addr, "127.0.0.1:6380");
+        assert!(sec.has_pin());
+        assert!(sec.is_using_default_pin());
+        assert!(sec.verify_pin("901"));
+        assert!(sec.verify_pin("0901"));
+        assert!(!sec.verify_pin("0000"));
 
         sec.set_pin("4829");
         assert!(sec.has_pin());
+        assert!(!sec.is_using_default_pin());
         assert!(!sec.pin_salt_hex.is_empty());
         assert!(!sec.pin_sha256_hex.as_deref().unwrap_or("").contains("4829"));
         assert!(sec.verify_pin("4829"));
         assert!(sec.verify_pin(" 4829 "));
+        assert!(!sec.verify_pin("901"));
+        assert!(!sec.verify_pin("0901"));
         assert!(!sec.verify_pin("9999"));
         assert!(!sec.verify_pin("48290"));
 
         sec.clear_pin();
         assert!(!sec.has_pin());
+        assert!(sec.verify_pin(""));
         assert!(sec.pin_sha256_hex.is_none());
     }
 
