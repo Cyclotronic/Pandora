@@ -279,7 +279,7 @@ fn is_valid_linux_username(user: &str) -> bool {
     first_ok && rest_ok
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn encode_powershell_utf16le_base64(script: &str) -> String {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bytes = Vec::with_capacity(script.len() * 2);
@@ -308,7 +308,7 @@ fn encode_powershell_utf16le_base64(script: &str) -> String {
     out
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn is_windows_access_denied(combined: &str) -> bool {
     let lower = combined.to_ascii_lowercase();
     lower.contains("access is denied")
