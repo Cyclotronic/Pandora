@@ -1,14 +1,19 @@
-//! Landscape A4 Vector PDF Certificate (`printpdf`) + CSV/JSON Exporter.
+//! Landscape A4 Vector PDF Calibration Certificate (`printpdf`) + CSV/JSON Exporter.
+//! Generates dedicated single-stage ISO-style `As-Found` and (when adjustments were performed)
+//! `As-Returned` calibration reports with human function names, nominal test points, actual UUT
+//! output, reference standard reading in matched units, relative deviation (ppm), full expanded
+//! measurement uncertainty $U(k=2)$ (combining DMM/reference spec and Type A repeatability),
+//! UUT specification (ppm), and TUR.
 
 use crate::protocol::{RangePointResult, RunConfiguration};
-use crate::SpecGrade;
+use crate::{SampleBurstStats, SpecGrade};
 use chrono::Utc;
 use printpdf::path::{PaintMode, WindingOrder};
 use printpdf::*;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -19,6 +24,30 @@ pub enum ReportError {
     Json(#[from] serde_json::Error),
     #[error("PDF generation error: {0}")]
     Pdf(String),
+}
+
+/// Which single metrological state a calibration certificate represents.
+/// Pre-adjustment (`AsFound`) and post-adjustment (`AsReturned`) are always separate reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateStage {
+    AsFound,
+    AsReturned,
+}
+
+impl CertificateStage {
+    pub const fn banner_title(self) -> &'static str {
+        match self {
+            Self::AsFound => "57XXCAL — AS-FOUND CALIBRATION & VERIFICATION CERTIFICATE",
+            Self::AsReturned => "57XXCAL — AS-RETURNED CALIBRATION & VERIFICATION CERTIFICATE",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::AsFound => "AS-FOUND",
+            Self::AsReturned => "AS-RETURNED",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,9 +68,13 @@ pub fn export_results_json(
             std::fs::create_dir_all(p)?;
         }
     }
+    let mut safe_config = config.clone();
+    if !safe_config.artifact_3458a.security_code.is_empty() {
+        safe_config.artifact_3458a.security_code = "<redacted>".to_string();
+    }
     let bundle = JsonBundle {
         generated_at_utc: Utc::now(),
-        config: config.clone(),
+        config: safe_config,
         total_points: results.len(),
         results: results.to_vec(),
     };
@@ -71,97 +104,87 @@ pub fn export_results_csv(
     let mut w = BufWriter::new(File::create(csv_path)?);
     writeln!(
         w,
-        "index,completed_at_utc,phase,function,range_token,point_label,nominal,unit,freq_hz,spec_ppm,ref_uncert_ppm,tur,pre_mean,pre_mean_ppm,pre_stdev_ppm,pre_slope_ppm_per_read,pre_trending,pre_outliers,pre_pct_of_spec,pre_grade,applied_adjustment,post_mean,post_mean_ppm,post_stdev_ppm,post_slope_ppm_per_read,post_trending,post_outliers,post_pct_of_spec,post_grade,notes"
+        "index,completed_at_utc,phase,function,test_point,uut_output,unit,freq_hz,as_found_std_reading,as_found_rel_dev_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,notes"
     )?;
 
     for r in results {
         let pre = &r.pre_stats;
-        let pre_outliers = if pre.outlier_indices.is_empty() {
-            String::new()
-        } else {
-            format!("{:?}", pre.outlier_indices)
-        };
-        let post_mean = r
-            .post_stats
-            .as_ref()
-            .map(|s| s.mean.to_string())
+        let pre_u_meas = r
+            .measurement_uncert_ppm(pre)
+            .map(|v| format!("{v:.4}"))
             .unwrap_or_default();
-        let post_mean_ppm = r
-            .post_stats
-            .as_ref()
-            .map(|s| s.mean_ppm.to_string())
+        let pre_tot_u = r.total_uncertainty_ppm(pre);
+        let pre_pct = r.stage_pct_of_total_uncert(pre);
+        let pre_g = r.stage_grade_by_total_uncert(pre);
+        let ref_uncert = r
+            .ref_uncert_ppm
+            .map(|v| format!("{v:.4}"))
             .unwrap_or_default();
-        let post_stdev_ppm = r
-            .post_stats
-            .as_ref()
-            .map(|s| s.stdev_ppm.to_string())
+        let tur = r
+            .stage_tur(pre)
+            .or(r.tur)
+            .map(|v| format!("{v:.3}"))
             .unwrap_or_default();
-        let post_slope = r
-            .post_stats
-            .as_ref()
-            .map(|s| s.slope_ppm_per_read.to_string())
-            .unwrap_or_default();
-        let post_trending = r
-            .post_stats
-            .as_ref()
-            .map(|s| s.is_trending.to_string())
-            .unwrap_or_default();
-        let post_outliers = r
-            .post_stats
-            .as_ref()
-            .map(|s| {
-                if s.outlier_indices.is_empty() {
-                    String::new()
-                } else {
-                    format!("{:?}", s.outlier_indices)
-                }
-            })
-            .unwrap_or_default();
-        let post_pct = r
-            .pct_of_spec_post
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let post_grade = r.post_grade.map(|g| format!("{g:?}")).unwrap_or_default();
         let applied_adj = r
             .applied_adjustment
             .map(|v| v.to_string())
             .unwrap_or_default();
-        let ref_uncert = r.ref_uncert_ppm.map(|v| v.to_string()).unwrap_or_default();
-        let tur = r.tur.map(|v| v.to_string()).unwrap_or_default();
+
+        let (post_mean, post_dev, post_u, post_tot_u, post_pct, post_grade) =
+            match r.post_stats.as_ref() {
+                Some(ps) => (
+                    ps.mean.to_string(),
+                    format!("{:.4}", ps.mean_ppm),
+                    r.measurement_uncert_ppm(ps)
+                        .map(|v| format!("{v:.4}"))
+                        .unwrap_or_default(),
+                    format!("{:.4}", r.total_uncertainty_ppm(ps)),
+                    format!("{:.2}", r.stage_pct_of_total_uncert(ps)),
+                    format!("{:?}", r.stage_grade_by_total_uncert(ps)),
+                ),
+                None => (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ),
+            };
 
         writeln!(
             w,
-            "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{},{},{},{},{},{}",
-            r.index,
+            "{},{},{:?},{},{},{},{},{},{},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{},{:?},{},{},{},{},{}",
+            r.index + 1,
             r.completed_at.to_rfc3339(),
             r.phase,
-            esc_csv(&r.function),
-            esc_csv(&r.range_token),
-            esc_csv(&r.point_label),
+            esc_csv(r.human_function_name()),
+            esc_csv(&r.clean_test_point(true)),
             r.nominal,
             esc_csv(&r.unit),
             r.freq_hz,
-            r.spec_ppm,
-            ref_uncert,
-            tur,
             pre.mean,
             pre.mean_ppm,
-            pre.stdev_ppm,
-            pre.slope_ppm_per_read,
-            pre.is_trending,
-            esc_csv(&pre_outliers),
-            r.pct_of_spec_pre,
-            r.pre_grade,
+            pre_u_meas,
+            r.spec_ppm,
+            pre_tot_u,
+            ref_uncert,
+            tur,
+            pre_pct,
+            pre_g,
             applied_adj,
             post_mean,
-            post_mean_ppm,
-            post_stdev_ppm,
-            post_slope,
-            post_trending,
-            esc_csv(&post_outliers),
+            post_dev,
+            post_u,
+            post_tot_u,
             post_pct,
             post_grade,
-            esc_csv(&r.notes)
+            r.stage_verdict(pre),
+            esc_csv(&r.spec_source),
+            esc_csv(&r.skipped_reason.clone().unwrap_or_default()),
+            pre.readings.len(),
+            pre.discarded_readings.len(),
+            esc_csv(&r.notes),
         )?;
     }
     w.flush()?;
@@ -270,6 +293,25 @@ fn draw_dashed_hline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_dashed_vline(
+    layer: &PdfLayerReference,
+    x: f32,
+    y0: f32,
+    y1: f32,
+    dash_mm: f32,
+    gap_mm: f32,
+    color: Color,
+    thickness_pt: f32,
+) {
+    let mut y = y0;
+    while y < y1 {
+        let end = (y + dash_mm).min(y1);
+        draw_line_seg(layer, x, y, x, end, color.clone(), thickness_pt);
+        y += dash_mm + gap_mm;
+    }
+}
+
 fn draw_diamond(layer: &PdfLayerReference, cx: f32, cy: f32, r: f32, color: Color) {
     layer.set_fill_color(color);
     let poly = Polygon {
@@ -285,11 +327,103 @@ fn draw_diamond(layer: &PdfLayerReference, cx: f32, cy: f32, r: f32, color: Colo
     layer.add_polygon(poly);
 }
 
+/// Generates `As-Found` PDF at `primary_output_path`, and when any point in `results` includes
+/// post-adjustment measurements (`post_stats.is_some()`), also generates a separate `As-Returned`
+/// PDF alongside it. Returns all written PDF paths.
+pub fn generate_pdf_reports_for_session(
+    results: &[RangePointResult],
+    config: &RunConfiguration,
+    calibrator_id: &str,
+    meter_id: &str,
+    primary_output_path: &Path,
+) -> Result<Vec<PathBuf>, ReportError> {
+    generate_stage_pdf_report(
+        results,
+        config,
+        calibrator_id,
+        meter_id,
+        CertificateStage::AsFound,
+        primary_output_path,
+    )?;
+    let mut written = vec![primary_output_path.to_path_buf()];
+
+    if results.iter().any(|r| r.post_stats.is_some()) {
+        let stem = primary_output_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("cal5700_certificate");
+        let as_ret_name = if stem.contains("as_found") {
+            format!("{}.pdf", stem.replace("as_found", "as_returned"))
+        } else {
+            format!("{stem}_as_returned.pdf")
+        };
+        let as_ret_path = primary_output_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(as_ret_name);
+        generate_stage_pdf_report(
+            results,
+            config,
+            calibrator_id,
+            meter_id,
+            CertificateStage::AsReturned,
+            &as_ret_path,
+        )?;
+        written.push(as_ret_path);
+    }
+
+    Ok(written)
+}
+
 pub fn generate_pdf_report(
     results: &[RangePointResult],
     config: &RunConfiguration,
     calibrator_id: &str,
     meter_id: &str,
+    output_path: &Path,
+) -> Result<(), ReportError> {
+    generate_stage_pdf_report(
+        results,
+        config,
+        calibrator_id,
+        meter_id,
+        CertificateStage::AsFound,
+        output_path,
+    )
+}
+
+fn stage_row_view(
+    r: &RangePointResult,
+    stage: CertificateStage,
+) -> Option<(&SampleBurstStats, SpecGrade, f64, crate::ConformanceVerdict)> {
+    match stage {
+        CertificateStage::AsFound => {
+            let st = &r.pre_stats;
+            Some((
+                st,
+                r.stage_grade_by_total_uncert(st),
+                r.stage_pct_of_uut_spec(st),
+                r.stage_verdict(st),
+            ))
+        }
+        CertificateStage::AsReturned => {
+            let ps = r.post_stats.as_ref()?;
+            Some((
+                ps,
+                r.stage_grade_by_total_uncert(ps),
+                r.stage_pct_of_uut_spec(ps),
+                r.stage_verdict(ps),
+            ))
+        }
+    }
+}
+
+pub fn generate_stage_pdf_report(
+    results: &[RangePointResult],
+    config: &RunConfiguration,
+    calibrator_id: &str,
+    meter_id: &str,
+    stage: CertificateStage,
     output_path: &Path,
 ) -> Result<(), ReportError> {
     if let Some(p) = output_path.parent() {
@@ -298,27 +432,34 @@ pub fn generate_pdf_report(
         }
     }
 
+    let stage_rows: Vec<(
+        &RangePointResult,
+        &SampleBurstStats,
+        SpecGrade,
+        f64,
+        crate::ConformanceVerdict,
+    )> = results
+        .iter()
+        .filter_map(|r| stage_row_view(r, stage).map(|(st, g, pct, v)| (r, st, g, pct, v)))
+        .collect();
+
     let generated_ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
     let rows_per_table_page = 22usize;
-    let table_pages = if results.is_empty() {
+    let table_pages = if stage_rows.is_empty() {
         1
     } else {
-        results.len().div_ceil(rows_per_table_page)
+        stage_rows.len().div_ceil(rows_per_table_page)
     };
-    let chart_pages = if results.is_empty() { 0 } else { 1 };
-    let detail_pages = if results.is_empty() {
+    let chart_pages = if stage_rows.is_empty() { 0 } else { 1 };
+    let detail_pages = if stage_rows.is_empty() {
         0
     } else {
-        results.len().div_ceil(4)
+        stage_rows.len().div_ceil(4)
     };
     let total_pages = table_pages + chart_pages + detail_pages;
 
-    let (doc, page1, layer1) = PdfDocument::new(
-        "Cal5700 Metrology Calibration & Verification Certificate",
-        Mm(297.0),
-        Mm(210.0),
-        "Layer 1",
-    );
+    let (doc, page1, layer1) =
+        PdfDocument::new(stage.banner_title(), Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
         .add_builtin_font(BuiltinFont::Helvetica)
         .map_err(|e| ReportError::Pdf(e.to_string()))?;
@@ -334,23 +475,60 @@ pub fn generate_pdf_report(
     let mut cnt_weak = 0usize;
     let mut cnt_fail = 0usize;
     let mut cnt_bad = 0usize;
-    for r in results {
-        match r.effective_grade() {
+    let mut v_pass = 0usize;
+    let mut v_fail = 0usize;
+    let mut v_skip = 0usize;
+    let mut v_indet = 0usize;
+
+    for &(_r, _stats, g, _, v) in &stage_rows {
+        match g {
             SpecGrade::Good => cnt_good += 1,
             SpecGrade::Pass => cnt_pass += 1,
             SpecGrade::Weak => cnt_weak += 1,
             SpecGrade::Fail => cnt_fail += 1,
             SpecGrade::Bad => cnt_bad += 1,
         }
+        match v {
+            crate::ConformanceVerdict::Pass => v_pass += 1,
+            crate::ConformanceVerdict::Fail | crate::ConformanceVerdict::ConditionalFail => {
+                v_fail += 1
+            }
+            crate::ConformanceVerdict::NotTested => v_skip += 1,
+            crate::ConformanceVerdict::ConditionalPass
+            | crate::ConformanceVerdict::IndeterminateLowTur => v_indet += 1,
+        }
     }
-    let overall_ok = cnt_fail == 0 && cnt_bad == 0;
+
+    let expected_stage_count = if stage == CertificateStage::AsFound {
+        results.len()
+    } else {
+        stage_rows.len()
+    };
+    if stage_rows.len() < expected_stage_count {
+        v_skip += expected_stage_count - stage_rows.len();
+    }
+
+    let overall_text = if v_fail > 0 {
+        "OVERALL: FAIL"
+    } else if v_skip > 0 {
+        "OVERALL: INCOMPLETE"
+    } else if v_indet > 0 {
+        "OVERALL: INDETERMINATE"
+    } else if v_pass == expected_stage_count && expected_stage_count > 0 {
+        "OVERALL: PASS"
+    } else {
+        "OVERALL: INDETERMINATE"
+    };
+
+    let ref_tier_lbl = config.effective_meter_ref_tier().cert_label();
 
     let draw_footer = |layer: &PdfLayerReference, p_num: usize| {
         draw_line_seg(layer, 10.0, 12.0, 287.0, 12.0, rgb(0.75, 0.78, 0.82), 0.5);
         layer.set_fill_color(rgb(0.35, 0.38, 0.42));
         layer.use_text(
             format!(
-                "Generated by cal5700 | Fluke 5700/5720/5730A + HP 3458A Metrology Suite | {generated_ts} | Page {p_num} of {total_pages}"
+                "Generated by 57xxCal | {} Report | {generated_ts} | Page {p_num} of {total_pages}",
+                stage.short_label()
             ),
             7.5,
             Mm(10.0),
@@ -360,7 +538,7 @@ pub fn generate_pdf_report(
     };
 
     // ------------------------------------------------------------------------
-    // 1. Summary Table Pages
+    // 1. Summary Table Pages (Single-Stage ISO Metrology Layout)
     // ------------------------------------------------------------------------
     let mut current_page = page1;
     let mut current_layer = layer1;
@@ -377,71 +555,59 @@ pub fn generate_pdf_report(
         // Dark Navy Banner
         draw_filled_rect(&l, 10.0, 188.0, 277.0, 14.0, rgb(0.08, 0.12, 0.18));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        l.use_text(
-            "CAL5700 — FLUKE 5700/5720/5730A CALIBRATION & VERIFICATION CERTIFICATE",
-            12.5,
-            Mm(14.0),
-            Mm(193.5),
-            &font_bold,
-        );
+        l.use_text(stage.banner_title(), 11.8, Mm(14.0), Mm(193.5), &font_bold);
 
-        let badge_col = if overall_ok {
-            rgb(0.13, 0.72, 0.36)
-        } else {
-            rgb(0.86, 0.18, 0.18)
+        let badge_col = match overall_text {
+            "OVERALL: PASS" => rgb(0.13, 0.72, 0.36),
+            "OVERALL: FAIL" => rgb(0.86, 0.18, 0.18),
+            _ => rgb(0.85, 0.55, 0.08),
         };
-        draw_filled_rect(&l, 245.0, 190.5, 38.0, 9.0, badge_col);
+        draw_filled_rect(&l, 232.0, 190.5, 51.0, 9.0, badge_col);
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        l.use_text(
-            if overall_ok {
-                "OVERALL: PASS"
-            } else {
-                "OVERALL: FAIL"
-            },
-            8.5,
-            Mm(248.5),
-            Mm(193.8),
-            &font_bold,
-        );
+        l.use_text(overall_text, 8.2, Mm(234.5), Mm(193.8), &font_bold);
 
         // Metadata Box
         draw_filled_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.95, 0.96, 0.98));
         draw_stroked_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.78, 0.81, 0.86), 0.5);
         l.set_fill_color(rgb(0.10, 0.12, 0.16));
-        let mode_str = if config.perform_adjustment {
-            "CLOSED-LOOP ADJUSTMENT (TW1..TW60)"
-        } else {
-            "AS-FOUND / PERFORMANCE VERIFICATION"
-        };
         l.use_text(
-            format!("UUT Calibrator: {calibrator_id}    |    Reference DMM: {meter_id} (Opt002: {}, TUR Spec: {})",
-                if config.meter_has_opt002 { "Yes" } else { "No" },
+            format!(
+                "UUT Calibrator: {calibrator_id}    |    Reference Standard: {meter_id} ({ref_tier_lbl}, Spec Interval: {})",
                 config.ref_spec_interval.as_str()
             ),
-            8.5,
+            8.3,
             Mm(13.0),
             Mm(181.5),
             &font_bold,
         );
+        let kept_cfg = config
+            .readings_per_point
+            .saturating_sub(config.discard_first_readings)
+            .max(1);
         l.use_text(
             format!(
-                "Mode: {mode_str}  |  Harness: {}  |  Ambient: {:.2} C  |  NPLC: {}  |  Reads/Pt: {}",
+                "Operation Mode: {} ({})  |  Harness: {}  |  Ambient: {:.2} C  |  NPLC: {}  |  Samples/Pt: {} (Reject first {}, Keep {})",
+                config.operation_mode.title(),
+                stage.short_label(),
                 config.cable_harness.label(),
                 config.ambient_temp_c,
                 config.nplc,
                 config.readings_per_point,
+                config.discard_first_readings,
+                kept_cfg,
             ),
-            7.8,
+            7.5,
             Mm(13.0),
             Mm(176.8),
             &font,
         );
+        let tested_in_stage = expected_stage_count.saturating_sub(v_skip);
         l.use_text(
             format!(
-                "Points: {}   Good (<=30%): {cnt_good}   Pass (<=60%): {cnt_pass}   Weak (<=100%): {cnt_weak}   Fail (<=300%): {cnt_fail}   Bad (>300%): {cnt_bad}",
-                results.len()
+                "Tested {} of {} planned points | Points: {}   Good (<=30%): {cnt_good}   Pass (<=60%): {cnt_pass}   Weak (<=100%): {cnt_weak}   Fail (>100%): {cnt_fail}   Bad (>300%): {cnt_bad}   |   Total Uncert = RSS(UUT Spec, DMM Unc)",
+                tested_in_stage, expected_stage_count, stage_rows.len()
             ),
-            7.8,
+            7.4,
             Mm(13.0),
             Mm(172.2),
             &font_bold,
@@ -450,18 +616,28 @@ pub fn generate_pdf_report(
         // Table Header Bar
         draw_filled_rect(&l, 10.0, 162.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        l.use_text(
-            "#    Func   Range      Setpoint / Freq       Pre(ppm)    Post(ppm)   Sigma(ppm)  Spec(ppm)   %Spec     TUR    Grade   Flags",
-            7.8,
-            Mm(12.0),
-            Mm(164.0),
-            &font_mono,
+        let header_line = format!(
+            "{:<3} {:<10} {:<14} {:>17} {:>17} {:>9} {:>9} {:>9} {:>10} {:>7} {:>5}",
+            "#",
+            "Function",
+            "Test Point",
+            "UUT Output",
+            "Standard Reading",
+            "Rel.Dev",
+            "DMM Unc",
+            "UUT Spec",
+            "Total Unc",
+            "%Spec",
+            "TUR",
         );
+        l.use_text(header_line, 6.9, Mm(11.5), Mm(164.0), &font_mono);
+        l.use_text("Status", 7.0, Mm(244.5), Mm(164.0), &font_bold);
+        l.use_text("Flags", 7.0, Mm(261.0), Mm(164.0), &font_bold);
 
-        if results.is_empty() {
+        if stage_rows.is_empty() {
             l.set_fill_color(rgb(0.35, 0.38, 0.42));
             l.use_text(
-                "No measurement points recorded in this session.",
+                "No measurement points recorded for this report stage.",
                 10.0,
                 Mm(14.0),
                 Mm(150.0),
@@ -469,8 +645,9 @@ pub fn generate_pdf_report(
             );
         } else {
             let start = t_page * rows_per_table_page;
-            let end = (start + rows_per_table_page).min(results.len());
-            for (r_offset, r) in results[start..end].iter().enumerate() {
+            let end = (start + rows_per_table_page).min(stage_rows.len());
+            for (r_offset, &(r, stats, _g, pct_val, v)) in stage_rows[start..end].iter().enumerate()
+            {
                 let row_y = 155.8 - (r_offset as f32 * 6.4);
                 if r_offset % 2 == 1 {
                     draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.2, rgb(0.96, 0.97, 0.99));
@@ -485,60 +662,108 @@ pub fn generate_pdf_report(
                     0.3,
                 );
 
-                let active_stats = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
-                let pre_ppm = format!("{:+.2}", r.pre_stats.mean_ppm);
-                let post_ppm = r
-                    .post_stats
-                    .as_ref()
-                    .map(|s| format!("{:+.2}", s.mean_ppm))
-                    .unwrap_or_else(|| "   -   ".to_string());
-                let sigma = format!("{:.2}", active_stats.stdev_ppm);
-                let spec = format!("{:.2}", r.spec_ppm);
-                let pct = format!("{:+.1}%", r.effective_pct_of_spec());
+                let mut test_pt = r.clean_test_point(true);
+                if test_pt.len() > 14 {
+                    test_pt.truncate(14);
+                }
+                let (mut uut_str, mut std_str) = r.format_uut_and_standard(stats, true);
+                if uut_str.len() > 17 {
+                    uut_str.truncate(17);
+                }
+                if std_str.len() > 17 {
+                    std_str.truncate(17);
+                }
+                let rel_dev = format!("{:+.2}", stats.mean_ppm);
+                let dmm_unc = r
+                    .measurement_uncert_ppm(stats)
+                    .map(|u| format!("+/-{u:.2}"))
+                    .unwrap_or_else(|| "-".to_string());
+                let uut_spec = format!("+/-{:.2}", r.spec_ppm);
+                let tot_unc = format!("+/-{:.2}", r.total_uncertainty_ppm(stats));
+                let pct = format!("{pct_val:+.1}%");
                 let tur = r
-                    .tur
-                    .map(|v| format!("{:.2}", v))
-                    .unwrap_or_else(|| " - ".to_string());
+                    .stage_tur(stats)
+                    .or(r.tur)
+                    .map(|v| format!("{v:.2}"))
+                    .unwrap_or_else(|| "-".to_string());
 
                 let mut flags = String::new();
-                if active_stats.is_trending {
+                if stats.is_trending {
                     flags.push_str("DRIFT ");
                 }
-                if !active_stats.outlier_indices.is_empty() {
-                    flags.push_str(&format!("OUT({})", active_stats.outlier_indices.len()));
+                if !stats.outlier_indices.is_empty() {
+                    flags.push_str(&format!("OUT({}) ", stats.outlier_indices.len()));
                 }
 
-                let mut pt_lbl = r.point_label.clone();
-                if pt_lbl.len() > 20 {
-                    pt_lbl.truncate(20);
+                if let Some(ref sr) = r.skipped_reason {
+                    flags.push_str(sr);
+                }
+
+                if flags.len() > 15 {
+                    flags.truncate(15);
                 }
 
                 let line_txt = format!(
-                    "{:<4} {:<6} {:<10} {:<21} {:>9}   {:>9}   {:>9}   {:>9}  {:>7}  {:>6}",
+                    "{:<3} {:<10} {:<14} {:>17} {:>17} {:>9} {:>9} {:>9} {:>10} {:>7} {:>5}",
                     r.index + 1,
-                    r.function,
-                    r.range_token,
-                    pt_lbl,
-                    pre_ppm,
-                    post_ppm,
-                    sigma,
-                    spec,
+                    r.human_function_name(),
+                    test_pt,
+                    uut_str,
+                    std_str,
+                    rel_dev,
+                    dmm_unc,
+                    uut_spec,
+                    tot_unc,
                     pct,
                     tur,
                 );
                 l.set_fill_color(rgb(0.08, 0.10, 0.14));
-                l.use_text(line_txt, 7.6, Mm(12.0), Mm(row_y + 0.4), &font_mono);
+                l.use_text(line_txt, 6.9, Mm(11.5), Mm(row_y + 0.4), &font_mono);
 
                 // Colored Grade Pill
-                let g = r.effective_grade();
-                draw_filled_rect(&l, 241.0, row_y - 0.8, 15.0, 4.8, grade_color(g));
-                l.set_fill_color(rgb(1.0, 1.0, 1.0));
-                l.use_text(grade_str(g), 6.8, Mm(243.2), Mm(row_y + 0.5), &font_bold);
+                if v == crate::ConformanceVerdict::NotTested {
+                    draw_filled_rect(&l, 244.0, row_y - 0.8, 14.5, 4.8, rgb(0.6, 0.6, 0.6));
+                    l.set_fill_color(rgb(1.0, 1.0, 1.0));
+                    l.use_text("SKIP", 6.7, Mm(247.0), Mm(row_y + 0.5), &font_bold);
+                } else if v == crate::ConformanceVerdict::Pass
+                    || v == crate::ConformanceVerdict::ConditionalPass
+                {
+                    draw_filled_rect(&l, 244.0, row_y - 0.8, 14.5, 4.8, rgb(0.13, 0.72, 0.36));
+                    l.set_fill_color(rgb(1.0, 1.0, 1.0));
+                    l.use_text(
+                        if v == crate::ConformanceVerdict::ConditionalPass {
+                            "PASS*"
+                        } else {
+                            "PASS"
+                        },
+                        6.7,
+                        Mm(247.0),
+                        Mm(row_y + 0.5),
+                        &font_bold,
+                    );
+                } else if v == crate::ConformanceVerdict::IndeterminateLowTur {
+                    draw_filled_rect(&l, 244.0, row_y - 0.8, 14.5, 4.8, rgb(0.92, 0.62, 0.05));
+                    l.set_fill_color(rgb(1.0, 1.0, 1.0));
+                    l.use_text("INDET", 6.7, Mm(245.0), Mm(row_y + 0.5), &font_bold);
+                } else {
+                    draw_filled_rect(&l, 244.0, row_y - 0.8, 14.5, 4.8, rgb(0.86, 0.18, 0.18));
+                    l.set_fill_color(rgb(1.0, 1.0, 1.0));
+                    l.use_text(
+                        if v == crate::ConformanceVerdict::ConditionalFail {
+                            "FAIL*"
+                        } else {
+                            "FAIL"
+                        },
+                        6.7,
+                        Mm(247.0),
+                        Mm(row_y + 0.5),
+                        &font_bold,
+                    );
+                }
 
-                // Flags
                 if !flags.is_empty() {
                     l.set_fill_color(rgb(0.82, 0.25, 0.10));
-                    l.use_text(flags, 7.0, Mm(258.5), Mm(row_y + 0.5), &font_bold);
+                    l.use_text(flags, 6.8, Mm(261.0), Mm(row_y + 0.5), &font_bold);
                 }
             }
         }
@@ -546,7 +771,7 @@ pub fn generate_pdf_report(
         draw_footer(&l, page_num);
     }
 
-    if results.is_empty() {
+    if stage_rows.is_empty() {
         let file = File::create(output_path)?;
         let mut writer = BufWriter::new(file);
         doc.save(&mut writer)
@@ -555,7 +780,7 @@ pub fn generate_pdf_report(
     }
 
     // ------------------------------------------------------------------------
-    // 2. Summary Vector Bar Chart Page (% of Spec Pre vs Post)
+    // 2. Summary Vector Bar Chart Page (% of UUT Specification + +/-U_meas Whiskers)
     // ------------------------------------------------------------------------
     let (chart_page, chart_layer) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
     let chart_page_num = table_pages + 1;
@@ -564,18 +789,15 @@ pub fn generate_pdf_report(
         draw_filled_rect(&l, 10.0, 190.0, 277.0, 11.0, rgb(0.08, 0.12, 0.18));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
         l.use_text(
-            "SUMMARY PERFORMANCE OVERVIEW — PRE VS POST (% OF SPECIFICATION)",
-            11.0,
+            format!(
+                "{} PERFORMANCE OVERVIEW — RELATIVE DEVIATION (% OF UUT SPECIFICATION)",
+                stage.short_label()
+            ),
+            10.5,
             Mm(14.0),
             Mm(193.8),
             &font_bold,
         );
-
-        // Legend
-        draw_filled_rect(&l, 195.0, 193.2, 4.0, 4.0, rgb(0.24, 0.48, 0.82));
-        l.use_text("Pre (As-Found)", 8.0, Mm(200.5), Mm(194.0), &font);
-        draw_filled_rect(&l, 228.0, 193.2, 4.0, 4.0, rgb(0.13, 0.72, 0.36));
-        l.use_text("Post (Grade-Colored)", 8.0, Mm(233.5), Mm(194.0), &font);
 
         let x_left = 24.0f32;
         let x_right = 284.0f32;
@@ -584,7 +806,7 @@ pub fn generate_pdf_report(
         let plot_w = x_right - x_left;
         let plot_h = y_top - y_bot;
         let y_zero = y_bot + plot_h * 0.5;
-        let max_pct = 150.0f32; // Clamped visual full-scale +/-150% of spec
+        let max_pct = 150.0f32;
 
         let map_y = |pct: f64| -> f32 {
             let clamped = (pct as f32).clamp(-max_pct, max_pct);
@@ -602,7 +824,6 @@ pub fn generate_pdf_report(
             0.7,
         );
 
-        // Reference limit lines: +/-100% (red solid), +/-60% (amber dashed), +/-30% (green dashed), 0%
         for &(lvl, ref col, solid) in &[
             (100.0f64, rgb(0.86, 0.18, 0.18), true),
             (-100.0f64, rgb(0.86, 0.18, 0.18), true),
@@ -638,86 +859,38 @@ pub fn generate_pdf_report(
         l.set_fill_color(rgb(0.20, 0.24, 0.30));
         l.use_text("  0%", 7.0, Mm(11.5), Mm(y_zero - 1.0), &font_mono);
 
-        let n_pts = results.len().max(1) as f32;
+        let n_pts = stage_rows.len().max(1) as f32;
         let slot_w = plot_w / n_pts;
-        let bar_w = (slot_w * 0.36).clamp(0.8, 6.0);
+        let bar_w = (slot_w * 0.50).clamp(1.0, 7.5);
 
-        for (i, r) in results.iter().enumerate() {
+        for (i, &(r, stats, g, pct_val, _)) in stage_rows.iter().enumerate() {
             let cx = x_left + (i as f32 + 0.5) * slot_w;
+            let y_val = map_y(pct_val);
+            let (by0, bh) = if y_val >= y_zero {
+                (y_zero, (y_val - y_zero).max(0.4))
+            } else {
+                (y_val, (y_zero - y_val).max(0.4))
+            };
+            let bx0 = cx - bar_w * 0.5;
+            draw_filled_rect(&l, bx0, by0, bar_w, bh, grade_color(g));
 
-            // Pre bar
-            let pre_pct = if r.spec_ppm.abs() > 0.0 {
-                (r.pre_stats.mean_ppm / r.spec_ppm) * 100.0
-            } else {
-                r.pct_of_spec_pre
-            };
-            let y_pre = map_y(pre_pct);
-            let (by0, bh) = if y_pre >= y_zero {
-                (y_zero, (y_pre - y_zero).max(0.4))
-            } else {
-                (y_pre, (y_zero - y_pre).max(0.4))
-            };
-            let pre_x = if r.post_stats.is_some() {
-                cx - bar_w - 0.2
-            } else {
-                cx - bar_w * 0.5
-            };
-            draw_filled_rect(&l, pre_x, by0, bar_w, bh, rgb(0.24, 0.48, 0.82));
-
-            // Pre 1-sigma whisker
-            if r.spec_ppm.abs() > 0.0 && r.pre_stats.stdev_ppm > 0.0 {
-                let sig_pct = (r.pre_stats.stdev_ppm / r.spec_ppm.abs()) * 100.0;
-                let wy0 = map_y(pre_pct - sig_pct);
-                let wy1 = map_y(pre_pct + sig_pct);
-                draw_line_seg(
-                    &l,
-                    pre_x + bar_w * 0.5,
-                    wy0,
-                    pre_x + bar_w * 0.5,
-                    wy1,
-                    rgb(0.10, 0.20, 0.40),
-                    0.5,
-                );
+            // DMM measurement uncertainty U(k=2) whisker as % of UUT Spec
+            let uut_denom = r.spec_ppm.abs().max(1e-9);
+            if let Some(u_meas) = r.measurement_uncert_ppm(stats) {
+                let u_pct = (u_meas / uut_denom) * 100.0;
+                let wy0 = map_y(pct_val - u_pct);
+                let wy1 = map_y(pct_val + u_pct);
+                draw_line_seg(&l, cx, wy0, cx, wy1, rgb(0.10, 0.16, 0.24), 0.55);
             }
 
-            // Post bar (if adjusted)
-            if let Some(ref ps) = r.post_stats {
-                let post_pct = if r.spec_ppm.abs() > 0.0 {
-                    (ps.mean_ppm / r.spec_ppm) * 100.0
-                } else {
-                    r.pct_of_spec_post.unwrap_or(0.0)
-                };
-                let y_post = map_y(post_pct);
-                let (py0, ph) = if y_post >= y_zero {
-                    (y_zero, (y_post - y_zero).max(0.4))
-                } else {
-                    (y_post, (y_zero - y_post).max(0.4))
-                };
-                let post_x = cx + 0.2;
-                draw_filled_rect(&l, post_x, py0, bar_w, ph, grade_color(r.effective_grade()));
-
-                if r.spec_ppm.abs() > 0.0 && ps.stdev_ppm > 0.0 {
-                    let sig_pct = (ps.stdev_ppm / r.spec_ppm.abs()) * 100.0;
-                    let wy0 = map_y(post_pct - sig_pct);
-                    let wy1 = map_y(post_pct + sig_pct);
-                    draw_line_seg(
-                        &l,
-                        post_x + bar_w * 0.5,
-                        wy0,
-                        post_x + bar_w * 0.5,
-                        wy1,
-                        rgb(0.10, 0.15, 0.20),
-                        0.5,
-                    );
-                }
-            }
-
-            // Compact X-axis index/range label (staggered on dense runs so labels never collide)
-            let show_every = if results.len() > 30 { 2 } else { 1 };
+            let show_every = if stage_rows.len() > 30 { 2 } else { 1 };
             if i % show_every == 0 {
-                let mut tok = r.range_token.clone();
-                if tok.len() > 7 {
-                    tok.truncate(7);
+                let mut lbl = r.clean_test_point(true).replace("Ohm", "R");
+                if let Some((head, _)) = lbl.split_once(" @") {
+                    lbl = head.to_string();
+                }
+                if lbl.len() > 9 {
+                    lbl.truncate(9);
                 }
                 let ly = if (i / show_every) % 2 == 0 {
                     y_bot - 4.2
@@ -725,7 +898,7 @@ pub fn generate_pdf_report(
                     y_bot - 8.2
                 };
                 l.set_fill_color(rgb(0.20, 0.24, 0.30));
-                l.use_text(tok, 6.0, Mm((cx - 4.0).max(x_left)), Mm(ly), &font_mono);
+                l.use_text(lbl, 5.8, Mm((cx - 4.0).max(x_left)), Mm(ly), &font_mono);
             }
         }
 
@@ -733,9 +906,9 @@ pub fn generate_pdf_report(
     }
 
     // ------------------------------------------------------------------------
-    // 3. Per-Point Burst Scatter, Drift & Outlier Detail Pages (4-up 2x2 grid)
+    // 3. Per-Point Measurement Sample Scatter Pages (4-up 2x2 grid)
     // ------------------------------------------------------------------------
-    for (chunk_idx, chunk) in results.chunks(4).enumerate() {
+    for (chunk_idx, chunk) in stage_rows.chunks(4).enumerate() {
         let (d_page, d_layer) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
         let page_num = table_pages + chart_pages + chunk_idx + 1;
         let l = doc.get_page(d_page).get_layer(d_layer);
@@ -744,17 +917,18 @@ pub fn generate_pdf_report(
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
         l.use_text(
             format!(
-                "PER-POINT MEASUREMENT BURST SCATTER, DRIFT & OUTLIERS (POINTS {}..{})",
+                "{} PER-POINT SAMPLE READINGS & MEASUREMENT UNCERTAINTY (POINTS {}..{})",
+                stage.short_label(),
                 chunk_idx * 4 + 1,
                 chunk_idx * 4 + chunk.len()
             ),
-            10.0,
+            9.8,
             Mm(14.0),
             Mm(196.0),
             &font_bold,
         );
 
-        for (p_idx, r) in chunk.iter().enumerate() {
+        for (p_idx, &(r, stats, g, _, _)) in chunk.iter().enumerate() {
             let col = p_idx % 2;
             let row = p_idx / 2;
             let bx = 12.0 + (col as f32 * 141.0);
@@ -765,39 +939,37 @@ pub fn generate_pdf_report(
             draw_filled_rect(&l, bx, by, bw, bh, rgb(0.985, 0.99, 0.995));
             draw_stroked_rect(&l, bx, by, bw, bh, rgb(0.70, 0.74, 0.80), 0.5);
 
-            let active = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
-            let g = r.effective_grade();
+            let (uut_s, std_s) = r.format_uut_and_standard(stats, true);
+            let u_meas = r
+                .measurement_uncert_ppm(stats)
+                .unwrap_or(stats.expanded_u_k2_ppm);
             draw_filled_rect(&l, bx, by + bh - 7.0, bw, 7.0, rgb(0.18, 0.23, 0.31));
             l.set_fill_color(rgb(1.0, 1.0, 1.0));
             l.use_text(
                 format!(
-                    "#{} {} ({}) — Pre {:+.2} ppm{} | Sigma {:.2} ppm",
+                    "#{} {} {} | UUT: {} | Std: {} ({:+.2} ppm)",
                     r.index + 1,
-                    r.point_label,
-                    r.range_token,
-                    r.pre_stats.mean_ppm,
-                    r.post_stats
-                        .as_ref()
-                        .map(|s| format!(" -> Post {:+.2} ppm", s.mean_ppm))
-                        .unwrap_or_default(),
-                    active.stdev_ppm
+                    r.human_function_name(),
+                    r.clean_test_point(true),
+                    uut_s,
+                    std_s,
+                    stats.mean_ppm,
                 ),
-                7.2,
-                Mm(bx + 2.5),
+                6.5,
+                Mm(bx + 2.2),
                 Mm(by + bh - 4.8),
                 &font_bold,
             );
-            draw_filled_rect(&l, bx + bw - 16.0, by + bh - 6.0, 14.0, 5.0, grade_color(g));
+            draw_filled_rect(&l, bx + bw - 15.5, by + bh - 6.0, 13.8, 5.0, grade_color(g));
             l.set_fill_color(rgb(1.0, 1.0, 1.0));
             l.use_text(
                 grade_str(g),
-                6.5,
-                Mm(bx + bw - 14.2),
+                6.3,
+                Mm(bx + bw - 13.8),
                 Mm(by + bh - 4.6),
                 &font_bold,
             );
 
-            // Inner plot frame
             let px0 = bx + 16.0;
             let px1 = bx + bw - 4.0;
             let py0 = by + 9.0;
@@ -807,18 +979,15 @@ pub fn generate_pdf_report(
             draw_filled_rect(&l, px0, py0, pw, ph, rgb(1.0, 1.0, 1.0));
             draw_stroked_rect(&l, px0, py0, pw, ph, rgb(0.55, 0.60, 0.66), 0.4);
 
-            // Auto-scale Y (ppm) around observed samples + +/-1 sigma (and +/-spec when comparable)
-            let mut y_min = active.mean_ppm - active.stdev_ppm.max(0.5) * 2.0;
-            let mut y_max = active.mean_ppm + active.stdev_ppm.max(0.5) * 2.0;
-            for &v in &r.pre_stats.errors_ppm {
+            let mut y_min = stats.mean_ppm - u_meas.max(0.5) * 1.3;
+            let mut y_max = stats.mean_ppm + u_meas.max(0.5) * 1.3;
+            for &v in &stats.errors_ppm {
                 y_min = y_min.min(v);
                 y_max = y_max.max(v);
             }
-            if let Some(ref ps) = r.post_stats {
-                for &v in &ps.errors_ppm {
-                    y_min = y_min.min(v);
-                    y_max = y_max.max(v);
-                }
+            for &v in &stats.discarded_errors_ppm {
+                y_min = y_min.min(v);
+                y_max = y_max.max(v);
             }
             if r.spec_ppm > 0.0 && r.spec_ppm <= (y_max.abs().max(y_min.abs()) * 3.0).max(10.0) {
                 y_min = y_min.min(-r.spec_ppm * 1.1);
@@ -833,21 +1002,20 @@ pub fn generate_pdf_report(
                 py0 + frac * ph
             };
 
-            // +/-1 sigma shaded band around active mean
-            if active.stdev_ppm > 0.0 {
-                let sy0 = map_py(active.mean_ppm - active.stdev_ppm);
-                let sy1 = map_py(active.mean_ppm + active.stdev_ppm);
+            // +/-U(k=2) shaded measurement uncertainty band around mean
+            if u_meas > 0.0 {
+                let sy0 = map_py(stats.mean_ppm - u_meas);
+                let sy1 = map_py(stats.mean_ppm + u_meas);
                 draw_filled_rect(
                     &l,
                     px0 + 0.3,
                     sy0,
                     pw - 0.6,
                     (sy1 - sy0).max(0.4),
-                    rgb(0.91, 0.96, 0.93),
+                    rgb(0.90, 0.95, 0.99),
                 );
             }
 
-            // Spec lines if inside frame
             if r.spec_ppm > 0.0 {
                 for &sp in &[r.spec_ppm, -r.spec_ppm] {
                     if sp >= y_min && sp <= y_max {
@@ -857,106 +1025,83 @@ pub fn generate_pdf_report(
                 }
             }
 
-            // Active mean line
-            let my = map_py(active.mean_ppm);
-            draw_line_seg(&l, px0, my, px1, my, rgb(0.20, 0.55, 0.32), 0.6);
+            let my = map_py(stats.mean_ppm);
+            draw_line_seg(&l, px0, my, px1, my, rgb(0.15, 0.58, 0.34), 0.65);
 
-            // Y-axis tick labels
             l.set_fill_color(rgb(0.25, 0.28, 0.32));
-            l.use_text(
-                format!("{y_max:+.1}"),
-                6.0,
-                Mm(bx + 1.5),
-                Mm(py1 - 2.0),
-                &font_mono,
-            );
-            l.use_text(
-                format!("{:+.1}", 0.5 * (y_min + y_max)),
-                6.0,
-                Mm(bx + 1.5),
-                Mm(py0 + ph * 0.5 - 1.0),
-                &font_mono,
-            );
-            l.use_text(
-                format!("{y_min:+.1}"),
-                6.0,
-                Mm(bx + 1.5),
-                Mm(py0),
-                &font_mono,
-            );
-
-            let max_n = r
-                .pre_stats
-                .errors_ppm
-                .len()
-                .max(r.post_stats.as_ref().map_or(0, |s| s.errors_ppm.len()))
-                .max(1);
-            let map_px = |idx: usize| -> f32 {
-                if max_n <= 1 {
-                    px0 + pw * 0.5
-                } else {
-                    px0 + 3.0 + (idx as f32 / (max_n - 1) as f32) * (pw - 6.0)
-                }
-            };
-
-            // Linear drift trend line if `is_trending`
-            if active.is_trending && active.errors_ppm.len() >= 2 {
-                let n = active.errors_ppm.len();
-                let x_mean = (n - 1) as f64 * 0.5;
-                let y0_tr = active.mean_ppm + active.slope_ppm_per_read * (0.0 - x_mean);
-                let y1_tr = active.mean_ppm + active.slope_ppm_per_read * ((n - 1) as f64 - x_mean);
-                draw_line_seg(
-                    &l,
-                    map_px(0),
-                    map_py(y0_tr),
-                    map_px(n - 1),
-                    map_py(y1_tr),
-                    rgb(0.92, 0.52, 0.08),
-                    0.9,
+            for (y_val, y_pos) in [
+                (y_max, py1 - 2.0),
+                (0.5 * (y_min + y_max), py0 + ph * 0.5 - 1.0),
+                (y_min, py0),
+            ] {
+                l.use_text(
+                    format!("{y_val:+.1}"),
+                    5.8,
+                    Mm(bx + 1.5),
+                    Mm(y_pos),
+                    &font_mono,
                 );
             }
 
-            // Pre scatter points (blue diamonds; red if outlier)
-            for (idx, &val_ppm) in r.pre_stats.errors_ppm.iter().enumerate() {
-                let sx = map_px(idx);
+            let n_disc = stats.discarded_errors_ppm.len();
+            let n_kept = stats.errors_ppm.len();
+            let total_n = (n_disc + n_kept).max(1);
+            let map_px = |idx: usize| -> f32 {
+                if total_n <= 1 {
+                    px0 + pw * 0.5
+                } else {
+                    px0 + 3.0 + (idx as f32 / (total_n - 1) as f32) * (pw - 6.0)
+                }
+            };
+
+            if n_disc > 0 {
+                let cut_x = 0.5 * (map_px(n_disc - 1) + map_px(n_disc));
+                draw_dashed_vline(&l, cut_x, py0, py1, 1.8, 1.4, rgb(0.55, 0.60, 0.68), 0.5);
+                for (di, &dv) in stats.discarded_errors_ppm.iter().enumerate() {
+                    draw_diamond(&l, map_px(di), map_py(dv), 0.85, rgb(0.68, 0.72, 0.78));
+                }
+            }
+
+            if stats.is_trending && n_kept >= 2 {
+                let x_mean = (n_kept - 1) as f64 * 0.5;
+                let y0_tr = stats.mean_ppm + stats.slope_ppm_per_read * (0.0 - x_mean);
+                let y1_tr =
+                    stats.mean_ppm + stats.slope_ppm_per_read * ((n_kept - 1) as f64 - x_mean);
+                draw_line_seg(
+                    &l,
+                    map_px(n_disc),
+                    map_py(y0_tr),
+                    map_px(n_disc + n_kept - 1),
+                    map_py(y1_tr),
+                    rgb(0.92, 0.52, 0.08),
+                    0.85,
+                );
+            }
+
+            for (idx, &val_ppm) in stats.errors_ppm.iter().enumerate() {
+                let sx = map_px(n_disc + idx);
                 let sy = map_py(val_ppm);
-                let is_out = r.pre_stats.outlier_indices.contains(&idx);
+                let is_out = stats.outlier_indices.contains(&idx);
                 let col = if is_out {
                     rgb(0.90, 0.12, 0.12)
                 } else {
-                    rgb(0.20, 0.45, 0.85)
+                    rgb(0.16, 0.48, 0.86)
                 };
                 draw_diamond(&l, sx, sy, if is_out { 1.4 } else { 1.0 }, col);
             }
 
-            // Post scatter points (green squares; red if outlier)
-            if let Some(ref ps) = r.post_stats {
-                for (idx, &val_ppm) in ps.errors_ppm.iter().enumerate() {
-                    let sx = map_px(idx);
-                    let sy = map_py(val_ppm);
-                    let is_out = ps.outlier_indices.contains(&idx);
-                    let r_sz = if is_out { 1.3 } else { 0.95 };
-                    let col = if is_out {
-                        rgb(0.90, 0.12, 0.12)
-                    } else {
-                        rgb(0.12, 0.68, 0.34)
-                    };
-                    draw_filled_rect(&l, sx - r_sz, sy - r_sz, r_sz * 2.0, r_sz * 2.0, col);
-                }
-            }
-
-            // Caption line beneath plot box
+            let tur_str = r
+                .stage_tur(stats)
+                .or(r.tur)
+                .map_or_else(|| "-".into(), |t| format!("{t:.2}:1"));
+            let tot_u = r.total_uncertainty_ppm(stats);
             l.set_fill_color(rgb(0.22, 0.25, 0.30));
             l.use_text(
                 format!(
-                    "Spec: +/-{:.2} ppm | TUR: {} | Drift: {:+.3} ppm/rd {} | Outliers: {}",
-                    r.spec_ppm,
-                    r.tur.map_or_else(|| "-".into(), |t| format!("{t:.2}:1")),
-                    active.slope_ppm_per_read,
-                    if active.is_trending { "[TRENDING]" } else { "" },
-                    active.outlier_indices.len()
+                    "DMM Unc: +/-{:.2} ppm | UUT Spec: +/-{:.2} ppm | Total Unc (RSS): +/-{:.2} ppm | TUR: {} | Kept: {} (Rej: {})",
+                    u_meas, r.spec_ppm, tot_u, tur_str, n_kept, n_disc,
                 ),
-                6.4,
+                6.0,
                 Mm(bx + 2.5),
                 Mm(by + 2.5),
                 &font,
@@ -981,6 +1126,8 @@ mod tests {
 
     fn sample_burst(offset_ppm: f64, with_outlier: bool) -> SampleBurstStats {
         let mut rdgs = vec![
+            10.0 * (1.0 + (offset_ppm + 12.0) * 1e-6),
+            10.0 * (1.0 + (offset_ppm + 6.0) * 1e-6),
             10.0 * (1.0 + (offset_ppm - 0.3) * 1e-6),
             10.0 * (1.0 + (offset_ppm - 0.1) * 1e-6),
             10.0 * (1.0 + (offset_ppm + 0.0) * 1e-6),
@@ -993,7 +1140,7 @@ mod tests {
         if with_outlier {
             rdgs.push(10.0 * (1.0 + (offset_ppm + 15.0) * 1e-6));
         }
-        SampleBurstStats::compute(10.0, rdgs)
+        SampleBurstStats::compute_with_discard(10.0, rdgs, 2, Some(1.0))
     }
 
     fn make_result(idx: usize) -> RangePointResult {
@@ -1009,6 +1156,7 @@ mod tests {
             function: "DCV".to_string(),
             range_token: format!("DC{}", idx + 1),
             point_label: format!("10V Pt {}", idx + 1),
+            nominal_setpoint: Some(10.0),
             nominal: 10.0,
             unit: "V".to_string(),
             freq_hz: 0.0,
@@ -1023,6 +1171,8 @@ mod tests {
             post_stats: Some(post),
             applied_adjustment: Some(-0.000022),
             notes: "Note with, comma and \"quotes\"".to_string(),
+            spec_source: "UNCERT?".to_string(),
+            skipped_reason: None,
         }
     }
 
@@ -1045,14 +1195,17 @@ mod tests {
     }
 
     #[test]
-    fn pdf_certificate_multipage_with_40_points_and_outliers() {
+    fn pdf_certificate_multipage_and_separate_as_found_as_returned() {
         let results: Vec<_> = (0..40).map(make_result).collect();
         let config = RunConfiguration {
             perform_adjustment: true,
+            discard_first_readings: 2,
             ..Default::default()
         };
-        let pdf_path = std::env::temp_dir().join("cal5700_test_40_points.pdf");
-        generate_pdf_report(
+        let dir = std::env::temp_dir().join("cal5700_pdf_stage_split_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let pdf_path = dir.join("cal5700_as_found_test.pdf");
+        let written = generate_pdf_reports_for_session(
             &results,
             &config,
             "FLUKE 5720A SN 0000100",
@@ -1060,22 +1213,22 @@ mod tests {
             &pdf_path,
         )
         .unwrap();
-
-        let contents = std::fs::read(&pdf_path).unwrap();
-        assert!(contents.starts_with(b"%PDF-"));
-        assert!(
-            contents.len() > 25_000,
-            "Vector PDF with 40 points should exceed 25 KB, got {}",
-            contents.len()
+        assert_eq!(
+            written.len(),
+            2,
+            "Should write separate As-Found and As-Returned PDFs"
         );
-        let text = String::from_utf8_lossy(&contents);
-        assert!(text.contains("%%EOF"));
-        let page_count = text.matches("/Type/Page").count() + text.matches("/Type /Page").count();
-        // 2 table pages + 1 summary bar chart page + 10 4-up scatter pages = 13 pages
-        assert!(
-            page_count >= 13,
-            "Expected >= 13 pages for 40 points, found {page_count}"
-        );
+        for p in &written {
+            let contents = std::fs::read(p).unwrap();
+            assert!(contents.starts_with(b"%PDF-"));
+            assert!(contents.len() > 25_000);
+            let text = String::from_utf8_lossy(&contents);
+            assert!(text.contains("%%EOF"));
+            let page_count =
+                text.matches("/Type/Page").count() + text.matches("/Type /Page").count();
+            assert!(page_count >= 13);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1094,7 +1247,6 @@ mod tests {
         assert!(csv_content.starts_with("index,completed_at_utc,phase,"));
         assert!(csv_content.contains("\"Note with, comma and \"\"quotes\"\"\""));
         assert!(csv_content.contains("\"Multiline\nnote, with \"\"quotes\"\"\""));
-        // 1 header + 1 single-line row + 1 two-line quoted row = 4 physical lines
         assert_eq!(csv_content.lines().count(), 4);
 
         let json_path = dir.join("results.json");
@@ -1104,5 +1256,103 @@ mod tests {
         assert_eq!(parsed.total_points, 2);
         assert_eq!(parsed.results.len(), 2);
         assert_eq!(parsed.results[0].range_token, r0.range_token);
+    }
+
+    #[test]
+    fn hfl_tier_sample_rejection_and_unadjusted_single_pdf_report() {
+        use crate::manual_specs::{
+            meter_3458a_uncertainty_for_tier, CalInterval, Meter3458ARefTier,
+        };
+
+        // 1. 3458A HFL (2 ppm/yr) < Opt 002 (4 ppm/yr) < Standard (8 ppm/yr) on 10 V DCV 1-Year
+        let u_std = meter_3458a_uncertainty_for_tier(
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Standard,
+            None,
+        )
+        .unwrap();
+        let u_opt = meter_3458a_uncertainty_for_tier(
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Opt002,
+            None,
+        )
+        .unwrap();
+        let u_hfl = meter_3458a_uncertainty_for_tier(
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Hfl,
+            None,
+        )
+        .unwrap();
+        assert!(
+            u_hfl < u_opt && u_opt < u_std,
+            "Expected HFL ({u_hfl}) < Opt002 ({u_opt}) < Std ({u_std})"
+        );
+
+        // 2. Reject first 500 of 600 samples (e.g. 1 A self-heating transient)
+        let mut raw = Vec::with_capacity(600);
+        for i in 0..500 {
+            raw.push(1.0 + (80.0 - 0.15 * i as f64) * 1e-6);
+        }
+        for _ in 500..600 {
+            raw.push(1.0 + 2.0e-6); // settled at +2.0 ppm
+        }
+        let stats = crate::SampleBurstStats::compute_with_discard(1.0, raw, 500, Some(3.1));
+        assert_eq!(stats.discarded_readings.len(), 500);
+        assert_eq!(stats.readings.len(), 100);
+        assert!((stats.mean_ppm - 2.0).abs() < 1e-6);
+        assert!(stats.full_meas_uncert_ppm.unwrap() >= 3.1);
+
+        // 3. Unadjusted (As-Found only) session writes ONLY 1 PDF, with Resistance human label & UUT Output
+        let mut r = make_result(0);
+        r.function = "OHM".to_string();
+        r.nominal_setpoint = Some(1900.0);
+        r.nominal = 1899.8747;
+        r.unit = "OHM".to_string();
+        r.pre_stats = crate::SampleBurstStats::compute_with_discard(
+            1899.8747,
+            vec![1899.8490, 1899.8488, 1899.8491],
+            0,
+            Some(2.2),
+        );
+        r.post_stats = None;
+        r.post_grade = None;
+        r.pct_of_spec_post = None;
+        assert_eq!(r.human_function_name(), "Resistance");
+        assert_eq!(r.clean_test_point(true), "1.9 kOhm");
+        let (uut_s, std_s) = r.format_uut_and_standard(&r.pre_stats, true);
+        assert!(uut_s.contains("1.899875 kOhm"), "Got uut_s={uut_s}");
+        assert!(std_s.contains("1.899849 kOhm"), "Got std_s={std_s}");
+        let dmm_u = r.measurement_uncert_ppm(&r.pre_stats).unwrap();
+        let tot_u = r.total_uncertainty_ppm(&r.pre_stats);
+        assert!(
+            (tot_u - r.spec_ppm.hypot(dmm_u)).abs() < 1e-9,
+            "Total Uncertainty must equal RSS(UUT Spec, DMM Uncert)"
+        );
+
+        let dir = std::env::temp_dir().join("cal5700_pdf_single_asfound_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let written = generate_pdf_reports_for_session(
+            &[r],
+            &RunConfiguration::default(),
+            "FLUKE 5720A SN 7800202",
+            "HP3458A",
+            &dir.join("cal5700_as_found_only.pdf"),
+        )
+        .unwrap();
+        assert_eq!(
+            written.len(),
+            1,
+            "As-Found only run must NOT emit an empty As-Returned PDF"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

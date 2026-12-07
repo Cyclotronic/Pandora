@@ -131,10 +131,7 @@ fn send_rpc(
     }
     let accept_stat = u32::from_be_bytes(reply[20..24].try_into().unwrap());
     if accept_stat != 0 {
-        return Err(TransportError::Io(format!(
-            "RPC accept_stat {}",
-            accept_stat
-        )));
+        return Err(TransportError::RpcProcUnavailable(accept_stat));
     }
 
     Ok(reply[24..].to_vec())
@@ -146,6 +143,7 @@ pub struct Vxi11Session {
     gate_mode: WriteGateMode,
     desync_suspected: bool,
     io_broken: bool,
+    last_tx: String,
     monitor: BusMonitor,
     stream: TcpStream,
     lid: u32,
@@ -298,6 +296,7 @@ impl Vxi11Session {
             gate_mode: WriteGateMode::ReadOnly,
             desync_suspected: false,
             io_broken: false,
+            last_tx: String::new(),
             monitor,
             stream,
             lid,
@@ -394,6 +393,7 @@ impl Vxi11Session {
             gate_mode: WriteGateMode::ReadOnly,
             desync_suspected: false,
             io_broken: false,
+            last_tx: String::new(),
             monitor,
             stream,
             lid,
@@ -419,6 +419,8 @@ impl Vxi11Session {
             socket_timeout,
         ) {
             Ok(bytes) => Ok(bytes),
+            // Complete RPC reply with PROC_UNAVAIL leaves TCP record framing completely intact.
+            Err(err @ TransportError::RpcProcUnavailable(_)) => Err(err),
             Err(err) => {
                 self.io_broken = true;
                 self.desync_suspected = true;
@@ -552,6 +554,7 @@ impl GpibSession for Vxi11Session {
             offset += chunk_size;
         }
 
+        self.last_tx = cmd.trim().to_string();
         self.emit(BusDirection::Tx, cmd, start.elapsed());
         Ok(())
     }
@@ -573,6 +576,12 @@ impl GpibSession for Vxi11Session {
             (0u32, 0u32)
         };
 
+        let ctx_cmd = if self.last_tx.is_empty() {
+            "none".to_string()
+        } else {
+            self.last_tx.clone()
+        };
+
         loop {
             let mut args = Vec::new();
             args.extend_from_slice(&self.lid.to_be_bytes());
@@ -584,18 +593,34 @@ impl GpibSession for Vxi11Session {
 
             let reply = self.rpc_call(DEVICE_READ, &args, rpc_tmo)?;
             if reply.len() < 8 {
-                self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
-                return Err(TransportError::Io("device_read reply too short".into()));
+                self.emit(
+                    BusDirection::Error,
+                    &format!("read_to_eoi short reply (after TX `{ctx_cmd}`)"),
+                    start.elapsed(),
+                );
+                return Err(TransportError::Io(format!(
+                    "VXI-11 device_read reply too short on {} after `{ctx_cmd}`",
+                    self.endpoint.bus_summary()
+                )));
             }
             let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
             if error != 0 {
+                let elapsed = start.elapsed();
                 if error == 15 {
                     self.desync_suspected = true;
-                    self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
+                    let detail = format!(
+                        "read_to_eoi timeout after {:.2}s waiting for reply to `{ctx_cmd}`",
+                        elapsed.as_secs_f64()
+                    );
+                    self.emit(BusDirection::Error, &detail, elapsed);
                     return Err(TransportError::Timeout(timeout));
                 }
-                self.emit(BusDirection::Error, "read_to_eoi", start.elapsed());
-                return Err(TransportError::Io(format!("device_read error {}", error)));
+                let detail = format!("device_read error {error} (after TX `{ctx_cmd}`)");
+                self.emit(BusDirection::Error, &detail, elapsed);
+                return Err(TransportError::Io(format!(
+                    "{detail} on {}",
+                    self.endpoint.bus_summary()
+                )));
             }
 
             let reason = i32::from_be_bytes(reply[4..8].try_into().unwrap());
@@ -700,7 +725,18 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
         args.extend_from_slice(&3000u32.to_be_bytes()); // io_timeout
 
-        let reply = self.rpc_call(DEVICE_LOCAL, &args, Duration::from_secs(4))?;
+        let reply = match self.rpc_call(DEVICE_LOCAL, &args, Duration::from_secs(4)) {
+            Ok(r) => r,
+            Err(TransportError::RpcProcUnavailable(_)) => {
+                self.emit(
+                    BusDirection::Local,
+                    "GTL (unsupported by gateway)",
+                    start.elapsed(),
+                );
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         if reply.len() >= 4 {
             let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
             // VXI-11 error 8 == "operation not supported"; ignore cleanly if gateway omits GTL.

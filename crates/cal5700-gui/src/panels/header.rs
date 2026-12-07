@@ -150,6 +150,16 @@ impl HeaderPanel {
                             }
                         }
                     }
+                    ui.separator();
+                    if ui
+                        .button(
+                            RichText::new("Save Diagnostic Log (.log)").color(pal.accent_fg()),
+                        )
+                        .clicked()
+                    {
+                        let _ = app.save_diagnostic_log_file();
+                        ui.close_menu();
+                    }
                 },
             );
 
@@ -183,6 +193,10 @@ impl HeaderPanel {
                             cal5700_core::LogLevel::Success,
                             "Saved configuration to local profile.".into(),
                         );
+                        ui.close_menu();
+                    }
+                    if ui.button("Save Diagnostic Log (.log)").clicked() {
+                        let _ = app.save_diagnostic_log_file();
                         ui.close_menu();
                     }
                     if ui.button("Export Config Bundle (.json)...").clicked() {

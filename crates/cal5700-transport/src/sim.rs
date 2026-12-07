@@ -329,6 +329,8 @@ pub struct SimBench {
     pub inject_linear_drift_ppm_per_read: f64,
     pub inject_outlier_every_n: Option<usize>,
     pub ambient_temp_c: f64,
+    pub sense_leads_open: bool,
+    pub external_shunt_ohms: Option<f64>,
     pub calibrator: Sim5720AState,
     pub meter: Sim3458AState,
     pub extra_meters: BTreeMap<String, Sim3458AState>,
@@ -351,6 +353,8 @@ impl SimBench {
             inject_linear_drift_ppm_per_read: 0.0,
             inject_outlier_every_n: None,
             ambient_temp_c: 23.0,
+            sense_leads_open: false,
+            external_shunt_ohms: None,
             calibrator: Sim5720AState::new(seed ^ 0x5720_AAAA_5555_0009),
             meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
             extra_meters: BTreeMap::new(),
@@ -937,6 +941,9 @@ impl Sim5720AState {
                 self.tx_queue.push_back(SimReply::Message(
                     "+1.1000000E+03,-1.1000000E+03,+2.2000000E+00,-2.2000000E+00".to_string(),
                 ));
+            }
+            "LIMIT" => {
+                // Dummy acceptance of limits
             }
             "RPT_STR?" => {
                 self.tx_queue
@@ -1681,6 +1688,7 @@ pub struct Sim3458AState {
     pub sim_hours_per_acal: f64,
     pub sim_elapsed_hours: f64,
     pub read_count: usize,
+    pub front_terminals: bool,
     pub errors: VecDeque<(i32, String)>,
 
     rng: SimRng,
@@ -1720,6 +1728,7 @@ impl Sim3458AState {
             sim_hours_per_acal: 0.0,
             sim_elapsed_hours: 0.0,
             read_count: 0,
+            front_terminals: true,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -1863,6 +1872,7 @@ impl Sim3458AState {
         self.errors.push_back((code, msg.to_string()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_command_chain(
         &mut self,
         full_cmd: &str,
@@ -1870,6 +1880,8 @@ impl Sim3458AState {
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
+        sense_leads_open: bool,
+        external_shunt_ohms: Option<f64>,
     ) {
         for raw_sub in full_cmd.split(';') {
             let sub = raw_sub.trim();
@@ -1880,11 +1892,14 @@ impl Sim3458AState {
                     ambient_temp_c,
                     drift_ppm_per_read,
                     outlier_every_n,
+                    sense_leads_open,
+                    external_shunt_ohms,
                 );
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_single_command(
         &mut self,
         sub: &str,
@@ -1892,6 +1907,8 @@ impl Sim3458AState {
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
+        sense_leads_open: bool,
+        external_shunt_ohms: Option<f64>,
     ) {
         let collapsed = sub.split_whitespace().collect::<Vec<_>>().join(" ");
         let (head_raw, arg_raw) = match collapsed.split_once(' ') {
@@ -1927,6 +1944,14 @@ impl Sim3458AState {
             }
             "CALSTR?" => {
                 let s = self.format_q("CALSTR", format!("\"{}\"", self.calstr));
+                self.push_meter_reply(s);
+            }
+            "TERM?" => {
+                let s = if self.front_terminals {
+                    self.format_q("TERM", "1".to_string())
+                } else {
+                    self.format_q("TERM", "2".to_string())
+                };
                 self.push_meter_reply(s);
             }
             "ERR?" => {
@@ -2121,6 +2146,8 @@ impl Sim3458AState {
                             calibrator,
                             drift_ppm_per_read,
                             outlier_every_n,
+                            sense_leads_open,
+                            external_shunt_ohms,
                         );
                         self.push_meter_reply(rdg);
                     }
@@ -2134,6 +2161,8 @@ impl Sim3458AState {
                         calibrator,
                         drift_ppm_per_read,
                         outlier_every_n,
+                        sense_leads_open,
+                        external_shunt_ohms,
                     );
                     self.push_meter_reply(rdg);
                 } else {
@@ -2193,6 +2222,39 @@ impl Sim3458AState {
                 self.oformat = "ASCII".to_string();
                 self.qformat = "NORM".to_string();
             }
+            "CALSTR" => {
+                let trimmed = arg_raw.trim();
+                let msg = if let Some(rest) = trimmed.strip_prefix('\'') {
+                    rest.split('\'').next().unwrap_or(rest)
+                } else if let Some(rest) = trimmed.strip_prefix('"') {
+                    rest.split('"').next().unwrap_or(rest)
+                } else {
+                    trimmed.split(',').next().unwrap_or(trimmed)
+                };
+                self.calstr = msg.chars().take(75).collect();
+            }
+            "CAL" => {
+                // HP 3458A external artifact adjustment (`CAL 0[,code]`, `CAL 10.0000[,code]`, `CAL 10E3[,code]`)
+                let first_tok = arg_raw.split(',').next().unwrap_or("").trim();
+                if let Ok(v) = first_tok.parse::<f64>() {
+                    if v == 0.0 {
+                        self.calnum = self.calnum.saturating_add(1);
+                    } else if (9.5..=10.5).contains(&v) {
+                        let ratio = v / 10.0;
+                        self.cal_7v_ref *= ratio;
+                        self.cal72_active = self.cal72_base;
+                        self.calnum = self.calnum.saturating_add(1);
+                    } else if (9_500.0..=10_500.0).contains(&v) {
+                        let ratio = v / 10_000.0;
+                        self.cal_40k_ohm *= ratio;
+                        self.calnum = self.calnum.saturating_add(1);
+                    } else {
+                        self.push_error(105, "INVALID CAL VALUE");
+                    }
+                } else {
+                    self.push_error(103, "SYNTAX -- CAL");
+                }
+            }
             "INBUF" | "MEM" | "NRDGS" | "ACBAND" | "SETACV" | "AZERO" | "FIXEDZ" | "DELAY"
             | "DISP" | "MATH" | "CSB" => {}
             _ => {
@@ -2235,10 +2297,17 @@ impl Sim3458AState {
         calibrator: &Sim5720AState,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
+        sense_leads_open: bool,
+        external_shunt_ohms: Option<f64>,
     ) -> String {
         const OVERLOAD_STR: &str = "+9.99999000E+37";
 
         let f = self.active_function.as_str();
+
+        if f == "OHMF" && sense_leads_open {
+            return OVERLOAD_STR.to_string();
+        }
+
         let Some(term_val) = calibrator.terminal_output() else {
             // Calibrator in STBY (open output relays / shorted DMM zero check): Ohms sees overload!
             if f == "OHM" || f == "OHMF" {
@@ -2262,6 +2331,8 @@ impl Sim3458AState {
             "DCV" => {
                 if src_fn == "DCV" {
                     term_val
+                } else if src_fn == "DCI" {
+                    external_shunt_ohms.map_or(0.0, |r| term_val * r)
                 } else {
                     0.0
                 }
@@ -2269,6 +2340,8 @@ impl Sim3458AState {
             "ACV" => {
                 if src_fn == "ACV" {
                     term_val.abs()
+                } else if src_fn == "ACI" {
+                    external_shunt_ohms.map_or(0.0, |r| term_val.abs() * r)
                 } else {
                     0.0
                 }
@@ -2506,6 +2579,8 @@ impl GpibSession for SimSession {
                         ambient_temp_c,
                         inject_linear_drift_ppm_per_read,
                         inject_outlier_every_n,
+                        sense_leads_open,
+                        external_shunt_ohms,
                         ref calibrator,
                         ref mut extra_meters,
                         ..
@@ -2517,6 +2592,8 @@ impl GpibSession for SimSession {
                             ambient_temp_c,
                             inject_linear_drift_ppm_per_read,
                             inject_outlier_every_n,
+                            sense_leads_open,
+                            external_shunt_ohms,
                         );
                     }
                 } else {
@@ -2524,6 +2601,8 @@ impl GpibSession for SimSession {
                         ambient_temp_c,
                         inject_linear_drift_ppm_per_read,
                         inject_outlier_every_n,
+                        sense_leads_open,
+                        external_shunt_ohms,
                         ref calibrator,
                         ref mut meter,
                         ..
@@ -2534,6 +2613,8 @@ impl GpibSession for SimSession {
                         ambient_temp_c,
                         inject_linear_drift_ppm_per_read,
                         inject_outlier_every_n,
+                        sense_leads_open,
+                        external_shunt_ohms,
                     );
                 }
             } else {
@@ -3029,7 +3110,9 @@ mod tests {
         assert_eq!(cal.query("CAL_DATE? CAL", t).unwrap(), "260929");
         assert_eq!(cal.query("CAL_DATE? ZERO", t).unwrap(), "260930");
 
-        // ReadOnly gate refuses bare CAL_DATE? upfront; in VerificationOutput mode, V1.4 hangs -> Timeout + desync!
+        // Both ReadOnly and VerificationOutput positive allowlists refuse bare CAL_DATE? upfront
+        // so V1.4 firmware can never be hung on a live bus; an unimplemented query ("ID?") exercises
+        // V1.4 SilentTimeout + DesyncSuspected recovery!
         assert!(matches!(
             cal.query("CAL_DATE?", t),
             Err(TransportError::GateRefused { .. })
@@ -3039,6 +3122,10 @@ mod tests {
         });
         assert!(matches!(
             cal.query("CAL_DATE?", t),
+            Err(TransportError::GateRefused { .. })
+        ));
+        assert!(matches!(
+            cal.query("ID?", t),
             Err(TransportError::Timeout(_))
         ));
         assert!(cal.is_desync_suspected());

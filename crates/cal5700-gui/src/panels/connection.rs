@@ -4,7 +4,9 @@
 
 use crate::app::{Cal5700App, EndpointFormState, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
+use cal5700_core::manual_specs::Meter3458ARefTier;
 use cal5700_core::EngineCommand;
+use cal5700_instruments::MeterOcompMode;
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
 use eframe::egui::{self, Color32, RichText};
 
@@ -233,16 +235,79 @@ impl ConnectionPanel {
                         &mut app.cal_ep_form,
                         &app.discovered_visa,
                     );
-                    Self::show_endpoint_card(
-                        &mut cols[1],
-                        pal,
-                        "dmm",
-                        "Reference Multimeter",
-                        "HP / Agilent / Keysight 3458A (HPL Protocol)",
-                        meter_badge,
-                        &mut app.meter_ep_form,
-                        &app.discovered_visa,
-                    );
+                    cols[1].vertical(|ui| {
+                        Self::show_endpoint_card(
+                            ui,
+                            pal,
+                            "dmm",
+                            "Reference Multimeter",
+                            "HP / Agilent / Keysight 3458A (HPL Protocol)",
+                            meter_badge,
+                            &mut app.meter_ep_form,
+                            &app.discovered_visa,
+                        );
+                        ui.add_space(10.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new("HP 3458A Metrology Settings").size(14.5).strong());
+                            ui.add_space(6.0);
+                            egui::Grid::new("conn_3458a_settings_grid")
+                                .num_columns(2)
+                                .spacing([12.0, 7.0])
+                                .show(ui, |ui| {
+                                    ui.label("Reference Spec Tier:");
+                                    egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
+                                        .selected_text(app.config.meter_ref_tier.label())
+                                        .width(210.0)
+                                        .show_ui(ui, |ui| {
+                                            for tier in [
+                                                Meter3458ARefTier::Standard,
+                                                Meter3458ARefTier::Opt002,
+                                                Meter3458ARefTier::Hfl,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut app.config.meter_ref_tier,
+                                                    tier,
+                                                    tier.label(),
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+
+                                    ui.label("4W Ohms OCOMP & DELAY:");
+                                    ui.horizontal(|ui| {
+                                        egui::ComboBox::from_id_salt("conn_3458a_ocomp")
+                                            .selected_text(app.config.meter_ocomp_mode.label())
+                                            .width(155.0)
+                                            .show_ui(ui, |ui| {
+                                                for m in [
+                                                    MeterOcompMode::OnUpTo100k,
+                                                    MeterOcompMode::OnUpTo10k,
+                                                    MeterOcompMode::Off,
+                                                ] {
+                                                    ui.selectable_value(
+                                                        &mut app.config.meter_ocomp_mode,
+                                                        m,
+                                                        m.label(),
+                                                    );
+                                                }
+                                            });
+                                        ui.add_enabled(
+                                            app.config.meter_ocomp_mode != MeterOcompMode::Off,
+                                            egui::DragValue::new(
+                                                &mut app.config.meter_ocomp_delay_secs,
+                                            )
+                                            .speed(0.05)
+                                            .range(0.0..=5.0)
+                                            .fixed_decimals(2)
+                                            .prefix("DELAY ")
+                                            .suffix(" s"),
+                                        );
+                                    });
+                                    ui.end_row();
+                                });
+                        });
+                    });
                 });
                 app.sync_config_from_forms();
 
@@ -297,7 +362,7 @@ impl ConnectionPanel {
 
                         if app.calibrator_state.is_some() && app.meter_state.is_some() {
                             let next_btn = egui::Button::new(
-                                RichText::new("Continue to 2. Calibrate & Verify  ->")
+                                RichText::new("Continue to 2. Calibration & Verify  ->")
                                     .size(15.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -308,9 +373,15 @@ impl ConnectionPanel {
                                 app.active_workspace = WorkspaceTab::Workflow;
                             }
                         } else {
+                            ui.label(RichText::new("GPIB I/O Timeout:").strong());
+                            ui.add(
+                                egui::DragValue::new(&mut app.config.io_timeout_secs)
+                                    .range(3..=120)
+                                    .suffix(" s"),
+                            );
                             ui.label(
                                 RichText::new(
-                                    "Runs non-invasive read-only identification (*IDN?, *OPT?, ISR?, ID?, TEMP?) without altering outputs.",
+                                    "Non-invasive read-only check (*IDN?, *OPT?, ISR?, ID?, TEMP?).",
                                 )
                                 .color(pal.text_muted),
                             );
@@ -425,7 +496,7 @@ impl ConnectionPanel {
                     card_frame(pal).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new("Virtual Bench Physics & Impairment Controls")
+                            RichText::new("Simulation Settings")
                                 .size(15.5)
                                 .strong(),
                         );

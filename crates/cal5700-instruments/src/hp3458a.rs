@@ -1,4 +1,4 @@
-use crate::{CalFunction, Meter3458ALiveState};
+use crate::{CalFunction, Meter3458ALiveState, MeterOcompMode};
 use cal5700_transport::{EndpointConfig, GpibSession, TransportError};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,12 @@ pub enum MeterError {
     InputLimitExceeded(String),
     #[error("HP 3458A mode/range readback mismatch: expected {expected}, got `{actual}`")]
     ConfigurationMismatch { expected: String, actual: String },
+    #[error("Operation cancelled by user or coordinator")]
+    Cancelled,
 }
+
+pub const HP3458A_ACAL_ALL_TIMEOUT_SECS: u64 = 1200;
+pub const HP3458A_ACAL_PARTIAL_TIMEOUT_SECS: u64 = 360;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AcalKind {
@@ -57,8 +62,8 @@ pub struct DcvStabilityProbe {
     pub rms_noise_ppm: f64,
     pub pp_noise_ppm: f64,
     pub allan_dev_ppm: f64,
-    /// `(mean(NPLC 1) - mean(NPLC 100)) / range_v * 1e6` — probes `U180` switch charge-injection
-    /// and rundown offset consistency across integration apertures.
+    /// `allan_dev_ppm` is the two-sample (`tau = 1 reading`) first-difference Allan deviation.
+    /// `nplc1_vs_100_offset_ppm` is a sequential 1-vs-100 NPLC difference that includes source drift unless measured on an independent reference.
     pub nplc1_vs_100_offset_ppm: Option<f64>,
     pub hardware_errors: Vec<(i32, String)>,
 }
@@ -67,6 +72,10 @@ pub struct Hp3458ADriver {
     session: Box<dyn GpibSession>,
     live_state: Meter3458ALiveState,
     bus_prepared: bool,
+    io_timeout: Duration,
+    ocomp_mode: MeterOcompMode,
+    ocomp_delay_secs: f64,
+    ocomp_active_now: bool,
 }
 
 impl Hp3458ADriver {
@@ -89,7 +98,29 @@ impl Hp3458ADriver {
                 last_acal_temp_c: None,
             },
             bus_prepared: false,
+            io_timeout: Duration::from_secs(10),
+            ocomp_mode: MeterOcompMode::OnUpTo100k,
+            ocomp_delay_secs: 0.2,
+            ocomp_active_now: false,
         }
+    }
+
+    pub fn set_ocomp_policy(&mut self, mode: MeterOcompMode, delay_secs: f64) {
+        self.ocomp_mode = mode;
+        self.ocomp_delay_secs = if delay_secs.is_finite() {
+            delay_secs.clamp(0.0, 10.0)
+        } else {
+            0.2
+        };
+    }
+
+    pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
+        self.io_timeout = timeout.max(Duration::from_secs(3));
+        self
+    }
+
+    pub fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_secs(3));
     }
 
     pub fn live_state(&self) -> &Meter3458ALiveState {
@@ -117,7 +148,7 @@ impl Hp3458ADriver {
     /// 3. Sends `TARM HOLD` so free-running `TARM AUTO` conversions stop filling the output
     ///    buffer ahead of query replies, plus `OFORMAT ASCII` and `QFORMAT NORM`.
     pub fn prepare_for_queries(&mut self) -> Result<(), MeterError> {
-        self.prepare_for_queries_with_timeout(Duration::from_secs(5))
+        self.prepare_for_queries_with_timeout(self.io_timeout)
     }
 
     pub fn prepare_for_queries_with_timeout(
@@ -287,6 +318,26 @@ impl Hp3458ADriver {
         Ok(temp)
     }
 
+    pub fn query_terminals_front(&mut self) -> Result<bool, MeterError> {
+        self.prepare_for_queries()?;
+        let raw = self.session.query("TERM?", Duration::from_secs(5))?;
+        let cleaned = raw
+            .trim()
+            .strip_prefix("TERM ")
+            .or_else(|| raw.trim().strip_prefix("TERM"))
+            .unwrap_or(raw.trim())
+            .trim();
+        match cleaned {
+            "1" => Ok(true),
+            "2" => Ok(false),
+            "0" => Err(MeterError::Parse("Terminals are Open (0)".to_string())),
+            _ => Err(MeterError::Parse(format!(
+                "TERM? returned unknown value: {}",
+                cleaned
+            ))),
+        }
+    }
+
     pub fn query_opt(&mut self) -> Result<String, MeterError> {
         self.prepare_for_queries()?;
         let raw = self.session.query("OPT?", Duration::from_secs(5))?;
@@ -431,22 +482,145 @@ impl Hp3458ADriver {
     }
 
     pub fn run_acal(&mut self, kind: AcalKind) -> Result<f64, MeterError> {
-        self.prepare_for_queries()?;
-        let cmd = match kind {
-            AcalKind::DcVolts => "ACAL DCV",
-            AcalKind::Ohms => "ACAL OHMS",
-            AcalKind::Ac => "ACAL AC",
-            AcalKind::All => "ACAL ALL",
+        self.run_acal_cancellable(kind, || false)
+    }
+
+    pub fn run_acal_cancellable<S>(
+        &mut self,
+        kind: AcalKind,
+        mut should_abort: S,
+    ) -> Result<f64, MeterError>
+    where
+        S: FnMut() -> bool,
+    {
+        let timeout_secs = match kind {
+            AcalKind::All => HP3458A_ACAL_ALL_TIMEOUT_SECS,
+            _ => HP3458A_ACAL_PARTIAL_TIMEOUT_SECS,
         };
-        // With `INBUF OFF` (the 3458A default), the meter holds the GPIB handshake line during
-        // `ACAL` execution (~1.5 min for `ACAL DCV`, ~11 min for `ACAL ALL`), so `write()` itself
-        // requires the full 900 s timeout in addition to the post-ACAL `ERRSTR?` synchronization.
-        let acal_timeout = Duration::from_secs(900);
-        self.session.write(cmd, acal_timeout)?;
-        let _ = self.session.query("ERRSTR?", acal_timeout)?;
-        let temp = self.query_temp_c()?;
-        self.live_state.last_acal_temp_c = Some(temp);
-        Ok(temp)
+        self.start_acal_nonblocking(kind, Duration::from_secs(5))?;
+
+        let start = std::time::Instant::now();
+        let timeout = Duration::from_secs(timeout_secs);
+
+        while start.elapsed() < timeout {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+            if self.is_ready_for_instructions()? {
+                let errs = self.drain_errors()?;
+                if !errs.is_empty() {
+                    return Err(MeterError::Errors(errs));
+                }
+                let temp = self.query_temp_c()?;
+                self.live_state.last_acal_temp_c = Some(temp);
+                return Ok(temp);
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        Err(MeterError::Transport(
+            cal5700_transport::TransportError::Timeout(timeout),
+        ))
+    }
+
+    fn format_3458a_cal_cmd(value_str: &str, security_code: Option<&str>) -> String {
+        match security_code
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0")
+        {
+            Some(code) => format!("CAL {value_str},{code}"),
+            None => format!("CAL {value_str}"),
+        }
+    }
+
+    /// Executes HP 3458A external zero offset adjustment (`CAL 0[,<security_code>]`, Calibration
+    /// Manual `03458-90017`) with a 4-terminal low-thermal short connected to the active terminals.
+    pub fn run_artifact_cal_zero(&mut self, security_code: Option<&str>) -> Result<(), MeterError> {
+        self.prepare_for_queries()?;
+        let _ = self.session.write("INBUF OFF", self.io_timeout);
+        let cmd = Self::format_3458a_cal_cmd("0", security_code);
+        let cal_t = Duration::from_secs(600);
+        self.session.write(&cmd, cal_t)?;
+        let errs = self.drain_errors()?;
+        if !errs.is_empty() {
+            return Err(MeterError::Errors(errs));
+        }
+        Ok(())
+    }
+
+    /// Executes HP 3458A external 10 V DC artifact gain adjustment (`CAL <exact_10v>[,<security_code>]`,
+    /// Calibration Manual `03458-90017`) against a certified 10 V standard (e.g. Fluke 732B/C).
+    pub fn run_artifact_cal_10v(
+        &mut self,
+        exact_volts: f64,
+        security_code: Option<&str>,
+    ) -> Result<(), MeterError> {
+        if !exact_volts.is_finite() || !(9.5..=10.5).contains(&exact_volts) {
+            return Err(MeterError::InputLimitExceeded(format!(
+                "3458A 10 V artifact value {exact_volts} V must lie within 9.5..=10.5 V"
+            )));
+        }
+        self.prepare_for_queries()?;
+        let _ = self.session.write("INBUF OFF", self.io_timeout);
+        let cmd = Self::format_3458a_cal_cmd(&format!("{exact_volts:.8}"), security_code);
+        let cal_t = Duration::from_secs(600);
+        self.session.write(&cmd, cal_t)?;
+        let errs = self.drain_errors()?;
+        if !errs.is_empty() {
+            return Err(MeterError::Errors(errs));
+        }
+        Ok(())
+    }
+
+    /// Executes HP 3458A external 10 kOhm 4-wire resistance adjustment (`CAL <exact_10k>[,<security_code>]`,
+    /// Calibration Manual `03458-90017`) against a certified 10 kOhm standard (e.g. Fluke 742A-10k / SR104).
+    pub fn run_artifact_cal_10k(
+        &mut self,
+        exact_ohms: f64,
+        security_code: Option<&str>,
+    ) -> Result<(), MeterError> {
+        if !exact_ohms.is_finite() || !(9_500.0..=10_500.0).contains(&exact_ohms) {
+            return Err(MeterError::InputLimitExceeded(format!(
+                "3458A 10 kOhm artifact value {exact_ohms} Ohm must lie within 9500..=10500 Ohm"
+            )));
+        }
+        self.prepare_for_queries()?;
+        let _ = self.session.write("INBUF OFF", self.io_timeout);
+        let cmd = Self::format_3458a_cal_cmd(&format!("{exact_ohms:.5}"), security_code);
+        let cal_t = Duration::from_secs(600);
+        self.session.write(&cmd, cal_t)?;
+        let errs = self.drain_errors()?;
+        if !errs.is_empty() {
+            return Err(MeterError::Errors(errs));
+        }
+        Ok(())
+    }
+
+    /// Writes an alphanumeric calibration stamp (up to 75 chars) into 3458A CalRAM via `CALSTR`.
+    pub fn write_calstr(
+        &mut self,
+        message: &str,
+        security_code: Option<&str>,
+    ) -> Result<(), MeterError> {
+        self.prepare_for_queries()?;
+        let sanitized: String = message
+            .chars()
+            .filter(|&c| c != '\'' && c != '"' && !c.is_control())
+            .take(75)
+            .collect();
+        let cmd = match security_code
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0")
+        {
+            Some(code) => format!("CALSTR '{sanitized}',{code}"),
+            None => format!("CALSTR '{sanitized}'"),
+        };
+        self.session.write(&cmd, self.io_timeout)?;
+        let errs = self.drain_errors()?;
+        if !errs.is_empty() {
+            return Err(MeterError::Errors(errs));
+        }
+        Ok(())
     }
 
     /// Starts `ACAL` asynchronously via `INBUF ON` (`03458-90014`) so the 3458A immediately
@@ -629,10 +803,18 @@ impl Hp3458ADriver {
         };
         let expected_mode = match func {
             CalFunction::DcVolts => {
+                if self.ocomp_active_now {
+                    self.session.write("DELAY -1", t)?;
+                    self.ocomp_active_now = false;
+                }
                 self.session.write(&format!("DCV {abs_r}"), t)?;
                 "DCV"
             }
             CalFunction::AcVolts | CalFunction::WidebandAc => {
+                if self.ocomp_active_now {
+                    self.session.write("DELAY -1", t)?;
+                    self.ocomp_active_now = false;
+                }
                 self.session.write(&format!("ACV {abs_r}"), t)?;
                 self.session.write(lfilter_cmd, t)?;
                 self.session.write(&acband_cmd, t)?;
@@ -640,10 +822,18 @@ impl Hp3458ADriver {
                 "ACV"
             }
             CalFunction::DcCurrent => {
+                if self.ocomp_active_now {
+                    self.session.write("DELAY -1", t)?;
+                    self.ocomp_active_now = false;
+                }
                 self.session.write(&format!("DCI {abs_r}"), t)?;
                 "DCI"
             }
             CalFunction::AcCurrent => {
+                if self.ocomp_active_now {
+                    self.session.write("DELAY -1", t)?;
+                    self.ocomp_active_now = false;
+                }
                 self.session.write(&format!("ACI {abs_r}"), t)?;
                 self.session.write(lfilter_cmd, t)?;
                 self.session.write(&acband_cmd, t)?;
@@ -654,15 +844,30 @@ impl Hp3458ADriver {
                 if abs_r >= 1e8 || matches!(func, CalFunction::Resistance2W) {
                     self.session.write(&format!("OHM {abs_r}"), t)?;
                     self.session.write("OCOMP OFF", t)?;
+                    if self.ocomp_active_now {
+                        self.session.write("DELAY -1", t)?;
+                        self.ocomp_active_now = false;
+                    }
                     "OHM"
                 } else {
                     self.session.write(&format!("OHMF {abs_r}"), t)?;
-                    let ocomp = if abs_r <= 1e4 {
-                        "OCOMP ON"
-                    } else {
-                        "OCOMP OFF"
+                    let use_ocomp = match self.ocomp_mode {
+                        MeterOcompMode::OnUpTo100k => abs_r <= 1.2e5,
+                        MeterOcompMode::OnUpTo10k => abs_r <= 1.2e4,
+                        MeterOcompMode::Off => false,
                     };
-                    self.session.write(ocomp, t)?;
+                    if use_ocomp {
+                        self.session.write("OCOMP ON", t)?;
+                        let d = self.ocomp_delay_secs.clamp(0.0, 10.0);
+                        self.session.write(&format!("DELAY {d:.3}"), t)?;
+                        self.ocomp_active_now = true;
+                    } else {
+                        self.session.write("OCOMP OFF", t)?;
+                        if self.ocomp_active_now {
+                            self.session.write("DELAY -1", t)?;
+                            self.ocomp_active_now = false;
+                        }
+                    }
                     "OHMF"
                 }
             }
@@ -762,6 +967,30 @@ impl Hp3458ADriver {
     where
         F: FnMut(usize, f64, &Meter3458ALiveState),
     {
+        self.read_burst_streaming_cancellable(
+            nreads,
+            nplc,
+            || false,
+            |idx, val, st| {
+                on_sample(idx, val, st);
+                std::ops::ControlFlow::Continue(())
+            },
+        )
+    }
+
+    /// Acquires `nreads` samples via `TARM SGL`, updating `live_state` and invoking
+    /// `on_sample(idx, value, live_state)` immediately after every single reading arrives.
+    pub fn read_burst_streaming_cancellable<S, F>(
+        &mut self,
+        nreads: usize,
+        nplc: f64,
+        mut should_abort: S,
+        mut on_sample: F,
+    ) -> Result<Vec<f64>, MeterError>
+    where
+        S: FnMut() -> bool,
+        F: FnMut(usize, f64, &Meter3458ALiveState) -> std::ops::ControlFlow<()>,
+    {
         let t_cmd = Duration::from_secs(3);
         self.session.write(&format!("NPLC {nplc}"), t_cmd)?;
         self.session.write("NDIG 9", t_cmd)?;
@@ -769,10 +998,20 @@ impl Hp3458ADriver {
         self.live_state.target_reads = nreads;
         self.live_state.current_read_index = 0;
 
-        let per_read_timeout = Duration::from_millis((nplc * 50.0 + 25_000.0) as u64);
+        let ocomp_extra_ms = if self.ocomp_active_now {
+            (self.ocomp_delay_secs * 2_500.0 + nplc * 50.0) as u64
+        } else {
+            0
+        };
+        let per_read_timeout =
+            Duration::from_millis((nplc * 50.0 + 25_000.0) as u64 + ocomp_extra_ms);
         let mut readings = Vec::with_capacity(nreads);
 
         for i in 0..nreads {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+
             let mut valid_sample = None;
             for _attempt in 0..3 {
                 self.session.write("TARM SGL", t_cmd)?;
@@ -811,7 +1050,9 @@ impl Hp3458ADriver {
             self.live_state.spread_ppm = spread_ppm;
             self.live_state.updated_at = Utc::now();
 
-            on_sample(i, val, &self.live_state);
+            if on_sample(i, val, &self.live_state).is_break() {
+                break;
+            }
         }
 
         Ok(readings)
@@ -1111,5 +1352,59 @@ mod tests {
         dmm_ok
             .configure_measurement_with_freq(CalFunction::AcVolts, 600.0, Some(1000.0))
             .unwrap();
+    }
+
+    #[test]
+    fn ocomp_policy_applies_ocomp_and_delay_through_100k_and_restores_delay_outside() {
+        let (mock, cmds) = Mock3458Session::new(vec![
+            "0,\"NO ERROR\"".into(),
+            "OHMF,100000".into(), // 19 kOhm -> 100 kOhm range
+            "0,\"NO ERROR\"".into(),
+            "OHMF,1000000".into(), // 1 MOhm -> OCOMP OFF, DELAY -1
+            "0,\"NO ERROR\"".into(),
+            "OHMF,100000".into(), // 100 kOhm -> OCOMP ON, DELAY 0.2
+            "0,\"NO ERROR\"".into(),
+            "1,10".into(), // 10 V DC directly from 100 kOhm -> restores DELAY -1
+        ]);
+        let mut dmm = Hp3458ADriver::new(Box::new(mock));
+        dmm.set_ocomp_policy(MeterOcompMode::OnUpTo100k, 0.2);
+
+        dmm.configure_measurement_with_freq(CalFunction::Resistance4W, 19_000.0, None)
+            .unwrap();
+        let sent_19k = cmds.lock().unwrap().clone();
+        assert!(
+            sent_19k.iter().any(|c| c == "OCOMP ON"),
+            "19 kOhm on 100 kOhm range must assert OCOMP ON: {sent_19k:?}"
+        );
+        assert!(
+            sent_19k.iter().any(|c| c.starts_with("DELAY 0.2")),
+            "19 kOhm with OCOMP ON must issue DELAY 0.2: {sent_19k:?}"
+        );
+
+        cmds.lock().unwrap().clear();
+        dmm.configure_measurement_with_freq(CalFunction::Resistance4W, 1_000_000.0, None)
+            .unwrap();
+        let sent_1m = cmds.lock().unwrap().clone();
+        assert!(sent_1m.iter().any(|c| c == "OCOMP OFF"));
+        assert!(
+            sent_1m.iter().any(|c| c == "DELAY -1"),
+            "1 MOhm (>100k) must restore DELAY -1: {sent_1m:?}"
+        );
+
+        cmds.lock().unwrap().clear();
+        dmm.configure_measurement_with_freq(CalFunction::Resistance4W, 100_000.0, None)
+            .unwrap();
+        let sent_100k = cmds.lock().unwrap().clone();
+        assert!(sent_100k.iter().any(|c| c == "OCOMP ON"));
+        assert!(sent_100k.iter().any(|c| c.starts_with("DELAY 0.2")));
+
+        cmds.lock().unwrap().clear();
+        dmm.configure_measurement_with_freq(CalFunction::DcVolts, 10.0, None)
+            .unwrap();
+        let sent_dcv = cmds.lock().unwrap().clone();
+        assert!(
+            sent_dcv.iter().any(|c| c == "DELAY -1"),
+            "Leaving OCOMP Ohms to DCV must restore DELAY -1: {sent_dcv:?}"
+        );
     }
 }

@@ -5,8 +5,12 @@
 use crate::app::EndpointFormState;
 use crate::theme::ThemeMode;
 use crate::AppFlavor;
-use cal5700_core::manual_specs::CalInterval;
-use cal5700_core::{CableHarnessMode, Cal72MonitorConfig, WebSecurityConfig};
+use cal5700_core::manual_specs::{CalInterval, Meter3458ARefTier};
+use cal5700_core::{
+    Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig, ExtendedStandardsConfig,
+    OperationMode, WebSecurityConfig,
+};
+use cal5700_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +20,12 @@ pub struct SavedBenchPreset {
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
     pub meter_has_opt002: bool,
+    #[serde(default)]
+    pub meter_ref_tier: Meter3458ARefTier,
+    #[serde(default)]
+    pub meter_ocomp_mode: MeterOcompMode,
+    #[serde(default = "default_ocomp_delay_secs")]
+    pub meter_ocomp_delay_secs: f64,
     pub shunt_enabled: bool,
     pub shunt_ohms_val: f64,
     pub artifact_10v_pos: f64,
@@ -29,12 +39,18 @@ pub struct SavedBenchPreset {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SavedWorkflowPreset {
     pub name: String,
+    #[serde(default)]
+    pub operation_mode: OperationMode,
+    #[serde(default = "default_io_timeout_secs")]
+    pub io_timeout_secs: u64,
     pub phase_preflight: bool,
     pub phase_zero: bool,
     pub phase_ext_artifact: bool,
     pub phase_wideband: bool,
     pub phase_range_adj: bool,
     pub phase_verification: bool,
+    #[serde(default)]
+    pub phase_meter_3458a_artifact: bool,
     pub fn_dcv: bool,
     pub fn_acv: bool,
     pub fn_ohm: bool,
@@ -43,8 +59,16 @@ pub struct SavedWorkflowPreset {
     pub perform_adjustment: bool,
     pub nplc: f64,
     pub readings_per_point: usize,
+    #[serde(default)]
+    pub discard_first_readings: usize,
     pub ambient_temp_c: f64,
     pub ref_spec_interval: CalInterval,
+    #[serde(default)]
+    pub meter_ref_tier: Meter3458ARefTier,
+    #[serde(default)]
+    pub meter_ocomp_mode: MeterOcompMode,
+    #[serde(default = "default_ocomp_delay_secs")]
+    pub meter_ocomp_delay_secs: f64,
     pub output_dir_text: String,
     #[serde(default)]
     pub cable_harness: CableHarnessMode,
@@ -60,7 +84,21 @@ pub struct LastSessionSnapshot {
     pub raw_scientific_readout: bool,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
+    #[serde(default)]
+    pub operation_mode: OperationMode,
+    #[serde(default = "default_io_timeout_secs")]
+    pub io_timeout_secs: u64,
+    #[serde(default)]
+    pub extended_standards: ExtendedStandardsConfig,
+    #[serde(default)]
+    pub artifact_3458a: Artifact3458AConfig,
     pub meter_has_opt002: bool,
+    #[serde(default)]
+    pub meter_ref_tier: Meter3458ARefTier,
+    #[serde(default)]
+    pub meter_ocomp_mode: MeterOcompMode,
+    #[serde(default = "default_ocomp_delay_secs")]
+    pub meter_ocomp_delay_secs: f64,
     pub shunt_enabled: bool,
     pub shunt_ohms_val: f64,
     pub artifact_10v_pos: f64,
@@ -74,6 +112,8 @@ pub struct LastSessionSnapshot {
     pub fn_aci: bool,
     pub nplc: f64,
     pub readings_per_point: usize,
+    #[serde(default)]
+    pub discard_first_readings: usize,
     pub ambient_temp_c: f64,
     pub ref_spec_interval: CalInterval,
     pub output_dir_text: String,
@@ -85,6 +125,14 @@ pub struct LastSessionSnapshot {
     pub web_security: WebSecurityConfig,
     #[serde(default)]
     pub cable_harness: CableHarnessMode,
+}
+
+fn default_io_timeout_secs() -> u64 {
+    12
+}
+
+fn default_ocomp_delay_secs() -> f64 {
+    0.2
 }
 
 fn default_dark_theme() -> bool {
@@ -138,6 +186,9 @@ impl UserProfilesStore {
                     calibrator: visa_cal,
                     meter: visa_meter,
                     meter_has_opt002: false,
+                    meter_ref_tier: Meter3458ARefTier::Standard,
+                    meter_ocomp_mode: MeterOcompMode::OnUpTo100k,
+                    meter_ocomp_delay_secs: 0.2,
                     shunt_enabled: false,
                     shunt_ohms_val: 0.1,
                     artifact_10v_pos: 10.0,
@@ -151,6 +202,9 @@ impl UserProfilesStore {
                     calibrator: plx_cal,
                     meter: plx_meter,
                     meter_has_opt002: false,
+                    meter_ref_tier: Meter3458ARefTier::Standard,
+                    meter_ocomp_mode: MeterOcompMode::OnUpTo100k,
+                    meter_ocomp_delay_secs: 0.2,
                     shunt_enabled: false,
                     shunt_ohms_val: 0.1,
                     artifact_10v_pos: 10.0,
@@ -323,6 +377,9 @@ mod tests {
             calibrator: cal.clone(),
             meter: dmm.clone(),
             meter_has_opt002: true,
+            meter_ref_tier: Meter3458ARefTier::Hfl,
+            meter_ocomp_mode: MeterOcompMode::OnUpTo100k,
+            meter_ocomp_delay_secs: 0.25,
             shunt_enabled: true,
             shunt_ohms_val: 0.1,
             artifact_10v_pos: 10.0000123,
@@ -340,6 +397,9 @@ mod tests {
             calibrator: cal,
             meter: dmm,
             meter_has_opt002: false,
+            meter_ref_tier: Meter3458ARefTier::Standard,
+            meter_ocomp_mode: MeterOcompMode::OnUpTo100k,
+            meter_ocomp_delay_secs: 0.2,
             shunt_enabled: false,
             shunt_ohms_val: 0.1,
             artifact_10v_pos: 10.0,
@@ -356,12 +416,15 @@ mod tests {
 
         store.upsert_workflow(SavedWorkflowPreset {
             name: "Daily DCV Check".into(),
+            operation_mode: OperationMode::BasicCalibration,
+            io_timeout_secs: 12,
             phase_preflight: true,
             phase_zero: false,
             phase_ext_artifact: false,
             phase_wideband: false,
             phase_range_adj: false,
             phase_verification: true,
+            phase_meter_3458a_artifact: false,
             fn_dcv: true,
             fn_acv: false,
             fn_ohm: false,
@@ -369,9 +432,13 @@ mod tests {
             fn_aci: false,
             perform_adjustment: false,
             nplc: 100.0,
-            readings_per_point: 16,
+            readings_per_point: 32,
+            discard_first_readings: 8,
             ambient_temp_c: 23.0,
             ref_spec_interval: CalInterval::Days90,
+            meter_ref_tier: Meter3458ARefTier::Hfl,
+            meter_ocomp_mode: MeterOcompMode::OnUpTo100k,
+            meter_ocomp_delay_secs: 0.2,
             output_dir_text: "reports".into(),
             cable_harness: CableHarnessMode::Pentahose5Wire,
         });

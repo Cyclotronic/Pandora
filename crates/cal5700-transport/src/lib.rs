@@ -253,21 +253,28 @@ impl BusEvent {
 pub enum WriteGateMode {
     /// Query-only allowlist (safe inspection, metadata, `CAL_CLST?` backups, status).
     ReadOnly,
-    /// Allows output sourcing (`OUT`, `OPER`, `STBY`, `EXTSENSE`) up to voltage/current lock limits,
-    /// but blocks all NVM/calibration writes (`CAL_STORE`, `CAL_RNG STORE`, `FORMAT`, `SETCCO`).
+    /// Allows output sourcing (`OUT`, `OPER`, `STBY`, `EXTSENSE`) up to HP 3458A input limits,
+    /// blocking all NVM/calibration writes (`CAL_STORE`, `CAL_RNG STORE`, `FORMAT`, `SETCCO`).
     VerificationOutput { allow_hv_above_100v: bool },
-    /// Unlocked for a specific calibration or restore workflow after pre-backup verification.
+    /// Extended Calibration verification output routed to dedicated external standards
+    /// (`Fluke 5790A` AC standard up to 1000 V AC, `Fluke 752A` divider, or external shunts),
+    /// while still blocking all NVM/calibration writes.
+    ExtendedStandardOutput { allow_hv_above_100v: bool },
+    /// Unlocked for a specific 5700A/5720A/5730A adjustment or restore workflow after pre-backup.
     CalibrationUnlocked {
         allow_hv_above_100v: bool,
         allow_wizard_cco: bool,
     },
+    /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
+    /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
+    Meter3458AArtifactCalUnlocked,
 }
 
 #[derive(Debug, Error)]
 pub enum TransportError {
     #[error("VISA runtime not available or failed to open: {0}")]
     VisaUnavailable(String),
-    #[error("write gate refused command `{cmd}` in mode {mode:?}: {reason}")]
+    #[error("command guard refused `{cmd}` in mode {mode:?}: {reason}")]
     GateRefused {
         cmd: String,
         mode: WriteGateMode,
@@ -277,6 +284,8 @@ pub enum TransportError {
     DesyncSuspected,
     #[error("timeout after {0:?} (link marked desync_suspected until resync/clear)")]
     Timeout(Duration),
+    #[error("VXI-11 RPC procedure unavailable (accept_stat={0})")]
+    RpcProcUnavailable(u32),
     #[error("I/O or gateway error: {0}")]
     Io(String),
 }

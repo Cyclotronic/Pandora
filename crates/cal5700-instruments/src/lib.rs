@@ -9,6 +9,31 @@ pub mod hp3458a;
 pub mod rom_tables;
 pub mod units;
 
+/// HP 3458A offset-compensated ohms (`OCOMP`) policy for 4-wire resistance measurements.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeterOcompMode {
+    /// Enables `OCOMP ON` + `DELAY` across all 3458A OCOMP-capable ranges (`10 Ω`..`100 kΩ`, i.e. `<= 120 kΩ`).
+    #[default]
+    OnUpTo100k,
+    /// Enables `OCOMP ON` + `DELAY` only up through the `10 kΩ` range (`<= 12 kΩ`).
+    OnUpTo10k,
+    /// Disables `OCOMP` (`OCOMP OFF; DELAY -1`) on all resistance ranges.
+    Off,
+}
+
+impl MeterOcompMode {
+    pub const ALL: [Self; 3] = [Self::OnUpTo100k, Self::OnUpTo10k, Self::Off];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OnUpTo100k => "ON (<= 100 kΩ ranges)",
+            Self::OnUpTo10k => "ON (<= 10 kΩ ranges)",
+            Self::Off => "OFF",
+        }
+    }
+}
+
 /// Supported Fluke multifunction calibrator models in the 5700 family.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CalibratorModel {

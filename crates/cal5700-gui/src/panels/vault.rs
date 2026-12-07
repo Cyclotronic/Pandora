@@ -11,7 +11,7 @@ pub struct VaultPanel;
 
 fn human_category_name(cat: ConstantCategory) -> &'static str {
     match cat {
-        ConstantCategory::RangeTweakTw => "Range Tweak (TW)",
+        ConstantCategory::RangeTweakTw => "Range Constant (TW)",
         ConstantCategory::ExternalArtifactRef => "Artifact Ref (10V/10k/1)",
         ConstantCategory::Mainframe => "Mainframe Internal",
         ConstantCategory::Wideband => "Wideband Option",
@@ -21,10 +21,10 @@ fn human_category_name(cat: ConstantCategory) -> &'static str {
 
 impl VaultPanel {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        ui.heading("Calibration Data Vault");
+        ui.heading("Calibration Constants & Backups");
         ui.label(
             RichText::new(
-                "Capture SHA-256 verified calibration archives, inspect constant shifts across EEPROM banks, and run serial-guarded SETCCO restores.",
+                "Capture SHA-256 verified calibration constant archives, compare active vs previous EEPROM banks, and run serial-guarded SETCCO restores.",
             )
             .color(pal.text_secondary),
         );
@@ -71,7 +71,7 @@ impl VaultPanel {
                 if !app.confirm_reset_tw_armed {
                     if ui
                         .button(
-                            RichText::new("Reset TW1..TW60 Range Tweaks (FORMAT RNG)")
+                            RichText::new("Reset TW1..TW60 Range Constants (FORMAT RNG)")
                                 .size(12.5)
                                 .color(pal.weak),
                         )
@@ -259,7 +259,7 @@ impl VaultPanel {
                 ui.label(RichText::new("Constant Comparison Matrix").size(16.0).strong());
                 egui::ComboBox::from_id_salt("vault_cat_flt")
                     .selected_text(match app.vault_cat_filter {
-                        1 => "Filter: Range Tweaks (TW1..TW60)",
+                        1 => "Filter: Range Constants (TW1..TW60)",
                         2 => "Filter: Artifact Refs (A6FJ..L)",
                         3 => "Filter: Mainframe Internal",
                         4 => "Filter: Wideband",
@@ -272,7 +272,7 @@ impl VaultPanel {
                         ui.selectable_value(
                             &mut app.vault_cat_filter,
                             1,
-                            "Filter: Range Tweaks (TW1..TW60)",
+                            "Filter: Range Constants (TW1..TW60)",
                         );
                         ui.selectable_value(
                             &mut app.vault_cat_filter,

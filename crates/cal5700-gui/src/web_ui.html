@@ -1585,7 +1585,8 @@ async function emergencyStandby() { await fetch('/api/emergency-standby', { meth
 async function benchConnect() { await api('/api/bench/connect', 'POST', {}); setTimeout(pollState, 250); }
 async function benchDisconnect() { await api('/api/bench/disconnect', 'POST', {}); setTimeout(pollState, 250); }
 async function resolveGate(decision, cable_harness) {
-  const payload = cable_harness ? { decision, cable_harness } : { decision };
+  const gate_id = (S.state && S.state.pending_gate_id) || 0;
+  const payload = cable_harness ? { gate_id, decision, cable_harness } : { gate_id, decision };
   await api('/api/gate/resolve', 'POST', payload);
   setTimeout(pollState, 200);
 }

@@ -90,7 +90,21 @@ pub fn capture_calibrator_backup(
     let meta = fluke.snapshot_metadata()?;
     let active_constants = fluke.read_constant_list("CAL")?;
     let previous_constants = fluke.read_constant_list("PREV")?;
-    let setup_parameters = fluke.read_setup_list()?;
+
+    // Populate setup metadata directly from verified `snapshot_metadata()` queries rather than
+    // calling `CAL_SLST? CAL` (which is Calibration Shift List, not setup parameters, and hangs
+    // until timeout on real 5720A V1.8 hardware when no shift list is active).
+    let mut setup_parameters = BTreeMap::new();
+    setup_parameters.insert(
+        "CAL_INTERVAL".to_string(),
+        meta.cal_interval_days.to_string(),
+    );
+    setup_parameters.insert("SPEC_CONF".to_string(), meta.cal_confidence.clone());
+    setup_parameters.insert("CUR_POST".to_string(), meta.cur_post.clone());
+    setup_parameters.insert("EXTSENSE".to_string(), meta.ext_sense.to_string());
+    setup_parameters.insert("EXTGUARD".to_string(), meta.ext_guard.to_string());
+    setup_parameters.insert("ALL_DATE".to_string(), meta.cal_date_cal.clone());
+    setup_parameters.insert("ZERO_DATE".to_string(), meta.cal_date_zero.clone());
 
     let mut cal_dates = BTreeMap::new();
     cal_dates.insert("CAL".to_string(), meta.cal_date_cal);
@@ -307,8 +321,19 @@ where
         });
 
     let res = (|| -> Result<RestoreSummary, VaultError> {
-        let (pre_restore_backup_path, current_manifest) =
-            capture_calibrator_backup(fluke, output_dir)?;
+        let pre_restore_filename = format!(
+            "pre_restore_{}_{}.cal5700.json",
+            serial,
+            Utc::now().format("%Y%m%dT%H%M%SZ")
+        );
+        let pre_restore_backup_path = output_dir.join(pre_restore_filename);
+        let current_manifest = match capture_calibrator_backup(fluke, output_dir) {
+            Ok((p, m)) => {
+                let _ = std::fs::rename(p, &pre_restore_backup_path);
+                m
+            }
+            Err(e) => return Err(e),
+        };
 
         fluke.unlock_5730a_if_needed()?;
         let mut constants_inspected = 0;
@@ -329,6 +354,11 @@ where
 
         let total_to_inspect = to_inspect.len();
         for (name, &target_val) in &to_inspect {
+            if cal5700_instruments::rom_tables::lookup_object_by_name(name).is_none() {
+                return Err(VaultError::RestoreRefused(format!(
+                    "Constant name `{name}` is invalid or unknown"
+                )));
+            }
             if !target_val.is_finite() {
                 return Err(VaultError::RestoreRefused(format!(
                     "Constant `{name}` has non-finite value `{target_val}`"
@@ -343,8 +373,12 @@ where
             }
         }
 
-        {
-            let mut wiz = cal5700_instruments::fluke5700::WizardSession::enter(fluke)?;
+        let mut applied_constants = Vec::new();
+        let wizard_relocked = {
+            let mut wiz = match cal5700_instruments::fluke5700::WizardSession::enter(fluke) {
+                Ok(w) => w,
+                Err(e) => return Err(VaultError::Fluke(e)),
+            };
             for (idx, (name, target_val)) in to_inspect.into_iter().enumerate() {
                 on_progress(idx + 1, total_to_inspect, name);
                 constants_inspected += 1;
@@ -356,19 +390,31 @@ where
                 };
 
                 if !skip {
-                    wiz.set_cco_verified(name, *target_val)?;
+                    if let Err(e) = wiz.set_cco_verified(name, *target_val) {
+                        let relocked = wiz.relock_verified().is_ok();
+                        return Err(VaultError::RestoreRefused(format!(
+                            "SETCCO failed on `{name}` ({e}); WIZARD relocked={relocked}, pre-restore backup saved at {}, already applied {} constant(s): {:?}",
+                            pre_restore_backup_path.display(),
+                            applied_constants.len(),
+                            applied_constants
+                        )));
+                    }
+                    applied_constants.push(name.to_string());
                     constants_written += 1;
                     constants_verified += 1;
                 }
             }
-        } // wiz dropped, WIZARD X sent
+            wiz.relock_verified().map_err(VaultError::Fluke)?;
+            true
+        };
 
         Ok(RestoreSummary {
             pre_restore_backup_path,
             constants_inspected,
             constants_written,
             constants_verified,
-            wizard_relocked: true,
+            applied_constants,
+            wizard_relocked,
         })
     })();
 
@@ -627,5 +673,37 @@ mod tests {
         assert!(nvram_path.unwrap().exists());
         assert!(backup.nvram_u132_sha256.is_some());
         assert_eq!(backup.nvram_u132_sha256.unwrap().len(), 64);
+    }
+
+    #[test]
+    fn test_calibrator_backup_never_sends_cal_slst() {
+        let hub = TransportHub::new();
+        let sess = hub
+            .open_session(
+                "Fluke 5720A",
+                EndpointConfig::Simulated {
+                    profile: "fluke5720a".into(),
+                    pad: 4,
+                },
+                WriteGateMode::ReadOnly,
+            )
+            .unwrap();
+        let mut fluke = Fluke5700Driver::new(sess);
+        let dir = mk_test_dir("no_cal_slst");
+
+        let (path, manifest) = capture_calibrator_backup(&mut fluke, &dir).unwrap();
+        assert!(path.exists());
+        assert!(manifest.setup_parameters.contains_key("CAL_INTERVAL"));
+        assert!(manifest.setup_parameters.contains_key("EXTSENSE"));
+
+        let frames = hub.monitor.all_events_chronological();
+        assert!(!frames.is_empty());
+        for ev in &frames {
+            assert!(
+                !ev.payload.to_ascii_uppercase().contains("CAL_SLST"),
+                "Preflight backup must never send CAL_SLST?: saw `{}`",
+                ev.payload
+            );
+        }
     }
 }

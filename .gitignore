@@ -22,6 +22,7 @@ Thumbs.db
 .codex/
 .gemini/
 *.swp
+/*-review.md
 
 # Credential backstops
 *apikey*.txt

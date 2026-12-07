@@ -236,6 +236,8 @@ pub struct NormalizedDriftComparison {
     pub robust_theil_sen_ppm_per_day: Option<f64>,
     #[serde(default)]
     pub theil_sen_ci95_ppm_per_day: Option<f64>,
+    #[serde(default)]
+    pub theil_sen_ci_bounds_ppm_per_day: Option<(f64, f64)>,
     /// Primary recommended temperature-normalized `U180` drift number (`ppm/day`), its 95% CI, and explanation.
     pub recommended_ppm_per_day: Option<f64>,
     #[serde(default)]
@@ -690,7 +692,13 @@ pub fn analyze_slot_deep(
     let ref_temp_c = spec.reference_temp_c.unwrap_or(modal_c);
 
     // 2. Bivariate OLS + Student-t / AR(1) HAC Standard Errors (95% CI, VIF <= 10 guard)
-    let biv = fit_bivariate_time_temp_full(&t_days_rel, &temps, &dejumped_ppms, ref_temp_c);
+    let temp_span = temps.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - temps.iter().copied().fold(f64::INFINITY, f64::min);
+    let biv = if temp_span >= 0.20 {
+        fit_bivariate_time_temp_full(&t_days_rel, &temps, &dejumped_ppms, ref_temp_c)
+    } else {
+        None
+    };
     let simple_time = fit_univariate_ols_with_ci95(&t_days_rel, &dejumped_ppms);
 
     let raw_endpoint_ppm_per_day = if win_span_days >= (5.0 / 1440.0) && dejumped_ppms.len() >= 2 {
@@ -831,7 +839,7 @@ pub fn analyze_slot_deep(
         None
     };
 
-    let (robust_theil_sen, theil_sen_ci95) =
+    let (robust_theil_sen, theil_sen_ci95, theil_sen_bounds) =
         compute_theil_sen_slope_with_ci95(&t_days_rel, &destepped_norm, win_span_days);
 
     // 5. Thermal Trends, Lag Cross-Correlation, Hysteresis, Parabolic Tempco & Histogram
@@ -953,6 +961,7 @@ pub fn analyze_slot_deep(
         iso_multi_band_ci95_ppm_per_day: iso_report.multi_band_ci95_ppm_per_day,
         robust_theil_sen_ppm_per_day: robust_theil_sen,
         theil_sen_ci95_ppm_per_day: theil_sen_ci95,
+        theil_sen_ci_bounds_ppm_per_day: theil_sen_bounds,
         recommended_ppm_per_day,
         recommended_ci95_ppm_per_day,
         recommendation_basis,
@@ -961,6 +970,14 @@ pub fn analyze_slot_deep(
 
     // 6. Forward Drift Projections & Calibration Budget Horizons (including forecast scatter)
     let latest_norm_ppm = points.last().map(|p| p.temp_normalized_ppm).unwrap_or(0.0);
+    let mut last_acal_h = win_start_h;
+    for &(_, s) in &sliced {
+        if s.event_kind.contains("ACAL") || s.event_kind == "IMPORTED" {
+            last_acal_h = s.elapsed_hours;
+        }
+    }
+    let hours_since_last_acal = (win_end_h - last_acal_h).max(0.0);
+
     let projections = compute_drift_projections(
         active_c0,
         latest_norm_ppm,
@@ -970,6 +987,7 @@ pub fn analyze_slot_deep(
         n_win,
         beta_used_for_traces,
         spec.lab_temp_guard_plus_minus_c.abs(),
+        hours_since_last_acal,
     );
 
     // 8. Synthesize concise engineering findings
@@ -1276,10 +1294,10 @@ fn compute_theil_sen_slope_with_ci95(
     t_days: &[f64],
     y_ppm: &[f64],
     span_days: f64,
-) -> (Option<f64>, Option<f64>) {
+) -> (Option<f64>, Option<f64>, Option<(f64, f64)>) {
     let n = t_days.len().min(y_ppm.len());
     if n < 3 || span_days < (10.0 / 1440.0) {
-        return (None, None);
+        return (None, None, None);
     }
     // Keep all points up to `n = 400` (avoiding diurnal stride aliasing); for huge multi-year logs,
     // use non-integer Golden/linear index interpolation across the full span.
@@ -1307,7 +1325,7 @@ fn compute_theil_sen_slope_with_ci95(
     }
     let k_len = uniq_pts.len();
     if k_len < 3 {
-        return (None, None);
+        return (None, None, None);
     }
 
     let mut slopes = Vec::with_capacity(k_len * (k_len - 1) / 2);
@@ -1320,7 +1338,7 @@ fn compute_theil_sen_slope_with_ci95(
         }
     }
     if slopes.is_empty() {
-        return (None, None);
+        return (None, None, None);
     }
     slopes.sort_by(|x, y| x.total_cmp(y));
     let m_len = slopes.len();
@@ -1334,25 +1352,32 @@ fn compute_theil_sen_slope_with_ci95(
     let ci95 = if k_len >= 4 && m_len >= 6 {
         // Estimate residual autocorrelation around the Theil-Sen line to adjust Kendall variance
         let ts_t: Vec<f64> = uniq_pts.iter().map(|p| p.0).collect();
-        let med_t = ts_t[k_len / 2];
-        let med_y = uniq_pts[k_len / 2].1;
+        let mut intercepts: Vec<f64> = uniq_pts.iter().map(|&(t, y)| y - med * t).collect();
+        intercepts.sort_by(|a, b| a.total_cmp(b));
+        let med_int = intercepts[intercepts.len() / 2];
         let ts_res: Vec<f64> = uniq_pts
             .iter()
-            .map(|&(t, y)| (y - med_y) - med * (t - med_t))
+            .map(|&(t, y)| y - (med_int + med * t))
             .collect();
         let (_, _, hac_mult, _) = residual_autocorr_diagnostics(&ts_t, &ts_res);
 
         let k = k_len as f64;
         let var_kendall = (k * (k - 1.0) * (2.0 * k + 5.0) / 18.0) * (hac_mult * hac_mult);
         let c_alpha = 1.959_964 * var_kendall.sqrt();
-        let lo_rank = (((m_len as f64 - c_alpha) * 0.5).floor().max(0.0) as usize).min(m_len - 1);
+        let lo_rank = (((m_len as f64 - c_alpha) * 0.5).floor().max(0.0) as usize)
+            .saturating_sub(1)
+            .min(m_len - 1);
         let hi_rank = (((m_len as f64 + c_alpha) * 0.5).ceil().max(0.0) as usize).min(m_len - 1);
-        Some(0.5 * (slopes[hi_rank] - slopes[lo_rank]).max(0.0))
+        let ci_bound_tuple = (slopes[lo_rank], slopes[hi_rank]);
+        (
+            Some(0.5 * (slopes[hi_rank] - slopes[lo_rank]).max(0.0)),
+            Some(ci_bound_tuple),
+        )
     } else {
-        None
+        (None, None)
     };
 
-    (Some(med), ci95)
+    (Some(med), ci95.0, ci95.1)
 }
 
 /// Fits centered parabolic thermal curve `y_detrend - my = beta1 * (u - mu) + beta2 * (u^2 - mq)`,
@@ -1571,6 +1596,7 @@ fn compute_drift_projections(
     sample_count: usize,
     beta_ppm_per_c: f64,
     lab_temp_guard_c: f64,
+    hours_since_last_acal: f64,
 ) -> DriftProjectionReport {
     let specs = [
         ("24 Hours (+1 d)", 1.0),
@@ -1626,34 +1652,27 @@ fn compute_drift_projections(
     let budgets = budget_defs
         .into_iter()
         .map(|(name, lim)| {
-            let cur_abs = latest_norm_ppm.abs();
-            let rem_ppm = (lim - cur_abs).max(0.0);
+            let cur_abs = (hours_since_last_acal / 24.0) * abs_a;
+            let _rem_ppm = (lim - cur_abs).max(0.0);
+
+            // Base days_to_budget strictly on budget_ppm / |drift_ppm_per_day|
             let full_days_after_acal = (abs_a >= 1e-5).then_some(lim / abs_a);
-            let days_opt = if cur_abs >= lim {
-                Some(0.0)
-            } else {
-                (abs_a >= 1e-5).then_some(rem_ppm / abs_a)
-            };
-            let days_ci_low = if cur_abs >= lim {
-                Some(0.0)
-            } else {
-                (rate_fast >= 1e-5).then_some(rem_ppm / rate_fast)
-            };
-            let days_ci_high = if cur_abs >= lim {
-                Some(0.0)
-            } else {
-                (rate_slow >= 1e-5).then_some(rem_ppm / rate_slow)
-            };
+            let days_opt = full_days_after_acal;
+
+            // plus pessimistic CI bound using max(|ci_low|, |ci_high|) -> which is rate_fast
+            let days_ci_low = (rate_fast >= 1e-5).then_some(lim / rate_fast);
+            let days_ci_high = (rate_slow >= 1e-5).then_some(lim / rate_slow);
+
             let status_note = if cur_abs >= lim {
                 match full_days_after_acal {
                     Some(fd) if fd < 2.0 => format!(
-                        "Exceeded now ({latest_norm_ppm:+.2} ppm) — run ACAL DCV (holds {:.1} h)",
+                        "Exceeded uncalibrated budget! ({cur_abs:+.2} ppm since last ACAL) — run ACAL DCV (holds {:.1} h)",
                         fd * 24.0
                     ),
                     Some(fd) => format!(
-                        "Exceeded now ({latest_norm_ppm:+.2} ppm) — run ACAL DCV (holds {fd:.1} d)"
+                        "Exceeded uncalibrated budget! ({cur_abs:+.2} ppm since last ACAL) — run ACAL DCV (holds {fd:.1} d)"
                     ),
-                    None => format!("Exceeded now ({latest_norm_ppm:+.2} ppm) — run ACAL DCV"),
+                    None => format!("Exceeded uncalibrated budget! ({cur_abs:+.2} ppm since last ACAL) — run ACAL DCV"),
                 }
             } else if abs_a < 1e-5 || (rate_slow <= 0.0 && abs_a < WATCH_DRIFT_PPM_PER_DAY) {
                 match days_opt {
@@ -1731,7 +1750,7 @@ fn compute_stability_and_noise(
     }
 
     let median_cadence_hours = median_of_slice(&dt_list);
-    let tau0_h = median_cadence_hours.unwrap_or(1.0).max(1.0 / 60.0);
+    let tau0_h = median_cadence_hours.unwrap_or(1.0).max(1e-4);
 
     // 1. Estimate preliminary median normal-cadence slope (`ppm/day`) so multi-day pauses or steep
     //    secular aging never masquerade as discrete Heaviside step jumps or inflate ACAL noise floor.
@@ -1779,7 +1798,7 @@ fn compute_stability_and_noise(
                 .map(|&d| (d - med).abs())
                 .collect();
             let mad = median_of_slice(&abs_devs).unwrap_or(0.0);
-            let sigma_rob = (1.4826 * mad).max(0.03);
+            let sigma_rob = 1.4826 * mad;
             let rob_floor = sigma_rob / std::f64::consts::SQRT_2;
             let thresh = (4.5 * sigma_rob).max(0.65);
 
@@ -2191,6 +2210,7 @@ fn empty_deep_analysis(
             iso_multi_band_ci95_ppm_per_day: None,
             robust_theil_sen_ppm_per_day: None,
             theil_sen_ci95_ppm_per_day: None,
+            theil_sen_ci_bounds_ppm_per_day: None,
             recommended_ppm_per_day: None,
             recommended_ci95_ppm_per_day: None,
             recommendation_basis: "No samples in selected window".into(),
@@ -2235,6 +2255,7 @@ fn empty_deep_analysis(
             0,
             0.0,
             spec.lab_temp_guard_plus_minus_c.abs(),
+            0.0,
         ),
         stability: StabilityAndNoiseReport {
             median_cadence_hours: None,
@@ -2292,6 +2313,7 @@ mod tests {
                 meter_id: "HP3458A".into(),
                 event_kind: "ACAL_DCV".into(),
                 temp_c,
+                temp_imputed: false,
                 cal72: c0 * (1.0 + ppm * 1e-6),
                 cal72_ppm: 0.0,
                 cal73: None,
@@ -2384,6 +2406,7 @@ mod tests {
                 meter_id: "HP3458A".into(),
                 event_kind: "ACAL_DCV".into(),
                 temp_c: 35.0,
+                temp_imputed: false,
                 cal72: c0 * (1.0 + ppm * 1e-6),
                 cal72_ppm: 0.0,
                 cal73: None,
@@ -2464,6 +2487,7 @@ mod tests {
                 meter_id: "HP3458A".into(),
                 event_kind: "ACAL_DCV".into(),
                 temp_c: 36.0,
+                temp_imputed: false,
                 cal72: c0 * (1.0 + ppm * 1e-6),
                 cal72_ppm: 0.0,
                 cal73: None,
@@ -2585,6 +2609,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 meter_id: "HP3458A".into(),
                 event_kind: "ACAL_DCV".into(),
                 temp_c: tc,
+                temp_imputed: false,
                 cal72: c0 * (1.0 + ppm * 1e-6),
                 cal72_ppm: 0.0,
                 cal73: None,
@@ -2609,7 +2634,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
         // 3. Borderline noisy rate `+0.46 ± 0.12 ppm/d` (`|rate| - ci <= 0.43`) MUST be `MarginalWatch`, NOT `Sn18aDriftFail`!
         let borderline = classify_u180_verdict(
             20,
-            120.0,
+            180.0,
             false,
             Some(0.46),
             Some(0.12),
@@ -2620,7 +2645,20 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
         assert_eq!(borderline, U180HealthVerdict::MarginalWatch);
 
         // 4. Minimal 2-point dataset (`ci = None`) MUST NOT receive `ReferenceGrade` or `HealthyPass`!
-        let two_pt = classify_u180_verdict(2, 30.0, false, Some(0.01), None, None, None, None);
+        let two_pt = classify_u180_verdict(2, 180.0, false, Some(0.01), None, None, None, None);
         assert_eq!(two_pt, U180HealthVerdict::MarginalWatch);
+
+        // 5. Sub-7-day dataset (`< 168 h`) stays `WarmingUpNominal` per Agilent Service Note 3458A-18A!
+        let sub_7d = classify_u180_verdict(
+            20,
+            48.0,
+            false,
+            Some(0.02),
+            Some(0.01),
+            Some(-0.25),
+            Some(0.008),
+            None,
+        );
+        assert_eq!(sub_7d, U180HealthVerdict::WarmingUpNominal);
     }
 }

@@ -203,8 +203,31 @@ impl Cal72AnalyzerPanel {
                             app.open_deep_analyzer(prv);
                         }
                     }
+                });
+            });
 
-                    if !app.cal72_slots[slot_idx].samples.is_empty() {
+            ui.add_space(3.0);
+            let since_str = deep
+                .start_timestamp_utc
+                .map(|ts| format!("since {}", ts.format("%Y-%m-%d")))
+                .unwrap_or_else(|| "no samples yet".into());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Meter ID: {}  •  Span: {:.2}d .. {:.2}d ({} / {} ACALs, {since_str})  •  Baseline: {:.8}  •  Latest: {:.8}",
+                        deep.meter_id,
+                        deep.window_start_hours / 24.0,
+                        deep.window_end_hours / 24.0,
+                        deep.points.len(),
+                        deep.total_session_samples,
+                        deep.baseline_cal72,
+                        deep.latest_cal72,
+                    ))
+                    .size(12.2)
+                    .color(pal.text_secondary),
+                );
+                if !app.cal72_slots[slot_idx].samples.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if app.cal72_slots[slot_idx].confirm_reset_armed {
                             if ui
                                 .small_button(
@@ -229,30 +252,8 @@ impl Cal72AnalyzerPanel {
                         {
                             app.cal72_slots[slot_idx].confirm_reset_armed = true;
                         }
-                    }
-                });
-            });
-
-            ui.add_space(3.0);
-            let since_str = deep
-                .start_timestamp_utc
-                .map(|ts| format!("since {}", ts.format("%Y-%m-%d")))
-                .unwrap_or_else(|| "no samples yet".into());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Meter ID: {}  •  Span: {:.2}d .. {:.2}d ({} / {} ACALs, {since_str})  •  Baseline: {:.8}  •  Latest: {:.8}",
-                        deep.meter_id,
-                        deep.window_start_hours / 24.0,
-                        deep.window_end_hours / 24.0,
-                        deep.points.len(),
-                        deep.total_session_samples,
-                        deep.baseline_cal72,
-                        deep.latest_cal72,
-                    ))
-                    .size(12.2)
-                    .color(pal.text_secondary),
-                );
+                    });
+                }
             });
         });
 
@@ -1250,11 +1251,11 @@ impl Cal72AnalyzerPanel {
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(&mut bot_cols[1], |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let sub_title = match app.cal72_bottom_right_chart {
-                            0 => "LTZ1000 & 40 kΩ Ref Drift",
+                            0 => "LTZ1000 & 40 kΩ Drift",
                             1 => "Log-Log Allan σy(τ)",
-                            _ => "OLS Regression Residuals",
+                            _ => "OLS Residuals",
                         };
                         ui.label(
                             RichText::new(format!("{meter_hdr} — {sub_title}"))
@@ -1262,11 +1263,10 @@ impl Cal72AnalyzerPanel {
                                 .strong()
                                 .color(pal.text_primary),
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.selectable_value(&mut app.cal72_bottom_right_chart, 2, "Resid");
-                            ui.selectable_value(&mut app.cal72_bottom_right_chart, 1, "Allan");
-                            ui.selectable_value(&mut app.cal72_bottom_right_chart, 0, "Ref");
-                        });
+                        ui.separator();
+                        ui.selectable_value(&mut app.cal72_bottom_right_chart, 0, "Ref");
+                        ui.selectable_value(&mut app.cal72_bottom_right_chart, 1, "Allan");
+                        ui.selectable_value(&mut app.cal72_bottom_right_chart, 2, "Resid");
                     });
 
                     match app.cal72_bottom_right_chart {

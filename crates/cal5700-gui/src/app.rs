@@ -12,7 +12,7 @@ use crate::presets::{
 };
 use crate::service_manager::{detect_primary_lan_ipv4, OsServiceState};
 use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
-use crate::updater::UpdateUiState;
+use crate::updater::{UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::web_server::{
     spawn_web_server_with_port_fallback, SharedWebSnapshot, WebServerHandle, WebSlotView,
 };
@@ -22,8 +22,9 @@ use cal5700_core::{
     AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig, Cal72PollMode, Cal72Sample,
     Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase, ConstantCategory, ConstantDiffRow,
     DeepSlotAnalysis, EngineChannels, EngineCommand, EngineEvent, ExternalLogFormat,
-    LiveSampleEvent, LogLevel, OperatorGate, RangePointResult, RestoreSummary, RunConfiguration,
-    SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison, WebSecurityConfig,
+    LiveSampleEvent, LogLevel, OperationMode, OperatorGate, RangePointResult, RestoreSummary,
+    RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison,
+    WebSecurityConfig,
 };
 use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
 use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
@@ -281,12 +282,14 @@ pub struct Cal5700App {
 
     // Guided Workflow & Presets
     pub active_preset: ProcedurePreset,
+    pub custom_phases_override: bool,
     pub phase_preflight: bool,
     pub phase_zero: bool,
     pub phase_ext_artifact: bool,
     pub phase_wideband: bool,
     pub phase_range_adj: bool,
     pub phase_verification: bool,
+    pub phase_meter_3458a_artifact: bool,
     pub fn_dcv: bool,
     pub fn_acv: bool,
     pub fn_ohm: bool,
@@ -301,7 +304,7 @@ pub struct Cal5700App {
     pub meter_state: Option<Meter3458ALiveState>,
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub settling_countdown: Option<(String, f64, f64)>,
-    pub pending_gate: Option<OperatorGate>,
+    pub pending_gate: Option<(u64, OperatorGate)>,
 
     // Live Streaming Samples & Completed Results
     pub active_point_label: String,
@@ -311,6 +314,8 @@ pub struct Cal5700App {
     pub selected_result_idx: Option<usize>,
     pub results_func_filter: String,
     pub results_grade_filter: usize,
+    pub results_stage_as_returned: bool,
+    pub last_export_banner: Option<(bool, String, Vec<PathBuf>)>,
 
     // Plot Controls
     pub plot_tab: usize,
@@ -355,6 +360,7 @@ pub struct Cal5700App {
 
     // Activity & Fault Log
     pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
+    pub last_saved_debug_log: Option<PathBuf>,
 
     // User-Defined Persistent Bench & Workflow Presets (gitignored local file)
     pub profiles_store: UserProfilesStore,
@@ -472,19 +478,27 @@ impl Cal5700App {
         self.wiring_guide_tab = match self.flavor {
             AppFlavor::Cal57xx => {
                 if key.contains("pentahose") {
-                    0
+                    7
                 } else if key.contains("hexahose") {
-                    1
+                    8
+                } else if key.contains("high-ohm") || key.contains("100m") || key.contains("10m") {
+                    4
                 } else if key.contains("hv") {
                     2
                 } else if key.contains("shunt") {
-                    3
-                } else if key.contains("artifact") {
-                    5
-                } else if key.contains("individual") || key.contains("4w") || key.contains("2w") {
                     6
+                } else if key.contains("732") || key.contains("10v") {
+                    9
+                } else if key.contains("742") || key.contains("artifact") {
+                    10
+                } else if key.contains("aux") || key.contains("current") {
+                    5
+                } else if key.contains("4w") {
+                    3
+                } else if key.contains("2w") || key.contains("individual") {
+                    1
                 } else {
-                    4 // Overview & Warm-Up
+                    0 // Overview & Warm-Up
                 }
             }
             AppFlavor::Study3458a => {
@@ -632,12 +646,14 @@ impl Cal5700App {
             visa_scan_error: None,
             sim_knobs: SimKnobs::default(),
             active_preset: ProcedurePreset::AsFoundVerify,
+            custom_phases_override: false,
             phase_preflight: true,
             phase_zero: false,
             phase_ext_artifact: false,
             phase_wideband: false,
             phase_range_adj: false,
             phase_verification: true,
+            phase_meter_3458a_artifact: false,
             fn_dcv: true,
             fn_acv: false,
             fn_ohm: true,
@@ -658,6 +674,8 @@ impl Cal5700App {
             selected_result_idx: None,
             results_func_filter: "ALL".to_string(),
             results_grade_filter: 0,
+            results_stage_as_returned: false,
+            last_export_banner: None,
             plot_tab: PlotsPanel::OVERVIEW,
             plot_y_ppm: true,
             plot_x_elapsed: false,
@@ -698,6 +716,7 @@ impl Cal5700App {
             vault_cat_filter: 0,
             vault_changed_only: true,
             activity_log: VecDeque::new(),
+            last_saved_debug_log: None,
             profiles_store: UserProfilesStore::with_factory_defaults(),
             profiles_path: None,
             bench_preset_name_input: String::new(),
@@ -1041,7 +1060,14 @@ impl Cal5700App {
             raw_scientific_readout: self.raw_scientific_readout,
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
+            operation_mode: self.config.operation_mode,
+            io_timeout_secs: self.config.io_timeout_secs.clamp(3, 120),
+            extended_standards: self.config.extended_standards.clone(),
+            artifact_3458a: self.config.artifact_3458a.clone(),
             meter_has_opt002: self.config.meter_has_opt002,
+            meter_ref_tier: self.config.meter_ref_tier,
+            meter_ocomp_mode: self.config.meter_ocomp_mode,
+            meter_ocomp_delay_secs: self.config.meter_ocomp_delay_secs,
             shunt_enabled: self.shunt_enabled,
             shunt_ohms_val: self.shunt_ohms_val,
             artifact_10v_pos: self.config.artifact_10v_pos,
@@ -1055,6 +1081,7 @@ impl Cal5700App {
             fn_aci: self.fn_aci,
             nplc: self.config.nplc,
             readings_per_point: self.config.readings_per_point,
+            discard_first_readings: self.config.discard_first_readings,
             ambient_temp_c: self.config.ambient_temp_c,
             ref_spec_interval: self.config.ref_spec_interval,
             output_dir_text: self.output_dir_text.clone(),
@@ -1068,8 +1095,13 @@ impl Cal5700App {
     pub fn sync_shared_web_security(&mut self) {
         let snap = self.build_snapshot_for_store();
         self.profiles_store.last_session = Some(snap);
+        let mut redacted_store = self.profiles_store.clone();
+        if let Some(ref mut ls) = redacted_store.last_session {
+            ls.web_security = ls.web_security.redacted_for_export();
+            ls.artifact_3458a.security_code.clear();
+        }
         let export_json =
-            serde_json::to_string_pretty(&self.profiles_store).unwrap_or_else(|_| "{}".into());
+            serde_json::to_string_pretty(&redacted_store).unwrap_or_else(|_| "{}".into());
         let c72_cfg = self.build_cal72_config();
         let mut g = self.shared_web.write().unwrap_or_else(|e| e.into_inner());
         g.security = self.web_security.clone();
@@ -1093,7 +1125,21 @@ impl Cal5700App {
                 self.cal_ep_form = snap.calibrator.clone();
                 self.meter_ep_form = snap.meter.clone();
             }
+            self.apply_operation_mode(snap.operation_mode);
+            self.config.io_timeout_secs = snap.io_timeout_secs.clamp(3, 120);
+            self.config.extended_standards = snap.extended_standards.clone();
+            self.config.artifact_3458a = snap.artifact_3458a.clone();
             self.config.meter_has_opt002 = snap.meter_has_opt002;
+            self.config.meter_ref_tier = if snap.meter_ref_tier
+                == cal5700_core::manual_specs::Meter3458ARefTier::Standard
+                && snap.meter_has_opt002
+            {
+                cal5700_core::manual_specs::Meter3458ARefTier::Opt002
+            } else {
+                snap.meter_ref_tier
+            };
+            self.config.meter_ocomp_mode = snap.meter_ocomp_mode;
+            self.config.meter_ocomp_delay_secs = snap.meter_ocomp_delay_secs.clamp(0.0, 10.0);
             self.shunt_enabled = snap.shunt_enabled;
             self.shunt_ohms_val = snap.shunt_ohms_val;
             self.config.artifact_10v_pos = snap.artifact_10v_pos;
@@ -1106,7 +1152,10 @@ impl Cal5700App {
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
             self.config.nplc = snap.nplc;
-            self.config.readings_per_point = snap.readings_per_point;
+            self.config.readings_per_point = snap.readings_per_point.clamp(1, 2000);
+            self.config.discard_first_readings = snap
+                .discard_first_readings
+                .min(self.config.readings_per_point.saturating_sub(1));
             self.config.ambient_temp_c = snap.ambient_temp_c;
             self.config.ref_spec_interval = snap.ref_spec_interval;
             self.output_dir_text = snap.output_dir_text.clone();
@@ -1149,7 +1198,19 @@ impl Cal5700App {
                         .collect();
                 }
             }
-            self.web_security = snap.web_security.clone();
+            if snap.web_security.has_pin() {
+                self.web_security = snap.web_security.clone();
+            } else {
+                self.web_security.enabled = snap.web_security.enabled;
+                if snap
+                    .web_security
+                    .bind_addr
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|sa| sa.ip().is_loopback())
+                {
+                    self.web_security.bind_addr = snap.web_security.bind_addr.clone();
+                }
+            }
             self.config.cable_harness = snap.cable_harness;
             self.sync_config_from_forms();
         }
@@ -1173,11 +1234,19 @@ impl Cal5700App {
     pub fn export_config_bundle(&mut self, path: &Path) -> Result<(), String> {
         let snap = self.build_snapshot_for_store();
         self.profiles_store.last_session = Some(snap);
-        self.profiles_store.save_to(path)?;
+        let mut export_copy = self.profiles_store.clone();
+        if let Some(ref mut ls) = export_copy.last_session {
+            ls.web_security = ls.web_security.redacted_for_export();
+            ls.artifact_3458a.security_code.clear();
+        }
+        export_copy.save_to(path)?;
         self.sync_shared_web_security();
         self.push_log(
             LogLevel::Success,
-            format!("Exported configuration bundle -> {}", path.display()),
+            format!(
+                "Exported portable configuration bundle (PIN & 3458A security code redacted) -> {}",
+                path.display()
+            ),
         );
         Ok(())
     }
@@ -1187,11 +1256,18 @@ impl Cal5700App {
             .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
         let loaded: UserProfilesStore = serde_json::from_str(&raw)
             .map_err(|e| format!("Invalid configuration JSON in {}: {e}", path.display()))?;
+        // Preserve local Web bind & Control PIN posture so importing an untrusted portable bundle
+        // cannot strip PIN authentication or silently expose `0.0.0.0` on the LAN.
+        let preserved_web_security = self.web_security.clone();
         self.apply_loaded_store(loaded, false, true);
+        self.web_security = preserved_web_security;
         self.persist_local_state();
         self.push_log(
             LogLevel::Success,
-            format!("Imported configuration bundle <- {}", path.display()),
+            format!(
+                "Imported configuration bundle <- {} (preserved local Web PIN & bind)",
+                path.display()
+            ),
         );
         Ok(())
     }
@@ -1245,6 +1321,9 @@ impl Cal5700App {
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
             meter_has_opt002: self.config.meter_has_opt002,
+            meter_ref_tier: self.config.meter_ref_tier,
+            meter_ocomp_mode: self.config.meter_ocomp_mode,
+            meter_ocomp_delay_secs: self.config.meter_ocomp_delay_secs,
             shunt_enabled: self.shunt_enabled,
             shunt_ohms_val: self.shunt_ohms_val,
             artifact_10v_pos: self.config.artifact_10v_pos,
@@ -1263,6 +1342,16 @@ impl Cal5700App {
             self.cal_ep_form = p.calibrator;
             self.meter_ep_form = p.meter;
             self.config.meter_has_opt002 = p.meter_has_opt002;
+            self.config.meter_ref_tier = if p.meter_ref_tier
+                == cal5700_core::manual_specs::Meter3458ARefTier::Standard
+                && p.meter_has_opt002
+            {
+                cal5700_core::manual_specs::Meter3458ARefTier::Opt002
+            } else {
+                p.meter_ref_tier
+            };
+            self.config.meter_ocomp_mode = p.meter_ocomp_mode;
+            self.config.meter_ocomp_delay_secs = p.meter_ocomp_delay_secs.clamp(0.0, 10.0);
             self.shunt_enabled = p.shunt_enabled;
             self.shunt_ohms_val = p.shunt_ohms_val;
             self.config.artifact_10v_pos = p.artifact_10v_pos;
@@ -1292,12 +1381,15 @@ impl Cal5700App {
         }
         self.profiles_store.upsert_workflow(SavedWorkflowPreset {
             name: trimmed.clone(),
+            operation_mode: self.config.operation_mode,
+            io_timeout_secs: self.config.io_timeout_secs.clamp(3, 120),
             phase_preflight: self.phase_preflight,
             phase_zero: self.phase_zero,
             phase_ext_artifact: self.phase_ext_artifact,
             phase_wideband: self.phase_wideband,
             phase_range_adj: self.phase_range_adj,
             phase_verification: self.phase_verification,
+            phase_meter_3458a_artifact: self.phase_meter_3458a_artifact,
             fn_dcv: self.fn_dcv,
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
@@ -1306,8 +1398,12 @@ impl Cal5700App {
             perform_adjustment: self.config.perform_adjustment,
             nplc: self.config.nplc,
             readings_per_point: self.config.readings_per_point,
+            discard_first_readings: self.config.discard_first_readings,
             ambient_temp_c: self.config.ambient_temp_c,
             ref_spec_interval: self.config.ref_spec_interval,
+            meter_ref_tier: self.config.meter_ref_tier,
+            meter_ocomp_mode: self.config.meter_ocomp_mode,
+            meter_ocomp_delay_secs: self.config.meter_ocomp_delay_secs,
             output_dir_text: self.output_dir_text.clone(),
             cable_harness: self.config.cable_harness,
         });
@@ -1318,13 +1414,17 @@ impl Cal5700App {
     pub fn apply_saved_workflow_preset(&mut self, idx: usize) {
         if let Some(p) = self.profiles_store.workflow_presets.get(idx).cloned() {
             self.workflow_preset_name_input = p.name.clone();
+            self.config.operation_mode = p.operation_mode;
+            self.config.io_timeout_secs = p.io_timeout_secs.clamp(3, 120);
             self.active_preset = ProcedurePreset::Custom;
+            self.custom_phases_override = true;
             self.phase_preflight = p.phase_preflight;
             self.phase_zero = p.phase_zero;
             self.phase_ext_artifact = p.phase_ext_artifact;
             self.phase_wideband = p.phase_wideband;
             self.phase_range_adj = p.phase_range_adj;
             self.phase_verification = p.phase_verification;
+            self.phase_meter_3458a_artifact = p.phase_meter_3458a_artifact;
             self.fn_dcv = p.fn_dcv;
             self.fn_acv = p.fn_acv;
             self.fn_ohm = p.fn_ohm;
@@ -1332,9 +1432,15 @@ impl Cal5700App {
             self.fn_aci = p.fn_aci;
             self.config.perform_adjustment = p.perform_adjustment;
             self.config.nplc = p.nplc;
-            self.config.readings_per_point = p.readings_per_point;
+            self.config.readings_per_point = p.readings_per_point.clamp(1, 2000);
+            self.config.discard_first_readings = p
+                .discard_first_readings
+                .min(self.config.readings_per_point.saturating_sub(1));
             self.config.ambient_temp_c = p.ambient_temp_c;
             self.config.ref_spec_interval = p.ref_spec_interval;
+            self.config.meter_ref_tier = p.meter_ref_tier;
+            self.config.meter_ocomp_mode = p.meter_ocomp_mode;
+            self.config.meter_ocomp_delay_secs = p.meter_ocomp_delay_secs.clamp(0.0, 10.0);
             self.output_dir_text = p.output_dir_text;
             self.config.cable_harness = p.cable_harness;
             self.sync_config_from_forms();
@@ -1355,43 +1461,89 @@ impl Cal5700App {
         Palette::for_mode(self.theme_mode)
     }
 
-    pub fn apply_preset(&mut self, preset: ProcedurePreset) {
-        self.active_preset = preset;
-        match preset {
-            ProcedurePreset::AsFoundVerify => {
+    pub fn apply_operation_mode(&mut self, mode: OperationMode) {
+        self.config.operation_mode = mode;
+        self.custom_phases_override = false;
+        match mode {
+            OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
+                self.active_preset = ProcedurePreset::AsFoundVerify;
                 self.phase_preflight = true;
                 self.phase_zero = false;
                 self.phase_ext_artifact = false;
                 self.phase_wideband = false;
                 self.phase_range_adj = false;
                 self.phase_verification = true;
+                self.phase_meter_3458a_artifact = false;
                 self.config.perform_adjustment = false;
             }
-            ProcedurePreset::RangeTrim3458A => {
+            OperationMode::ArtifactAdjustment57xx => {
+                self.active_preset = ProcedurePreset::FullChapter3Cal;
+                self.phase_preflight = true;
+                self.phase_zero = true;
+                self.phase_ext_artifact = true;
+                self.phase_wideband = false;
+                self.phase_range_adj = false;
+                self.phase_verification = false;
+                self.phase_meter_3458a_artifact = false;
+                self.config.perform_adjustment = true;
+            }
+            OperationMode::FullRangeAdjustment57xx => {
+                self.active_preset = ProcedurePreset::RangeTrim3458A;
                 self.phase_preflight = true;
                 self.phase_zero = true;
                 self.phase_ext_artifact = false;
                 self.phase_wideband = false;
                 self.phase_range_adj = true;
                 self.phase_verification = false;
+                self.phase_meter_3458a_artifact = false;
                 self.config.perform_adjustment = true;
+            }
+            OperationMode::ArtifactAdjustment3458A => {
+                self.active_preset = ProcedurePreset::Custom;
+                self.phase_preflight = false;
+                self.phase_zero = false;
+                self.phase_ext_artifact = false;
+                self.phase_wideband = false;
+                self.phase_range_adj = false;
+                self.phase_verification = false;
+                self.phase_meter_3458a_artifact = true;
+                self.config.perform_adjustment = true;
+            }
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: ProcedurePreset) {
+        self.active_preset = preset;
+        match preset {
+            ProcedurePreset::AsFoundVerify => {
+                self.apply_operation_mode(OperationMode::BasicCalibration);
+            }
+            ProcedurePreset::RangeTrim3458A => {
+                self.apply_operation_mode(OperationMode::FullRangeAdjustment57xx);
             }
             ProcedurePreset::FullChapter3Cal => {
-                self.phase_preflight = true;
-                self.phase_zero = true;
-                self.phase_ext_artifact = true;
-                self.phase_wideband = false;
+                self.apply_operation_mode(OperationMode::ArtifactAdjustment57xx);
                 self.phase_range_adj = true;
                 self.phase_verification = true;
-                self.config.perform_adjustment = true;
+                self.custom_phases_override = true;
             }
-            ProcedurePreset::Custom => {}
+            ProcedurePreset::Custom => {
+                self.custom_phases_override = true;
+            }
         }
     }
 
     pub fn sync_config_from_forms(&mut self) {
         self.config.calibrator_endpoint = self.cal_ep_form.to_endpoint();
         self.config.meter_endpoint = self.meter_ep_form.to_endpoint();
+        self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(3, 120);
+        self.config.readings_per_point = self.config.readings_per_point.clamp(1, 2000);
+        self.config.discard_first_readings = self
+            .config
+            .discard_first_readings
+            .min(self.config.readings_per_point.saturating_sub(1));
+        self.config.meter_has_opt002 =
+            self.config.meter_ref_tier != cal5700_core::manual_specs::Meter3458ARefTier::Standard;
         let mut fns = Vec::new();
         if self.fn_dcv {
             fns.push("DCV".to_string());
@@ -1433,7 +1585,240 @@ impl Cal5700App {
         if self.phase_verification {
             phases.push(CalibrationPhase::PerformanceVerification);
         }
+        if self.phase_meter_3458a_artifact {
+            phases.push(CalibrationPhase::Meter3458AArtifactCal);
+        }
         phases
+    }
+
+    /// Exports a complete plain-text diagnostic bundle (`.log`) containing app build info,
+    /// configured endpoints & timeouts, live instrument state, full Activity & Fault Log,
+    /// and the full chronological IEEE-488 GPIB bus trace.
+    pub fn save_diagnostic_log_file(&mut self) -> Result<PathBuf, String> {
+        use std::fmt::Write as _;
+        self.sync_config_from_forms();
+
+        let now = Utc::now();
+        let ts_slug = now.format("%Y%m%d_%H%M%SZ");
+        let preferred_dir = match self.flavor {
+            AppFlavor::Cal57xx => PathBuf::from(self.output_dir_text.trim()),
+            AppFlavor::Study3458a => PathBuf::from(self.cal72_log_dir_text.trim()),
+        };
+        let out_dir = if !preferred_dir.as_os_str().is_empty()
+            && std::fs::create_dir_all(&preferred_dir).is_ok()
+        {
+            preferred_dir
+        } else {
+            std::env::temp_dir()
+        };
+        let filename = format!("{}_debug_{ts_slug}.log", self.flavor.bin_name());
+        let out_path = out_dir.join(filename);
+
+        let mut buf = String::with_capacity(64 * 1024);
+        let _ = writeln!(
+            buf,
+            "================================================================================"
+        );
+        let _ = writeln!(buf, "{} Diagnostic & GPIB Bus Log", self.flavor.bin_name());
+        let _ = writeln!(
+            buf,
+            "Generated UTC : {}",
+            now.format("%Y-%m-%d %H:%M:%S%.3f UTC")
+        );
+        let _ = writeln!(
+            buf,
+            "Version       : {} (git {})",
+            APP_VERSION_TAG, APP_GIT_HASH
+        );
+        let _ = writeln!(
+            buf,
+            "Host OS/Arch  : {} / {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let _ = writeln!(
+            buf,
+            "================================================================================\n"
+        );
+
+        match self.flavor {
+            AppFlavor::Cal57xx => {
+                let _ = writeln!(buf, "[Configuration]");
+                let _ = writeln!(
+                    buf,
+                    "Operation Mode    : {}",
+                    self.config.operation_mode.title()
+                );
+                let _ = writeln!(buf, "Selected Phases   : {:?}", self.selected_phases());
+                let _ = writeln!(
+                    buf,
+                    "Enabled Functions : {:?}",
+                    self.config.enabled_functions
+                );
+                let _ = writeln!(buf, "I/O Timeout (s)   : {}", self.config.io_timeout_secs);
+                let _ = writeln!(
+                    buf,
+                    "Perform Adjust    : {}",
+                    self.config.perform_adjustment
+                );
+                let _ = writeln!(
+                    buf,
+                    "Allow HV > 100 V  : {}",
+                    self.config.allow_hv_above_100v
+                );
+                let _ = writeln!(
+                    buf,
+                    "Calibrator Target : {}",
+                    self.config.calibrator_endpoint.bus_summary()
+                );
+                let _ = writeln!(
+                    buf,
+                    "Reference Target  : {}",
+                    self.config.meter_endpoint.bus_summary()
+                );
+                let _ = writeln!(
+                    buf,
+                    "3458A NPLC / Reads: {} NPLC x {} reads (reject first {}, Ambient {:.1} C, Spec {:?}, Tier={}, OCOMP={}, DELAY={:.2}s)",
+                    self.config.nplc,
+                    self.config.readings_per_point,
+                    self.config.discard_first_readings,
+                    self.config.ambient_temp_c,
+                    self.config.ref_spec_interval,
+                    self.config.effective_meter_ref_tier().short_label(),
+                    self.config.meter_ocomp_mode.label(),
+                    self.config.meter_ocomp_delay_secs
+                );
+                let _ = writeln!(
+                    buf,
+                    "Active Status     : running={} progress={:.1}% step=\"{}\"",
+                    self.phase_status.3,
+                    self.phase_status.2 * 100.0,
+                    self.phase_status.1
+                );
+                if let Some(ref c) = self.calibrator_state {
+                    let _ = writeln!(
+                        buf,
+                        "Live Calibrator   : {:?} SN={} FW={} OPER={} RANGE={} OUT={} {} TEMP={:?} FAULT={:?}",
+                        c.model,
+                        c.serial,
+                        c.firmware,
+                        c.operate,
+                        c.active_range,
+                        c.output_value,
+                        c.output_unit,
+                        c.cal_temp_c,
+                        c.last_fault
+                    );
+                } else {
+                    let _ = writeln!(buf, "Live Calibrator   : <not polled>");
+                }
+                if let Some(ref m) = self.meter_state {
+                    let _ = writeln!(
+                        buf,
+                        "Live 3458A        : ID=\"{}\" FUNC={} RANGE={} NPLC={} TEMP={:?} ACAL_TEMP={:?}",
+                        m.id_string,
+                        m.active_function,
+                        m.meter_range,
+                        m.nplc,
+                        m.internal_temp_c,
+                        m.last_acal_temp_c
+                    );
+                } else {
+                    let _ = writeln!(buf, "Live 3458A        : <not polled>");
+                }
+            }
+            AppFlavor::Study3458a => {
+                let _ = writeln!(buf, "[3458aStudy Configuration]");
+                let _ = writeln!(buf, "Daemon Active     : {}", self.cal72_active);
+                let _ = writeln!(buf, "Poll Mode         : {:?}", self.cal72_poll_mode);
+                let _ = writeln!(buf, "Interval (min)    : {}", self.cal72_interval_minutes);
+                let _ = writeln!(buf, "I/O Timeout (s)   : {}", self.cal72_io_timeout_secs);
+                let _ = writeln!(
+                    buf,
+                    "ACAL Waits (s)    : DCV={}s, ALL={}s",
+                    self.cal72_acal_dcv_wait_secs, self.cal72_acal_all_wait_secs
+                );
+                let _ = writeln!(buf, "Status            : {}", self.cal72_status_text);
+                for (i, s) in self.cal72_slots.iter().enumerate() {
+                    let _ = writeln!(
+                        buf,
+                        "Slot #{} [{}] : enabled={} label=\"{}\" bus=\"{}\" samples={}",
+                        i + 1,
+                        s.slot_id,
+                        s.enabled,
+                        s.label,
+                        s.ep_form.to_endpoint().bus_summary(),
+                        s.samples.len()
+                    );
+                }
+            }
+        }
+
+        let _ = writeln!(
+            buf,
+            "\n--------------------------------------------------------------------------------"
+        );
+        let _ = writeln!(
+            buf,
+            "[Activity & Fault Log — {} entries, chronological oldest -> newest]",
+            self.activity_log.len()
+        );
+        let _ = writeln!(
+            buf,
+            "--------------------------------------------------------------------------------"
+        );
+        for (ts, lvl, msg) in self.activity_log.iter().rev() {
+            let _ = writeln!(
+                buf,
+                "{}  [{:<7?}]  {}",
+                ts.format("%Y-%m-%d %H:%M:%S%.3fZ"),
+                lvl,
+                msg
+            );
+        }
+
+        let _ = writeln!(
+            buf,
+            "\n--------------------------------------------------------------------------------"
+        );
+        let _ = writeln!(
+            buf,
+            "[GPIB Bus Trace — {} frames, chronological oldest -> newest]",
+            self.bus_events.len()
+        );
+        let _ = writeln!(
+            buf,
+            "--------------------------------------------------------------------------------"
+        );
+        for ev in self.bus_events.iter().rev() {
+            let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
+            let clean_payload = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
+            let dur_ms = ev.elapsed_us as f64 / 1_000.0;
+            let _ = writeln!(
+                buf,
+                "#{:<5} {}  {:<12} {:<20} {:<16} {:<6} PAD={:<4} {:<11?} {:>8.2} ms  {}{}",
+                ev.seq,
+                ev.timestamp.format("%H:%M:%S%.3fZ"),
+                ev.backend,
+                inst_lbl,
+                gw_lbl,
+                bus_lbl,
+                pad_lbl,
+                ev.direction,
+                dur_ms,
+                clean_payload,
+                if ev.eoi { " [EOI]" } else { "" }
+            );
+        }
+
+        std::fs::write(&out_path, buf.as_bytes())
+            .map_err(|e| format!("Failed writing diagnostic log {}: {e}", out_path.display()))?;
+        self.last_saved_debug_log = Some(out_path.clone());
+        self.push_log(
+            LogLevel::Success,
+            format!("Saved diagnostic log file -> {}", out_path.display()),
+        );
+        Ok(out_path)
     }
 
     pub fn push_log(&mut self, level: LogLevel, msg: String) {
@@ -1482,7 +1867,7 @@ impl Cal5700App {
         });
         self.phase_status = (
             Some(CalibrationPhase::RangeAdjustment),
-            "Range Trim: DC11V (10 V) [3/23]".into(),
+            "Range Adjust: DC11V (10 V) [3/23]".into(),
             0.42,
             true,
         );
@@ -1537,32 +1922,60 @@ impl Cal5700App {
         }
 
         let demo_points = [
-            ("DCV", "DC220MV", "100 mV", 0.1, "V", 8.0, 2.8, 18.4, 0.22),
-            ("DCV", "DC2_2V", "1 V", 1.0, "V", 3.7, 3.4, -14.2, -0.11),
-            ("DCV", "DC11V", "10 V", 10.0, "V", 3.3, 1.25, 22.1, 0.08),
             (
-                "OHM", "OHM100", "100 Ω", 100.0012, "OHM", 11.0, 2.1, 19.5, 0.35,
+                "DCV", "DC220MV", "100 mV", 0.1, 0.1, "V", 8.0, 1.35, 18.4, 0.22,
             ),
             (
-                "OHM", "OHM10K", "10 kΩ", 9999.985, "OHM", 9.0, 2.9, -16.8, -0.14,
+                "DCV", "DC2_2V", "1 V", 1.0, 1.0, "V", 3.7, 0.65, -14.2, -0.11,
             ),
             (
-                "OHM", "OHM19M", "19 MΩ", 19.0002e6, "OHM", 47.0, 2.15, 31.0, 1.8,
+                "DCV", "DC11V", "10 V", 10.0, 10.0, "V", 3.3, 0.55, 22.1, 0.08,
+            ),
+            (
+                "OHM", "OHM100", "100 Ω", 100.0, 100.00124, "OHM", 11.0, 2.55, 19.5, 0.35,
+            ),
+            (
+                "OHM", "OHM10K", "10 kΩ", 10_000.0, 9999.9852, "OHM", 9.0, 2.05, -16.8, -0.14,
+            ),
+            (
+                "OHM", "OHM19M", "19 MΩ", 19.0e6, 19.00024e6, "OHM", 47.0, 18.2, 31.0, 1.8,
             ),
         ];
-        for (idx, (fn_c, rng, lbl, nom, u, sp, tur, pre_p, post_p)) in
+        for (idx, (fn_c, rng, lbl, set_nom, uut_out, u, sp, ref_u, pre_p, post_p)) in
             demo_points.iter().enumerate()
         {
-            let pre_r: Vec<f64> = (0..8)
-                .map(|k| nom * (1.0 + (pre_p + (k as f64 - 3.5) * 0.12) * 1e-6))
+            let jitter = [
+                -0.14_f64, 0.11, -0.08, 0.13, -0.06, 0.09, -0.11, 0.07, -0.05, 0.08,
+            ];
+            let pre_r: Vec<f64> = (0..10)
+                .map(|k| {
+                    let settle_tail = if k < 2 { (2 - k) as f64 * 0.45 } else { 0.0 };
+                    let drift = if idx == 5 {
+                        (k as f64 - 5.0) * 0.35
+                    } else {
+                        0.0
+                    };
+                    uut_out * (1.0 + (pre_p + settle_tail + drift + jitter[k]) * 1e-6)
+                })
                 .collect();
-            let post_r: Vec<f64> = (0..8)
-                .map(|k| nom * (1.0 + (post_p + ((k % 3) as f64 - 1.0) * 0.09) * 1e-6))
+            let post_uut_out = if *fn_c == "OHM" {
+                uut_out * (1.0 + pre_p * 1e-6)
+            } else {
+                *uut_out
+            };
+            let post_r: Vec<f64> = (0..10)
+                .map(|k| {
+                    let settle_tail = if k < 2 { (2 - k) as f64 * 0.30 } else { 0.0 };
+                    post_uut_out * (1.0 + (post_p + settle_tail + jitter[9 - k] * 0.7) * 1e-6)
+                })
                 .collect();
-            let pre_s = SampleBurstStats::compute(*nom, pre_r);
-            let post_s = SampleBurstStats::compute(*nom, post_r);
-            let pct_pre = (pre_s.mean_ppm / sp) * 100.0;
-            let pct_post = (post_s.mean_ppm / sp) * 100.0;
+            let sp_val: f64 = *sp;
+            let pre_s = SampleBurstStats::compute_with_discard(*uut_out, pre_r, 2, Some(*ref_u));
+            let post_s =
+                SampleBurstStats::compute_with_discard(post_uut_out, post_r, 2, Some(*ref_u));
+            let pct_pre = (pre_s.mean_ppm / sp_val.abs().max(1e-9)) * 100.0;
+            let pct_post = (post_s.mean_ppm / sp_val.abs().max(1e-9)) * 100.0;
+            let tur = pre_s.full_meas_uncert_ppm.map(|um| sp_val / um);
             self.completed_results.push(RangePointResult {
                 index: idx,
                 completed_at: Utc::now(),
@@ -1570,20 +1983,23 @@ impl Cal5700App {
                 function: (*fn_c).to_string(),
                 range_token: (*rng).to_string(),
                 point_label: (*lbl).to_string(),
-                nominal: *nom,
+                nominal_setpoint: Some(*set_nom),
+                nominal: post_uut_out,
                 unit: (*u).to_string(),
                 freq_hz: 0.0,
                 spec_ppm: *sp,
-                ref_uncert_ppm: Some(sp / tur),
-                tur: Some(*tur),
+                ref_uncert_ppm: Some(*ref_u),
+                tur,
                 pre_grade: SpecGrade::from_pct_of_spec(pct_pre),
                 post_grade: Some(SpecGrade::from_pct_of_spec(pct_post)),
                 pct_of_spec_pre: pct_pre,
                 pct_of_spec_post: Some(pct_post),
                 pre_stats: pre_s,
                 post_stats: Some(post_s),
-                applied_adjustment: Some(-nom * pre_p * 1e-6),
+                applied_adjustment: Some(-uut_out * pre_p * 1e-6),
                 notes: String::new(),
+                spec_source: "UNCERT? live".to_string(),
+                skipped_reason: None,
             });
         }
         self.selected_result_idx = Some(2);
@@ -1882,6 +2298,7 @@ impl Cal5700App {
                         meter_id: m_id.into(),
                         event_kind: "ACAL_DCV".into(),
                         temp_c,
+                        temp_imputed: false,
                         cal72,
                         cal72_ppm: 0.0,
                         cal73: Some(cal72 * 1.000_142),
@@ -2140,7 +2557,7 @@ impl Cal5700App {
                 self.fresh_session_modal_open = modal_kind == 3;
                 self.wiring_guide_modal_open = modal_kind == 4;
                 if modal_kind == 4 {
-                    self.wiring_guide_tab = 1; // 6-Wire Hexahose (+ V-GUARD / Shield + MFC AUX -> 3458A I)
+                    self.wiring_guide_tab = 4; // 2W Guarded High-Resistance (>= 10 MOhm)
                 }
                 self.pending_gate = None;
             }
@@ -2285,13 +2702,13 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::GraphAndResults,
-                "3. Graph & Results",
+                "3. Results & Plots",
                 (!self.completed_results.is_empty())
                     .then(|| format!("{} pts", self.completed_results.len())),
             ),
             (
                 WorkspaceTab::Vault,
-                "4. Cal Data Vault",
+                "4. Cal Constants",
                 self.vault_diff
                     .as_ref()
                     .map(|d| format!("{} Δ", d.changed_count)),
@@ -2734,7 +3151,9 @@ impl Cal5700App {
                     self.settling_countdown = Some((point_label, remaining_secs, total_secs));
                 }
             }
-            EngineEvent::GatePending(gate) => self.pending_gate = Some(gate),
+            EngineEvent::GatePending { gate_id, gate } => {
+                self.pending_gate = Some((gate_id, gate));
+            }
             EngineEvent::LiveSample(sample) => {
                 if self.active_point_label != sample.point_label {
                     self.active_point_label = sample.point_label.clone();
@@ -2790,24 +3209,35 @@ impl Cal5700App {
             EngineEvent::VaultDiffReady(diff) => {
                 self.vault_diff = Some(diff);
             }
-            EngineEvent::ReportGenerated { path } => {
-                self.push_log(
-                    LogLevel::Success,
-                    format!("PDF Certificate ready: {}", path.display()),
-                );
+            EngineEvent::ReportGenerated {
+                path,
+                additional_paths,
+            } => {
+                let mut all_paths = vec![path.clone()];
+                all_paths.extend(additional_paths.clone());
+                let msg = if additional_paths.is_empty() {
+                    format!("PDF certificate saved to {}", path.display())
+                } else {
+                    format!(
+                        "Saved As-Found ({}) + As-Returned ({}) PDF certificates",
+                        path.display(),
+                        additional_paths[0].display()
+                    )
+                };
+                self.last_export_banner = Some((true, msg.clone(), all_paths));
+                self.push_log(LogLevel::Success, msg);
             }
             EngineEvent::ExportCompleted {
                 csv_path,
                 json_path,
             } => {
-                self.push_log(
-                    LogLevel::Success,
-                    format!(
-                        "Exported {} and {}",
-                        csv_path.display(),
-                        json_path.display()
-                    ),
+                let msg = format!(
+                    "Saved CSV ({}) & JSON ({})",
+                    csv_path.display(),
+                    json_path.display()
                 );
+                self.last_export_banner = Some((true, msg.clone(), vec![csv_path, json_path]));
+                self.push_log(LogLevel::Success, msg);
             }
             EngineEvent::CampaignFinished { summary, .. } => {
                 self.phase_status.3 = false;
@@ -2899,6 +3329,11 @@ impl Cal5700App {
                 self.cal72_next_due_utc = next_due_utc;
             }
             EngineEvent::Error { context, message } => {
+                let ctx_up = context.to_ascii_uppercase();
+                if ctx_up.contains("PDF") || ctx_up.contains("CSV") || ctx_up.contains("JSON") {
+                    self.last_export_banner =
+                        Some((false, format!("{context} failed: {message}"), Vec::new()));
+                }
                 self.push_log(LogLevel::Error, format!("{context}: {message}"));
             }
         }
@@ -2988,8 +3423,12 @@ mod tests {
         let mut app2 = Cal5700App::new(ch2, false);
         assert_eq!(app2.theme_mode, ThemeMode::Dark);
         let raw = std::fs::read_to_string(&tmp).expect("read config bundle");
-        let loaded: UserProfilesStore = serde_json::from_str(&raw).expect("parse config bundle");
-        app2.apply_loaded_store(loaded, false, false);
+        assert!(
+            !raw.contains("pin_sha256_hex") && !raw.contains("8462"),
+            "Portable export bundle must redact PIN hash and salt"
+        );
+        app2.import_config_bundle(&tmp)
+            .expect("import portable config bundle");
 
         assert_eq!(app2.theme_mode, ThemeMode::Light);
         assert!((app2.ui_zoom - 1.15).abs() < 1e-4);
@@ -2997,10 +3436,47 @@ mod tests {
         assert_eq!(app2.cal_ep_form.prologix_pad, 7);
         assert_eq!(app2.cal72_interval_minutes, 240);
         assert_eq!(app2.cal72_slots[0].label, "3458A Primary Lab Ref");
-        assert_eq!(app2.web_security.bind_addr, "0.0.0.0:8750");
-        assert!(app2.web_security.verify_pin("8462"));
+        // Importing a portable bundle preserves local Web bind & Control PIN ("0901")!
+        assert_eq!(app2.web_security.bind_addr, "127.0.0.1:6380");
+        assert!(app2.web_security.verify_pin("0901"));
+        assert!(!app2.web_security.verify_pin("8462"));
         assert!(!app2.web_security.verify_pin("0000"));
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn operation_modes_and_save_diagnostic_log_file_work() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.seed_demo_data();
+
+        for mode in OperationMode::ALL {
+            app.apply_operation_mode(mode);
+            assert_eq!(app.config.operation_mode, mode);
+            assert!(!app.selected_phases().is_empty());
+        }
+        app.apply_operation_mode(OperationMode::ArtifactAdjustment3458A);
+        assert_eq!(
+            app.selected_phases(),
+            vec![CalibrationPhase::Meter3458AArtifactCal]
+        );
+
+        let log_dir = std::env::temp_dir().join("cal5700_diag_log_export_test");
+        let _ = std::fs::remove_dir_all(&log_dir);
+        app.output_dir_text = log_dir.display().to_string();
+
+        let saved_path = app
+            .save_diagnostic_log_file()
+            .expect("save diagnostic log file");
+        assert!(saved_path.exists());
+        let text = std::fs::read_to_string(&saved_path).expect("read diagnostic log");
+        assert!(text.contains("57xxCal Diagnostic & GPIB Bus Log"));
+        assert!(text.contains("Artifact adjustment for 3458A"));
+        assert!(text.contains("[Activity & Fault Log"));
+        assert!(text.contains("[GPIB Bus Trace"));
+        assert!(text.contains("CAL? 72"));
+
+        let _ = std::fs::remove_dir_all(&log_dir);
     }
 }

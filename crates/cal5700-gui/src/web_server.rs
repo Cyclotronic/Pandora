@@ -16,29 +16,41 @@ use crate::updater::{
 use crate::AppFlavor;
 use cal5700_core::{
     analyze_slot_deep, analyze_slot_with_limit, ingest_external_log_str_with_format,
-    renormalize_samples, write_all_samples_csv, AnalysisWindowMode, AnalysisWindowSpec,
-    CableHarnessMode, Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis, CalibrationPhase,
-    EngineChannels, EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LogLevel,
-    OperatorGate, RangePointResult, RunConfiguration, WebSecurityConfig, DEFAULT_WEB_PORT,
+    renormalize_samples, AnalysisWindowMode, AnalysisWindowSpec, CableHarnessMode,
+    Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis, CalibrationPhase, EngineChannels,
+    EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LogLevel, OperatorGate,
+    RangePointResult, RunConfiguration, WebSecurityConfig, CAL72_CSV_HEADER, DEFAULT_WEB_PORT,
 };
 use cal5700_instruments::{CalibratorLiveState, Meter3458ALiveState};
 use cal5700_transport::BusEvent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, RwLock,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    Arc, Mutex, RwLock,
 };
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const WEB_UI_HTML: &str = include_str!("web_ui.html");
 pub const WIRING_HELP_HTML: &str = include_str!("wiring_help.html");
-const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MB max CSV upload
+const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MB max authenticated upload
+const MAX_AUTH_BODY_BYTES: usize = 1024; // 1 KB max /api/auth body
+const MAX_HEADER_BYTES: usize = 8 * 1024; // 8 KB max HTTP headers
+const MAX_ACTIVE_CONNECTIONS: usize = 16;
+const HEADER_DEADLINE: Duration = Duration::from_secs(5);
+const TOTAL_DEADLINE: Duration = Duration::from_secs(10);
+const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
+const MAX_SESSIONS: usize = 32;
+const CSP_HEADER: &str = "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
+
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WebSlotView {
@@ -59,7 +71,7 @@ pub struct SharedWebSnapshot {
     pub meter_state: Option<Meter3458ALiveState>,
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub settling_countdown: Option<(String, f64, f64)>,
-    pub pending_gate: Option<OperatorGate>,
+    pub pending_gate: Option<(u64, OperatorGate)>,
     pub completed_results: Vec<RangePointResult>,
     pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
     pub bus_events: VecDeque<BusEvent>,
@@ -167,7 +179,9 @@ impl SharedWebSnapshot {
                         Some((point_label.clone(), *remaining_secs, *total_secs));
                 }
             }
-            EngineEvent::GatePending(g) => self.pending_gate = Some(g.clone()),
+            EngineEvent::GatePending { gate_id, gate } => {
+                self.pending_gate = Some((*gate_id, gate.clone()));
+            }
             EngineEvent::PointCompleted(r) => {
                 self.pending_gate = None;
                 if self.completed_results.len() >= 250 {
@@ -298,33 +312,68 @@ pub fn spawn_web_server(
     shared: Arc<RwLock<SharedWebSnapshot>>,
     channels: EngineChannels,
 ) -> Result<WebServerHandle, String> {
+    {
+        let g = shared.read().unwrap_or_else(|e| e.into_inner());
+        let mut check_sec = g.security.clone();
+        check_sec.bind_addr = bind_addr.to_string();
+        if !check_sec.is_localhost() && (!check_sec.has_pin() || check_sec.is_using_default_pin()) {
+            return Err("Refusing non-loopback bind while Control PIN is unset or at factory default (901). Set a custom PIN first.".to_string());
+        }
+    }
+
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Failed to bind web interface on {bind_addr}: {e}"))?;
-    let actual_addr = listener
-        .local_addr()
+    let bound_socket_addr = listener.local_addr().ok();
+    let actual_addr = bound_socket_addr
         .map(|a| a.to_string())
-        .unwrap_or_else(|_| bind_addr.to_string());
+        .unwrap_or_else(|| bind_addr.to_string());
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("set_nonblocking failed: {e}"))?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = stop_flag.clone();
+    let sessions: Arc<Mutex<Vec<(String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+    let pin_lockout: Arc<Mutex<(u32, Option<Instant>)>> = Arc::new(Mutex::new((0, None)));
+    let active_conns = Arc::new(AtomicUsize::new(0));
 
     let jh = thread::Builder::new()
         .name("cal5700-web-srv".into())
         .spawn(move || {
             while !stop_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _peer)) => {
+                    Ok((mut stream, _peer)) => {
                         if stop_clone.load(Ordering::SeqCst) {
                             break;
                         }
+                        if active_conns.load(Ordering::SeqCst) >= MAX_ACTIVE_CONNECTIONS {
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                            let _ = write_json(&mut stream, 503, r#"{"error":"Server busy"}"#);
+                            continue;
+                        }
+                        active_conns.fetch_add(1, Ordering::SeqCst);
+                        let conns_ctr = active_conns.clone();
                         let st = shared.clone();
                         let ch = channels.clone();
-                        // Handle each short HTTP request on a lightweight scoped worker
+                        let sess = sessions.clone();
+                        let lock = pin_lockout.clone();
+                        // Handle each short HTTP request on a bounded worker
                         thread::spawn(move || {
-                            let _ = handle_http_connection(stream, &st, &ch);
+                            struct ActiveConnGuard(Arc<AtomicUsize>);
+                            impl Drop for ActiveConnGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::SeqCst);
+                                }
+                            }
+                            let _guard = ActiveConnGuard(conns_ctr);
+                            let _ = handle_http_connection(
+                                stream,
+                                &st,
+                                &ch,
+                                bound_socket_addr,
+                                &sess,
+                                &lock,
+                            );
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -379,7 +428,7 @@ pub fn run_headless_web_daemon_until_stop(
     {
         let mut guard = shared.write().unwrap_or_else(|e| e.into_inner());
         if let Ok(js) = serde_json::to_string_pretty(&store) {
-            guard.config_export_json = js;
+            guard.config_export_json = redact_config_export_json(&js);
         }
         if let Some(ref snap) = store.last_session {
             guard.security = snap.web_security.clone();
@@ -468,7 +517,8 @@ struct ApiStateResponse<'a> {
     phase_progress: f32,
     phase_running: bool,
     settling_countdown: &'a Option<(String, f64, f64)>,
-    pending_gate: &'a Option<OperatorGate>,
+    pending_gate_id: Option<u64>,
+    pending_gate: Option<&'a OperatorGate>,
     cable_harness: CableHarnessMode,
     completed_results: &'a [RangePointResult],
     activity_log: Vec<(String, String, String)>,
@@ -532,6 +582,8 @@ struct WebImportCsvReq {
 
 #[derive(Deserialize)]
 struct GateResolveReq {
+    #[serde(default)]
+    gate_id: Option<u64>,
     decision: String,
     #[serde(default)]
     cable_harness: Option<CableHarnessMode>,
@@ -547,13 +599,21 @@ fn handle_http_connection(
     mut stream: TcpStream,
     shared: &Arc<RwLock<SharedWebSnapshot>>,
     channels: &EngineChannels,
+    bound_socket_addr: Option<SocketAddr>,
+    sessions: &Arc<Mutex<Vec<(String, Instant)>>>,
+    pin_lockout: &Arc<Mutex<(u32, Option<Instant>)>>,
 ) -> std::io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let req_start = Instant::now();
+    let _ = stream.set_read_timeout(Some(HEADER_DEADLINE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
     let mut buf = Vec::with_capacity(8192);
     let mut chunk = [0u8; 4096];
     let header_end = loop {
+        let Some(rem) = HEADER_DEADLINE.checked_sub(req_start.elapsed()) else {
+            return write_json(&mut stream, 408, r#"{"error":"Request header timeout"}"#);
+        };
+        let _ = stream.set_read_timeout(Some(rem.max(Duration::from_millis(1))));
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             return Ok(());
@@ -562,7 +622,7 @@ fn handle_http_connection(
         if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
             break pos;
         }
-        if buf.len() > 65_536 {
+        if buf.len() > MAX_HEADER_BYTES {
             return write_json(&mut stream, 400, r#"{"error":"Header too large"}"#);
         }
     };
@@ -577,6 +637,8 @@ fn handle_http_connection(
 
     let mut content_len = 0usize;
     let mut client_token = String::new();
+    let mut host_header = String::new();
+    let mut origin_header: Option<String> = None;
     for hdr in lines {
         if let Some((k, v)) = hdr.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
@@ -584,16 +646,88 @@ fn handle_http_connection(
                 content_len = v.trim().parse::<usize>().unwrap_or(0);
             } else if kl == "x-cal5700-token" {
                 client_token = v.trim().to_string();
+            } else if kl == "host" {
+                host_header = v.trim().to_string();
+            } else if kl == "origin" {
+                origin_header = Some(v.trim().to_string());
             }
         }
     }
 
-    if content_len > MAX_HTTP_BODY_BYTES {
+    // D4: Validate Host header (and Origin on POST except emergency standby) before reading body
+    if let Err(msg) = validate_host_and_origin(
+        bound_socket_addr,
+        &host_header,
+        method,
+        path,
+        origin_header.as_deref(),
+    ) {
+        let body = serde_json::json!({ "error": msg }).to_string();
+        return write_json(&mut stream, 403, &body);
+    }
+
+    // D5: Emergency standby is always allowed without PIN and reads 0 body bytes
+    if method == "POST" && path == "/api/emergency-standby" {
+        channels.trigger_emergency_standby();
+        return write_json(&mut stream, 200, r#"{"ok":true}"#);
+    }
+
+    // D2/D3/D5: Check authentication BEFORE reading any POST body for protected endpoints
+    let (pin_required, is_authed) = {
+        let g = shared.read().unwrap_or_else(|e| e.into_inner());
+        if !g.security.has_pin() {
+            (false, true)
+        } else {
+            let mut sess = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sess.retain(|(_, ts)| ts.elapsed() < SESSION_TTL);
+            let mut matched = false;
+            if !client_token.is_empty() {
+                for (tok, _) in sess.iter() {
+                    if constant_time_eq(tok.as_bytes(), client_token.as_bytes()) {
+                        matched = true;
+                    }
+                }
+            }
+            (true, matched)
+        }
+    };
+
+    let is_public_route = matches!(
+        (method, path),
+        ("GET", "/")
+            | ("GET", "/index.html")
+            | ("GET", "/help")
+            | ("GET", "/help.html")
+            | ("GET", "/api/state")
+            | ("GET", "/api/version")
+            | ("POST", "/api/deep")
+            | ("POST", "/api/auth")
+            | ("POST", "/api/check-updates")
+    ) || (method == "GET" && path.starts_with("/api/csv/"));
+
+    if !is_public_route && !is_authed {
+        return write_json(
+            &mut stream,
+            401,
+            r#"{"error":"Control locked — enter your configured PIN to unlock"}"#,
+        );
+    }
+
+    let max_body = if method == "POST" && path == "/api/auth" {
+        MAX_AUTH_BODY_BYTES
+    } else {
+        MAX_HTTP_BODY_BYTES
+    };
+    if content_len > max_body {
         return write_json(&mut stream, 413, r#"{"error":"Payload too large"}"#);
     }
 
     let body_start = header_end + 4;
     while buf.len() < body_start + content_len {
+        let Some(rem) = TOTAL_DEADLINE.checked_sub(req_start.elapsed()) else {
+            return write_json(&mut stream, 408, r#"{"error":"Request body timeout"}"#);
+        };
+        let _ = stream.set_read_timeout(Some(rem.max(Duration::from_millis(1))));
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             break;
@@ -604,20 +738,6 @@ fn handle_http_connection(
         &buf[body_start..(body_start + content_len).min(buf.len())]
     } else {
         &[]
-    };
-
-    // Check authentication state
-    let (pin_required, is_authed) = {
-        let g = shared.read().unwrap_or_else(|e| e.into_inner());
-        if !g.security.has_pin() {
-            (false, true)
-        } else {
-            let expected_tok = g.security.session_token();
-            (
-                true,
-                !client_token.is_empty() && client_token == expected_tok,
-            )
-        }
     };
 
     match (method, path) {
@@ -663,7 +783,8 @@ fn handle_http_connection(
                 phase_progress: g.phase_status.2,
                 phase_running: g.phase_status.3,
                 settling_countdown: &g.settling_countdown,
-                pending_gate: &g.pending_gate,
+                pending_gate_id: g.pending_gate.as_ref().map(|(id, _)| *id),
+                pending_gate: g.pending_gate.as_ref().map(|(_, gate)| gate),
                 cable_harness: g.run_config.cable_harness,
                 completed_results: &g.completed_results,
                 activity_log: log_items,
@@ -722,35 +843,75 @@ fn handle_http_connection(
                 };
                 (s.slot_id.clone(), s.samples.clone())
             };
-            let tmp_csv = std::env::temp_dir().join(format!("cal5700_dl_{slot_id}.csv"));
-            let _ = write_all_samples_csv(&tmp_csv, &samples);
-            let bytes = std::fs::read(&tmp_csv).unwrap_or_default();
-            let _ = std::fs::remove_file(&tmp_csv);
-            let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/csv; charset=utf-8\r\nContent-Disposition: attachment; filename=\"{slot_id}_cal72.csv\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            );
-            stream.write_all(hdr.as_bytes())?;
-            stream.write_all(&bytes)?;
-            stream.flush()
+            let safe_slot_id = sanitize_slot_id(&slot_id);
+            let mut csv = String::with_capacity(CAL72_CSV_HEADER.len() + samples.len() * 120 + 2);
+            csv.push_str(CAL72_CSV_HEADER);
+            csv.push('\n');
+            for s in &samples {
+                csv.push_str(&s.to_csv_line());
+                csv.push('\n');
+            }
+            let filename = format!("{safe_slot_id}_cal72.csv");
+            write_download_response(
+                &mut stream,
+                "text/csv; charset=utf-8",
+                &filename,
+                csv.as_bytes(),
+            )
         }
         ("POST", "/api/auth") => {
+            {
+                let lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(until) = lock.1 {
+                    if Instant::now() < until {
+                        return write_json(
+                            &mut stream,
+                            429,
+                            r#"{"ok":false,"error":"Too many failed PIN attempts. Try again later."}"#,
+                        );
+                    }
+                }
+            }
             let Ok(req) = serde_json::from_slice::<AuthPinReq>(body_bytes) else {
                 return write_json(&mut stream, 400, r#"{"ok":false,"error":"Invalid JSON"}"#);
             };
-            let ok_tok = {
+            let pin_ok = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
-                g.security
-                    .verify_pin(&req.pin)
-                    .then(|| g.security.session_token())
+                g.security.verify_pin(&req.pin)
             };
-            if let Some(tok) = ok_tok {
+            if pin_ok {
+                {
+                    let mut lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
+                    *lock = (0, None);
+                }
+                let tok = generate_session_token();
+                {
+                    let mut sess = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    sess.retain(|(_, ts)| ts.elapsed() < SESSION_TTL);
+                    if sess.len() >= MAX_SESSIONS {
+                        sess.remove(0);
+                    }
+                    sess.push((tok.clone(), Instant::now()));
+                }
                 write_json(
                     &mut stream,
                     200,
                     &format!(r#"{{"ok":true,"token":"{tok}"}}"#),
                 )
             } else {
+                {
+                    let mut lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
+                    lock.0 = lock.0.saturating_add(1);
+                    if lock.0 >= 5 {
+                        let secs = match lock.0 - 5 {
+                            0 => 2,
+                            1 => 5,
+                            2 => 15,
+                            _ => 60,
+                        };
+                        lock.1 = Some(Instant::now() + Duration::from_secs(secs));
+                    }
+                }
                 // Brief constant back-off against PIN brute-force
                 thread::sleep(Duration::from_millis(350));
                 write_json(&mut stream, 401, r#"{"ok":false,"error":"Incorrect PIN"}"#)
@@ -867,10 +1028,10 @@ fn handle_http_connection(
                     .unwrap_or_else(|_| "\"parse error\"".into());
                 return write_json(&mut stream, 400, &format!(r#"{{"error":{msg}}}"#));
             }
+            let safe_slot_id = sanitize_slot_id(&slot_cfg.slot_id);
+            let rand_suffix = &generate_session_token()[..16];
             let staging_path = std::env::temp_dir().join(format!(
-                "cal5700_web_upload_{}_{}.log",
-                slot_cfg.slot_id,
-                Utc::now().timestamp_millis()
+                "cal5700_web_upload_{safe_slot_id}_{rand_suffix}.log",
             ));
             if let Err(e) = std::fs::write(&staging_path, req.csv_text.as_bytes()) {
                 return write_json(&mut stream, 500, &format!(r#"{{"error":"{e}"}}"#));
@@ -920,16 +1081,32 @@ fn handle_http_connection(
                 "skip" => GateDecision::SkipStep,
                 _ => GateDecision::AbortToStandby,
             };
-            {
+            let active_gate_id = {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                let Some(&(expected_id, _)) = g.pending_gate.as_ref() else {
+                    return write_json(
+                        &mut stream,
+                        409,
+                        r#"{"error":"No operator gate currently pending"}"#,
+                    );
+                };
+                if req.gate_id != Some(expected_id) {
+                    return write_json(
+                        &mut stream,
+                        409,
+                        r#"{"error":"Stale or missing gate_id for active operator gate"}"#,
+                    );
+                }
                 if let Some(h_mode) = req.cable_harness {
                     g.run_config.cable_harness = h_mode;
                 }
                 g.pending_gate = None;
-            }
-            let _ = channels
-                .cmd_tx
-                .send(EngineCommand::ResolveGate { decision: dec });
+                expected_id
+            };
+            let _ = channels.cmd_tx.send(EngineCommand::ResolveGate {
+                gate_id: active_gate_id,
+                decision: dec,
+            });
             write_json(&mut stream, 200, r#"{"ok":true}"#)
         }
         ("POST", "/api/session/reset") => {
@@ -975,20 +1152,15 @@ fn handle_http_connection(
             write_json(&mut stream, 200, r#"{"ok":true}"#)
         }
         ("GET", "/api/config/export") => {
-            let (js, dl_name) = {
+            let (raw_js, dl_name) = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
                 (
                     g.config_export_json.clone(),
                     g.app_flavor.default_bundle_filename(),
                 )
             };
-            let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Disposition: attachment; filename=\"{dl_name}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                js.len()
-            );
-            stream.write_all(hdr.as_bytes())?;
-            stream.write_all(js.as_bytes())?;
-            stream.flush()
+            let js = redact_config_export_json(&raw_js);
+            write_download_response(&mut stream, "application/json", dl_name, js.as_bytes())
         }
         _ => write_json(&mut stream, 404, r#"{"error":"Not found"}"#),
     }
@@ -1019,17 +1191,269 @@ fn write_response(
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
+        408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let hdr = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {CSP_HEADER}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(hdr.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+fn write_download_response(
+    stream: &mut TcpStream,
+    content_type: &str,
+    filename: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let hdr = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Length: {}\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {CSP_HEADER}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(hdr.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn sanitize_slot_id(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "slot".to_string()
+    } else {
+        clean
+    }
+}
+
+fn redact_config_export_json(raw: &str) -> String {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return raw.to_string();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(ls) = obj.get_mut("last_session").and_then(|v| v.as_object_mut()) {
+            if let Some(ws) = ls.get_mut("web_security").and_then(|v| v.as_object_mut()) {
+                ws.remove("pin_sha256_hex");
+                ws.remove("pin_salt_hex");
+            }
+            if let Some(a34) = ls.get_mut("artifact_3458a").and_then(|v| v.as_object_mut()) {
+                a34.insert(
+                    "security_code".to_string(),
+                    serde_json::Value::String(String::new()),
+                );
+            }
+        }
+        if let Some(ws) = obj.get_mut("web_security").and_then(|v| v.as_object_mut()) {
+            ws.remove("pin_sha256_hex");
+            ws.remove("pin_salt_hex");
+        }
+    }
+    serde_json::to_string_pretty(&val).unwrap_or_else(|_| raw.to_string())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn parse_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    let s = authority.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        let after = &rest[end + 1..];
+        if after.is_empty() {
+            return Some((host, None));
+        }
+        let port_str = after.strip_prefix(':')?;
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((host, Some(port)));
+    }
+    if let Some((h, p)) = s.rsplit_once(':') {
+        if !h.contains(':') {
+            let port = p.parse::<u16>().ok()?;
+            return Some((h, Some(port)));
+        }
+    }
+    Some((s, None))
+}
+
+fn validate_host_and_origin(
+    bound: Option<SocketAddr>,
+    host_header: &str,
+    method: &str,
+    path: &str,
+    origin_header: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some((req_host, req_port)) = parse_host_port(host_header) else {
+        return Err("Forbidden: missing or invalid Host header");
+    };
+    if let Some(b) = bound {
+        if let Some(p) = req_port {
+            if p != b.port() {
+                return Err("Forbidden: Host port mismatch");
+            }
+        }
+        if b.ip().is_loopback() {
+            let is_local = req_host == "127.0.0.1"
+                || req_host.eq_ignore_ascii_case("localhost")
+                || req_host == "::1";
+            if !is_local {
+                return Err("Forbidden: Host rejected by DNS rebinding guard");
+            }
+        } else if !b.ip().is_unspecified() && req_host != b.ip().to_string() {
+            return Err("Forbidden: Host does not match bound address");
+        }
+    }
+
+    if method == "POST" && path != "/api/emergency-standby" {
+        if let Some(orig) = origin_header {
+            let stripped = orig
+                .strip_prefix("http://")
+                .or_else(|| orig.strip_prefix("https://"))
+                .ok_or("Forbidden: invalid Origin scheme")?;
+            let authority = stripped.split('/').next().unwrap_or("");
+            let Some((orig_host, orig_port)) = parse_host_port(authority) else {
+                return Err("Forbidden: invalid Origin authority");
+            };
+            if !orig_host.eq_ignore_ascii_case(req_host) {
+                return Err("Forbidden: Origin host mismatch");
+            }
+            if let (Some(op), Some(rp)) = (orig_port, req_port) {
+                if op != rp {
+                    return Err("Forbidden: Origin port mismatch");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn generate_session_token() -> String {
+    let mut seed = Vec::with_capacity(128);
+    let seq = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    seed.extend_from_slice(&seq.to_le_bytes());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    seed.extend_from_slice(&nanos.to_le_bytes());
+    for i in 0..8u64 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(seq.wrapping_add(i));
+        h.write_u128(nanos);
+        seed.extend_from_slice(&h.finish().to_le_bytes());
+    }
+    #[cfg(unix)]
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let mut os_rand = [0u8; 32];
+        if f.read_exact(&mut os_rand).is_ok() {
+            seed.extend_from_slice(&os_rand);
+        }
+    }
+    let digest = sha256(&seed);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, ch) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([ch[0], ch[1], ch[2], ch[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        let vals = [a, b, c, d, e, f, g, hh];
+        for (slot, v) in h.iter_mut().zip(vals) {
+            *slot = slot.wrapping_add(v);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }
 
 /// Kept public for unit/integration tests verifying `renormalize_samples` + web state.
@@ -1200,6 +1624,140 @@ mod tests {
         assert_eq!(c_exp, 200);
         assert!(exp_body.contains("bench_presets"));
 
+        // 6. Gate resolution rejects missing/stale gate_id with 409 Conflict, and accepts exact gate_id!
+        let (c_no_gate, _) = raw_http_call(
+            &addr,
+            "POST",
+            "/api/gate/resolve",
+            Some(&tok),
+            r#"{"gate_id":1,"decision":"proceed"}"#,
+        );
+        assert_eq!(c_no_gate, 409);
+
+        shared.write().unwrap().pending_gate = Some((
+            42,
+            cal5700_core::OperatorGate::ConfirmCalStore {
+                shift_report: "DC10V +0.4 ppm".into(),
+            },
+        ));
+        let (c_stale_gate, _) = raw_http_call(
+            &addr,
+            "POST",
+            "/api/gate/resolve",
+            Some(&tok),
+            r#"{"gate_id":41,"decision":"proceed"}"#,
+        );
+        assert_eq!(c_stale_gate, 409);
+        let (c_ok_gate, _) = raw_http_call(
+            &addr,
+            "POST",
+            "/api/gate/resolve",
+            Some(&tok),
+            r#"{"gate_id":42,"decision":"proceed"}"#,
+        );
+        assert_eq!(c_ok_gate, 200);
+        let gate_cmd = cmd_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("engine received ResolveGate");
+        assert!(matches!(
+            gate_cmd,
+            EngineCommand::ResolveGate {
+                gate_id: 42,
+                decision: cal5700_core::GateDecision::Proceed,
+            }
+        ));
+
         srv.stop();
+    }
+
+    #[test]
+    fn non_loopback_bind_refused_with_default_or_unset_pin() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+
+        // Default PIN (901) must refuse non-loopback bind
+        let err = spawn_web_server("0.0.0.0:6380", shared.clone(), channels.clone())
+            .err()
+            .expect("should refuse 0.0.0.0 with default PIN");
+        assert!(err.contains("Refusing non-loopback bind"));
+
+        // Unset PIN must also refuse non-loopback bind
+        shared.write().unwrap().security.clear_pin();
+        let err2 = spawn_web_server("0.0.0.0:6380", shared, channels)
+            .err()
+            .expect("should refuse 0.0.0.0 with unset PIN");
+        assert!(err2.contains("Refusing non-loopback bind"));
+    }
+
+    #[test]
+    fn dns_rebinding_host_and_origin_rejected_with_403() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+        shared.write().unwrap().security.set_pin("7391");
+
+        let mut srv = spawn_web_server("127.0.0.1:0", shared, channels).expect("spawn web server");
+        let addr = srv.bound_addr.clone();
+
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let bad_host_req =
+            "GET /api/state HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n";
+        stream.write_all(bad_host_req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let mut stream2 = TcpStream::connect(&addr).unwrap();
+        stream2
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let bad_origin_req = format!(
+            "POST /api/auth HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://evil.example\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        stream2.write_all(bad_origin_req.as_bytes()).unwrap();
+        let mut resp2 = String::new();
+        stream2.read_to_string(&mut resp2).unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 403 Forbidden"));
+
+        srv.stop();
+    }
+
+    #[test]
+    fn config_export_redacts_pin_hash_and_salt() {
+        let raw = r#"{
+            "bench_presets": [],
+            "last_session": {
+                "web_security": {
+                    "enabled": true,
+                    "bind_addr": "127.0.0.1:6380",
+                    "pin_salt_hex": "deadbeef",
+                    "pin_sha256_hex": "cafebabe"
+                }
+            }
+        }"#;
+        let redacted = redact_config_export_json(raw);
+        assert!(!redacted.contains("pin_sha256_hex"));
+        assert!(!redacted.contains("pin_salt_hex"));
+        assert!(!redacted.contains("deadbeef"));
+        assert!(!redacted.contains("cafebabe"));
+        assert!(redacted.contains("bind_addr"));
+    }
+
+    #[test]
+    fn sha256_matches_nist_vector() {
+        let digest = sha256(b"abc");
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

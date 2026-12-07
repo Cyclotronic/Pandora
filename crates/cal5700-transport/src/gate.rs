@@ -38,16 +38,31 @@ fn check_single_subcommand(
         });
     }
 
-    // Never allow bare `CAL` or `CAL?` without a constant index on HP 3458A (or SCPI `CAL:ALL?`).
+    // Never allow bare `CAL` or `CAL?` without a constant index on HP 3458A (or SCPI `CAL:ALL?`),
+    // except validated `CAL 0` / `CAL 10` / `CAL 10E3` artifact steps in `Meter3458AArtifactCalUnlocked`.
     if base == "CAL" || base == "CAL?" || uc.starts_with("CAL:ALL") || uc.starts_with("CALIBRATION")
     {
         if base == "CAL?" && tokens.len() >= 2 && tokens[1] != "ALL" {
             return Ok(());
         }
+        if base == "CAL" && mode == WriteGateMode::Meter3458AArtifactCalUnlocked {
+            if let Some(val_tok) = tokens.get(1).copied() {
+                if let Ok(v) = val_tok.parse::<f64>() {
+                    let is_zero = v == 0.0;
+                    let is_10v = (9.5..=10.5).contains(&v);
+                    let is_10k = (9_500.0..=10_500.0).contains(&v);
+                    if v.is_finite() && (is_zero || is_10v || is_10k) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         return Err(TransportError::GateRefused {
             cmd: full_cmd.to_string(),
             mode,
-            reason: "Unindexed CAL / CAL? / CAL ALL is blocked by the safety gate".into(),
+            reason:
+                "Unindexed or out-of-envelope CAL / CAL? / CAL ALL is blocked by the command guard"
+                    .into(),
         });
     }
 
@@ -104,6 +119,9 @@ fn check_single_subcommand(
                 "ERRSTR?",
                 "FUNC?",
                 "OPT?",
+                "OCOMP?",
+                "DELAY?",
+                "NPLC?",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -115,6 +133,7 @@ fn check_single_subcommand(
                 "INBUF ON",
                 "INBUF OFF",
                 "MEM OFF",
+                "TERM?",
             ];
             let prefix_allowed = [
                 "EXPLAIN?",
@@ -139,31 +158,77 @@ fn check_single_subcommand(
         WriteGateMode::VerificationOutput {
             allow_hv_above_100v,
         } => {
-            let cal_mutating = [
-                "CAL_STORE",
-                "CAL_RNG",
-                "INCR",
-                "CAL_ZERO",
-                "CAL_REF",
-                "CAL_ADJ",
-                "CAL_CHK",
-                "CAL_WBGAIN",
-                "CAL_WBFLAT",
-                "BOOST",
-                "BCALSTORE",
-                "CAL_SECURE",
-                "FORMAT",
-                "SETCCO",
-                "GETCCO",
-                "SETCALD",
-                "SETRP",
-                "SERNUM",
-                "WIZARD",
-                "GRECV",
-                "SETMEM",
-                "TRAP",
+            let allowed_verbs = [
+                "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
+                "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC", "NDIG", "NRDGS",
+                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
+                "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
+                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
+                "CSB",
             ];
-            if cal_mutating.contains(&base) {
+            let exact_ro = [
+                "*IDN?",
+                "*OPT?",
+                "*ESR?",
+                "*ESE?",
+                "*STB?",
+                "*OPC?",
+                "ISR?",
+                "OUT?",
+                "RANGE?",
+                "STATE?",
+                "UNCERT?",
+                "FAULT?",
+                "CAL_INTV?",
+                "CAL_CONF?",
+                "CAL_TEMP? CAL",
+                "CAL_TEMP? WB",
+                "CAL_TEMP? BOOST",
+                "CALDONE?",
+                "CUR_POST?",
+                "RPT_STR?",
+                "LIMIT?",
+                "FATALITY?",
+                "SP_SET?",
+                "ID?",
+                "REV?",
+                "TEMP?",
+                "CALNUM?",
+                "CALSTR?",
+                "ERR?",
+                "ERRSTR?",
+                "FUNC?",
+                "OPT?",
+                "OCOMP?",
+                "DELAY?",
+                "NPLC?",
+                "TARM HOLD",
+                "TARM AUTO",
+                "TRIG HOLD",
+                "TRIG AUTO",
+                "TRIG SYN",
+                "OFORMAT ASCII",
+                "QFORMAT NORM",
+                "END ALWAYS",
+                "INBUF ON",
+                "INBUF OFF",
+                "MEM OFF",
+                "TERM?",
+            ];
+            let prefix_ro = [
+                "EXPLAIN?",
+                "CAL_DATE? ",
+                "CAL_DAYS? ",
+                "CAL_CLST? ",
+                "CAL_SLST? ",
+                "CAL_RPT?",
+                "CAL_SHIFT?",
+                "MREAD ",
+            ];
+            let ok = allowed_verbs.contains(&base)
+                || exact_ro.contains(&uc.as_str())
+                || prefix_ro.iter().any(|p| uc.starts_with(p));
+            if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
@@ -175,6 +240,115 @@ fn check_single_subcommand(
                     cmd: full_cmd.to_string(),
                     mode,
                     reason: "Voltage > 100 V requires explicit high-voltage unlock".into(),
+                });
+            }
+        }
+        WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v,
+        } => {
+            let allowed_verbs = [
+                "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
+                "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC", "NDIG", "NRDGS",
+                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
+                "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
+                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
+                "CSB",
+            ];
+            let exact_ro = [
+                "*IDN?",
+                "*OPT?",
+                "*ESR?",
+                "*ESE?",
+                "*STB?",
+                "*OPC?",
+                "ISR?",
+                "OUT?",
+                "RANGE?",
+                "STATE?",
+                "UNCERT?",
+                "FAULT?",
+                "CAL_INTV?",
+                "CAL_CONF?",
+                "CAL_TEMP? CAL",
+                "CAL_TEMP? WB",
+                "CAL_TEMP? BOOST",
+                "CALDONE?",
+                "CUR_POST?",
+                "RPT_STR?",
+                "LIMIT?",
+                "FATALITY?",
+                "SP_SET?",
+                "ID?",
+                "REV?",
+                "TEMP?",
+                "CALNUM?",
+                "CALSTR?",
+                "ERR?",
+                "ERRSTR?",
+                "FUNC?",
+                "OPT?",
+                "OCOMP?",
+                "DELAY?",
+                "NPLC?",
+                "TARM HOLD",
+                "TARM AUTO",
+                "TRIG HOLD",
+                "TRIG AUTO",
+                "TRIG SYN",
+                "OFORMAT ASCII",
+                "QFORMAT NORM",
+                "END ALWAYS",
+                "INBUF ON",
+                "INBUF OFF",
+                "MEM OFF",
+                "TERM?",
+            ];
+            let prefix_ro = [
+                "EXPLAIN?",
+                "CAL_DATE? ",
+                "CAL_DAYS? ",
+                "CAL_CLST? ",
+                "CAL_SLST? ",
+                "CAL_RPT?",
+                "CAL_SHIFT?",
+                "MREAD ",
+            ];
+            let ok = allowed_verbs.contains(&base)
+                || exact_ro.contains(&uc.as_str())
+                || prefix_ro.iter().any(|p| uc.starts_with(p));
+            if !ok {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("`{base}` is blocked in ExtendedStandardOutput mode"),
+                });
+            }
+            if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Voltage > 100 V requires explicit high-voltage unlock".into(),
+                });
+            }
+        }
+        WriteGateMode::Meter3458AArtifactCalUnlocked => {
+            let allowed_verbs = [
+                "CALSTR", "ACAL", "INBUF", "MEM", "TARM", "TRIG", "END", "OFORMAT", "QFORMAT",
+                "PRESET", "RESET", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY",
+                "DCV", "ACV", "OHM", "OHMF", "DCI", "ACI", "FUNC", "TERM", "DISP", "MATH", "CSB",
+            ];
+            let exact_ro = [
+                "ID?", "REV?", "TEMP?", "CALNUM?", "CALSTR?", "ERR?", "ERRSTR?", "FUNC?", "OPT?",
+                "OCOMP?", "DELAY?", "NPLC?", "TERM?", "*STB?", "*OPC?",
+            ];
+            let ok = allowed_verbs.contains(&base)
+                || exact_ro.contains(&uc.as_str())
+                || uc.starts_with("MREAD ");
+            if !ok {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("`{base}` is not permitted during 3458A artifact adjustment"),
                 });
             }
         }
@@ -203,6 +377,132 @@ fn check_single_subcommand(
                     cmd: full_cmd.to_string(),
                     mode,
                     reason: "Only `FORMAT RNG` is permitted when unlocked".into(),
+                });
+            }
+            let allowed_cal_verbs = [
+                "STBY",
+                "OPER",
+                "OUT",
+                "EXTSENSE",
+                "EXTGUARD",
+                "CUR_POST",
+                "RANGELCK",
+                "LIMIT",
+                "*WAI",
+                "*CLS",
+                "CAL_ZERO",
+                "CAL_REF",
+                "CAL_ADJ",
+                "CAL_CHK",
+                "CAL_STORE",
+                "CAL_RNG",
+                "CAL_TEMP",
+                "CAL_INTV",
+                "CAL_CONF",
+                "CAL_SECURE",
+                "INCR",
+                "FORMAT",
+                "RPT_STR",
+                "CLOCK",
+                "DATEFMT",
+                "WIZARD",
+                "GETCCO",
+                "SETCCO",
+                "SETCALD",
+                "GRECV",
+                "PRESET",
+                "RESET",
+                "END",
+                "TARM",
+                "TRIG",
+                "NPLC",
+                "NDIG",
+                "NRDGS",
+                "AZERO",
+                "FIXEDZ",
+                "OCOMP",
+                "DELAY",
+                "APER",
+                "SETACV",
+                "ACBAND",
+                "LFILTER",
+                "FSOURCE",
+                "MEM",
+                "INBUF",
+                "OFORMAT",
+                "QFORMAT",
+                "FUNC",
+                "DCV",
+                "ACV",
+                "ACDCV",
+                "OHM",
+                "OHMF",
+                "DCI",
+                "ACI",
+                "RANGE",
+                "ARANGE",
+                "TERM",
+                "ACAL",
+                "DISP",
+                "MATH",
+                "CSB",
+            ];
+            let exact_ro = [
+                "*IDN?",
+                "*OPT?",
+                "*ESR?",
+                "*ESE?",
+                "*STB?",
+                "*OPC?",
+                "ISR?",
+                "OUT?",
+                "RANGE?",
+                "STATE?",
+                "UNCERT?",
+                "FAULT?",
+                "CAL_INTV?",
+                "CAL_CONF?",
+                "CAL_TEMP? CAL",
+                "CAL_TEMP? WB",
+                "CAL_TEMP? BOOST",
+                "CALDONE?",
+                "CUR_POST?",
+                "RPT_STR?",
+                "LIMIT?",
+                "FATALITY?",
+                "SP_SET?",
+                "ID?",
+                "REV?",
+                "TEMP?",
+                "CALNUM?",
+                "CALSTR?",
+                "ERR?",
+                "ERRSTR?",
+                "FUNC?",
+                "OPT?",
+                "OCOMP?",
+                "DELAY?",
+                "NPLC?",
+                "TERM?",
+            ];
+            let prefix_ro = [
+                "EXPLAIN?",
+                "CAL_DATE? ",
+                "CAL_DAYS? ",
+                "CAL_CLST? ",
+                "CAL_SLST? ",
+                "CAL_RPT?",
+                "CAL_SHIFT?",
+                "MREAD ",
+            ];
+            let ok = allowed_cal_verbs.contains(&base)
+                || exact_ro.contains(&uc.as_str())
+                || prefix_ro.iter().any(|p| uc.starts_with(p));
+            if !ok {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("`{base}` is not in the CalibrationUnlocked allowlist"),
                 });
             }
             if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
@@ -373,11 +673,18 @@ fn check_3458a_input_envelope(
     full_cmd: &str,
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
-    // Only validate mutating modes (`ReadOnly` has its own strict query-only allowlist, though
-    // rejecting malformed/non-finite mutations early is harmless either way).
-    if matches!(mode, WriteGateMode::ReadOnly) {
+    if matches!(
+        mode,
+        WriteGateMode::ReadOnly | WriteGateMode::Meter3458AArtifactCalUnlocked
+    ) {
         return Ok(());
     }
+    let is_ext_std = matches!(mode, WriteGateMode::ExtendedStandardOutput { .. });
+    let max_amps = if is_ext_std {
+        11.0
+    } else {
+        FLUKE_MAINFRAME_MAX_AMPS
+    };
 
     let base = tokens.first().copied().unwrap_or("");
     let refuse = |reason: String| -> Result<(), TransportError> {
@@ -460,16 +767,26 @@ fn check_3458a_input_envelope(
                 }
                 Some(ParsedQty::Volts(v)) => {
                     let v_abs = v.abs();
+                    let (active_max_dcv, active_max_acv_rms, active_max_acv_pk) =
+                        if is_ext_std && arg1.starts_with("DC") {
+                            (1100.0, HP3458A_MAX_ACV_RMS_VOLTS, HP3458A_MAX_PEAK_VOLTS)
+                        } else {
+                            (
+                                HP3458A_MAX_DCV_VOLTS,
+                                HP3458A_MAX_ACV_RMS_VOLTS,
+                                HP3458A_MAX_PEAK_VOLTS,
+                            )
+                        };
                     if arg1.starts_with("AC") {
                         let v_pk = v_abs * std::f64::consts::SQRT_2;
-                        if v_abs > HP3458A_MAX_ACV_RMS_VOLTS || v_pk > HP3458A_MAX_PEAK_VOLTS {
+                        if v_abs > active_max_acv_rms || v_pk > active_max_acv_pk {
                             return refuse(format!(
-                                "`CAL_RNG {arg1}` at {v_abs} V RMS ({v_pk:.1} V pk) exceeds HP 3458A {HP3458A_MAX_ACV_RMS_VOLTS} V RMS / {HP3458A_MAX_PEAK_VOLTS} V peak input limit"
+                                "`CAL_RNG {arg1}` at {v_abs} V RMS ({v_pk:.1} V pk) exceeds HP 3458A {active_max_acv_rms} V RMS / {active_max_acv_pk} V peak input limit"
                             ));
                         }
-                    } else if v_abs > HP3458A_MAX_DCV_VOLTS {
+                    } else if v_abs > active_max_dcv {
                         return refuse(format!(
-                            "`CAL_RNG {arg1}` at {v_abs} V DC exceeds HP 3458A ±{HP3458A_MAX_DCV_VOLTS} V maximum rated input"
+                            "`CAL_RNG {arg1}` at {v_abs} V DC exceeds HP 3458A ±{active_max_dcv} V maximum rated input"
                         ));
                     }
                 }
@@ -500,10 +817,32 @@ fn check_3458a_input_envelope(
                         return refuse("`OUT` numeric argument must be finite".into());
                     }
                     match parse_unit_scale(num, u) {
-                        Some(ParsedQty::Volts(v)) => volts_opt = Some(v),
-                        Some(ParsedQty::Amps(a)) => amps_opt = Some(a),
-                        Some(ParsedQty::Ohms(r)) => ohms_opt = Some(r),
-                        Some(ParsedQty::Hz(f)) => freq_opt = Some(f),
+                        Some(ParsedQty::Volts(v)) => {
+                            if volts_opt.is_some() {
+                                return refuse("Multiple voltage tokens in `OUT` command".into());
+                            }
+                            volts_opt = Some(v);
+                        }
+                        Some(ParsedQty::Amps(a)) => {
+                            if amps_opt.is_some() {
+                                return refuse("Multiple current tokens in `OUT` command".into());
+                            }
+                            amps_opt = Some(a);
+                        }
+                        Some(ParsedQty::Ohms(r)) => {
+                            if ohms_opt.is_some() {
+                                return refuse(
+                                    "Multiple resistance tokens in `OUT` command".into(),
+                                );
+                            }
+                            ohms_opt = Some(r);
+                        }
+                        Some(ParsedQty::Hz(f)) => {
+                            if freq_opt.is_some() {
+                                return refuse("Multiple frequency tokens in `OUT` command".into());
+                            }
+                            freq_opt = Some(f);
+                        }
                         Some(ParsedQty::Dbm) => {
                             return refuse(
                                 "`DBM` output units are prohibited on 3458A bench".into(),
@@ -521,10 +860,38 @@ fn check_3458a_input_envelope(
                     if let Some(&next_u) = tokens.get(idx + 1) {
                         if let Some(q) = parse_unit_scale(num, next_u) {
                             match q {
-                                ParsedQty::Volts(v) => volts_opt = Some(v),
-                                ParsedQty::Amps(a) => amps_opt = Some(a),
-                                ParsedQty::Ohms(r) => ohms_opt = Some(r),
-                                ParsedQty::Hz(f) => freq_opt = Some(f),
+                                ParsedQty::Volts(v) => {
+                                    if volts_opt.is_some() {
+                                        return refuse(
+                                            "Multiple voltage tokens in `OUT` command".into(),
+                                        );
+                                    }
+                                    volts_opt = Some(v);
+                                }
+                                ParsedQty::Amps(a) => {
+                                    if amps_opt.is_some() {
+                                        return refuse(
+                                            "Multiple current tokens in `OUT` command".into(),
+                                        );
+                                    }
+                                    amps_opt = Some(a);
+                                }
+                                ParsedQty::Ohms(r) => {
+                                    if ohms_opt.is_some() {
+                                        return refuse(
+                                            "Multiple resistance tokens in `OUT` command".into(),
+                                        );
+                                    }
+                                    ohms_opt = Some(r);
+                                }
+                                ParsedQty::Hz(f) => {
+                                    if freq_opt.is_some() {
+                                        return refuse(
+                                            "Multiple frequency tokens in `OUT` command".into(),
+                                        );
+                                    }
+                                    freq_opt = Some(f);
+                                }
                                 ParsedQty::Dbm => {
                                     return refuse(
                                         "`DBM` output units are prohibited on 3458A bench".into(),
@@ -569,9 +936,22 @@ fn check_3458a_input_envelope(
 
             if let Some(volts) = volts_opt {
                 let v_abs = volts.abs();
-                if v_abs > HP3458A_MAX_DCV_VOLTS {
+                let f_hz_val = freq_opt.unwrap_or(-1.0); // -1.0 means unspecified
+
+                let (active_max_dcv, active_max_acv_rms, active_max_acv_pk) =
+                    if is_ext_std && f_hz_val == 0.0 {
+                        (1100.0, HP3458A_MAX_ACV_RMS_VOLTS, HP3458A_MAX_PEAK_VOLTS)
+                    } else {
+                        (
+                            HP3458A_MAX_DCV_VOLTS,
+                            HP3458A_MAX_ACV_RMS_VOLTS,
+                            HP3458A_MAX_PEAK_VOLTS,
+                        )
+                    };
+
+                if v_abs > active_max_dcv {
                     return refuse(format!(
-                        "Output {v_abs} V exceeds HP 3458A ±{HP3458A_MAX_DCV_VOLTS} V maximum rated input"
+                        "Output {v_abs} V exceeds ±{active_max_dcv} V maximum rated input"
                     ));
                 }
                 // On V1.4 ROM, omitting frequency retains any previously programmed AC frequency!
@@ -589,18 +969,18 @@ fn check_3458a_input_envelope(
                 }
                 if f_hz > 0.0 {
                     let v_pk = v_abs * std::f64::consts::SQRT_2;
-                    if v_abs > HP3458A_MAX_ACV_RMS_VOLTS || v_pk > HP3458A_MAX_PEAK_VOLTS {
+                    if v_abs > active_max_acv_rms || v_pk > active_max_acv_pk {
                         return refuse(format!(
-                            "AC output {v_abs} V RMS ({v_pk:.1} V pk) exceeds HP 3458A {HP3458A_MAX_ACV_RMS_VOLTS} V RMS / {HP3458A_MAX_PEAK_VOLTS} V peak input limit"
+                            "AC output {v_abs} V RMS ({v_pk:.1} V pk) exceeds {active_max_acv_rms} V RMS / {active_max_acv_pk} V peak input limit"
                         ));
                     }
                     let v_hz = v_abs * f_hz;
-                    if v_hz > HP3458A_MAX_VOLT_HZ {
+                    if !is_ext_std && v_hz > HP3458A_MAX_VOLT_HZ {
                         return refuse(format!(
                             "AC output {v_abs} V @ {f_hz} Hz ({v_hz:.2e} V*Hz) exceeds HP 3458A {HP3458A_MAX_VOLT_HZ:.1e} V*Hz limit"
                         ));
                     }
-                    if v_abs > 120.0 && f_hz > HP3458A_HV_AC_MAX_FREQ_HZ {
+                    if !is_ext_std && v_abs > 120.0 && f_hz > HP3458A_HV_AC_MAX_FREQ_HZ {
                         return refuse(format!(
                             "AC output {v_abs} V @ {f_hz} Hz exceeds HP 3458A 100 kHz high-voltage bandwidth limit"
                         ));
@@ -609,9 +989,9 @@ fn check_3458a_input_envelope(
             }
 
             if let Some(amps) = amps_opt {
-                if amps.abs() > FLUKE_MAINFRAME_MAX_AMPS {
+                if amps.abs() > max_amps {
                     return refuse(format!(
-                        "Current {} A exceeds {FLUKE_MAINFRAME_MAX_AMPS} A mainframe limit",
+                        "Current {} A exceeds {max_amps} A limit",
                         amps.abs()
                     ));
                 }
@@ -683,7 +1063,50 @@ mod tests {
     }
 
     #[test]
-    fn calibration_and_wizard_gates_enforce_format_and_cco_rules() {
+    fn double_token_rejection() {
+        let ext = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
+        assert!(check_gate("OUT 10 V, 5 V", ext).is_err());
+        assert!(check_gate("OUT 10 V, 1000 HZ, 2000 HZ", ext).is_err());
+        assert!(check_gate("OUT 100 OHM, 200 OHM", ext).is_err());
+        assert!(check_gate("OUT 1 A, 2 A", ext).is_err());
+        assert!(check_gate("OUT 10 V, 1000 HZ", ext).is_ok());
+    }
+
+    #[test]
+    fn ext_std_voltage_ceiling() {
+        let ext = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
+        let cal_unl = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+            allow_wizard_cco: false,
+        };
+        assert!(check_gate("OUT 1100 V, 0 HZ", ext).is_ok());
+        assert!(check_gate("OUT 1005 V, 10 HZ", ext).is_err()); // AC not allowed above 1000V
+                                                                // ExtendedStandardOutput is verification-only and must refuse EEPROM/trim mutations
+        assert!(check_gate("CAL_RNG DC1100V, 1000V", ext).is_err());
+        // CalibrationUnlocked enforces the 1000 V 3458A DCV ceiling and 700 V RMS ACV ceiling
+        assert!(check_gate("CAL_RNG DC1100V, 1000V", cal_unl).is_ok());
+        assert!(check_gate("CAL_RNG DC1100V, 1100V", cal_unl).is_err());
+        assert!(check_gate("CAL_RNG AC1100V, 1005V", cal_unl).is_err());
+    }
+
+    #[test]
+    fn strict_allowlists() {
+        let mode = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        assert!(check_gate("STBY", mode).is_ok());
+        assert!(check_gate("TERM?", mode).is_ok());
+        assert!(check_gate("LIMIT 100 V", mode).is_ok());
+        assert!(check_gate("CAL 10", mode).is_err());
+        assert!(check_gate("FORMAT ALL", mode).is_err());
+    }
+
+    #[test]
+    fn wizard_cco_and_format_guards() {
         let locked_wiz = WriteGateMode::CalibrationUnlocked {
             allow_hv_above_100v: true,
             allow_wizard_cco: false,

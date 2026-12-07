@@ -1,24 +1,37 @@
-//! Workspace 3 (Bottom Half): Color-Graded Results Matrix + CSV/JSON & Vector PDF Certificate Exporters.
+//! Workspace 3 (Bottom Half): Color-Graded Metrological Results Matrix + Separate As-Found / As-Returned
+//! Vector PDF Certificate & CSV/JSON Exporters.
 
 use crate::app::Cal5700App;
-use crate::formatting::{format_frequency, format_setpoint};
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{model_display_str, EngineCommand, SpecGrade};
 use chrono::Utc;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
+use std::path::Path;
 
-fn point_description(r: &cal5700_core::RangePointResult) -> String {
-    if !r.point_label.is_empty() {
-        r.point_label.replace("OHM", "Ω")
-    } else if r.freq_hz > 0.0 {
-        format!(
-            "{} @ {}",
-            format_setpoint(r.nominal, &r.unit),
-            format_frequency(r.freq_hz)
-        )
-    } else {
-        format_setpoint(r.nominal, &r.unit)
+fn open_path_in_os(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+fn func_filter_label(code: &str) -> &'static str {
+    match code {
+        "DCV" => "DC Voltage",
+        "ACV" => "AC Voltage",
+        "OHM" => "Resistance",
+        "DCI" => "DC Current",
+        "ACI" => "AC Current",
+        _ => "All Functions",
     }
 }
 
@@ -30,12 +43,82 @@ impl ResultsPanel {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
 
+            // Visual confirmation banner when PDF certificates or CSV/JSON files are saved
+            let mut clear_banner = false;
+            if let Some((ok, ref msg, ref paths)) = app.last_export_banner {
+                let border_col = if ok { pal.good } else { pal.hv_danger };
+                let fill_col = if ok {
+                    pal.good.gamma_multiply(if pal.is_dark { 0.16 } else { 0.12 })
+                } else {
+                    pal.hv_danger
+                        .gamma_multiply(if pal.is_dark { 0.18 } else { 0.12 })
+                };
+                Frame::NONE
+                    .fill(fill_col)
+                    .stroke(Stroke::new(1.2_f32, border_col))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            draw_pill(
+                                ui,
+                                if ok { "REPORT SAVED" } else { "EXPORT ERROR" },
+                                Color32::WHITE,
+                                border_col,
+                            );
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.8)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Dismiss").clicked() {
+                                        clear_banner = true;
+                                    }
+                                    if let Some(first) = paths.first() {
+                                        if let Some(parent) = first.parent() {
+                                            if ui.small_button("Open Folder").clicked() {
+                                                open_path_in_os(parent);
+                                            }
+                                        }
+                                        if first.exists() && ui.small_button("Open File").clicked() {
+                                            open_path_in_os(first);
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            if clear_banner {
+                app.last_export_banner = None;
+            }
+
+            let any_post = app
+                .completed_results
+                .iter()
+                .any(|r| r.post_stats.is_some());
+            if !any_post {
+                app.results_stage_as_returned = false;
+            }
+            let show_post = any_post && app.results_stage_as_returned;
+
             let mut c_good = 0usize;
             let mut c_pass = 0usize;
             let mut c_weak = 0usize;
             let mut c_fail_bad = 0usize;
             for r in &app.completed_results {
-                match r.effective_grade() {
+                let st = if show_post {
+                    r.post_stats.as_ref().unwrap_or(&r.pre_stats)
+                } else {
+                    &r.pre_stats
+                };
+                match r.stage_grade_by_total_uncert(st) {
                     SpecGrade::Good => c_good += 1,
                     SpecGrade::Pass => c_pass += 1,
                     SpecGrade::Weak => c_weak += 1,
@@ -44,13 +127,23 @@ impl ResultsPanel {
             }
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Verification points").size(16.0).strong());
+                ui.label(RichText::new("Calibration Results").size(16.0).strong());
+                if any_post {
+                    ui.separator();
+                    ui.selectable_value(&mut app.results_stage_as_returned, false, "As-Found");
+                    ui.selectable_value(&mut app.results_stage_as_returned, true, "As-Returned");
+                    ui.separator();
+                }
                 egui::ComboBox::from_id_salt("res_fn_filter")
-                    .selected_text(format!("Func: {}", app.results_func_filter))
-                    .width(105.0)
+                    .selected_text(func_filter_label(&app.results_func_filter))
+                    .width(122.0)
                     .show_ui(ui, |ui| {
                         for f in ["ALL", "DCV", "ACV", "OHM", "DCI", "ACI"] {
-                            ui.selectable_value(&mut app.results_func_filter, f.to_string(), f);
+                            ui.selectable_value(
+                                &mut app.results_func_filter,
+                                f.to_string(),
+                                func_filter_label(f),
+                            );
                         }
                     });
                 egui::ComboBox::from_id_salt("res_grade_filter")
@@ -61,7 +154,7 @@ impl ResultsPanel {
                         4 => "Grade: Fail/Bad",
                         _ => "Grade: All",
                     })
-                    .width(115.0)
+                    .width(110.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut app.results_grade_filter, 0, "Grade: All");
                         ui.selectable_value(&mut app.results_grade_filter, 1, "Grade: Good");
@@ -84,14 +177,22 @@ impl ResultsPanel {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pdf_lbl = if any_post {
+                        "Save PDF Reports (2)"
+                    } else {
+                        "Save PDF Report"
+                    };
                     let pdf_btn = egui::Button::new(
-                        RichText::new("Generate PDF Certificate")
-                            .strong()
-                            .color(Color32::WHITE),
+                        RichText::new(pdf_lbl).strong().color(Color32::WHITE),
                     )
                     .fill(pal.accent);
                     if ui
                         .add_enabled(!app.completed_results.is_empty(), pdf_btn)
+                        .on_hover_text(if any_post {
+                            "Writes two separate metrological PDF certificates: As-Found and As-Returned"
+                        } else {
+                            "Writes the As-Found metrological PDF certificate into your Reports directory"
+                        })
                         .clicked()
                     {
                         app.sync_config_from_forms();
@@ -99,7 +200,15 @@ impl ResultsPanel {
                         let pdf_path = app
                             .config
                             .output_dir
-                            .join(format!("cal5700_certificate_{ts}.pdf"));
+                            .join(format!("cal5700_as_found_{ts}.pdf"));
+                        app.last_export_banner = Some((
+                            true,
+                            format!(
+                                "Generating PDF certificate in {}...",
+                                app.config.output_dir.display()
+                            ),
+                            Vec::new(),
+                        ));
                         let cal_id = app
                             .calibrator_state
                             .as_ref()
@@ -151,7 +260,7 @@ impl ResultsPanel {
                 ui.add_space(18.0);
                 ui.label(
                     RichText::new(
-                        "No test points completed yet. Start a run in '2. Calibrate & Verify' — click any completed row here to inspect its sample burst above.",
+                        "No test points completed yet. Start a run in '2. Calibrate & Verify' — click any completed row here to inspect its sample readings above.",
                     )
                     .color(pal.text_muted),
                 );
@@ -165,7 +274,12 @@ impl ResultsPanel {
                 .filter(|(_, r)| {
                     let fn_ok = app.results_func_filter == "ALL"
                         || r.function.eq_ignore_ascii_case(&app.results_func_filter);
-                    let g = r.effective_grade();
+                    let st = if show_post {
+                        r.post_stats.as_ref().unwrap_or(&r.pre_stats)
+                    } else {
+                        &r.pre_stats
+                    };
+                    let g = r.stage_grade_by_total_uncert(st);
                     let gr_ok = match app.results_grade_filter {
                         1 => g == SpecGrade::Good,
                         2 => g == SpecGrade::Pass,
@@ -183,35 +297,56 @@ impl ResultsPanel {
                 .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(38.0))
-                .column(Column::initial(56.0))
+                .column(Column::initial(30.0))
+                .column(Column::initial(86.0))
+                .column(Column::initial(98.0))
+                .column(Column::initial(120.0))
+                .column(Column::initial(124.0))
                 .column(Column::initial(84.0))
-                .column(Column::initial(150.0))
-                .column(Column::initial(84.0))
-                .column(Column::initial(84.0))
-                .column(Column::initial(74.0))
-                .column(Column::initial(78.0))
-                .column(Column::initial(76.0))
-                .column(Column::initial(68.0))
-                .column(Column::initial(76.0))
+                .column(Column::initial(86.0))
+                .column(Column::initial(80.0))
+                .column(Column::initial(104.0))
+                .column(Column::initial(64.0))
+                .column(Column::initial(58.0))
+                .column(Column::initial(64.0))
                 .column(Column::remainder())
                 .header(26.0, |mut header| {
-                    for title in [
-                        "#",
-                        "Func",
-                        "Range",
-                        "Setpoint",
-                        "Pre (ppm)",
-                        "Post (ppm)",
-                        "1σ (ppm)",
-                        "Spec (ppm)",
-                        "% Spec",
-                        "TUR",
-                        "Grade",
-                        "Flags / Notes",
+                    for (title, tip) in [
+                        ("#", "Point sequence number"),
+                        ("Function", "Calibrated electrical function"),
+                        ("Test Point", "Nominal verification / adjustment point"),
+                        ("UUT Output", "Calibrator actual output readback (OUT?)"),
+                        (
+                            "Standard Reading",
+                            "Reference DMM (3458A) measured reading in identical units",
+                        ),
+                        (
+                            "Rel. Dev.",
+                            "Relative deviation in ppm: (Standard - UUT) / UUT * 1e6",
+                        ),
+                        (
+                            "DMM Uncert.",
+                            "Expanded (k=2, 95%) measurement uncertainty from Reference DMM spec + Type A repeatability",
+                        ),
+                        ("UUT Spec", "Calibrator (UUT) specification limit in ppm"),
+                        (
+                            "Total Uncertainty",
+                            "RSS-combined uncertainty: sqrt(UUT Spec² + DMM Uncert.²) used to judge Pass/Fail",
+                        ),
+                        (
+                            "% Total",
+                            "Relative deviation as % of Total Uncertainty (En * 100%; <=100% passes)",
+                        ),
+                        ("TUR", "Test Uncertainty Ratio: UUT Spec / DMM Uncert."),
+                        (
+                            "Verdict",
+                            "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict (PASS, PASS*, INDET, FAIL*, FAIL, SKIP)",
+                        ),
+                        ("Flags / Notes", "Settling drift, outliers, rejected samples, and notes"),
                     ] {
                         header.col(|ui| {
-                            ui.label(RichText::new(title).strong().color(pal.text_secondary));
+                            ui.label(RichText::new(title).strong().color(pal.text_secondary))
+                                .on_hover_text(tip);
                         });
                     }
                 })
@@ -220,75 +355,121 @@ impl ResultsPanel {
                         let orig_idx = filtered_indices[row.index()];
                         let r = &app.completed_results[orig_idx];
                         let is_sel = app.selected_result_idx == Some(orig_idx);
-                        let active = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
-                        let grade = r.effective_grade();
+                        let stage_stats = if show_post {
+                            r.post_stats.as_ref().unwrap_or(&r.pre_stats)
+                        } else {
+                            &r.pre_stats
+                        };
+                        let grade = r.stage_grade_by_total_uncert(stage_stats);
+                        let verdict = r.stage_verdict(stage_stats);
+                        let pct_tot = r.stage_pct_of_total_uncert(stage_stats);
+                        let (uut_str, std_str) = r.format_uut_and_standard(stage_stats, false);
+                        let u_meas = r.measurement_uncert_ppm(stage_stats);
+                        let tot_unc = r.total_uncertainty_ppm(stage_stats);
+                        let tur = r.stage_tur(stage_stats);
 
                         row.set_selected(is_sel);
-                        row.col(|ui| { ui.label((r.index + 1).to_string()); });
-                        row.col(|ui| { ui.label(&r.function); });
-                        row.col(|ui| {                            ui.monospace(&r.range_token);
+                        row.col(|ui| {
+                            ui.label((r.index + 1).to_string());
                         });
                         row.col(|ui| {
-                            ui.label(point_description(r));
+                            ui.label(r.human_function_name());
                         });
                         row.col(|ui| {
-                            ui.monospace(format!("{:+.2}", r.pre_stats.mean_ppm));
+                            ui.label(r.clean_test_point(false));
+                        });
+                        row.col(|ui| {
+                            ui.monospace(uut_str);
+                        });
+                        row.col(|ui| {
+                            ui.monospace(std_str);
+                        });
+                        row.col(|ui| {
+                            ui.monospace(format!("{:+.2} ppm", stage_stats.mean_ppm));
                         });
                         row.col(|ui| {
                             ui.monospace(
-                                r.post_stats
-                                    .as_ref()
-                                    .map(|s| format!("{:+.2}", s.mean_ppm))
+                                u_meas
+                                    .map(|u| format!("±{u:.2} ppm"))
                                     .unwrap_or_else(|| "—".into()),
                             );
                         });
                         row.col(|ui| {
-                            ui.monospace(format!("{:.2}", active.stdev_ppm));
+                            ui.monospace(format!("±{:.2} ppm", r.spec_ppm));
                         });
                         row.col(|ui| {
-                            ui.monospace(format!("±{:.2}", r.spec_ppm));
+                            ui.label(
+                                RichText::new(format!("±{tot_unc:.2} ppm"))
+                                    .monospace()
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
                         });
                         row.col(|ui| {
-                            ui.monospace(format!("{:+.1}%", r.effective_pct_of_spec()));
+                            ui.monospace(format!("{pct_tot:+.1}%"));
                         });
                         row.col(|ui| {
                             ui.monospace(
-                                r.tur
-                                    .map(|t| format!("{t:.2}:1"))
+                                tur.map(|t| format!("{t:.2}:1"))
                                     .unwrap_or_else(|| "—".into()),
                             );
                         });
                         row.col(|ui| {
-                            draw_pill(
-                                ui,
-                                &format!("{grade:?}"),
-                                Color32::WHITE,
-                                pal.grade_color(grade),
-                            );
+                            let pill_col = match verdict {
+                                cal5700_core::ConformanceVerdict::Pass => pal.good,
+                                cal5700_core::ConformanceVerdict::ConditionalPass => pal.pass,
+                                cal5700_core::ConformanceVerdict::IndeterminateLowTur => pal.weak,
+                                cal5700_core::ConformanceVerdict::ConditionalFail
+                                | cal5700_core::ConformanceVerdict::Fail => pal.bad,
+                                cal5700_core::ConformanceVerdict::NotTested => pal.text_muted,
+                            };
+                            let _ = grade;
+                            draw_pill(ui, verdict.short_label(), Color32::WHITE, pill_col);
                         });
                         row.col(|ui| {
                             let mut flg = String::new();
-                            if active.is_trending {
+                            if stage_stats.is_trending {
                                 flg.push_str("DRIFT ");
                             }
-                            if !active.outlier_indices.is_empty() {
-                                flg.push_str(&format!("OUTLIER({}) ", active.outlier_indices.len()));
+                            if !stage_stats.outlier_indices.is_empty() {
+                                flg.push_str(&format!(
+                                    "OUTLIER({}) ",
+                                    stage_stats.outlier_indices.len()
+                                ));
+                            }
+                            if !stage_stats.discarded_readings.is_empty() {
+                                flg.push_str(&format!(
+                                    "Rej {} ",
+                                    stage_stats.discarded_readings.len()
+                                ));
                             }
                             if !r.notes.is_empty() {
                                 flg.push_str(&r.notes);
                             }
                             if flg.is_empty() {
-                                if let Some(t) = r.tur.filter(|&t| t < 4.0) {
+                                if let Some(t) = tur.filter(|&t| t < 4.0) {
                                     ui.label(
                                         RichText::new(format!("Simple acc. (TUR {t:.2}:1 < 4:1)"))
                                             .size(11.8)
                                             .color(pal.text_secondary),
                                     );
                                 } else {
-                                    ui.label(RichText::new("Stable").size(12.0).color(pal.text_muted));
+                                    ui.label(
+                                        RichText::new("Stable").size(12.0).color(pal.text_muted),
+                                    );
                                 }
                             } else {
-                                ui.label(RichText::new(flg).size(12.0).strong().color(pal.weak));
+                                ui.label(
+                                    RichText::new(flg.trim())
+                                        .size(11.8)
+                                        .color(if stage_stats.is_trending
+                                            || !stage_stats.outlier_indices.is_empty()
+                                        {
+                                            pal.weak
+                                        } else {
+                                            pal.text_secondary
+                                        }),
+                                );
                             }
                         });
 

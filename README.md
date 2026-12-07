@@ -18,7 +18,7 @@ checksums are published on the
 > [!CAUTION]
 > Hardware safety notice for versions `0.2.0` and earlier: if you downloaded
 > `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`, replace them with
-> [`v0.3.0`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.3.0) before
+> [`v0.4.0`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.4.0) before
 > running high-voltage ACV or closed-loop range adjustment against a physical HP
 > 3458A. Earlier builds included Fluke Service Manual ACV points at `750 V` RMS
 > (`1,061 V` peak on `AC1100V`) and `1,000 V` RMS (`1,414 V` peak in `ACV`
@@ -91,12 +91,14 @@ printable form at `/help` and documented in
   to `1,000 V` DC): when `EXTSENSE` is `OFF` on a 5700A or 5720A, `SENSE HI` is
   internally tied to `OUTPUT HI`, while the 3458A `HI/LO SENSE` terminals are
   rated to `±200 V` peak (`±350 V` peak non-destructive). `57xxCal`
-  automatically pauses in verified `STBY` before any `> 200 V` peak step and
-  prompts you to unplug `HI SENSE` and `LO SENSE` at the 3458A.
+  automatically pauses in verified `STBY` before any `> 200 V` peak step,
+  prompts you to unplug `HI SENSE` and `LO SENSE` at the 3458A, and runs a
+  passive `10 kΩ` `OHMF` 4-wire open-sense check plus a low-energy `10 V`
+  continuity check before energizing high voltage.
 - Current above `1.05 A` (`2 A` range): exceeds the 3458A `1 A` fused `AMPS (I)`
   input. Route `MFC AUX` and `OUTPUT LO` through an external 4-terminal current
-  shunt (`<= 100 V` drop) and connect the shunt potential sense leads to `3458A
-  INPUT HI/LO`.
+  shunt (`<= 10 V` burden drop) and connect the shunt potential sense leads to
+  `3458A INPUT HI/LO`.
 
 ### 2. `3458aStudy`: Multi-unit HP, Agilent, and Keysight 3458A CAL? 72 and U180 stability lab
 
@@ -127,7 +129,8 @@ and require no installer or Visual C++ Redistributable:
 # Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
 .\target\release\3458aStudy.exe --fresh-session
 
-# Install, start, query, or stop as a native Windows Service (default PIN: 901)
+# Configure a non-default PIN before binding to 0.0.0.0, then install & start as a Windows Service
+.\target\release\3458aStudy.exe --set-pin 7391
 .\target\release\3458aStudy.exe --install-service --web 0.0.0.0:6380
 .\target\release\3458aStudy.exe --start-service
 .\target\release\3458aStudy.exe --service-status
@@ -148,8 +151,10 @@ chmod +x ./target/release/57xxCal ./target/release/3458aStudy
 ./target/release/57xxCal
 ./target/release/3458aStudy
 
-# Run as a lightweight headless daemon (< 15 MB RSS, default port 6380, default PIN 901)
+# Configure a non-default PIN, then run as a lightweight headless daemon (< 15 MB RSS, default port 6380)
+./target/release/57xxCal --set-pin 7391
 ./target/release/57xxCal --headless --web 0.0.0.0:6380
+./target/release/3458aStudy --set-pin 7391
 ./target/release/3458aStudy --headless --web 0.0.0.0:6380
 
 # Generate Linux systemd unit files or install & enable directly
@@ -202,9 +207,10 @@ single binary.
    the top bar.
 2. Open the `Web & OS Service` tab in the left rail (step `6` in `57xxCal`,
    step `5` in `3458aStudy`) to switch between `Localhost Only (127.0.0.1)`,
-   `All IPs / Interfaces (0.0.0.0)` (which also displays your detected LAN IPv4
-   URL as a clickable link), or a specific interface IP, change the TCP port,
-   and update or disable the Control PIN.
+   `All IPs / Interfaces (0.0.0.0)` (which requires setting a custom non-default
+   Control PIN first and displays your detected LAN IPv4 URL as a clickable
+   link), or a specific interface IP, change the TCP port, and update or disable
+   the Control PIN.
 3. From the same `Web & OS Service` tab (or via `--install-service`,
    `--start-service`, `--stop-service`, `--uninstall-service`, and
    `--write-systemd`), both tools can be installed and controlled as a native
@@ -261,8 +267,9 @@ saved state (`57xxCal.local.json` or `3458aStudy.local.json`, both gitignored):
 - `Configuration -> Export Config Bundle` writes a portable JSON file
   (`57xxCal-bench.config.json` or `3458aStudy-bench.config.json`) containing
   gateway addresses, 3458A slot definitions, polling intervals, named presets,
-  theme defaults, storage paths, and hashed Web PINs so a setup configured on a
-  desktop PC can be copied directly to a headless Linux host (`--config`).
+  theme defaults, and storage paths (with Web PIN hashes and 3458A security
+  codes redacted for safe sharing) so a setup configured on a desktop PC can be
+  copied directly to a headless Linux host (`--config`).
 
 ## Project layout
 
@@ -390,21 +397,27 @@ Cargo writes the compiled release executables to `target/release/57xxCal` and
 
 ## Verification status
 
-Version 0.3.0 passes 82 automated unit and integration tests covering transport
-framing, VXI-11 I/O timeout recovery, and HP 3458A input-protection write gates
-(`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz`
-HV AC, `<= 1.05 A` direct current), live in-gate 5-wire Pentahose and 6-wire
-Hexahose selection with automatic `> 200 V` peak `SENSE` disconnect gating, HPL
-`FUNC?` and Series II `OUT?` pre-`OPER` verification, `0.5%` open-lead range
-trim protection, 40-range closed-loop adjustment and 104-point verification
-tables, parallel multi-3458A `ACAL` broadcast and full `CAL?` constant capture,
-`LTZ1000` (`CAL? 2,1`) step rescaling, `xDevs legacy (do not use)` mixed DSV
-ingestion, salted `SHA-256` Web PIN (`901`) authentication and Emergency `STBY`
-safety bypass, Windows Service and Linux `systemd` unit generation, `SHA-256`
-backup tamper detection and guarded `SETCCO` restore, vector PDF generation, and
-headless UI rendering across Dark and Light themes. Live bench runs require a
-compatible VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup
-in the Cal Data Vault before unlocking EEPROM adjustment on physical hardware.
+Version 0.4.0 passes 98 automated unit and integration tests covering positive
+allowlist write gates across all five `WriteGateMode` states, out-of-band
+mid-burst Emergency `STBY` cancellation, VXI-11 I/O timeout recovery, HP 3458A
+input-protection envelopes (`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC,
+`<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct current, `<= 10 V`
+external shunt burden), live in-gate 5-wire Pentahose and 6-wire Hexahose
+selection with passive `10 kΩ` `OHMF` 4-wire open-sense interlocks before
+`> 200 V` peak HV, HPL `FUNC?` / `TERM?` and Series II `OUT?` / `ISR?` /
+`CUR_POST?` verification, two-stage `CAL_RNG` trim verification before
+`CAL_RNG STORE`, 40-range closed-loop adjustment and 136-point (`DCV`, `ACV`,
+`OHM`, `DCI`, `ACI`) verification tables with frequency-banded `SETACV SYNC`
+uncertainties and ISO 17043 / ILAC G8 conformance verdicts, parallel
+multi-3458A `ACAL` broadcast (`>= 7 d` SN18A verdict window), Newey-West /
+AR(1) HAC confidence intervals, `LTZ1000` (`CAL? 2,1`) step rescaling, salted
+`SHA-256` Web PIN authentication (non-loopback default-PIN block, DNS-rebinding
+`Host`/`Origin` validation, rate limiting, and `gate_id` conflict guards),
+Windows Service and Linux `systemd` unit generation, `SHA-256` backup tamper
+detection and guarded `SETCCO` restore, vector PDF generation, and headless UI
+rendering across Dark and Light themes. Live bench runs require a compatible
+VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup in the
+Cal Data Vault before unlocking EEPROM adjustment on physical hardware.
 
 ## Project policies
 

@@ -36,6 +36,21 @@ impl GpibMonitor {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save_log_btn = egui::Button::new(
+                    RichText::new("Save Debug Log (.log)")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent);
+                if ui
+                    .add(save_log_btn)
+                    .on_hover_text(
+                        "Exports a complete plain-text diagnostic bundle (.log) with endpoints, instrument state, full Activity Log, and full GPIB Bus Trace",
+                    )
+                    .clicked()
+                {
+                    let _ = app.save_diagnostic_log_file();
+                }
                 ui.selectable_value(
                     &mut app.monitor_subtab,
                     1,
@@ -48,6 +63,14 @@ impl GpibMonitor {
                 );
             });
         });
+
+        if let Some(ref saved_path) = app.last_saved_debug_log {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                draw_pill(ui, "LOG SAVED", Color32::WHITE, pal.good);
+                ui.monospace(saved_path.display().to_string());
+            });
+        }
 
         ui.add_space(8.0);
 
@@ -625,6 +648,9 @@ impl GpibMonitor {
     fn show_activity_log(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Session Activity, Backup & Fault History").strong());
+            if ui.button("Save Debug Log (.log)").clicked() {
+                let _ = app.save_diagnostic_log_file();
+            }
             if ui.button("Clear Log").clicked() {
                 app.activity_log.clear();
             }

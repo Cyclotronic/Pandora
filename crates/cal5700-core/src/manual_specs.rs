@@ -35,6 +35,44 @@ impl CalInterval {
     }
 }
 
+/// HP / Agilent / Keysight 3458A A9 reference stability tier used for reference uncertainty & TUR.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Meter3458ARefTier {
+    /// Standard A9 reference (`8 ppm/year` 10 V stability).
+    #[default]
+    Standard,
+    /// Option 002 high-stability A9 reference (`4 ppm/year`, `03458-66519`).
+    Opt002,
+    /// HFL ultra-selected A9 reference (`2 ppm/year`, `03458-66529`).
+    /// Custom user-selected calibration tier, not a factory catalog option.
+    Hfl,
+}
+
+impl Meter3458ARefTier {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Opt002, Self::Hfl];
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Standard => "Std (8 ppm/yr)",
+            Self::Opt002 => "Opt 002 (4 ppm/yr)",
+            Self::Hfl => "Custom HFL Selected (2 ppm/yr)",
+        }
+    }
+
+    pub const fn cert_label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard (8 ppm/yr)",
+            Self::Opt002 => "Opt 002 (4 ppm/yr)",
+            Self::Hfl => "Custom HFL Selected (2 ppm/yr)",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        self.cert_label()
+    }
+}
+
 /// Closed-loop per-range adjustment point (`CAL_RNG <range_token>, <cal_value><unit>`)
 /// from Service Manual Rev. 2 §3-10 with full `1.0x` settling times.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1238,6 +1276,124 @@ pub static ACV_3_23: &[ManualVerificationRow] = &[
     acv_row(1000.0, 40.0, "AC1100V", 84.0, 38.0, 2.21, 0.945, Some(79.0), None, Some(ACV_N3), None),
 ];
 
+const fn aci_row(
+    nominal: f64,
+    freq_hz: f64,
+    range_token: &'static str,
+    spec_90d_ppm: f64,
+    manual_note: Option<&'static str>,
+) -> ManualVerificationRow {
+    ManualVerificationRow {
+        nominal,
+        freq_hz,
+        range_token,
+        range_lock_from: None,
+        spec_90d_ppm,
+        spec_1y_ppm: None,
+        divider: 1.0,
+        ref_spec_ppm: None,
+        printed_tur: None,
+        guard_band: None,
+        test_limit_ppm: None,
+        v14_rom_90d_ppm: None,
+        manual_note,
+        manual_errata_note: None,
+    }
+}
+
+/// Fluke 5700A/5720A/5730A Mainframe AC Current Verification Test Points
+/// (Fluke 5730A Service Manual Tables 17 & 18, pp. 85-87; 90-day 99% confidence specifications
+/// evaluated at test point `ppm_reading + floor_A / nominal * 1e6`).
+/// Points up to `1.0 A` (`<= 1.05 A`) are within the HP 3458A direct `ACI` terminal ceiling;
+/// `2.0 A` points require an external AC current shunt (`Extended Calibration`).
+pub static ACI_VERIFY: &[ManualVerificationRow] = &[
+    // 220 uA range (200 uA test point)
+    aci_row(200e-6, 10.0, "AC220UA", 380.0, None),
+    aci_row(200e-6, 20.0, "AC220UA", 240.0, None),
+    aci_row(200e-6, 40.0, "AC220UA", 167.0, None),
+    aci_row(200e-6, 1_000.0, "AC220UA", 167.0, None),
+    aci_row(200e-6, 5_000.0, "AC220UA", 395.0, None),
+    aci_row(200e-6, 10_000.0, "AC220UA", 1_500.0, None),
+    // 2.2 mA range (2 mA test point)
+    aci_row(2e-3, 10.0, "AC2_2MA", 305.0, None),
+    aci_row(2e-3, 20.0, "AC2_2MA", 200.0, None),
+    aci_row(2e-3, 40.0, "AC2_2MA", 137.0, None),
+    aci_row(2e-3, 1_000.0, "AC2_2MA", 137.0, None),
+    aci_row(2e-3, 5_000.0, "AC2_2MA", 285.0, None),
+    aci_row(2e-3, 10_000.0, "AC2_2MA", 1_500.0, None),
+    // 22 mA range (20 mA test point)
+    aci_row(20e-3, 10.0, "AC22MA", 305.0, None),
+    aci_row(20e-3, 20.0, "AC22MA", 200.0, None),
+    aci_row(20e-3, 40.0, "AC22MA", 137.0, None),
+    aci_row(20e-3, 1_000.0, "AC22MA", 137.0, None),
+    aci_row(20e-3, 5_000.0, "AC22MA", 255.0, None),
+    aci_row(20e-3, 10_000.0, "AC22MA", 1_400.0, None),
+    // 220 mA range (200 mA test point)
+    aci_row(200e-3, 10.0, "AC220MA", 305.0, None),
+    aci_row(200e-3, 20.0, "AC220MA", 200.0, None),
+    aci_row(200e-3, 40.0, "AC220MA", 132.0, None),
+    aci_row(200e-3, 1_000.0, "AC220MA", 132.0, None),
+    aci_row(200e-3, 5_000.0, "AC220MA", 240.0, None),
+    aci_row(200e-3, 10_000.0, "AC220MA", 1_160.0, None),
+    // 2.2 A range — 1.0 A direct HP 3458A ACI ceiling + 2.0 A external shunt points
+    aci_row(
+        1.0,
+        40.0,
+        "AC2_2A",
+        320.0,
+        Some("Direct 3458A ACI ceiling (<= 1.05 A)"),
+    ),
+    aci_row(
+        1.0,
+        1_000.0,
+        "AC2_2A",
+        320.0,
+        Some("Direct 3458A ACI ceiling (<= 1.05 A)"),
+    ),
+    aci_row(
+        1.0,
+        5_000.0,
+        "AC2_2A",
+        560.0,
+        Some("Direct 3458A ACI ceiling (<= 1.05 A)"),
+    ),
+    aci_row(
+        1.0,
+        10_000.0,
+        "AC2_2A",
+        7_100.0,
+        Some("Direct 3458A ACI ceiling (<= 1.05 A)"),
+    ),
+    aci_row(
+        2.0,
+        20.0,
+        "AC2_2A",
+        300.0,
+        Some("Requires external AC current shunt (> 1.05 A)"),
+    ),
+    aci_row(
+        2.0,
+        1_000.0,
+        "AC2_2A",
+        300.0,
+        Some("Requires external AC current shunt (> 1.05 A)"),
+    ),
+    aci_row(
+        2.0,
+        5_000.0,
+        "AC2_2A",
+        510.0,
+        Some("Requires external AC current shunt (> 1.05 A)"),
+    ),
+    aci_row(
+        2.0,
+        10_000.0,
+        "AC2_2A",
+        7_100.0,
+        Some("Requires external AC current shunt (> 1.05 A)"),
+    ),
+];
+
 // ============================================================================
 // HP / Keysight 3458A Reference Specifications (Datasheet 5965-4971E, Oct 2021)
 // ============================================================================
@@ -1251,24 +1407,28 @@ struct MeterRangeSpec {
     y1: (f64, f64),
     y2: (f64, f64),
     opt002_rdg: Option<(f64, f64, f64)>, // (90d, 1y, 2y) reading ppm overrides
+    hfl_rdg: Option<(f64, f64, f64)>,    // (90d, 1y, 2y) HFL (2 ppm/yr) reading ppm overrides
 }
 
 impl MeterRangeSpec {
-    fn terms(&self, interval: CalInterval, opt002: bool) -> (f64, f64) {
+    fn terms(&self, interval: CalInterval, tier: Meter3458ARefTier) -> (f64, f64) {
         let (mut rdg, rge) = match interval {
             CalInterval::Hours24 => self.h24,
             CalInterval::Days90 => self.d90,
             CalInterval::Year1 => self.y1,
             CalInterval::Years2 => self.y2,
         };
-        if opt002 {
-            if let Some((d90, y1, y2)) = self.opt002_rdg {
-                match interval {
-                    CalInterval::Hours24 => {}
-                    CalInterval::Days90 => rdg = d90,
-                    CalInterval::Year1 => rdg = y1,
-                    CalInterval::Years2 => rdg = y2,
-                }
+        let tier_override = match tier {
+            Meter3458ARefTier::Standard => None,
+            Meter3458ARefTier::Opt002 => self.opt002_rdg,
+            Meter3458ARefTier::Hfl => self.hfl_rdg.or(self.opt002_rdg),
+        };
+        if let Some((d90, y1, y2)) = tier_override {
+            match interval {
+                CalInterval::Hours24 => {}
+                CalInterval::Days90 => rdg = d90,
+                CalInterval::Year1 => rdg = y1,
+                CalInterval::Years2 => rdg = y2,
             }
         }
         (rdg, rge)
@@ -1284,6 +1444,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (9.0, 3.0),
         y2: (14.0, 3.0),
         opt002_rdg: Some((3.5, 5.0, 10.0)),
+        hfl_rdg: Some((2.8, 3.0, 6.0)),
     },
     MeterRangeSpec {
         range: 1.0,
@@ -1293,6 +1454,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (8.0, 0.3),
         y2: (14.0, 0.3),
         opt002_rdg: Some((3.1, 4.0, 10.0)),
+        hfl_rdg: Some((2.1, 2.0, 6.0)),
     },
     MeterRangeSpec {
         range: 10.0,
@@ -1302,6 +1464,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (8.0, 0.05),
         y2: (14.0, 0.05),
         opt002_rdg: Some((2.6, 4.0, 10.0)),
+        hfl_rdg: Some((1.6, 2.0, 4.0)),
     },
     MeterRangeSpec {
         range: 100.0,
@@ -1311,6 +1474,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (10.0, 0.3),
         y2: (14.0, 0.3),
         opt002_rdg: Some((4.5, 6.0, 10.0)),
+        hfl_rdg: Some((3.5, 4.0, 6.0)),
     },
     MeterRangeSpec {
         range: 1000.0,
@@ -1320,6 +1484,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (10.0, 0.1),
         y2: (14.0, 0.1),
         opt002_rdg: Some((4.5, 6.0, 10.0)),
+        hfl_rdg: Some((3.5, 4.0, 6.0)),
     },
 ];
 
@@ -1332,6 +1497,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (15.0, 5.0),
         y2: (20.0, 10.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 100.0,
@@ -1341,6 +1507,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (12.0, 5.0),
         y2: (20.0, 10.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e3,
@@ -1350,6 +1517,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (10.0, 0.5),
         y2: (15.0, 1.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e4,
@@ -1359,6 +1527,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (10.0, 0.5),
         y2: (15.0, 1.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e5,
@@ -1368,6 +1537,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (10.0, 0.5),
         y2: (15.0, 1.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e6,
@@ -1377,6 +1547,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (15.0, 2.0),
         y2: (20.0, 4.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e7,
@@ -1386,6 +1557,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (50.0, 10.0),
         y2: (75.0, 10.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e8,
@@ -1395,10 +1567,41 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (500.0, 10.0),
         y2: (1000.0, 10.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
 ];
 
 static METER_3458A_DCI: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 100e-9,
+        full_scale_mult: 1.2,
+        h24: (10.0, 400.0),
+        d90: (30.0, 400.0),
+        y1: (30.0, 400.0),
+        y2: (35.0, 400.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1e-6,
+        full_scale_mult: 1.2,
+        h24: (10.0, 40.0),
+        d90: (15.0, 40.0),
+        y1: (20.0, 40.0),
+        y2: (25.0, 40.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-6,
+        full_scale_mult: 1.2,
+        h24: (10.0, 7.0),
+        d90: (15.0, 10.0),
+        y1: (20.0, 10.0),
+        y2: (25.0, 10.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
     MeterRangeSpec {
         range: 100e-6,
         full_scale_mult: 1.2,
@@ -1407,6 +1610,7 @@ static METER_3458A_DCI: &[MeterRangeSpec] = &[
         y1: (20.0, 8.0),
         y2: (25.0, 8.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1e-3,
@@ -1416,6 +1620,7 @@ static METER_3458A_DCI: &[MeterRangeSpec] = &[
         y1: (20.0, 5.0),
         y2: (25.0, 5.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 10e-3,
@@ -1425,6 +1630,7 @@ static METER_3458A_DCI: &[MeterRangeSpec] = &[
         y1: (20.0, 5.0),
         y2: (25.0, 5.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 100e-3,
@@ -1434,6 +1640,7 @@ static METER_3458A_DCI: &[MeterRangeSpec] = &[
         y1: (35.0, 5.0),
         y2: (40.0, 5.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
     MeterRangeSpec {
         range: 1.0,
@@ -1443,25 +1650,881 @@ static METER_3458A_DCI: &[MeterRangeSpec] = &[
         y1: (110.0, 10.0),
         y2: (115.0, 10.0),
         opt002_rdg: None,
+        hfl_rdg: None,
     },
 ];
 
-fn meter_table_for_func(func_code: &str) -> Option<(&'static str, &'static [MeterRangeSpec])> {
+/// HP 3458A Synchronous Sub-sampled ACV (`SETACV SYNC`) midband (`40 Hz - 20 kHz`) specs in ppm.
+static METER_3458A_ACV_1_40: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.01,
+        full_scale_mult: 1.2,
+        h24: (300.0, 300.0),
+        d90: (300.0, 300.0),
+        y1: (300.0, 300.0),
+        y2: (300.0, 300.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (70.0, 40.0),
+        d90: (70.0, 40.0),
+        y1: (70.0, 40.0),
+        y2: (70.0, 40.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (70.0, 40.0),
+        d90: (70.0, 40.0),
+        y1: (70.0, 40.0),
+        y2: (70.0, 40.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (70.0, 40.0),
+        d90: (70.0, 40.0),
+        y1: (70.0, 40.0),
+        y2: (70.0, 40.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (200.0, 40.0),
+        d90: (200.0, 40.0),
+        y1: (200.0, 40.0),
+        y2: (200.0, 40.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1000.0,
+        full_scale_mult: 0.7,
+        h24: (400.0, 40.0),
+        d90: (400.0, 40.0),
+        y1: (400.0, 40.0),
+        y2: (400.0, 40.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_40_1K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.01,
+        full_scale_mult: 1.2,
+        h24: (200.0, 110.0),
+        d90: (200.0, 110.0),
+        y1: (200.0, 110.0),
+        y2: (200.0, 110.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (70.0, 20.0),
+        d90: (70.0, 20.0),
+        y1: (70.0, 20.0),
+        y2: (70.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (70.0, 20.0),
+        d90: (70.0, 20.0),
+        y1: (70.0, 20.0),
+        y2: (70.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (70.0, 20.0),
+        d90: (70.0, 20.0),
+        y1: (70.0, 20.0),
+        y2: (70.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (200.0, 20.0),
+        d90: (200.0, 20.0),
+        y1: (200.0, 20.0),
+        y2: (200.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1000.0,
+        full_scale_mult: 0.7,
+        h24: (400.0, 20.0),
+        d90: (400.0, 20.0),
+        y1: (400.0, 20.0),
+        y2: (400.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_1K_20K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.01,
+        full_scale_mult: 1.2,
+        h24: (300.0, 110.0),
+        d90: (300.0, 110.0),
+        y1: (300.0, 110.0),
+        y2: (300.0, 110.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (140.0, 20.0),
+        d90: (140.0, 20.0),
+        y1: (140.0, 20.0),
+        y2: (140.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (140.0, 20.0),
+        d90: (140.0, 20.0),
+        y1: (140.0, 20.0),
+        y2: (140.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (140.0, 20.0),
+        d90: (140.0, 20.0),
+        y1: (140.0, 20.0),
+        y2: (140.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (200.0, 20.0),
+        d90: (200.0, 20.0),
+        y1: (200.0, 20.0),
+        y2: (200.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1000.0,
+        full_scale_mult: 0.7,
+        h24: (600.0, 20.0),
+        d90: (600.0, 20.0),
+        y1: (600.0, 20.0),
+        y2: (600.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_20K_50K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.01,
+        full_scale_mult: 1.2,
+        h24: (1000.0, 110.0),
+        d90: (1000.0, 110.0),
+        y1: (1000.0, 110.0),
+        y2: (1000.0, 110.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (300.0, 20.0),
+        d90: (300.0, 20.0),
+        y1: (300.0, 20.0),
+        y2: (300.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (300.0, 20.0),
+        d90: (300.0, 20.0),
+        y1: (300.0, 20.0),
+        y2: (300.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (300.0, 20.0),
+        d90: (300.0, 20.0),
+        y1: (300.0, 20.0),
+        y2: (300.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (350.0, 20.0),
+        d90: (350.0, 20.0),
+        y1: (350.0, 20.0),
+        y2: (350.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1000.0,
+        full_scale_mult: 0.7,
+        h24: (1200.0, 20.0),
+        d90: (1200.0, 20.0),
+        y1: (1200.0, 20.0),
+        y2: (1200.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_50K_100K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.01,
+        full_scale_mult: 1.2,
+        h24: (5000.0, 110.0),
+        d90: (5000.0, 110.0),
+        y1: (5000.0, 110.0),
+        y2: (5000.0, 110.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (800.0, 20.0),
+        d90: (800.0, 20.0),
+        y1: (800.0, 20.0),
+        y2: (800.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (800.0, 20.0),
+        d90: (800.0, 20.0),
+        y1: (800.0, 20.0),
+        y2: (800.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (800.0, 20.0),
+        d90: (800.0, 20.0),
+        y1: (800.0, 20.0),
+        y2: (800.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (1200.0, 20.0),
+        d90: (1200.0, 20.0),
+        y1: (1200.0, 20.0),
+        y2: (1200.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1000.0,
+        full_scale_mult: 0.7,
+        h24: (3000.0, 20.0),
+        d90: (3000.0, 20.0),
+        y1: (3000.0, 20.0),
+        y2: (3000.0, 20.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_100K_300K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.01,
+        full_scale_mult: 1.2,
+        h24: (40000.0, 200.0),
+        d90: (40000.0, 200.0),
+        y1: (40000.0, 200.0),
+        y2: (40000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (3000.0, 100.0),
+        d90: (3000.0, 100.0),
+        y1: (3000.0, 100.0),
+        y2: (3000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (3000.0, 100.0),
+        d90: (3000.0, 100.0),
+        y1: (3000.0, 100.0),
+        y2: (3000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (3000.0, 100.0),
+        d90: (3000.0, 100.0),
+        y1: (3000.0, 100.0),
+        y2: (3000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 100.0),
+        d90: (4000.0, 100.0),
+        y1: (4000.0, 100.0),
+        y2: (4000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_300K_1M: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (10000.0, 100.0),
+        d90: (10000.0, 100.0),
+        y1: (10000.0, 100.0),
+        y2: (10000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (10000.0, 100.0),
+        d90: (10000.0, 100.0),
+        y1: (10000.0, 100.0),
+        y2: (10000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (10000.0, 100.0),
+        d90: (10000.0, 100.0),
+        y1: (10000.0, 100.0),
+        y2: (10000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100.0,
+        full_scale_mult: 1.2,
+        h24: (15000.0, 100.0),
+        d90: (15000.0, 100.0),
+        y1: (15000.0, 100.0),
+        y2: (15000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACV_1M_2M: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 0.1,
+        full_scale_mult: 1.2,
+        h24: (15000.0, 100.0),
+        d90: (15000.0, 100.0),
+        y1: (15000.0, 100.0),
+        y2: (15000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.2,
+        h24: (15000.0, 100.0),
+        d90: (15000.0, 100.0),
+        y1: (15000.0, 100.0),
+        y2: (15000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10.0,
+        full_scale_mult: 1.2,
+        h24: (15000.0, 100.0),
+        d90: (15000.0, 100.0),
+        y1: (15000.0, 100.0),
+        y2: (15000.0, 100.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+
+/// HP 3458A ACI specifications (`03458-90014` Appendix A p. 293, 24h-2yr `% Reading + % Range` converted to ppm).
+static METER_3458A_ACI_10_20: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 100e-6,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 300.0),
+        d90: (4000.0, 300.0),
+        y1: (4000.0, 300.0),
+        y2: (4000.0, 300.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 200.0),
+        d90: (4000.0, 200.0),
+        y1: (4000.0, 200.0),
+        y2: (4000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 200.0),
+        d90: (4000.0, 200.0),
+        y1: (4000.0, 200.0),
+        y2: (4000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 200.0),
+        d90: (4000.0, 200.0),
+        y1: (4000.0, 200.0),
+        y2: (4000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (4000.0, 200.0),
+        d90: (4000.0, 200.0),
+        y1: (4000.0, 200.0),
+        y2: (4000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_20_45: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 100e-6,
+        full_scale_mult: 1.2,
+        h24: (1500.0, 300.0),
+        d90: (1500.0, 300.0),
+        y1: (1500.0, 300.0),
+        y2: (1500.0, 300.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (1500.0, 200.0),
+        d90: (1500.0, 200.0),
+        y1: (1500.0, 200.0),
+        y2: (1500.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (1500.0, 200.0),
+        d90: (1500.0, 200.0),
+        y1: (1500.0, 200.0),
+        y2: (1500.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (1500.0, 200.0),
+        d90: (1500.0, 200.0),
+        y1: (1500.0, 200.0),
+        y2: (1500.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (1600.0, 200.0),
+        d90: (1600.0, 200.0),
+        y1: (1600.0, 200.0),
+        y2: (1600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_45_100: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 100e-6,
+        full_scale_mult: 1.2,
+        h24: (600.0, 300.0),
+        d90: (600.0, 300.0),
+        y1: (600.0, 300.0),
+        y2: (600.0, 300.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (600.0, 200.0),
+        d90: (600.0, 200.0),
+        y1: (600.0, 200.0),
+        y2: (600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (600.0, 200.0),
+        d90: (600.0, 200.0),
+        y1: (600.0, 200.0),
+        y2: (600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (600.0, 200.0),
+        d90: (600.0, 200.0),
+        y1: (600.0, 200.0),
+        y2: (600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (800.0, 200.0),
+        d90: (800.0, 200.0),
+        y1: (800.0, 200.0),
+        y2: (800.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_100_1K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 100e-6,
+        full_scale_mult: 1.2,
+        h24: (600.0, 300.0),
+        d90: (600.0, 300.0),
+        y1: (600.0, 300.0),
+        y2: (600.0, 300.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (300.0, 200.0),
+        d90: (300.0, 200.0),
+        y1: (300.0, 200.0),
+        y2: (300.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (300.0, 200.0),
+        d90: (300.0, 200.0),
+        y1: (300.0, 200.0),
+        y2: (300.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (300.0, 200.0),
+        d90: (300.0, 200.0),
+        y1: (300.0, 200.0),
+        y2: (300.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (1000.0, 200.0),
+        d90: (1000.0, 200.0),
+        y1: (1000.0, 200.0),
+        y2: (1000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_1K_5K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (300.0, 200.0),
+        d90: (300.0, 200.0),
+        y1: (300.0, 200.0),
+        y2: (300.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (300.0, 200.0),
+        d90: (300.0, 200.0),
+        y1: (300.0, 200.0),
+        y2: (300.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (300.0, 200.0),
+        d90: (300.0, 200.0),
+        y1: (300.0, 200.0),
+        y2: (300.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (1000.0, 200.0),
+        d90: (1000.0, 200.0),
+        y1: (1000.0, 200.0),
+        y2: (1000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_5K_20K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (600.0, 200.0),
+        d90: (600.0, 200.0),
+        y1: (600.0, 200.0),
+        y2: (600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (600.0, 200.0),
+        d90: (600.0, 200.0),
+        y1: (600.0, 200.0),
+        y2: (600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (600.0, 200.0),
+        d90: (600.0, 200.0),
+        y1: (600.0, 200.0),
+        y2: (600.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (3000.0, 200.0),
+        d90: (3000.0, 200.0),
+        y1: (3000.0, 200.0),
+        y2: (3000.0, 200.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_20K_50K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 400.0),
+        d90: (4000.0, 400.0),
+        y1: (4000.0, 400.0),
+        y2: (4000.0, 400.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 400.0),
+        d90: (4000.0, 400.0),
+        y1: (4000.0, 400.0),
+        y2: (4000.0, 400.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (4000.0, 400.0),
+        d90: (4000.0, 400.0),
+        y1: (4000.0, 400.0),
+        y2: (4000.0, 400.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 1.0,
+        full_scale_mult: 1.05,
+        h24: (10000.0, 400.0),
+        d90: (10000.0, 400.0),
+        y1: (10000.0, 400.0),
+        y2: (10000.0, 400.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+static METER_3458A_ACI_50K_100K: &[MeterRangeSpec] = &[
+    MeterRangeSpec {
+        range: 1e-3,
+        full_scale_mult: 1.2,
+        h24: (5500.0, 1500.0),
+        d90: (5500.0, 1500.0),
+        y1: (5500.0, 1500.0),
+        y2: (5500.0, 1500.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 10e-3,
+        full_scale_mult: 1.2,
+        h24: (5500.0, 1500.0),
+        d90: (5500.0, 1500.0),
+        y1: (5500.0, 1500.0),
+        y2: (5500.0, 1500.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+    MeterRangeSpec {
+        range: 100e-3,
+        full_scale_mult: 1.2,
+        h24: (5500.0, 1500.0),
+        d90: (5500.0, 1500.0),
+        y1: (5500.0, 1500.0),
+        y2: (5500.0, 1500.0),
+        opt002_rdg: None,
+        hfl_rdg: None,
+    },
+];
+
+fn meter_table_for_func(
+    func_code: &str,
+    freq_hz: f64,
+) -> Option<(&'static str, &'static [MeterRangeSpec])> {
+    if !freq_hz.is_finite() {
+        return None;
+    }
     match func_code.trim().to_ascii_uppercase().as_str() {
         "DCV" => Some(("DCV", METER_3458A_DCV)),
-        "OHM" | "OHMF" | "RES4W" | "RES2W" => Some(("OHM", METER_3458A_OHM)),
+        "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W" => Some(("OHM", METER_3458A_OHM)),
         "DCI" => Some(("DCI", METER_3458A_DCI)),
+        "ACV" => {
+            let f = if freq_hz == 0.0 { 1_000.0 } else { freq_hz };
+            if !(1.0..=2_000_000.0).contains(&f) {
+                None
+            } else if f <= 40.0 {
+                Some(("ACV", METER_3458A_ACV_1_40))
+            } else if f <= 1_000.0 {
+                Some(("ACV", METER_3458A_ACV_40_1K))
+            } else if f <= 20_000.0 {
+                Some(("ACV", METER_3458A_ACV_1K_20K))
+            } else if f <= 50_000.0 {
+                Some(("ACV", METER_3458A_ACV_20K_50K))
+            } else if f <= 100_000.0 {
+                Some(("ACV", METER_3458A_ACV_50K_100K))
+            } else if f <= 300_000.0 {
+                Some(("ACV", METER_3458A_ACV_100K_300K))
+            } else if f <= 1_000_000.0 {
+                Some(("ACV", METER_3458A_ACV_300K_1M))
+            } else {
+                Some(("ACV", METER_3458A_ACV_1M_2M))
+            }
+        }
+        "ACI" => {
+            let f = if freq_hz == 0.0 { 1_000.0 } else { freq_hz };
+            if !(10.0..=100_000.0).contains(&f) {
+                None
+            } else if f <= 20.0 {
+                Some(("ACI", METER_3458A_ACI_10_20))
+            } else if f <= 45.0 {
+                Some(("ACI", METER_3458A_ACI_20_45))
+            } else if f <= 100.0 {
+                Some(("ACI", METER_3458A_ACI_45_100))
+            } else if f <= 1_000.0 {
+                Some(("ACI", METER_3458A_ACI_100_1K))
+            } else if f <= 5_000.0 {
+                Some(("ACI", METER_3458A_ACI_1K_5K))
+            } else if f <= 20_000.0 {
+                Some(("ACI", METER_3458A_ACI_5K_20K))
+            } else if f <= 50_000.0 {
+                Some(("ACI", METER_3458A_ACI_20K_50K))
+            } else {
+                Some(("ACI", METER_3458A_ACI_50K_100K))
+            }
+        }
         _ => None,
     }
 }
 
-/// Returns the smallest HP 3458A hardware range capable of measuring `|value|`
-/// (`1.2x` full scale on standard ranges; `1050 V` max on `DCV 1000` and `1.05 A` max on `DCI 1`).
-pub fn meter_3458a_range_for(func_code: &str, value: f64) -> Option<f64> {
+/// Returns the smallest HP 3458A hardware range capable of measuring `|value|` at `freq_hz`.
+pub fn meter_3458a_range_for_freq(func_code: &str, value: f64, freq_hz: f64) -> Option<f64> {
     if !value.is_finite() {
         return None;
     }
-    let (_, table) = meter_table_for_func(func_code)?;
+    let (_, table) = meter_table_for_func(func_code, freq_hz)?;
     let v = value.abs();
     for entry in table {
         let fs = entry.range * entry.full_scale_mult;
@@ -1470,6 +2533,13 @@ pub fn meter_3458a_range_for(func_code: &str, value: f64) -> Option<f64> {
         }
     }
     None
+}
+
+/// Returns the smallest HP 3458A hardware range capable of measuring `|value|`
+/// (`1.2x` full scale on standard ranges; `1050 V` max on `DCV 1000`, `700 V` on `ACV 1000`,
+/// and `1.05 A` max on `DCI/ACI 1`).
+pub fn meter_3458a_range_for(func_code: &str, value: f64) -> Option<f64> {
+    meter_3458a_range_for_freq(func_code, value, 0.0)
 }
 
 /// Computes the HP 3458A measurement uncertainty at `value`, expressed in **ppm of reading**,
@@ -1485,14 +2555,36 @@ pub fn meter_3458a_uncertainty_ppm(
     opt002: bool,
     fixed_range: Option<f64>,
 ) -> Option<f64> {
+    let tier = if opt002 {
+        Meter3458ARefTier::Opt002
+    } else {
+        Meter3458ARefTier::Standard
+    };
+    meter_3458a_uncertainty_for_tier(func_code, value, 0.0, interval, tier, fixed_range)
+}
+
+/// Computes the HP 3458A expanded ($k=2$, 95%) measurement uncertainty in **ppm of reading**
+/// for `tier` (`Standard` 8 ppm/yr, `Opt002` 4 ppm/yr, or `Hfl` 2 ppm/yr), including frequency
+/// multipliers for off-midband ACV and 2-wire ohms fixed offset adders.
+pub fn meter_3458a_uncertainty_for_tier(
+    func_code: &str,
+    value: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+    tier: Meter3458ARefTier,
+    fixed_range: Option<f64>,
+) -> Option<f64> {
     if !value.is_finite() || value == 0.0 {
         return None;
     }
-    let (canonical_func, table) = meter_table_for_func(func_code)?;
+    let (canonical_func, table) = meter_table_for_func(func_code, freq_hz)?;
+    if (canonical_func == "ACV" || canonical_func == "ACI") && freq_hz <= 0.0 {
+        return None;
+    }
     let target_range = match fixed_range {
         Some(r) if r.is_finite() && r > 0.0 => r,
         Some(_) => return None,
-        None => meter_3458a_range_for(canonical_func, value)?,
+        None => meter_3458a_range_for_freq(canonical_func, value, freq_hz)?,
     };
     let spec = table
         .iter()
@@ -1501,10 +2593,27 @@ pub fn meter_3458a_uncertainty_ppm(
     if v_abs > spec.range * spec.full_scale_mult * (1.0 + 1e-12) {
         return None;
     }
-    let (rdg_ppm, rge_ppm) = spec.terms(interval, canonical_func == "DCV" && opt002);
+    let eff_tier = if canonical_func == "DCV" {
+        tier
+    } else {
+        Meter3458ARefTier::Standard
+    };
+    let (rdg_ppm, rge_ppm) = spec.terms(interval, eff_tier);
+
     let extra_ppm =
         if canonical_func == "DCV" && (spec.range - 1000.0).abs() < 1e-6 && v_abs > 100.0 {
             12.0 * (v_abs / 1000.0).powi(2)
+        } else if func_code.trim().eq_ignore_ascii_case("RES2W")
+            || func_code.trim().eq_ignore_ascii_case("OHM2W")
+            || (canonical_func == "OHM" && v_abs >= 1e7)
+        {
+            let lead_offset_ohm = match interval {
+                CalInterval::Hours24 => 0.050,
+                CalInterval::Days90 => 0.150,
+                CalInterval::Year1 => 0.250,
+                CalInterval::Years2 => 0.500,
+            };
+            (lead_offset_ohm / v_abs) * 1e6
         } else {
             0.0
         };
@@ -1666,5 +2775,59 @@ mod tests {
         assert!((tur - (3.3 / 2.65)).abs() < 1e-9);
         assert_eq!(compute_tur(0.0, 2.65), None);
         assert_eq!(compute_tur(3.3, 0.0), None);
+    }
+
+    #[test]
+    fn test_datasheet_figures() {
+        assert_eq!(
+            meter_3458a_range_for_freq("ACV", 10.0, 80_000.0),
+            Some(10.0)
+        );
+        let u = meter_3458a_uncertainty_for_tier(
+            "ACV",
+            10.0,
+            80_000.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Standard,
+            None,
+        )
+        .unwrap();
+        // 10V @ 80kHz (`SETACV SYNC` p. 288): 0.08% + 0.002% = 800 + 20 = 820 ppm
+        assert!((u - 820.0).abs() < 1e-6);
+
+        // 10V @ 1kHz (`SETACV SYNC` p. 288, upper-inclusive 40Hz-1kHz band): 0.007% + 0.002% = 90 ppm
+        let u_1k = meter_3458a_uncertainty_for_tier(
+            "ACV",
+            10.0,
+            1_000.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Standard,
+            None,
+        )
+        .unwrap();
+        assert!((u_1k - 90.0).abs() < 1e-6);
+
+        let u_dci =
+            meter_3458a_uncertainty_ppm("DCI", 1e-6, CalInterval::Year1, false, None).unwrap();
+        // 1uA DCI (p. 287): 20 + 40 = 60 ppm (year1)
+        assert!((u_dci - 60.0).abs() < 1e-6);
+
+        // 1.0 A ACI @ 1 kHz (p. 293): 0.10% + 0.02% = 1000 + 200 = 1200 ppm
+        let u_aci = meter_3458a_uncertainty_for_tier(
+            "ACI",
+            1.0,
+            1_000.0,
+            CalInterval::Days90,
+            Meter3458ARefTier::Standard,
+            None,
+        )
+        .unwrap();
+        assert!((u_aci - 1200.0).abs() < 1e-6);
+
+        // 2-wire Ohms offset (p. 286): 0.25 Ohm at 1 yr -> 25,000 ppm at 10 Ohm + reading/range
+        let u_ohm2 =
+            meter_3458a_uncertainty_ppm("OHM2W", 10.0, CalInterval::Year1, false, None).unwrap();
+        assert!(u_ohm2 > 25_000.0);
+        assert_eq!(ACI_VERIFY.len(), 32);
     }
 }

@@ -37,9 +37,22 @@ flowchart TD
    `EXPLAIN?` drain, `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_TEMP? CAL`,
    `CAL_INTV?`, and `CAL_CONF?`.
 3. Query `TEMP?` on the 3458A. If internal temperature has drifted by `1.0 °C`
-   or more since the last `ACAL`, run `ACAL ALL` (~12 minutes) with inputs open.
-4. Capture `CAL_CLST? CAL`, `CAL_CLST? PREV`, and `CAL_SLST? CAL` to a SHA-256
-   verified `.cal5700.json` archive before unlocking calibration writes.
+   or more since the last `ACAL`, verify open-terminal wiring first and run
+   `ACAL ALL` (~11–14 min hardware execution; `1200 s` / `20 min` driver
+   timeout) with inputs open.
+4. Capture `CAL_CLST? CAL` and `CAL_CLST? PREV` along with verified setup state (`CAL_INTV?`, `CAL_CONF?`, `EXTSENSE?`, `EXTGUARD?`, `CUR_POST?`) to a SHA-256 verified `.cal5700.json` archive before unlocking calibration writes. (`CAL_SLST?` is only valid after an active calibration shift and is not queried during preflight backup.)
+
+### Operation modes in `57xxCal`
+
+`57xxCal` groups these procedures under five selectable `Operation mode` options:
+
+| Operation mode | Scope | NVM writes |
+| :--- | :--- | :--- |
+| `Basic Calibration` | Verifies 5700A/5720A/5730A ranges directly against a golden HP 3458A as standard | None (`ReadOnly`) |
+| `Extended Calibration` | Verifies 5700A/5720A/5730A using external standards (`Fluke 752A` divider + 3458A or null-meter for DCV, `Fluke 5790A` for ACV up to 1000 V, fixed standard resistors and shunts for DCI/ACI and 5725A) | None (`ExtendedStandardOutput`) |
+| `Artifact Adjustment for 57xx` | Runs `CAL_ZERO` plus `+10 V`, `-10 V`, `10 kΩ`, and `1 Ω` artifact transfer (`CAL_REF` -> `CAL_ADJ` -> `CAL_RPT? CHECK` -> `CAL_STORE`) | Guarded `CAL_STORE` |
+| `Full range-adjustment for 57xx` | Runs `CAL_ZERO` and per-range adjustment (`CAL_RNG` / `INCR` / `CAL_RNG STORE`) with As-Found and As-Left readings | Guarded `CAL_RNG STORE` |
+| `Artifact adjustment for 3458A` | Backs up 3458A `CAL?` constants, guides 4-wire zero short (`CAL 0`), `10 V` DC standard (`CAL 10`), and `10 kΩ` standard (`CAL 10E3`), optionally runs `ACAL ALL` and `CALSTR`, and logs constant shifts | Guarded 3458A `CAL` |
 
 ### Phase 1: Zero calibration (`CAL_ZERO`)
 
@@ -81,7 +94,8 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
    `NDIG 9`, and `TARM HOLD`, and verify the active mode and range via `FUNC?`
    and `ERRSTR?` before energizing the calibrator.
 2. Send `CAL_RNG <range_token>, <cal_point>; *WAI` in `STBY` (with `EXTSENSE ON`
-   for 4-wire Ohms below `100 MΩ` and `CUR_POST AUX` for DCI/ACI up to `2.2 A`),
+   for 4-wire Ohms below `100 MΩ`, and `CUR_POST AUX` configured and verified in
+   both the adjustment and verification paths for DCI/ACI up to `2.2 A`),
    verify `FAULT?` returns `0` and `OUT?` matches the HP 3458A input envelope,
    and only then assert `OPER; *WAI`.
 3. Wait the full range settling delay.
@@ -114,7 +128,9 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
 3458A AMPS I`) or `6-Wire Hexahose` (adding `MFC V-GUARD` / shield ground to
 `3458A GUARD`) selected, all points up to `200 V` peak (`DCV <= 200 V`, `ACV <=
 140 V` RMS), all 17 `OHM` ranges, and all `DCI`/`ACI` points up to `1.05 A` run
-without changing leads. Setpoints above `100 V` require high-voltage unlock, and
+without changing leads. Setpoints above `100 V` require high-voltage unlock and
+must remain attended by the operator (drop-time `STBY` covers software errors
+and panics, not a killed process or a dead bus link), and
 before any step exceeding `200 V` peak (`AC220V` at `200 V` RMS = `283 V` pk or
 `DC1100V` at `1,000 V` DC) `57xxCal` pauses in `STBY` so you can unplug `3458A
 HI SENSE` and `LO SENSE` (`±200 V` pk rated / `±350 V` pk non-destructive, as

@@ -81,11 +81,11 @@ Both the Stacked Monitor and the Deep Analyzer share one CI- and sample-count-aw
 | Verdict Badge | Condition | Practical Meaning |
 | :--- | :--- | :--- |
 | `BASELINE` | Fewer than 2 samples | Initial `CAL? 72` captured; waiting for next `ACAL DCV` cycle |
-| `WARMING UP` | Span `< 22.8 h`, zero A3 errors, $|\alpha| - \text{CI}_{95} \le 0.43\text{ ppm/day}$ | Normal initial thermal soak; run 7 to 10 days for SN18A |
-| `REF GRADE` | Span `>= 22.8 h`, `n >= 8`, $|\alpha| \le 0.05$, $|\alpha| + \text{CI}_{95} \le 0.10\text{ ppm/day}$, verified noise `<= 0.015 ppm`, 0 errors | Reference-class A3 stability |
-| `SN18A PASS` | Span `>= 22.8 h`, `n >= 4`, $|\alpha| \le 0.20$, $|\alpha| + \text{CI}_{95} \le 0.43\text{ ppm/day}$, 0 errors | Passes Service Note `3458A-18A` within 95% confidence |
+| `WARMING UP` | Span `< 168.0 h` (7 days), zero A3 errors, $|\alpha| - \text{CI}_{95} \le 0.43\text{ ppm/day}$ | Preliminary exploratory monitoring; run 7 days for SN18A |
+| `REF GRADE` | Span `>= 168.0 h`, `n >= 8`, $|\alpha| \le 0.025$, $|\alpha| + \text{CI}_{95} \le 0.10\text{ ppm/day}$, verified noise `<= 0.015 ppm`, 0 errors | Reference-class A3 stability |
+| `SN18A PASS` | Span `>= 168.0 h`, `n >= 4`, $|\alpha| \le 0.20$, $|\alpha| + \text{CI}_{95} \le 0.43\text{ ppm/day}$, 0 errors | Passes Service Note `3458A-18A` within 95% confidence |
 | `WATCH` | $|\alpha| > 0.20\text{ ppm/day}$ (without $|\alpha| - \text{CI}_{95} > 0.43$), missing CI, $|\beta| > 0.50\text{ ppm/°C}$, noise `> 0.025 ppm`, or aperture offset `> 0.25 ppm` | Borderline or short-span uncertainty; continue logging |
-| `SN18A FAIL (U180)` | Span `>= 22.8 h` and $|\alpha| - \text{CI}_{95} > 0.43\text{ ppm/day}$ | Statistically exceeds Service Note `3458A-18A`; A3 `U180` time drift confirmed |
+| `SN18A FAIL (U180)` | Span `>= 168.0 h` and $|\alpha| - \text{CI}_{95} > 0.43\text{ ppm/day}$ | Statistically exceeds Service Note `3458A-18A`; A3 `U180` time drift confirmed |
 | `A3 FAULT (114/205)` | Tokenized `ERRSTR?` reports `114`, `204`, `205`, or `209` | Hardware rundown convergence or calibration range fault |
 
 ## Sessions, CSV logs, archiving, and external log import

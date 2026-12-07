@@ -3,7 +3,8 @@
 ## 1. Design goals
 
 1. Zero UI stalls while GPIB instruments perform multi-second settling, 100-NPLC
-   integrations, `ACAL ALL` (~12 minutes), or 62-step internal `CAL_ADJ` sweeps.
+   integrations, `ACAL ALL` (~11–14 min hardware execution; `1200 s` / `20 min`
+   driver timeout), or 62-step internal `CAL_ADJ` sweeps.
 2. Complete bus visibility with microsecond timing in the live monitor and
    optional append-only `.jsonl` disk logs.
 3. Hardware safety enforced at the transport gate: read-only allowlists by
@@ -51,12 +52,16 @@ flowchart LR
 `eframe` / `egui` owns the main thread and never blocks on I/O. The calibration
 worker owns the GPIB sessions on a dedicated background thread and checks an
 `AtomicBool` (`emergency_stby`) and command channel between every sub-step and
-individual `TARM SGL` sample. `Context::request_repaint()` wakes the UI only
-when events arrive or a phase is running.
+before/between every `TARM SGL` sample via a `std::ops::ControlFlow<()>`
+callback that breaks out of `read_burst_streaming` immediately on `Break`.
+In addition, an out-of-band safety path monitors `emergency_stby` and asserts
+`STBY` on the calibrator directly without waiting for the worker thread to
+unwind a stalled read or remaining burst. `Context::request_repaint()` wakes the
+UI only when events arrive or a phase is running.
 
 ## 3. Workspace layout
 
-`crates/cal5700-gui` builds two standalone executables: `57xxCal` (`57xxCal.local.json`, default web bind `127.0.0.1:8750`) for Fluke 5700A/5720A/5730A calibration, verification, Cal Data Vault, and GPIB monitoring, and `3458aStudy` (`3458aStudy.local.json`, default web bind `127.0.0.1:8758`) for multi-unit HP 3458A `CAL? 72` and `U180` drift, temperature-coefficient, noise, and deep stability analysis. Because state files and default web ports are separate, both tools can run concurrently on the same host.
+`crates/cal5700-gui` builds two standalone executables: `57xxCal` (`57xxCal.local.json`, default web bind `127.0.0.1:6380`) for Fluke 5700A/5720A/5730A calibration, verification, Cal Data Vault, and GPIB monitoring, and `3458aStudy` (`3458aStudy.local.json`, default web bind `127.0.0.1:6380`, automatically stepping to `6381..=6389` if `6380` is already bound by a sibling tool) for multi-unit HP 3458A `CAL? 72` and `U180` drift, temperature-coefficient, noise, and deep stability analysis. Because state files are separate and the web server steps across `6380..=6389`, both tools can run concurrently on the same host.
 
 On startup, each tool provides explicit Resume and New Fresh Session controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
 

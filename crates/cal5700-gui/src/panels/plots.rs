@@ -26,22 +26,22 @@ impl PlotsPanel {
             ui.set_height(ui.available_height());
 
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Tolerance Gauge");
+                ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
                 ui.selectable_value(&mut app.plot_tab, Self::SAMPLES, "Sample Detail");
                 ui.separator();
                 ui.selectable_value(&mut app.plot_tab, 0, "Live / Strip Chart");
                 ui.selectable_value(
                     &mut app.plot_tab,
                     1,
-                    format!("% of Spec ({} pts)", app.completed_results.len()),
+                    format!("% Total Uncert ({} pts)", app.completed_results.len()),
                 );
                 ui.selectable_value(&mut app.plot_tab, 2, "Constant Shifts");
 
                 if app.plot_tab == Self::SAMPLES {
                     ui.separator();
                     ui.selectable_value(&mut app.sample_detail_stage_mode, 0, "Active Stage");
-                    ui.selectable_value(&mut app.sample_detail_stage_mode, 1, "Pre + Post");
-                    ui.selectable_value(&mut app.sample_detail_stage_mode, 2, "Pre Only");
+                    ui.selectable_value(&mut app.sample_detail_stage_mode, 1, "As-Found + As-Left");
+                    ui.selectable_value(&mut app.sample_detail_stage_mode, 2, "As-Found Only");
                 } else if app.plot_tab == 0 {
                     ui.separator();
                     ui.checkbox(&mut app.plot_y_ppm, "ppm");
@@ -55,7 +55,12 @@ impl PlotsPanel {
                         if let Some(r) = app.completed_results.get(sel_idx) {
                             draw_pill(
                                 ui,
-                                &format!("#{}: {} {}", r.index + 1, r.function, r.point_label),
+                                &format!(
+                                    "#{}: {} {}",
+                                    r.index + 1,
+                                    r.human_function_name(),
+                                    r.clean_test_point(false)
+                                ),
                                 Color32::WHITE,
                                 pal.accent,
                             );
@@ -87,10 +92,10 @@ impl PlotsPanel {
                 Self::show_strip_chart(app, ui, pal);
                 return;
             }
-            ui.heading("Tolerance Gauge & Point Inspection");
+            ui.heading("Error vs Specification & Point Inspection");
             ui.label(
                 RichText::new(
-                    "Completed verification and range-trim points appear here with ±U(k=2) uncertainty bars against nested ±30% / ±60% / ±100% specification zones.",
+                    "Completed verification and range-adjustment points appear here with ±U(k=2) uncertainty bars against ±30% / ±60% / ±100% specification limits.",
                 )
                 .color(pal.text_muted),
             );
@@ -104,9 +109,13 @@ impl PlotsPanel {
 
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(format!("{}  ({})", r.point_label, r.function))
-                    .size(17.5)
-                    .strong(),
+                RichText::new(format!(
+                    "{}  ({})",
+                    r.clean_test_point(false),
+                    r.human_function_name()
+                ))
+                .size(17.5)
+                .strong(),
             );
             draw_pill(
                 ui,
@@ -114,17 +123,16 @@ impl PlotsPanel {
                 pal.accent_fg(),
                 pal.accent_soft_bg,
             );
+            let act_grade = r.stage_grade_by_total_uncert(active);
+            let act_verdict = r.stage_verdict(active);
+            let act_pct = r.stage_pct_of_uut_spec(active);
             draw_pill(
                 ui,
-                &format!(
-                    "{:?} ({:+.1}% Spec)",
-                    r.effective_grade(),
-                    r.effective_pct_of_spec()
-                ),
+                &format!("{} • {act_grade:?} ({act_pct:+.1}% UUT Spec)", act_verdict.short_label()),
                 Color32::WHITE,
-                pal.grade_color(r.effective_grade()),
+                pal.grade_color(act_grade),
             );
-            if let Some(tur) = r.tur {
+            if let Some(tur) = r.stage_tur(active) {
                 draw_pill(
                     ui,
                     &format!("TUR {tur:.2}:1"),
@@ -132,16 +140,23 @@ impl PlotsPanel {
                     pal.card_alt_bg,
                 );
             }
+            let u_meas = r
+                .measurement_uncert_ppm(active)
+                .unwrap_or(active.expanded_u_k2_ppm);
+            let tot_u = r.total_uncertainty_ppm(active);
+            let rej_n = active.discarded_readings.len();
+            let n_note = if rej_n > 0 {
+                format!("kept {}, rej {rej_n}", active.readings.len())
+            } else {
+                format!("n={}", active.readings.len())
+            };
             ui.label(
                 RichText::new(format!(
-                    "U(95%, k={:.2}): ±{:.3} ppm  •  1σ: {:.3} ppm (n={})",
-                    active.coverage_k95,
-                    active.expanded_u_k2_ppm,
-                    active.stdev_ppm,
-                    active.readings.len()
+                    "DMM Unc: ±{u_meas:.2}  •  UUT Spec: ±{:.2}  •  Total Unc (RSS): ±{tot_u:.2} ppm ({n_note})",
+                    r.spec_ppm,
                 ))
                 .monospace()
-                .size(12.2)
+                .size(12.0)
                 .color(pal.text_secondary),
             );
         });
@@ -183,23 +198,41 @@ impl PlotsPanel {
                         .style(LineStyle::Dashed { length: 4.0 }),
                 );
                 if show_pre {
+                    let rej = before.discarded_errors_ppm.len();
+                    if rej > 0 {
+                        let rej_pts: Vec<[f64; 2]> = before
+                            .discarded_errors_ppm
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &v)| [(i + 1) as f64, v])
+                            .collect();
+                        p.points(
+                            Points::new(rej_pts)
+                                .name(format!("Rejected Settling (m={rej})"))
+                                .color(pal.text_muted)
+                                .radius(4.0_f32)
+                                .shape(MarkerShape::Cross),
+                        );
+                    }
                     let n = before.errors_ppm.len();
+                    let x0 = (rej + 1) as f64;
+                    let x1 = (rej + n) as f64;
                     if n >= 2 && before.stdev_ppm > 0.0 && !show_post {
                         let poly = vec![
-                            [1.0, before.mean_ppm - before.stdev_ppm],
-                            [n as f64, before.mean_ppm - before.stdev_ppm],
-                            [n as f64, before.mean_ppm + before.stdev_ppm],
-                            [1.0, before.mean_ppm + before.stdev_ppm],
+                            [x0, before.mean_ppm - before.stdev_ppm],
+                            [x1, before.mean_ppm - before.stdev_ppm],
+                            [x1, before.mean_ppm + before.stdev_ppm],
+                            [x0, before.mean_ppm + before.stdev_ppm],
                         ];
                         p.polygon(
                             Polygon::new(PlotPoints::from(poly))
-                                .name("Pre ±1σ Band")
+                                .name("As-Found ±1σ Band")
                                 .fill_color(pal.pass.gamma_multiply(0.16))
                                 .stroke(egui::Stroke::new(0.8_f32, pal.pass.gamma_multiply(0.45))),
                         );
                         p.hline(
                             HLine::new(before.mean_ppm)
-                                .name(format!("Before Mean ({:+.2} ppm)", before.mean_ppm))
+                                .name(format!("As-Found Mean ({:+.2} ppm)", before.mean_ppm))
                                 .color(pal.pass)
                                 .width(1.6_f32)
                                 .style(LineStyle::Dashed { length: 5.0 }),
@@ -209,11 +242,11 @@ impl PlotsPanel {
                         .errors_ppm
                         .iter()
                         .enumerate()
-                        .map(|(i, &v)| [(i + 1) as f64, v])
+                        .map(|(i, &v)| [(rej + i + 1) as f64, v])
                         .collect();
                     p.points(
                         Points::new(pts)
-                            .name(format!("Before Readings (n={})", before.errors_ppm.len()))
+                            .name(format!("As-Found Readings (n={})", before.errors_ppm.len()))
                             .color(pal.pass)
                             .radius(4.8_f32)
                             .shape(MarkerShape::Diamond),
@@ -221,17 +254,35 @@ impl PlotsPanel {
                 }
                 if show_post {
                     if let Some(ps) = after {
+                        let rej = ps.discarded_errors_ppm.len();
+                        if rej > 0 && !show_pre {
+                            let rej_pts: Vec<[f64; 2]> = ps
+                                .discarded_errors_ppm
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &v)| [(i + 1) as f64, v])
+                                .collect();
+                            p.points(
+                                Points::new(rej_pts)
+                                    .name(format!("Rejected Settling (m={rej})"))
+                                    .color(pal.text_muted)
+                                    .radius(4.0_f32)
+                                    .shape(MarkerShape::Cross),
+                            );
+                        }
                         let n = ps.errors_ppm.len();
+                        let x0 = (rej + 1) as f64;
+                        let x1 = (rej + n) as f64;
                         if n >= 2 && ps.stdev_ppm > 0.0 {
                             let poly = vec![
-                                [1.0, ps.mean_ppm - ps.stdev_ppm],
-                                [n as f64, ps.mean_ppm - ps.stdev_ppm],
-                                [n as f64, ps.mean_ppm + ps.stdev_ppm],
-                                [1.0, ps.mean_ppm + ps.stdev_ppm],
+                                [x0, ps.mean_ppm - ps.stdev_ppm],
+                                [x1, ps.mean_ppm - ps.stdev_ppm],
+                                [x1, ps.mean_ppm + ps.stdev_ppm],
+                                [x0, ps.mean_ppm + ps.stdev_ppm],
                             ];
                             p.polygon(
                                 Polygon::new(PlotPoints::from(poly))
-                                    .name("Post ±1σ Band")
+                                    .name("As-Returned ±1σ Band")
                                     .fill_color(pal.good.gamma_multiply(0.16))
                                     .stroke(egui::Stroke::new(
                                         0.8_f32,
@@ -240,7 +291,7 @@ impl PlotsPanel {
                             );
                             p.hline(
                                 HLine::new(ps.mean_ppm)
-                                    .name(format!("After Mean ({:+.2} ppm)", ps.mean_ppm))
+                                    .name(format!("As-Returned Mean ({:+.2} ppm)", ps.mean_ppm))
                                     .color(pal.good)
                                     .width(1.6_f32)
                                     .style(LineStyle::Dashed { length: 5.0 }),
@@ -250,11 +301,11 @@ impl PlotsPanel {
                             .errors_ppm
                             .iter()
                             .enumerate()
-                            .map(|(i, &v)| [(i + 1) as f64, v])
+                            .map(|(i, &v)| [(rej + i + 1) as f64, v])
                             .collect();
                         p.points(
                             Points::new(pts)
-                                .name(format!("After Readings (n={n})"))
+                                .name(format!("As-Returned Readings (n={n})"))
                                 .color(pal.good)
                                 .radius(5.0_f32)
                                 .shape(MarkerShape::Circle),
@@ -266,17 +317,14 @@ impl PlotsPanel {
             // KPI Row + Cleveland Dot-and-Interval Tolerance Gauge
             ui.add_space(4.0);
             ui.columns(3, |cols| {
-                cols[0].weak(format!(
-                    "Before Trim (Mean ± U95, k={:.2})",
-                    before.coverage_k95
-                ));
+                let pre_u = r
+                    .measurement_uncert_ppm(before)
+                    .unwrap_or(before.expanded_u_k2_ppm);
+                cols[0].weak("As-Found (Rel. Dev. ± DMM Uncert., k=2)");
                 let pre_txt = if before.readings.is_empty() {
                     "—".to_string()
                 } else {
-                    format!(
-                        "{:+.2} ± {:.2} ppm",
-                        before.mean_ppm, before.expanded_u_k2_ppm
-                    )
+                    format!("{:+.2} ± {pre_u:.2} ppm", before.mean_ppm)
                 };
                 cols[0].label(
                     RichText::new(pre_txt)
@@ -286,10 +334,12 @@ impl PlotsPanel {
                         .color(pal.pass),
                 );
 
-                let k_post = after.map(|s| s.coverage_k95).unwrap_or(before.coverage_k95);
-                cols[1].weak(format!("After Trim (Mean ± U95, k={k_post:.2})"));
+                cols[1].weak("As-Returned (Rel. Dev. ± DMM Uncert., k=2)");
                 let post_txt = match after.filter(|s| !s.readings.is_empty()) {
-                    Some(ps) => format!("{:+.2} ± {:.2} ppm", ps.mean_ppm, ps.expanded_u_k2_ppm),
+                    Some(ps) => {
+                        let post_u = r.measurement_uncert_ppm(ps).unwrap_or(ps.expanded_u_k2_ppm);
+                        format!("{:+.2} ± {post_u:.2} ppm", ps.mean_ppm)
+                    }
                     None => "As-Found Only".to_string(),
                 };
                 cols[1].label(
@@ -300,9 +350,13 @@ impl PlotsPanel {
                         .color(pal.good),
                 );
 
-                cols[2].weak("SM Rev 2 Specification (100% Limit)");
+                let tot_u = r.total_uncertainty_ppm(active);
+                cols[2].weak(format!(
+                    "Total Uncertainty (RSS: UUT ±{:.2} & DMM)",
+                    r.spec_ppm
+                ));
                 cols[2].label(
-                    RichText::new(format!("±{:.2} ppm", r.spec_ppm))
+                    RichText::new(format!("±{tot_u:.2} ppm"))
                         .monospace()
                         .size(20.0)
                         .strong()
@@ -311,15 +365,16 @@ impl PlotsPanel {
             });
 
             ui.add_space(4.0);
-            let spec = r.spec_ppm.abs().max(1e-3);
+            let spec = r.total_uncertainty_ppm(active).abs().max(1e-3);
             let mut lo = -spec * 1.18;
             let mut hi = spec * 1.18;
             for s in std::iter::once(before)
                 .chain(after)
                 .filter(|s| !s.readings.is_empty())
             {
-                lo = lo.min(s.mean_ppm - s.expanded_u_k2_ppm - 0.08 * spec);
-                hi = hi.max(s.mean_ppm + s.expanded_u_k2_ppm + 0.08 * spec);
+                let u_full = r.measurement_uncert_ppm(s).unwrap_or(s.expanded_u_k2_ppm);
+                lo = lo.min(s.mean_ppm - u_full - 0.08 * spec);
+                hi = hi.max(s.mean_ppm + u_full + 0.08 * spec);
             }
             let half_sym = lo.abs().max(hi.abs());
             lo = -half_sym;
@@ -407,22 +462,23 @@ impl PlotsPanel {
                 );
             }
 
-            // Draw Before & After dot-and-interval markers with `±U(k=2)` whiskers
+            // Draw As-Found & As-Left dot-and-interval markers with `±U(k=2)` whiskers
             for (lbl, stats_opt, y_row, lbl_dy, color, filled) in [
                 (
-                    "Before",
+                    "As-Found",
                     Some(before),
                     y_mid + 4.5,
                     13.5_f32,
                     pal.pass,
                     false,
                 ),
-                ("After", after, y_mid - 4.5, -17.0_f32, pal.good, true),
+                ("As-Returned", after, y_mid - 4.5, -17.0_f32, pal.good, true),
             ] {
                 if let Some(s) = stats_opt.filter(|s| !s.readings.is_empty()) {
+                    let u_full = r.measurement_uncert_ppm(s).unwrap_or(s.expanded_u_k2_ppm);
                     let cx = x(s.mean_ppm);
-                    let lx = x(s.mean_ppm - s.expanded_u_k2_ppm);
-                    let rx = x(s.mean_ppm + s.expanded_u_k2_ppm);
+                    let lx = x(s.mean_ppm - u_full);
+                    let rx = x(s.mean_ppm + u_full);
                     painter.line_segment(
                         [egui::pos2(lx, y_row), egui::pos2(rx, y_row)],
                         egui::Stroke::new(1.8_f32, color),
@@ -495,13 +551,13 @@ impl PlotsPanel {
                     };
                     plot_ui.line(
                         Line::new(pre_series.clone())
-                            .name(format!("{} Pre-Trim", r.point_label))
+                            .name(format!("{} As-Found", r.point_label))
                             .width(2.0_f32)
                             .color(pal.pass),
                     );
                     plot_ui.points(
                         Points::new(pre_series)
-                            .name("Pre Samples")
+                            .name("As-Found Samples")
                             .radius(4.4_f32)
                             .shape(MarkerShape::Diamond)
                             .color(pal.pass),
@@ -545,13 +601,13 @@ impl PlotsPanel {
                         };
                         plot_ui.line(
                             Line::new(post_series.clone())
-                                .name(format!("{} Post-Trim", r.point_label))
+                                .name(format!("{} As-Left", r.point_label))
                                 .width(2.2_f32)
                                 .color(pal.good),
                         );
                         plot_ui.points(
                             Points::new(post_series)
-                                .name("Post Samples")
+                                .name("As-Left Samples")
                                 .radius(4.4_f32)
                                 .shape(MarkerShape::Circle)
                                 .color(pal.good),
@@ -742,7 +798,7 @@ impl PlotsPanel {
             .grid_spacing(34.0..=84.0)
             .show_background(false)
             .x_axis_label("Test Point #")
-            .y_axis_label("% of SM Rev 2 Specification")
+            .y_axis_label("% of RSS Total Uncertainty")
             .show(ui, |plot_ui| {
                 plot_ui.hline(HLine::new(100.0).color(pal.bad).name("+100% Spec Limit"));
                 plot_ui.hline(HLine::new(-100.0).color(pal.bad).name("-100% Spec Limit"));
@@ -769,10 +825,10 @@ impl PlotsPanel {
                         .color(pal.good),
                 );
                 if !pre_bars.is_empty() {
-                    plot_ui.bar_chart(BarChart::new(pre_bars).name("Pre-Trim (% Spec)"));
+                    plot_ui.bar_chart(BarChart::new(pre_bars).name("As-Found (% Spec)"));
                 }
                 if !post_bars.is_empty() {
-                    plot_ui.bar_chart(BarChart::new(post_bars).name("Post-Trim (% Spec)"));
+                    plot_ui.bar_chart(BarChart::new(post_bars).name("As-Left (% Spec)"));
                 }
             });
     }
@@ -814,7 +870,7 @@ impl PlotsPanel {
             ui.add_space(24.0);
             ui.label(
                 RichText::new(
-                    "Capture a 5700/5720A EEPROM backup in '4. Cal Data Vault' to plot constant shifts.",
+                    "Capture a 5700/5720A EEPROM backup in '4. Calibration Constants' to plot constant shifts.",
                 )
                 .color(pal.text_muted),
             );

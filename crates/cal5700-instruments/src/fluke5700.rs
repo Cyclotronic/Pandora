@@ -49,7 +49,9 @@ pub struct Fluke5700Driver {
     session: Option<Box<dyn GpibSession>>,
     live_state: Option<CalibratorLiveState>,
     armed_by_session: bool,
-    active_cal_rng_nominal: Option<(String, f64)>,
+    active_cal_rng_nominal: Option<(String, f64, f64)>,
+    io_timeout: Duration,
+    extended_standards_mode: bool,
 }
 
 impl Fluke5700Driver {
@@ -59,7 +61,30 @@ impl Fluke5700Driver {
             live_state: None,
             armed_by_session: false,
             active_cal_rng_nominal: None,
+            io_timeout: Duration::from_secs(12),
+            extended_standards_mode: false,
         }
+    }
+
+    pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
+        self.io_timeout = timeout.max(Duration::from_secs(3));
+        self
+    }
+
+    pub fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_secs(3));
+    }
+
+    pub fn set_extended_standards_mode(&mut self, enabled: bool) {
+        self.extended_standards_mode = enabled;
+    }
+
+    fn cmd_timeout(&self) -> Duration {
+        self.io_timeout.max(Duration::from_secs(6))
+    }
+
+    fn post_switch_timeout(&self) -> Duration {
+        self.io_timeout.max(Duration::from_secs(15))
     }
 
     fn sess_mut(&mut self) -> Result<&mut (dyn GpibSession + 'static), FlukeError> {
@@ -98,14 +123,16 @@ impl Fluke5700Driver {
 
     /// Places the calibrator in `STBY` and issues IEEE-488 `GTL` so the front panel unlocks.
     pub fn disconnect_local(&mut self) -> Result<(), FlukeError> {
-        let _ = self.sess_mut()?.write("STBY", Duration::from_secs(3));
+        let t = self.cmd_timeout();
+        let _ = self.sess_mut()?.write("STBY", t);
         self.armed_by_session = false;
         self.sess_mut()?.go_local()?;
         Ok(())
     }
 
     pub fn identify(&mut self) -> Result<CalibratorLiveState, FlukeError> {
-        let idn_str = self.sess_mut()?.query("*IDN?", Duration::from_secs(3))?;
+        let t = self.cmd_timeout();
+        let idn_str = self.sess_mut()?.query("*IDN?", t)?;
         let (model, serial, firmware) = parse_idn(&idn_str).map_err(FlukeError::Parse)?;
 
         let state = CalibratorLiveState {
@@ -133,7 +160,8 @@ impl Fluke5700Driver {
     }
 
     pub fn query_options(&mut self) -> Result<Vec<String>, FlukeError> {
-        let opt_str = self.sess_mut()?.query("*OPT?", Duration::from_secs(3))?;
+        let t = self.cmd_timeout();
+        let opt_str = self.sess_mut()?.query("*OPT?", t)?;
         let opts = parse_opt(&opt_str);
         if let Some(st) = &mut self.live_state {
             st.boost_5725a = opts.iter().any(|o| o.contains("5725"));
@@ -145,7 +173,7 @@ impl Fluke5700Driver {
     /// `CAL_TEMP? CAL`, `CAL_INTV?`, `CAL_CONF?`, `CUR_POST?`).
     /// Never issues bare `CAL_DATE?` (hangs on V1.4) or `CAL_TEMP? ZERO` (fault 2203 on V1.4).
     pub fn snapshot_metadata(&mut self) -> Result<CalibratorMetadata, FlukeError> {
-        let t = Duration::from_secs(5);
+        let t = self.cmd_timeout();
         let isr_raw: u16 = self
             .sess_mut()?
             .query("ISR?", t)?
@@ -271,10 +299,38 @@ impl Fluke5700Driver {
         Ok(())
     }
 
-    /// Programs output safely in `STBY`, enforcing V1.4 ROM invariants:
+    pub fn validate_output_for_mode(
+        &self,
+        unit: &str,
+        value: f64,
+        freq_hz: f64,
+    ) -> Result<(), FlukeError> {
+        if !self.extended_standards_mode {
+            return Self::validate_3458a_safe_output(unit, value, freq_hz);
+        }
+        if !value.is_finite() || !freq_hz.is_finite() || freq_hz < 0.0 {
+            return Err(FlukeError::Safety(format!(
+                "Non-finite or invalid output parameters: value={value}, freq_hz={freq_hz}"
+            )));
+        }
+        if unit.eq_ignore_ascii_case("V") && value.abs() > 1100.0 {
+            return Err(FlukeError::Safety(format!(
+                "Voltage {value} V exceeds 1100 V calibrator / 5790A / 752A limit"
+            )));
+        }
+        if unit.eq_ignore_ascii_case("A") && value.abs() > 11.0 {
+            return Err(FlukeError::Safety(format!(
+                "Current {value} A exceeds 11 A 5725A limit"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Programs output safely in `STBY`, enforcing V1.4/V1.8 ROM invariants:
     /// - Explicitly disables `EXTSENSE` before `>= 50 MOhm` (`100 MOHM`) so fault `835` never leaves a stale output armed.
     /// - Always includes `, 0 HZ` on DC voltage/current so prior AC frequencies do not carry over.
-    /// - Drains `FAULT?` and reads back `OUT?`, `RANGE?`, and `ISR?` before allowing `operate()`.
+    /// - Appends `; *WAI` and uses `post_switch_timeout()` (>= 15 s) so physical relay & guard-crossing
+    ///   transitions on real Fluke 5700A/5720A hardware complete before `FAULT?`, `OUT?`, `RANGE?`, and `ISR?` readbacks.
     pub fn program_and_verify_output(
         &mut self,
         func: CalFunction,
@@ -284,15 +340,16 @@ impl Fluke5700Driver {
         cur_post_aux: bool,
         range_lock: bool,
     ) -> Result<CalibratorLiveState, FlukeError> {
-        let t = Duration::from_secs(2);
-        self.standby()?;
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
 
         let unit = match func {
             CalFunction::DcVolts | CalFunction::AcVolts | CalFunction::WidebandAc => "V",
             CalFunction::DcCurrent | CalFunction::AcCurrent => "A",
             CalFunction::Resistance2W | CalFunction::Resistance4W => "OHM",
         };
-        Self::validate_3458a_safe_output(unit, value, freq_hz)?;
+        self.validate_output_for_mode(unit, value, freq_hz)?;
+        self.standby()?;
 
         let is_res = matches!(func, CalFunction::Resistance2W | CalFunction::Resistance4W);
         let effective_ext_sense = if is_res && value >= 50e6 {
@@ -319,7 +376,7 @@ impl Fluke5700Driver {
         self.sess_mut()?.write("RANGELCK OFF", t)?;
 
         let out_cmd = format_out(value, unit, freq_hz);
-        self.sess_mut()?.write(&out_cmd, t)?;
+        self.sess_mut()?.write(&format!("{out_cmd}; *WAI"), t_sw)?;
 
         if range_lock {
             self.sess_mut()?.write("RANGELCK ON", t)?;
@@ -330,7 +387,7 @@ impl Fluke5700Driver {
             return Err(FlukeError::Faults(faults));
         }
 
-        let read_out = self.sess_mut()?.query("OUT?", t)?;
+        let read_out = self.sess_mut()?.query("OUT?", t_sw)?;
         let read_range = self.sess_mut()?.query("RANGE?", t)?.trim().to_string();
         let isr_val: u16 = self
             .sess_mut()?
@@ -342,7 +399,7 @@ impl Fluke5700Driver {
 
         let (rb_val, rb_unit, rb_freq) =
             parse_out(&read_out).map_err(|e| FlukeError::Parse(e.to_string()))?;
-        Self::validate_3458a_safe_output(&rb_unit, rb_val, rb_freq)?;
+        self.validate_output_for_mode(&rb_unit, rb_val, rb_freq)?;
         if !rb_unit.eq_ignore_ascii_case(unit) {
             return Err(FlukeError::Verification {
                 expected: format!("{value} {unit}"),
@@ -352,7 +409,19 @@ impl Fluke5700Driver {
         // On resistance, OUT? returns the characterized standard value (within ~0.2% of nominal);
         // on V/A, OUT? matches programmed setpoint tightly.
         let tol = if is_res { 0.01 } else { 1e-5 };
-        if value.abs() > 0.0 && ((rb_val - value).abs() / value.abs()) > tol {
+        if value.abs() == 0.0 {
+            let abs_tol = if is_res || unit.eq_ignore_ascii_case("V") {
+                1e-4
+            } else {
+                1e-6
+            };
+            if rb_val.abs() > abs_tol {
+                return Err(FlukeError::Verification {
+                    expected: format!("{value} {unit}"),
+                    actual: format!("{rb_val} {rb_unit}"),
+                });
+            }
+        } else if ((rb_val - value).abs() / value.abs()) > tol {
             return Err(FlukeError::Verification {
                 expected: format!("{value} {unit}"),
                 actual: format!("{rb_val} {rb_unit}"),
@@ -415,29 +484,28 @@ impl Fluke5700Driver {
         Ok(updated)
     }
 
-    /// Non-destructive check of V1.4 `*STB?` bit 3 (`0x08`) indicating one or more queued faults
+    /// Non-destructive check of `*STB?` bit 3 (`0x08`) indicating one or more queued faults
     /// without popping `FAULT?`.
     pub fn has_pending_fault(&mut self) -> Result<bool, FlukeError> {
+        let t = self.cmd_timeout();
         if let Ok(stb) = self.sess_mut()?.read_stb() {
             if (stb & 0x08) != 0 {
                 return Ok(true);
             }
         }
-        let stb_str = self.sess_mut()?.query("*STB?", Duration::from_secs(2))?;
+        let stb_str = self.sess_mut()?.query("*STB?", t)?;
         let stb_val = stb_str.trim().parse::<u8>().unwrap_or(0);
         Ok((stb_val & 0x08) != 0)
     }
 
-    /// Drains the 5700/5720/5730A fault queue (`*STB?` bit 3 `0x08` + `FAULT?` LIFO pop until `0`).
+    /// Drains the 5700/5720/5730A fault queue (`FAULT?` LIFO pop until `0`) using `post_switch_timeout()`
+    /// so slow internal relay/guard-crossing transitions after `OUT`, `OPER; *WAI`, or `CAL_RNG` never
+    /// trip a premature 2-second VXI-11 read timeout.
     pub fn drain_faults(&mut self) -> Result<Vec<(u16, String)>, FlukeError> {
+        let t = self.post_switch_timeout();
         let mut faults = Vec::new();
-        for pass in 0..32 {
-            let stb = self.sess_mut()?.read_stb().unwrap_or(0);
-            // After at least one `FAULT?` check, if serial poll reports bit 3 (`0x08`) clear, stop early.
-            if pass > 0 && (stb & 0x08) == 0 && faults.is_empty() {
-                break;
-            }
-            let code_str = self.sess_mut()?.query("FAULT?", Duration::from_secs(2))?;
+        for _pass in 0..32 {
+            let code_str = self.sess_mut()?.query("FAULT?", t)?;
             let Ok(code) = code_str.trim().parse::<u16>() else {
                 break;
             };
@@ -446,7 +514,7 @@ impl Fluke5700Driver {
             }
             let explanation = self
                 .sess_mut()?
-                .query(&format!("EXPLAIN? {code}"), Duration::from_secs(2))?
+                .query(&format!("EXPLAIN? {code}"), t)?
                 .trim()
                 .trim_matches('"')
                 .to_string();
@@ -464,10 +532,24 @@ impl Fluke5700Driver {
     }
 
     pub fn standby(&mut self) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
         if self.sess_mut()?.is_desync_suspected() {
             let _ = self.sess_mut()?.clear();
         }
-        self.sess_mut()?.write("STBY", Duration::from_secs(2))?;
+        self.sess_mut()?.write("STBY", t)?;
+
+        let isr_str = self
+            .sess_mut()?
+            .query("ISR?", t.min(Duration::from_secs(4)))?;
+        let isr_val: u16 = isr_str.trim().parse().unwrap_or(0);
+        let isr = IsrState::parse(isr_val);
+
+        if isr.operate {
+            return Err(FlukeError::Safety(
+                "Failed to enter STBY: ISR reports operate is still true".to_string(),
+            ));
+        }
+
         self.armed_by_session = false;
         self.active_cal_rng_nominal = None;
         if let Some(st) = &mut self.live_state {
@@ -478,20 +560,30 @@ impl Fluke5700Driver {
         Ok(())
     }
 
+    pub fn restore_safe_idle_state(&mut self) -> Result<(), FlukeError> {
+        self.standby()?;
+        let t = self.cmd_timeout();
+        self.sess_mut()?.write("RANGELCK OFF", t)?;
+        self.sess_mut()?.write("EXTSENSE OFF", t)?;
+        self.sess_mut()?.write("CUR_POST NORMAL", t)?;
+        Ok(())
+    }
+
     pub fn operate(&mut self) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
         // Always read back `OUT?` directly from the calibrator and verify it lies within the
-        // HP 3458A safe input envelope BEFORE closing output relays (`OPER`).
-        let out_rb = self.sess_mut()?.query("OUT?", Duration::from_secs(2))?;
+        // active safe input envelope BEFORE closing output relays (`OPER`).
+        let out_rb = self.sess_mut()?.query("OUT?", t)?;
         let (rb_val, rb_unit, rb_freq) =
             parse_out(&out_rb).map_err(|e| FlukeError::Parse(e.to_string()))?;
-        if let Err(e) = Self::validate_3458a_safe_output(&rb_unit, rb_val, rb_freq) {
+        if let Err(e) = self.validate_output_for_mode(&rb_unit, rb_val, rb_freq) {
             let _ = self.standby();
             return Err(e);
         }
 
         self.armed_by_session = true;
-        self.sess_mut()?
-            .write("OPER; *WAI", Duration::from_secs(5))?;
+        self.sess_mut()?.write("OPER; *WAI", t_sw)?;
         let faults = match self.drain_faults() {
             Ok(f) => f,
             Err(e) => {
@@ -505,7 +597,7 @@ impl Fluke5700Driver {
         }
         let isr_val: u16 = self
             .sess_mut()?
-            .query("ISR?", Duration::from_secs(2))
+            .query("ISR?", t_sw)
             .map_err(|e| {
                 let _ = self.standby();
                 FlukeError::Transport(e)
@@ -533,20 +625,21 @@ impl Fluke5700Driver {
     }
 
     pub fn unlock_5730a_if_needed(&mut self) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
         if self
             .live_state
             .as_ref()
             .is_some_and(|st| st.model == CalibratorModel::Fluke5730A)
         {
-            self.sess_mut()?
-                .write("CAL_SECURE OFF, \"5730\"", Duration::from_secs(2))?;
+            self.sess_mut()?.write("CAL_SECURE OFF, \"5730\"", t)?;
         }
         Ok(())
     }
 
     pub fn set_cal_temp(&mut self, temp_c: f64) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
         self.sess_mut()?
-            .write(&format!("CAL_TEMP {temp_c:.2}"), Duration::from_secs(2))?;
+            .write(&format!("CAL_TEMP {temp_c:.2}"), t)?;
         if let Some(st) = &mut self.live_state {
             st.cal_temp_c = Some(temp_c);
         }
@@ -632,16 +725,29 @@ impl Fluke5700Driver {
         unit: &str,
         ext_sense: bool,
     ) -> Result<f64, FlukeError> {
-        // Program and verify `CAL_RNG` in `STBY` first so an out-of-spec setpoint or fault can
-        // never close the output relays (`OPER`) into the HP 3458A.
-        self.standby()?;
+        self.begin_range_cal_with_post(range_token, cal_value, unit, ext_sense, false)
+    }
+
+    pub fn begin_range_cal_with_post(
+        &mut self,
+        range_token: &str,
+        cal_value: f64,
+        unit: &str,
+        ext_sense: bool,
+        cur_post_aux: bool,
+    ) -> Result<f64, FlukeError> {
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
         let eff_unit = if unit.is_empty() { "OHM" } else { unit };
         let expected_freq = if range_token.trim().to_ascii_uppercase().starts_with("AC") {
             1000.0
         } else {
             0.0
         };
-        Self::validate_3458a_safe_output(eff_unit, cal_value, expected_freq)?;
+        self.validate_output_for_mode(eff_unit, cal_value, expected_freq)?;
+        // Program and verify `CAL_RNG` in `STBY` first so an out-of-spec setpoint or fault can
+        // never close the output relays (`OPER`) into the HP 3458A.
+        self.standby()?;
 
         self.unlock_5730a_if_needed()?;
         let es_cmd = if ext_sense {
@@ -649,23 +755,49 @@ impl Fluke5700Driver {
         } else {
             "EXTSENSE OFF"
         };
-        self.sess_mut()?.write(es_cmd, Duration::from_secs(2))?;
+        self.sess_mut()?.write(es_cmd, t)?;
+
+        if matches!(eff_unit, "A" | "MA" | "UA") {
+            let auto_aux = cur_post_aux || cal_value.abs() <= 2.2;
+            let cp = if auto_aux {
+                "CUR_POST AUX"
+            } else {
+                "CUR_POST NORMAL"
+            };
+            self.sess_mut()?.write(cp, t)?;
+        }
 
         let cal_cmd = format!("CAL_RNG {range_token}, {cal_value}{unit}; *WAI");
-        self.sess_mut()?.write(&cal_cmd, Duration::from_secs(10))?;
+        self.sess_mut()?.write(&cal_cmd, t_sw)?;
         let faults = self.drain_faults()?;
         if !faults.is_empty() {
             let _ = self.standby();
             return Err(FlukeError::Faults(faults));
         }
 
-        let out_reply = self.sess_mut()?.query("OUT?", Duration::from_secs(2))?;
+        let out_reply = self.sess_mut()?.query("OUT?", t_sw)?;
         let (stored_val, out_unit, freq) =
             parse_out(&out_reply).map_err(|e| FlukeError::Parse(e.to_string()))?;
-        Self::validate_3458a_safe_output(&out_unit, stored_val, freq)?;
+        self.validate_output_for_mode(&out_unit, stored_val, freq)?;
+
+        if matches!(eff_unit, "A" | "MA" | "UA") {
+            let cp_rb = self.sess_mut()?.query("CUR_POST?", t)?;
+            let expected_cp = if cur_post_aux || cal_value.abs() <= 2.2 {
+                "AUX"
+            } else {
+                "NORMAL"
+            };
+            if !cp_rb.trim().eq_ignore_ascii_case(expected_cp) {
+                let _ = self.standby();
+                return Err(FlukeError::Verification {
+                    expected: format!("CUR_POST {expected_cp}"),
+                    actual: cp_rb.trim().to_string(),
+                });
+            }
+        }
 
         self.operate()?;
-        self.active_cal_rng_nominal = Some((out_unit.clone(), stored_val));
+        self.active_cal_rng_nominal = Some((out_unit.clone(), stored_val, freq));
 
         if let Some(st) = &mut self.live_state {
             st.operate = true;
@@ -685,15 +817,25 @@ impl Fluke5700Driver {
         delta: f64,
         store: bool,
     ) -> Result<(), FlukeError> {
-        let Some((rng_unit, rng_nom)) = self.active_cal_rng_nominal.clone() else {
+        self.preview_range_cal_trim(delta)?;
+        if store {
+            self.commit_range_cal_store()?;
+        }
+        Ok(())
+    }
+
+    pub fn preview_range_cal_trim(&mut self, delta: f64) -> Result<f64, FlukeError> {
+        let Some((rng_unit, rng_nom, rng_freq)) = self.active_cal_rng_nominal.clone() else {
             let _ = self.standby();
             return Err(FlukeError::Safety(
                 "Refused range adjustment: no active CAL_RNG session".to_string(),
             ));
         };
         let mut max_delta = (rng_nom.abs() * 0.005).max(1e-9);
-        if rng_unit.eq_ignore_ascii_case("V") {
-            max_delta = max_delta.min(5.0);
+        if rng_unit.eq_ignore_ascii_case("V") && rng_nom.abs() >= 999.0 {
+            // At the 1000 V DC top point (`CAL_RNG DC1100V, 1000V`), cap INCR to ±0.5 V (500 ppm)
+            // rather than ±5 V (0.5%) so a trim step can never push output to 1005 V.
+            max_delta = max_delta.min(0.5);
         }
         if !delta.is_finite()
             || delta.abs() > max_delta
@@ -701,9 +843,28 @@ impl Fluke5700Driver {
         {
             let _ = self.standby();
             return Err(FlukeError::Safety(format!(
-                "Refused range adjustment delta {delta}: exceeds ±{max_delta:.6e} (0.5% of active {rng_nom} {rng_unit} range)"
+                "Refused range adjustment delta {delta}: exceeds ±{max_delta:.6e} on active {rng_nom} {rng_unit} range"
             )));
         }
+
+        let projected_val = rng_nom + delta;
+        let check_val = if !self.extended_standards_mode
+            && rng_unit.eq_ignore_ascii_case("V")
+            && rng_freq == 0.0
+            && (rng_nom.abs() - 1000.0).abs() <= 0.5
+            && projected_val.abs() <= 1000.5
+        {
+            projected_val.signum() * 1000.0
+        } else {
+            projected_val
+        };
+        if let Err(e) = self.validate_output_for_mode(&rng_unit, check_val, rng_freq) {
+            let _ = self.standby();
+            return Err(FlukeError::Safety(format!(
+                "Projected output {projected_val} {rng_unit} @ {rng_freq} Hz exceeds bounds: {e}"
+            )));
+        }
+
         if let Err(e) = self
             .sess_mut()?
             .write(&format!("INCR {delta:.8e}"), Duration::from_secs(5))
@@ -718,14 +879,34 @@ impl Fluke5700Driver {
             let _ = self.standby();
             return Err(FlukeError::Transport(e));
         }
-        if store {
-            if let Err(e) = self
-                .sess_mut()?
-                .write("CAL_RNG STORE; *WAI", Duration::from_secs(10))
-            {
+        let faults = match self.drain_faults() {
+            Ok(f) => f,
+            Err(e) => {
                 let _ = self.standby();
-                return Err(FlukeError::Transport(e));
+                return Err(e);
             }
+        };
+        if !faults.is_empty() {
+            let _ = self.standby();
+            return Err(FlukeError::Faults(faults));
+        }
+
+        let t_sw = self.post_switch_timeout();
+        let out_reply = self.sess_mut()?.query("OUT?", t_sw)?;
+        let (stored_val, out_unit, freq) =
+            parse_out(&out_reply).map_err(|e| FlukeError::Parse(e.to_string()))?;
+        self.validate_output_for_mode(&out_unit, stored_val, freq)?;
+
+        Ok(stored_val)
+    }
+
+    pub fn commit_range_cal_store(&mut self) -> Result<(), FlukeError> {
+        if let Err(e) = self
+            .sess_mut()?
+            .write("CAL_RNG STORE; *WAI", Duration::from_secs(10))
+        {
+            let _ = self.standby();
+            return Err(FlukeError::Transport(e));
         }
         let faults = match self.drain_faults() {
             Ok(f) => f,
@@ -738,9 +919,7 @@ impl Fluke5700Driver {
             let _ = self.standby();
             return Err(FlukeError::Faults(faults));
         }
-        if store {
-            self.active_cal_rng_nominal = None;
-        }
+        self.active_cal_rng_nominal = None;
         Ok(())
     }
 
@@ -757,7 +936,8 @@ impl Fluke5700Driver {
     }
 
     pub fn query_live_uncert(&mut self, nominal: f64) -> Result<NormalizedUncert, FlukeError> {
-        let uncert = self.sess_mut()?.query("UNCERT?", Duration::from_secs(2))?;
+        let t = self.cmd_timeout();
+        let uncert = self.sess_mut()?.query("UNCERT?", t)?;
         parse_and_normalize_uncert(&uncert, nominal).map_err(FlukeError::Parse)
     }
 
@@ -765,9 +945,10 @@ impl Fluke5700Driver {
         &mut self,
         keyword: &str,
     ) -> Result<BTreeMap<String, f64>, FlukeError> {
+        let list_t = self.io_timeout.max(Duration::from_secs(45));
         let out = self
             .sess_mut()?
-            .query(&format!("CAL_CLST? {keyword}"), Duration::from_secs(30))?;
+            .query(&format!("CAL_CLST? {keyword}"), list_t)?;
         let mut map = BTreeMap::new();
         for line in out.lines() {
             let line = line.trim();
@@ -824,6 +1005,50 @@ impl Fluke5700Driver {
             }
         }
         Ok(map)
+    }
+    pub fn query_limits(&mut self) -> Result<(f64, f64, f64, f64), FlukeError> {
+        let t = self.cmd_timeout();
+        let limit_str = self.sess_mut()?.query("LIMIT?", t)?;
+        // Format: +1.1000000E+03,-1.1000000E+03,+2.2000000E+00,-2.2000000E+00
+        let parts: Vec<&str> = limit_str.split(',').collect();
+        if parts.len() >= 4 {
+            let v_max = parts[0].trim().parse::<f64>().unwrap_or(1100.0);
+            let v_min = parts[1].trim().parse::<f64>().unwrap_or(-1100.0);
+            let a_max = parts[2].trim().parse::<f64>().unwrap_or(2.2);
+            let a_min = parts[3].trim().parse::<f64>().unwrap_or(-2.2);
+            Ok((v_max, v_min, a_max, a_min))
+        } else {
+            Err(FlukeError::Parse(format!(
+                "LIMIT? returned unexpected format: {limit_str}"
+            )))
+        }
+    }
+
+    pub fn set_voltage_current_limits(
+        &mut self,
+        v_max: f64,
+        v_min: f64,
+        a_max: f64,
+        a_min: f64,
+    ) -> Result<(), FlukeError> {
+        if !v_max.is_finite() || !v_min.is_finite() || !a_max.is_finite() || !a_min.is_finite() {
+            return Err(FlukeError::Safety(
+                "LIMIT arguments must be finite".to_string(),
+            ));
+        }
+        let t = self.cmd_timeout();
+        self.sess_mut()?.write(
+            &format!(
+                "LIMIT {:.8e} V, {:.8e} V, {:.8e} A, {:.8e} A",
+                v_max, v_min, a_max, a_min
+            ),
+            t,
+        )?;
+        let faults = self.drain_faults()?;
+        if !faults.is_empty() {
+            return Err(FlukeError::Faults(faults));
+        }
+        Ok(())
     }
 }
 
@@ -911,6 +1136,13 @@ impl<'a> WizardSession<'a> {
     /// Writes a single constant into `RAM` + active `EEPROM` bank via V1.4 comma-separated
     /// `SETCCO <name>, <val>` and immediately verifies Set 2 (`EEPROM`) readback via `GETCCO`.
     pub fn set_cco_verified(&mut self, name: &str, value: f64) -> Result<f64, FlukeError> {
+        let name = name.trim();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(FlukeError::Safety(format!("Invalid CCO name: `{name}`")));
+        }
+        if !value.is_finite() {
+            return Err(FlukeError::Safety("CCO value must be finite".to_string()));
+        }
         self.driver.sess_mut()?.write(
             &format!("SETCCO {name}, {value:.12e}"),
             Duration::from_secs(3),
@@ -937,6 +1169,20 @@ impl<'a> WizardSession<'a> {
         } else {
             Ok(eeprom_rb)
         }
+    }
+
+    pub fn relock_verified(self) -> Result<(), FlukeError> {
+        let s = self;
+        s.driver
+            .sess_mut()?
+            .write("WIZARD X", Duration::from_secs(2))?;
+        let faults = s.driver.drain_faults()?;
+        // Prevent Drop from writing WIZARD X again, though it doesn't hurt.
+        // But we want to fail explicitly.
+        if !faults.is_empty() {
+            return Err(FlukeError::Faults(faults));
+        }
+        Ok(())
     }
 }
 
@@ -1026,6 +1272,7 @@ mod tests {
     #[test]
     fn program_100mohm_forces_extsense_off_before_out() {
         let (mock, cmds) = MockSession::new(vec![
+            "0",                    // ISR? inside standby()
             "0",                    // FAULT?
             "+1.0000120E+08,OHM,0", // OUT?
             "OHM100M",              // RANGE?

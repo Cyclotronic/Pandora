@@ -34,11 +34,31 @@ impl BusMonitor {
         r.iter().rev().take(limit).cloned().collect()
     }
 
+    pub fn all_events_chronological(&self) -> Vec<BusEvent> {
+        self.recent.lock().clone()
+    }
+
+    pub fn journal_path(&self) -> Option<PathBuf> {
+        self.journal_path.lock().clone()
+    }
+
     pub fn set_journal_path(&self, path: PathBuf) {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
         *self.journal_path.lock() = Some(path);
     }
 
     pub fn set_journal_path_opt(&self, path: Option<PathBuf>) {
+        if let Some(ref p) = path {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+        }
         *self.journal_path.lock() = path;
     }
 
@@ -49,7 +69,7 @@ impl BusMonitor {
 
         let mut rec = self.recent.lock();
         rec.push(event.clone());
-        if rec.len() > 1000 {
+        if rec.len() > 5000 {
             rec.remove(0);
         }
 

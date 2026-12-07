@@ -61,16 +61,18 @@ on the 3458A set to `FRONT`):
 
 ### Phase 2: External artifact calibration (`10 V`, `10 kΩ`, `1 Ω`)
 
-1. `+10 V` DC (`Fluke 732B` normal polarity): connect low-thermal PTFE and
-   tellurium-copper spade lugs from `732B +10 V` to `MFC OUTPUT HI` and `SENSE
-   HI`, and from `732B LO` to `MFC OUTPUT LO` and `SENSE LO`. Connect guard per
-   the 732B isolation setup and wait at least 2 minutes for thermal EMF decay.
-2. `-10 V` DC (`Fluke 732B` reversed polarity): reverse polarity at the `732B`
-   binding posts and wait at least 2 minutes for thermal EMFs to stabilize.
+1. `+10 V` DC (`Fluke 732B` normal polarity): leave `MFC OUTPUT HI` and `OUTPUT
+   LO` **OPEN** (disconnected) per Service Manual Rev. 2 Fig. 7-3. Connect
+   low-thermal tellurium-copper spade leads from `732B +10 V` to `MFC SENSE HI`,
+   `732B LO` to `MFC SENSE LO`, and `732B GUARD/CHASSIS` to `MFC V-GUARD`, then
+   wait at least 2 minutes for thermal EMF decay.
+2. `-10 V` DC (`Fluke 732B` reversed polarity): keep `MFC OUTPUT HI` and
+   `OUTPUT LO` open, reverse polarity at the `732B` binding posts, and wait at
+   least 2 minutes for thermal EMFs to stabilize.
 3. `10 kΩ` and `1 Ω` 4-wire standards (`Fluke 742A-10k` and `742A-1`): connect
    `MFC OUTPUT HI/LO` to the standard's outer current posts (`I+` / `I-`), `MFC
    SENSE HI/LO` to the inner potential posts (`V+` / `V-`), and `MFC V-GUARD` to
-   the standard's guard/case post.
+   the standard's guard/case post (leaving the separate chassis `GND` post open).
 4. Internal transfer (`CAL_ADJ`) and commit (`CAL_STORE`): disconnect all
    artifact leads so the binding posts are open during the 62 internal transfer
    steps, then inspect `CAL_RPT? CHECK` shifts before committing `CAL_STORE`.
@@ -88,11 +90,19 @@ on the 3458A set to `FRONT`):
 - Individual leads:
   - `DCV` and low-frequency `ACV` (`<= 10 kHz`, `<= 200 V` peak): twisted
     shielded low-thermal copper pair from `MFC OUTPUT HI/LO` to `3458A INPUT
-    HI/LO` (`V-GUARD -> GUARD`); above `10 kHz` ACV, low-capacitance coax or
-    twinax reduces capacitive loading.
-  - `4W OHM` (`1 Ω .. 100 MΩ`): 4-wire Kelvin shielded PTFE leads (`OUTPUT
-    HI/LO -> INPUT HI/LO`, `SENSE HI/LO -> HI/LO SENSE`, `V-GUARD -> GUARD`). At
-    `100 MΩ`, `57xxCal` switches `EXTSENSE OFF` and 2-wire `OHM` automatically.
+    HI/LO`, with `MFC V-GUARD` connected to `3458A GUARD` (`3458A GUARD` switch
+    set to `OPEN`); above `10 kHz` ACV, low-capacitance coax or twinax reduces
+    capacitive loading.
+  - `4W OHM` (`1 Ω .. 1.9 MΩ`): 4-wire Kelvin guarded PTFE leads (`OUTPUT
+    HI/LO -> INPUT HI/LO`, `SENSE HI/LO -> HI/LO SENSE`, `V-GUARD -> GUARD` with
+    `3458A GUARD` switch `OPEN`). `57xxCal` enables `3458A OCOMP ON` + `DELAY
+    0.20` up through the `100 kΩ` range (`1 Ω .. 100 kΩ`).
+  - `2W Guarded High-Resistance` (`10 MΩ`, `19 MΩ`, `100 MΩ`): unplug `SENSE
+    HI/LO` and `AMPS` at both instruments to eliminate 4-wire cable capacitance,
+    dielectric absorption, and mains hum pickup. Connect coaxial/PTFE leads from
+    `MFC OUTPUT HI/LO` to `3458A INPUT HI/LO` and tie the outer shield from `MFC
+    V-GUARD` to `3458A GUARD` (`GUARD` switch `OPEN`; `EXTSENSE OFF`, 2-wire
+    `OHM`).
   - `DCI / ACI <= 1.05 A`: twisted pair from `MFC AUX` to `3458A AMPS (I)` and
     `MFC OUTPUT LO` to `3458A INPUT LO`.
 - Pentahose (`5-wire`) or Hexahose (`6-wire + Guard`): connect all 5 (or 6)

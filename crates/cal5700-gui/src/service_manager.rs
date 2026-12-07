@@ -15,9 +15,10 @@
 //!      `Stop`, `Restart`, `Status`, and `Uninstall` controls on Linux hosts.
 
 use crate::AppFlavor;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OsServiceState {
@@ -231,7 +232,88 @@ pub fn generate_windows_service_ps1(spec: &ServiceInstallSpec) -> String {
     )
 }
 
+pub fn validate_service_spec(spec: &ServiceInstallSpec) -> Result<(), String> {
+    let bind = spec.web_bind.trim();
+    SocketAddr::from_str(bind)
+        .map_err(|e| format!("Invalid web bind socket address '{bind}': {e}"))?;
+
+    let forbidden = ['"', '\'', '\r', '\n', '\0', ';', '&', '|', '`'];
+    let check_field = |label: &str, val: &str| -> Result<(), String> {
+        if let Some(bad) = val.chars().find(|c| forbidden.contains(c)) {
+            return Err(format!(
+                "Invalid character {bad:?} in {label}; quotes, control characters, and shell metacharacters are forbidden."
+            ));
+        }
+        Ok(())
+    };
+
+    check_field("exe_path", &spec.exe_path.display().to_string())?;
+    check_field("working_dir", &spec.working_dir.display().to_string())?;
+    check_field("config_path", &spec.config_path.display().to_string())?;
+    check_field("linux_run_as_user", &spec.linux_run_as_user)?;
+
+    let user = spec.linux_run_as_user.trim();
+    if !spec.linux_user_mode && !user.is_empty() && !is_valid_linux_username(user) {
+        return Err(format!(
+            "Invalid Linux service user '{user}': must match ^[a-z_][a-z0-9_-]{{0,31}}$."
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_linux_username(user: &str) -> bool {
+    let bytes = user.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    let first_ok = matches!(bytes[0], b'a'..=b'z' | b'_');
+    let rest_ok = bytes[1..]
+        .iter()
+        .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+    first_ok && rest_ok
+}
+
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(B64[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            B64[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn is_windows_access_denied(combined: &str) -> bool {
+    let lower = combined.to_ascii_lowercase();
+    lower.contains("access is denied")
+        || lower.contains("error_access_denied")
+        || lower.contains("os error 5")
+        || lower.contains("failed 5:")
+        || combined
+            .split_whitespace()
+            .any(|tok| tok == "5:" || tok == "5")
+}
+
 pub fn write_systemd_unit_file(spec: &ServiceInstallSpec, path: &Path) -> Result<PathBuf, String> {
+    validate_service_spec(spec)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -245,6 +327,7 @@ pub fn write_systemd_unit_file(spec: &ServiceInstallSpec, path: &Path) -> Result
 }
 
 pub fn write_windows_ps1_file(spec: &ServiceInstallSpec, path: &Path) -> Result<PathBuf, String> {
+    validate_service_spec(spec)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -344,19 +427,14 @@ pub fn query_os_service_status(spec: &ServiceInstallSpec) -> (OsServiceState, St
 
 #[cfg(windows)]
 fn run_windows_elevated_powershell(ps_commands: &str) -> Result<String, String> {
-    let tmp_ps1 = std::env::temp_dir().join(format!("cal5700_svc_op_{}.ps1", std::process::id()));
-    std::fs::write(&tmp_ps1, ps_commands.as_bytes())
-        .map_err(|e| format!("Failed writing temp elevation script: {e}"))?;
-    let p_str = tmp_ps1.display().to_string().replace('\'', "''");
+    let encoded = encode_powershell_utf16le_base64(ps_commands);
     let launch = format!(
-        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{p_str}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
     let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &launch])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &launch])
         .output()
-        .map_err(|e| format!("Failed to launch UAC prompt: {e}"));
-    let _ = std::fs::remove_file(&tmp_ps1);
-    let out = out?;
+        .map_err(|e| format!("Failed to launch UAC prompt: {e}"))?;
     if out.status.success() {
         Ok("Elevated Windows Service operation completed.".to_string())
     } else {
@@ -372,6 +450,7 @@ pub fn install_os_service(
     spec: &ServiceInstallSpec,
     allow_elevate: bool,
 ) -> Result<String, String> {
+    validate_service_spec(spec)?;
     if cfg!(windows) {
         let svc = spec.windows_service_name();
         let disp = spec.windows_display_name();
@@ -433,10 +512,7 @@ pub fn install_os_service(
         }
 
         #[cfg(windows)]
-        if allow_elevate
-            && (combined.contains("5")
-                || combined.to_ascii_lowercase().contains("access is denied"))
-        {
+        if allow_elevate && is_windows_access_denied(&combined) {
             let exe_e = spec.exe_path.display().to_string().replace('"', "`\"");
             let cfg_e = spec.config_path.display().to_string().replace('"', "`\"");
             let ps = format!(
@@ -532,10 +608,7 @@ pub fn control_os_service(
             return Ok(format!("Windows Service '{svc}': {action} succeeded."));
         }
         #[cfg(windows)]
-        if allow_elevate
-            && (combined.contains("5")
-                || combined.to_ascii_lowercase().contains("access is denied"))
-        {
+        if allow_elevate && is_windows_access_denied(&combined) {
             let ps = match action {
                 "start" => format!("sc.exe start '{svc}'"),
                 "stop" => format!("sc.exe stop '{svc}'"),
@@ -832,6 +905,55 @@ mod tests {
             let ps1 = generate_windows_service_ps1(&spec);
             assert!(ps1.contains(spec.windows_service_name()));
             assert!(ps1.contains("--run-service --web 0.0.0.0:6380"));
+            assert!(validate_service_spec(&spec).is_ok());
         }
+    }
+
+    #[test]
+    fn service_spec_validates_socket_addr_and_rejects_injection() {
+        let mut spec = ServiceInstallSpec::default_for(
+            AppFlavor::Cal57xx,
+            Some(Path::new("/etc/cal5700/test.local.json")),
+            "127.0.0.1:6380",
+        );
+        spec.linux_user_mode = false;
+        spec.linux_run_as_user = "lab_user-1".into();
+        assert!(validate_service_spec(&spec).is_ok());
+
+        // Malformed SocketAddr rejected
+        let mut bad_bind = spec.clone();
+        bad_bind.web_bind = "not-a-socket-addr".into();
+        assert!(validate_service_spec(&bad_bind).is_err());
+
+        // Injection characters in paths rejected
+        for bad_str in [
+            "/tmp/a;rm -rf /",
+            "/tmp/a|cat",
+            "/tmp/a&whoami",
+            "/tmp/a`id`",
+            "/tmp/a\"quote",
+            "/tmp/a'quote",
+            "/tmp/a\nExecStart=/bin/sh",
+        ] {
+            let mut bad_exe = spec.clone();
+            bad_exe.exe_path = PathBuf::from(bad_str);
+            assert!(validate_service_spec(&bad_exe).is_err());
+        }
+
+        // Invalid Linux username rejected
+        let mut bad_user = spec.clone();
+        bad_user.linux_run_as_user = "Root".into();
+        assert!(validate_service_spec(&bad_user).is_err());
+
+        // Access-denied detection must not false-positive on "5" in port/error numbers
+        assert!(is_windows_access_denied(
+            "[SC] OpenSCManager FAILED 5:\nAccess is denied."
+        ));
+        assert!(is_windows_access_denied("ERROR_ACCESS_DENIED"));
+        assert!(is_windows_access_denied("os error 5"));
+        assert!(!is_windows_access_denied("error 1056 on port 5700"));
+
+        // UTF-16LE Base64 encoding check
+        assert_eq!(encode_powershell_utf16le_base64("hi"), "aABpAA==");
     }
 }

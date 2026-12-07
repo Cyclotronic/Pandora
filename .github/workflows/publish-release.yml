@@ -54,8 +54,15 @@ jobs:
 
       - name: Confirm tag matches Cargo.toml version
         shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG"
+            exit 1
+          fi
           VER="v$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
           echo "tag=$TAG  cargo_version=$VER"
           if [ "$TAG" != "$VER" ]; then
@@ -107,8 +114,11 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download verified artifacts
         uses: actions/download-artifact@v4
@@ -121,6 +131,11 @@ jobs:
           mkdir -p upload
           find release_assets -type f -exec cp {} upload/ \;
           ls -la upload/
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'upload/*'
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

@@ -27,32 +27,105 @@ use std::collections::BTreeMap;
 /// per Fluke 5700A/5720A Service Manual Rev 2 Chapter 3.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CalibrationPhase {
-    /// Step 0: Identity, warm-up check, fault drain, 3458A `TEMP?` / `ACAL`, mandatory backup.
+    /// Step 0: Identity, warm-up check, fault drain, 3458A `TEMP?` / `ACAL`, pre-run constant backup.
     PreflightAndBackup,
     /// Step 1: Zero calibration (`CAL_ZERO`) — required every 30 days and prior to verification/range cal.
     ZeroCalibration,
-    /// Step 2: External Artifact Calibration (`CAL_TEMP`, `+10V`, `-10V`, `10kOhm`, `1Ohm`, `CAL_ADJ`, `CAL_SHIFT?`, `CAL_STORE`).
+    /// Step 2: External Artifact Adjustment for 57xx (`CAL_TEMP`, `+10V`, `-10V`, `10kOhm`, `1Ohm`, `CAL_ADJ`, `CAL_RPT? CHECK`, `CAL_STORE`).
     ExternalArtifactCal,
-    /// Step 3: Optional Wideband (`CAL_WBGAIN` / `CAL_WBFLAT`) and 5725A Amplifier (`BOOST`) calibration.
+    /// Step 3: Optional Wideband (`CAL_WBGAIN` / `CAL_WBFLAT`) and 5725A Amplifier (`BOOST`) checks.
     WidebandAndBoostCal,
-    /// Step 4: Closed-loop per-range multiplier adjustment (`TW1..TW60` via `CAL_RNG ... STORE`) against HP 3458A.
+    /// Step 4: Per-range adjustment for 57xx (`TW1..TW60` via `CAL_RNG ... STORE`) against HP 3458A.
     RangeAdjustment,
-    /// Step 5: Performance verification (SM Tables 3-16, 3-18, 3-20, 3-22/23) against live `UNCERT?` + 3458A TUR.
+    /// Step 5: Performance verification (Basic 3458A standard or Extended 752A / 5790A / Shunt standards).
     PerformanceVerification,
+    /// Dedicated HP / Agilent / Keysight 3458A external artifact adjustment (`CAL 0`, `CAL 10`, `CAL 10E3`, `CALSTR`).
+    Meter3458AArtifactCal,
 }
 
-/// Bench test-lead or multi-conductor harness style between the Fluke 5700/5720/5730A (MFC)
-/// and the HP / Agilent / Keysight 3458A.
+/// Primary metrology operation mode in `57xxCal`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationMode {
+    /// Verification of 5700A/5720A/5730A directly against a characterized golden 3458A as standard.
+    #[default]
+    BasicCalibration,
+    /// Verification using external primary/transfer standards (`752A` divider + null-meter / 3458A,
+    /// `5790A` for ACV up to 1000 V, fixed standard resistors / shunts for current & `5725A`).
+    ExtendedCalibration,
+    /// Fluke 5700A/5720A/5730A internal zero (`CAL_ZERO`) + external `10 V`, `10 kΩ`, `1 Ω` artifact adjustment.
+    ArtifactAdjustment57xx,
+    /// Full per-range adjustment of 5700A/5720A/5730A range constants (`CAL_RNG ... STORE`).
+    FullRangeAdjustment57xx,
+    /// External artifact adjustment of the HP / Agilent / Keysight 3458A (`CAL 0`, `10 V`, `10 kΩ`).
+    ArtifactAdjustment3458A,
+}
+
+impl OperationMode {
+    pub const ALL: [Self; 5] = [
+        Self::BasicCalibration,
+        Self::ExtendedCalibration,
+        Self::ArtifactAdjustment57xx,
+        Self::FullRangeAdjustment57xx,
+        Self::ArtifactAdjustment3458A,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::BasicCalibration => "Basic Calibration",
+            Self::ExtendedCalibration => "Extended Calibration",
+            Self::ArtifactAdjustment57xx => "Artifact Adjustment for 57xx",
+            Self::FullRangeAdjustment57xx => "Full range-adjustment for 57xx",
+            Self::ArtifactAdjustment3458A => "Artifact adjustment for 3458A",
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::BasicCalibration => "VERIFY • 3458A STD",
+            Self::ExtendedCalibration => "VERIFY • 752A / 5790A / SHUNTS",
+            Self::ArtifactAdjustment57xx => "ADJUST 57XX • 10V / 10K / 1R",
+            Self::FullRangeAdjustment57xx => "ADJUST 57XX • CAL_RNG",
+            Self::ArtifactAdjustment3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
+        }
+    }
+
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::BasicCalibration => {
+                "Verifies 57xx output ranges directly against a characterized golden 3458A standard. Read-only (no EEPROM writes)."
+            }
+            Self::ExtendedCalibration => {
+                "Verifies 57xx using fixed standards & transfer setups (752A + 3458A / null-meter for DCV, 5790A for ACV, fixed resistors/shunts for DCI/ACI & 5725A)."
+            }
+            Self::ArtifactAdjustment57xx => {
+                "Backs up 57xx constants, runs CAL_ZERO, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE."
+            }
+            Self::FullRangeAdjustment57xx => {
+                "Backs up 57xx constants, runs CAL_ZERO, and adjusts per-range constants (CAL_RNG / INCR / STORE) against the 3458A with As-Found & As-Left records."
+            }
+            Self::ArtifactAdjustment3458A => {
+                "Backs up 3458A CAL? constants, guides 4-wire zero short (CAL 0), 10 V DC standard (CAL 10), and 10 kΩ standard (CAL 10E3), then logs constant shifts."
+            }
+        }
+    }
+
+    pub const fn writes_nvm(self) -> bool {
+        matches!(
+            self,
+            Self::ArtifactAdjustment57xx
+                | Self::FullRangeAdjustment57xx
+                | Self::ArtifactAdjustment3458A
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CableHarnessMode {
-    /// Separate 2-wire voltage, 4-wire Kelvin resistance, and `MFC AUX -> 3458A I` lead setups.
     #[default]
     IndividualLeads,
-    /// 5-conductor "pentahose" bundle (`OUTPUT HI/LO`, `SENSE HI/LO`, and `MFC AUX -> 3458A AMPS I`)
-    /// covering `DCV <= 200 V`, `ACV <= 140 V RMS`, `OHM`, and `DCI/ACI <= 1.05 A` without swapping leads.
     Pentahose5Wire,
-    /// 6-conductor "hexahose" bundle adding `MFC V-GUARD` / braided shield ground -> `3458A GUARD`.
     Hexahose6WireGuard,
 }
 
@@ -60,13 +133,13 @@ impl CableHarnessMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::IndividualLeads => "Individual Leads (2W / 4W / AUX)",
-            Self::Pentahose5Wire => "5-Wire Pentahose (AUX -> 3458A I)",
-            Self::Hexahose6WireGuard => "6-Wire Hexahose (+ Guard / Shield)",
+            Self::Pentahose5Wire => "5-Wire Harness (Output + Sense + AUX)",
+            Self::Hexahose6WireGuard => "6-Wire Guarded Harness (+ Guard)",
         }
     }
 }
 
-/// Physical lead-connection group requiring an explicit operator confirmation gate before switching.
+/// Physical lead-connection group requiring an explicit operator confirmation prompt before switching.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum WiringGroup {
     /// Disconnected / open terminals (used for `CAL_ZERO` and internal `CAL_ADJ`).
@@ -84,11 +157,23 @@ pub enum WiringGroup {
     DmmResistance4WLeads,
     /// 5700/5720A `AUX CURRENT` + `LO` to 3458A `AMPS (I)` terminal (`<= 1.05 A`) or precision shunt (`> 1.05 A`).
     DmmCurrentLeads { external_shunt_ohms: Option<f64> },
-    /// 5-conductor "pentahose" umbilical (`OUTPUT HI/LO`, `SENSE HI/LO`, plus `MFC AUX -> 3458A AMPS I`)
+    /// 5-conductor combined harness (`OUTPUT HI/LO`, `SENSE HI/LO`, plus `MFC AUX -> 3458A AMPS I`)
     /// for hands-free `DCV <= 200 V`, `ACV <= 140 V RMS`, `OHM`, and `DCI/ACI <= 1.05 A`.
     DmmPentahose5Wire,
-    /// 6-conductor "hexahose" umbilical (5-wire pentahose plus `MFC V-GUARD / Shield -> 3458A GUARD`).
+    /// 6-conductor guarded harness (5-wire harness plus `MFC V-GUARD / Shield -> 3458A GUARD`).
     DmmHexahose6Wire,
+    /// 2-wire guarded high-resistance setup (`10 MΩ`, `19 MΩ`, `100 MΩ`: `OUTPUT HI/LO` + `V-GUARD` -> `3458A INPUT HI/LO` + `GUARD` with `SENSE` & `AUX` disconnected).
+    DmmHighResistance2WGuarded,
+    /// Extended Calibration: Fluke 752A Reference Divider (`10:1` at 100 V, `100:1` at 1000 V) feeding 3458A / null detector.
+    Extended752ADivider { ratio_100_to_1: bool },
+    /// Extended Calibration: Fluke 5790A AC Measurement Standard (`INPUT` or `HV INPUT` up to 1000 V AC).
+    Extended5790AAcv { high_voltage_input: bool },
+    /// HP 3458A 4-terminal low-thermal zero short (`CAL 0` on Front or Rear terminals).
+    Meter3458AZeroShort { rear_terminals: bool },
+    /// HP 3458A external 10 V DC standard (`732B` / `732C` -> 3458A `INPUT HI/LO` for `CAL 10`).
+    Meter3458AArtifact10V,
+    /// HP 3458A external 10 kΩ 4-wire resistance standard (`742A-10k` / `SR104` -> 3458A `INPUT` + `SENSE` for `CAL 10E3`).
+    Meter3458AArtifact10k,
 }
 
 impl WiringGroup {
@@ -200,14 +285,45 @@ pub fn student_t_crit_99(df: f64) -> f64 {
     z + (z3 + z) / (4.0 * df) + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * df * df)
 }
 
+/// ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict for a single calibration/verification point.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ConformanceVerdict {
+    #[default]
+    Pass,
+    ConditionalPass,
+    IndeterminateLowTur,
+    ConditionalFail,
+    Fail,
+    NotTested,
+}
+
+impl ConformanceVerdict {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::ConditionalPass => "PASS*",
+            Self::IndeterminateLowTur => "INDET",
+            Self::ConditionalFail => "FAIL*",
+            Self::Fail => "FAIL",
+            Self::NotTested => "SKIP",
+        }
+    }
+}
+
 /// Statistical summary of a multi-reading measurement burst (`NReads` at `NPLC`),
 /// using Hampel/MAD + leave-one-out studentized outlier detection (unmasked at `N <= 8`)
 /// and a two-sided Student-`t` regression test for intra-burst settling drift.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleBurstStats {
     pub nominal: f64,
+    #[serde(default)]
+    pub is_zero_nominal: bool,
     pub readings: Vec<f64>,
     pub errors_ppm: Vec<f64>,
+    #[serde(default)]
+    pub discarded_readings: Vec<f64>,
+    #[serde(default)]
+    pub discarded_errors_ppm: Vec<f64>,
     pub mean: f64,
     pub mean_ppm: f64,
     pub stdev_ppm: f64,
@@ -217,6 +333,10 @@ pub struct SampleBurstStats {
     pub coverage_k95: f64,
     #[serde(default)]
     pub expanded_u_k2_ppm: f64,
+    /// Combined expanded ($k=2$, 95%) measurement uncertainty combining the reference DMM/standard
+    /// specification uncertainty $U_{\text{ref}}$ and Type A repeatability of the mean.
+    #[serde(default)]
+    pub full_meas_uncert_ppm: Option<f64>,
     #[serde(default)]
     pub trimmed_mean_ppm: f64,
     pub slope_ppm_per_read: f64,
@@ -224,43 +344,113 @@ pub struct SampleBurstStats {
     pub slope_t_stat: f64,
     pub is_trending: bool,
     pub outlier_indices: Vec<usize>,
+    #[serde(default)]
+    pub outlier_free_mean: f64,
+    #[serde(default)]
+    pub outlier_free_stdev_ppm: f64,
 }
 
 impl SampleBurstStats {
+    /// Rejects the first `discard_first` readings (clamped so at least 1 sample remains when
+    /// `all_readings` is non-empty) and computes full statistics + GUM combined uncertainty
+    /// (`U_meas = sqrt(U_ref^2 + U_typeA^2)`).
+    pub fn compute_with_discard(
+        nominal: f64,
+        all_readings: Vec<f64>,
+        discard_first: usize,
+        ref_uncert_ppm: Option<f64>,
+    ) -> Self {
+        let eff_discard = if all_readings.len() <= 1 {
+            0
+        } else {
+            discard_first.min(all_readings.len() - 1)
+        };
+        let discarded_readings = all_readings[..eff_discard].to_vec();
+        let discarded_errors_ppm: Vec<f64> = if nominal.abs() > 1e-15 {
+            discarded_readings
+                .iter()
+                .map(|&r| ((r - nominal) / nominal.abs()) * 1e6)
+                .collect()
+        } else {
+            vec![0.0; discarded_readings.len()]
+        };
+        let kept = all_readings[eff_discard..].to_vec();
+        let mut stats = Self::compute(nominal, kept);
+        stats.discarded_readings = discarded_readings;
+        stats.discarded_errors_ppm = discarded_errors_ppm;
+
+        if let Some(u_ref) = ref_uncert_ppm {
+            // Type B reference standard limit L_ref is treated as a 95% (k=2) expanded specification -> u_B = L_ref / 2.0
+            let u_b = u_ref / 2.0;
+            // Type A repeatability of the mean has standard uncertainty u_A = stdev / sqrt(n) with df_A = n - 1
+            let n = stats.readings.len();
+            let u_a = if n >= 2 {
+                stats.outlier_free_stdev_ppm / (n as f64).sqrt()
+            } else {
+                0.0
+            };
+
+            // Combine standard uncertainties in quadrature
+            let u_c = u_b.hypot(u_a);
+
+            // Welch-Satterthwaite effective degrees of freedom
+            let nu_eff = if u_a > 0.0 && n >= 2 {
+                u_c.powi(4) / (u_a.powi(4) / ((n - 1) as f64))
+            } else {
+                1e9
+            };
+
+            let k_eff = student_t_crit_95(nu_eff).max(2.0);
+            stats.full_meas_uncert_ppm = Some(k_eff * u_c);
+        } else {
+            stats.full_meas_uncert_ppm = None;
+        }
+        stats
+    }
+
     pub fn compute(nominal: f64, readings: Vec<f64>) -> Self {
         let n = readings.len();
         if n == 0 {
             return Self {
                 nominal,
+                is_zero_nominal: nominal == 0.0,
                 readings,
                 errors_ppm: Vec::new(),
+                discarded_readings: Vec::new(),
+                discarded_errors_ppm: Vec::new(),
                 mean: 0.0,
                 mean_ppm: 0.0,
                 stdev_ppm: 0.0,
                 sem_ppm: 0.0,
                 coverage_k95: 0.0,
                 expanded_u_k2_ppm: 0.0,
+                full_meas_uncert_ppm: None,
                 trimmed_mean_ppm: 0.0,
                 slope_ppm_per_read: 0.0,
                 slope_t_stat: 0.0,
                 is_trending: false,
                 outlier_indices: Vec::new(),
+                outlier_free_mean: 0.0,
+                outlier_free_stdev_ppm: 0.0,
             };
         }
-        // For zero nominal setpoints (e.g. `OHM0` 4W short or `0 V`), express deviations in
-        // micro-units (`µV` / `µΩ`) so noise, drift, and outlier tests remain fully active.
-        let errors_ppm: Vec<f64> = if nominal.abs() > 1e-15 {
+        let is_zero = nominal.abs() <= 1e-15;
+        let errors_ppm: Vec<f64> = if !is_zero {
             readings
                 .iter()
                 .map(|&r| ((r - nominal) / nominal.abs()) * 1e6)
                 .collect()
         } else {
-            readings.iter().map(|&r| (r - nominal) * 1e6).collect()
+            readings.iter().map(|_| 0.0).collect()
         };
         let nf = n as f64;
         let mean = readings.iter().sum::<f64>() / nf;
-        let mean_ppm = errors_ppm.iter().sum::<f64>() / nf;
-        let stdev_ppm = if n >= 2 {
+        let mean_ppm = if !is_zero {
+            errors_ppm.iter().sum::<f64>() / nf
+        } else {
+            0.0
+        };
+        let stdev_ppm = if n >= 2 && !is_zero {
             let var = errors_ppm
                 .iter()
                 .map(|&e| (e - mean_ppm).powi(2))
@@ -278,8 +468,7 @@ impl SampleBurstStats {
         };
         let expanded_u_k2_ppm = coverage_k95 * sem_ppm;
 
-        // Student-t significance test on linear settling drift `e_i = a + b * i` (`df = n - 2`)
-        let (slope_ppm_per_read, slope_t_stat, is_trending) = if n >= 4 {
+        let (slope_ppm_per_read, slope_t_stat, is_trending) = if n >= 4 && !is_zero {
             let x_mean = ((n - 1) as f64) * 0.5;
             let x_var: f64 = (0..n).map(|i| ((i as f64) - x_mean).powi(2)).sum();
             let slope = if x_var > 0.0 {
@@ -291,10 +480,7 @@ impl SampleBurstStats {
                 0.0
             };
             let sse: f64 = (0..n)
-                .map(|i| {
-                    let pred = mean_ppm + slope * ((i as f64) - x_mean);
-                    (errors_ppm[i] - pred).powi(2)
-                })
+                .map(|i| (errors_ppm[i] - (mean_ppm + slope * ((i as f64) - x_mean))).powi(2))
                 .sum();
             let s_res = (sse / ((n - 2) as f64)).sqrt();
             let se_slope = if x_var > 0.0 {
@@ -310,24 +496,35 @@ impl SampleBurstStats {
                 0.0
             };
             let t_crit = student_t_crit_99((n - 2) as f64);
-            let total_sweep = slope.abs() * ((n - 1) as f64);
-            let trending = t_stat.abs() > t_crit && total_sweep > 1.5 * s_res.max(1e-9);
+            let trending =
+                t_stat.abs() > t_crit && slope.abs() * ((n - 1) as f64) > 1.5 * s_res.max(1e-9);
             (slope, t_stat, trending)
         } else {
             (0.0, 0.0, false)
         };
 
-        // Unmasked Hampel / Modified-Z outlier detector (`3.5 * 1.4826 * MAD`) + leave-one-out
-        // studentized fallback when quantized readings yield `MAD == 0` (`N >= 4`).
-        let outlier_indices = if n >= 4 && stdev_ppm > 1e-12 {
-            let mut sorted = errors_ppm.clone();
+        let work_vals: Vec<f64> = if !is_zero {
+            errors_ppm.clone()
+        } else {
+            readings.iter().map(|&r| (r - mean) * 1e6).collect()
+        };
+        let work_stdev = if !is_zero {
+            stdev_ppm
+        } else if n >= 2 {
+            (work_vals.iter().map(|&v| v * v).sum::<f64>() / ((n - 1) as f64)).sqrt()
+        } else {
+            0.0
+        };
+
+        let outlier_indices = if n >= 4 && work_stdev > 1e-12 {
+            let mut sorted = work_vals.clone();
             sorted.sort_by(|a, b| a.total_cmp(b));
             let med = if n % 2 == 1 {
                 sorted[n / 2]
             } else {
                 0.5 * (sorted[n / 2 - 1] + sorted[n / 2])
             };
-            let mut abs_devs: Vec<f64> = errors_ppm.iter().map(|&e| (e - med).abs()).collect();
+            let mut abs_devs: Vec<f64> = work_vals.iter().map(|&e| (e - med).abs()).collect();
             abs_devs.sort_by(|a, b| a.total_cmp(b));
             let mad = if n % 2 == 1 {
                 abs_devs[n / 2]
@@ -335,26 +532,39 @@ impl SampleBurstStats {
                 0.5 * (abs_devs[n / 2 - 1] + abs_devs[n / 2])
             };
             let sigma_mad = 1.4826 * mad;
-            errors_ppm
+            let total_sum: f64 = work_vals.iter().sum();
+            let loo_crit = student_t_crit_99((n - 2).max(1) as f64) * 1.25;
+            work_vals
                 .iter()
                 .enumerate()
-                .filter_map(|(i, &e)| {
+                .filter_map(|(i, &v)| {
+                    let rem_n = (n - 1) as f64;
+                    let rem_mean = (total_sum - v) / rem_n;
+                    let rem_var = work_vals
+                        .iter()
+                        .enumerate()
+                        .filter(|&(j, _)| j != i)
+                        .map(|(_, &x)| (x - rem_mean).powi(2))
+                        .sum::<f64>()
+                        / ((n - 2).max(1) as f64);
+                    let se_del = (rem_var * (1.0 + 1.0 / rem_n)).sqrt();
+                    let phys_glitch = (v - rem_mean).abs() > 2.0;
+                    let loo_flag = phys_glitch
+                        && if se_del > 1e-12 {
+                            (v - rem_mean).abs() > loo_crit * se_del
+                        } else {
+                            (v - rem_mean).abs() > 1e-6
+                        };
                     if sigma_mad > 1e-12 {
-                        ((e - med).abs() > 3.5 * sigma_mad).then_some(i)
+                        let hampel_z = (v - med).abs() / sigma_mad;
+                        let flagged = (hampel_z > 4.5 && loo_flag)
+                            || (n >= 6
+                                && phys_glitch
+                                && hampel_z > 8.0
+                                && (v - med).abs() > 1.8 * work_stdev);
+                        flagged.then_some(i)
                     } else {
-                        // Leave-one-out mean & stdev when >=50% of burst readings are identical
-                        let rem_n = (n - 1) as f64;
-                        let rem_mean = (errors_ppm.iter().sum::<f64>() - e) / rem_n;
-                        let rem_var = errors_ppm
-                            .iter()
-                            .enumerate()
-                            .filter(|&(j, _)| j != i)
-                            .map(|(_, &v)| (v - rem_mean).powi(2))
-                            .sum::<f64>()
-                            / ((n - 2).max(1) as f64);
-                        let rem_sd = rem_var.sqrt().max(1e-9);
-                        ((e - rem_mean).abs() > 5.0 * rem_sd && (e - rem_mean).abs() > 1e-6)
-                            .then_some(i)
+                        loo_flag.then_some(i)
                     }
                 })
                 .collect()
@@ -374,21 +584,51 @@ impl SampleBurstStats {
             kept.iter().sum::<f64>() / (kept.len() as f64)
         };
 
+        let (outlier_free_mean, outlier_free_stdev_ppm) =
+            if outlier_indices.is_empty() || outlier_indices.len() >= n {
+                (mean, stdev_ppm)
+            } else {
+                let kept_r: Vec<f64> = readings
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !outlier_indices.contains(i))
+                    .map(|(_, &v)| v)
+                    .collect();
+                let kept_e: Vec<f64> = errors_ppm
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !outlier_indices.contains(i))
+                    .map(|(_, &v)| v)
+                    .collect();
+                let k_n = kept_r.len() as f64;
+                let m = kept_r.iter().sum::<f64>() / k_n;
+                let m_ppm = kept_e.iter().sum::<f64>() / k_n;
+                let s_ppm =
+                    (kept_e.iter().map(|&e| (e - m_ppm).powi(2)).sum::<f64>() / (k_n - 1.0)).sqrt();
+                (m, s_ppm)
+            };
+
         Self {
             nominal,
+            is_zero_nominal: is_zero,
             readings,
             errors_ppm,
+            discarded_readings: Vec::new(),
+            discarded_errors_ppm: Vec::new(),
             mean,
             mean_ppm,
             stdev_ppm,
             sem_ppm,
             coverage_k95,
             expanded_u_k2_ppm,
+            full_meas_uncert_ppm: None,
             trimmed_mean_ppm,
             slope_ppm_per_read,
             slope_t_stat,
             is_trending,
             outlier_indices,
+            outlier_free_mean,
+            outlier_free_stdev_ppm,
         }
     }
 }
@@ -431,8 +671,10 @@ pub struct WebSecurityConfig {
     /// Socket bind address (`"127.0.0.1:6380"` for localhost only, or `"0.0.0.0:6380"` for all interfaces).
     pub bind_addr: String,
     /// Per-config salt (`hex`) used when hashing the operator's control unlock PIN.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pin_salt_hex: String,
     /// Salted `SHA-256` digest (`hex`) of the operator's control unlock PIN (`None` = no PIN set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_sha256_hex: Option<String>,
 }
 
@@ -450,6 +692,13 @@ impl Default for WebSecurityConfig {
 }
 
 impl WebSecurityConfig {
+    pub fn redacted_for_export(&self) -> Self {
+        let mut clone = self.clone();
+        clone.pin_sha256_hex = None;
+        clone.pin_salt_hex = String::new();
+        clone
+    }
+
     pub fn has_pin(&self) -> bool {
         self.pin_sha256_hex
             .as_ref()
