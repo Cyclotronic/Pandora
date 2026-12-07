@@ -24,6 +24,9 @@ pub struct Palette {
     pub card_bg: Color32,
     pub card_alt_bg: Color32,
     pub readout_bg: Color32,
+    pub plot_bg: Color32,
+    pub plot_grid: Color32,
+    pub cyan: Color32,
     pub border: Color32,
     pub border_strong: Color32,
     pub text_primary: Color32,
@@ -53,6 +56,9 @@ impl Palette {
                 card_bg: Color32::from_rgb(19, 27, 42),
                 card_alt_bg: Color32::from_rgb(14, 20, 32),
                 readout_bg: Color32::from_rgb(6, 9, 15),
+                plot_bg: Color32::from_rgb(10, 14, 21),
+                plot_grid: Color32::from_rgb(26, 33, 46), // ~10% subtle luminosity step above plot_bg
+                cyan: Color32::from_rgb(56, 224, 248),
                 border: Color32::from_rgb(46, 63, 90),
                 border_strong: Color32::from_rgb(90, 114, 148),
                 text_primary: Color32::from_rgb(248, 250, 252),
@@ -80,6 +86,9 @@ impl Palette {
                 card_bg: Color32::from_rgb(255, 255, 255),
                 card_alt_bg: Color32::from_rgb(238, 243, 249),
                 readout_bg: Color32::from_rgb(13, 19, 31),
+                plot_bg: Color32::from_rgb(255, 255, 255),
+                plot_grid: Color32::from_rgb(233, 237, 244), // Subtle grid ~10% step below white plot_bg
+                cyan: Color32::from_rgb(2, 132, 199),
                 border: Color32::from_rgb(143, 161, 184),
                 border_strong: Color32::from_rgb(71, 85, 105),
                 text_primary: Color32::from_rgb(9, 14, 23),
@@ -520,19 +529,69 @@ pub fn begin_plot_safe_scroll_area(ui: &egui::Ui) -> egui::ScrollArea {
         .enable_scrolling(!hovering)
 }
 
+/// Records the top content Y coordinate inside a `ScrollArea` so [`remaining_viewport_height`]
+/// computes scroll-invariant remaining viewport height down to the bottom of the panel.
+pub fn mark_scroll_content_origin(ui: &egui::Ui) {
+    let id = egui::Id::new("cal72_scroll_origin_y");
+    let top_y = ui.cursor().top();
+    ui.ctx().data_mut(|d| d.insert_temp(id, top_y));
+}
+
+/// Returns the scroll-invariant remaining vertical height (`px`) from the current cursor position
+/// down to the bottom of the active viewport (`clip_rect.height() - consumed_above`).
+pub fn remaining_viewport_height(ui: &egui::Ui) -> f32 {
+    let origin_id = egui::Id::new("cal72_scroll_origin_y");
+    let origin_y = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(origin_id))
+        .unwrap_or_else(|| ui.clip_rect().top());
+    let consumed = (ui.cursor().top() - origin_y).max(0.0);
+    let viewport_h = ui.clip_rect().height();
+    if viewport_h.is_finite() && viewport_h > 80.0 {
+        (viewport_h - consumed).max(0.0)
+    } else {
+        let avail = ui.available_height();
+        if avail.is_finite() {
+            avail.max(0.0)
+        } else {
+            600.0
+        }
+    }
+}
+
+/// Scopes subtle ~10%-luminosity plot grid lines (`pal.plot_grid`) and clean plot background (`pal.plot_bg`)
+/// around `Plot::show` while keeping `fg_stroke` untouched so axis labels remain crisp.
+pub fn with_subtle_plot_grid<R>(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.scope(|ui| {
+        let vis = ui.visuals_mut();
+        vis.extreme_bg_color = pal.plot_bg;
+        vis.widgets.noninteractive.bg_fill = pal.plot_bg;
+        vis.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.plot_grid);
+        add_contents(ui)
+    })
+    .inner
+}
+
 /// Configures an `egui_plot::Plot` with full independent 2D zoom, drag, axis-drag, and right-drag box-zoom,
-/// without inner legend clutter.
+/// disabling built-in 100%-opacity grid lines and free-space cursor crosshairs so ~10% subtle grid marks
+/// and nearest-datapoint cursor snapping control the canvas cleanly.
 pub fn interactive_plot(id_str: &'static str, nonce: u64) -> egui_plot::Plot<'static> {
     egui_plot::Plot::new((id_str, nonce))
         .allow_zoom([true, true])
         .allow_drag([true, true])
         .allow_boxed_zoom(true)
         .allow_scroll(false)
-        .show_background(false)
-        .show_grid([true, true])
+        .show_x(false)
+        .show_y(false)
+        .show_background(true)
+        .show_grid([false, false])
 }
 
-/// Applies initial preset/custom `[X, Y]` bounds once per `nonce`, and enables direct mouse-wheel zoom
+/// Applies initial preset/custom `[X, Y]` bounds, and enables direct mouse-wheel zoom
 /// (`Wheel` = 2D zoom, `Shift+Wheel` = X-only zoom, `Alt+Wheel` = Y-only zoom) when hovering the plot.
 pub fn apply_plot_zoom_and_preset_bounds(
     plot_ui: &mut egui_plot::PlotUi<'_>,
@@ -543,34 +602,55 @@ pub fn apply_plot_zoom_and_preset_bounds(
     preset_x: Option<(f64, f64)>,
     preset_y: Option<(f64, f64)>,
 ) {
-    if preset_x.is_some() || preset_y.is_some() {
-        let init_key = egui::Id::new((id_str, "bounds_applied", nonce));
-        let already = plot_ui
+    apply_plot_zoom_and_bounds_inner(
+        plot_ui, id_str, nonce, fallback_x, fallback_y, preset_x, preset_y, false,
+    );
+}
+
+/// Same as [`apply_plot_zoom_and_preset_bounds`] for elapsed-time X axes (`Days` / `Hours`),
+/// guaranteeing X bounds originate at `>= 0.0` with no negative-day padding (`-5..-1` days).
+pub fn apply_time_plot_zoom_and_bounds(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    id_str: &'static str,
+    nonce: u64,
+    fallback_x: (f64, f64),
+    fallback_y: (f64, f64),
+    preset_x: Option<(f64, f64)>,
+    preset_y: Option<(f64, f64)>,
+) {
+    apply_plot_zoom_and_bounds_inner(
+        plot_ui, id_str, nonce, fallback_x, fallback_y, preset_x, preset_y, true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_plot_zoom_and_bounds_inner(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    _id_str: &'static str,
+    nonce: u64,
+    fallback_x: (f64, f64),
+    fallback_y: (f64, f64),
+    preset_x: Option<(f64, f64)>,
+    preset_y: Option<(f64, f64)>,
+    clamp_x_non_negative: bool,
+) {
+    let user_zoom_key = egui::Id::new(("cal72_user_zoomed", nonce));
+    let resp = plot_ui.response().clone();
+    if resp.double_clicked() {
+        plot_ui
             .ctx()
-            .data(|d| d.get_temp::<bool>(init_key).unwrap_or(false));
-        if !already {
-            let (mut x0, mut x1) = preset_x.unwrap_or(fallback_x);
-            let (mut y0, mut y1) = preset_y.unwrap_or(fallback_y);
-            if (x1 - x0).abs() < 1e-6 {
-                x0 -= 0.5;
-                x1 += 0.5;
-            }
-            if (y1 - y0).abs() < 1e-6 {
-                y0 -= 0.5;
-                y1 += 0.5;
-            }
-            if x1 < x0 {
-                std::mem::swap(&mut x0, &mut x1);
-            }
-            if y1 < y0 {
-                std::mem::swap(&mut y0, &mut y1);
-            }
-            plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max([x0, y0], [x1, y1]));
-            plot_ui.ctx().data_mut(|d| d.insert_temp(init_key, true));
-        }
+            .data_mut(|d| d.insert_temp(user_zoom_key, false));
+    } else if resp.dragged() || resp.drag_stopped() {
+        plot_ui
+            .ctx()
+            .data_mut(|d| d.insert_temp(user_zoom_key, true));
     }
 
-    if plot_ui.response().hovered() {
+    let mut user_zoomed = plot_ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(user_zoom_key).unwrap_or(false));
+
+    if resp.hovered() {
         let hover_id = egui::Id::new("cal72_hovering_any_plot");
         plot_ui.ctx().data_mut(|d| d.insert_temp(hover_id, true));
 
@@ -578,6 +658,10 @@ pub fn apply_plot_zoom_and_preset_bounds(
             .ctx()
             .input(|i| (i.smooth_scroll_delta.y, i.modifiers));
         if !modifiers.ctrl && !modifiers.command && scroll_y.abs() > 0.1 {
+            user_zoomed = true;
+            plot_ui
+                .ctx()
+                .data_mut(|d| d.insert_temp(user_zoom_key, true));
             let b = plot_ui.plot_bounds();
             let min = b.min();
             let max = b.max();
@@ -591,13 +675,259 @@ pub fn apply_plot_zoom_and_preset_bounds(
                 let factor = ((scroll_y as f64) * 0.0038).exp().clamp(0.72, 1.38);
                 let sx = if modifiers.alt { 1.0 } else { 1.0 / factor };
                 let sy = if modifiers.shift { 1.0 } else { 1.0 / factor };
-                let nx0 = anchor[0] - (anchor[0] - min[0]) * sx;
-                let nx1 = anchor[0] + (max[0] - anchor[0]) * sx;
+                let mut nx0 = anchor[0] - (anchor[0] - min[0]) * sx;
+                let mut nx1 = anchor[0] + (max[0] - anchor[0]) * sx;
                 let ny0 = anchor[1] - (anchor[1] - min[1]) * sy;
                 let ny1 = anchor[1] + (max[1] - anchor[1]) * sy;
+                if clamp_x_non_negative && preset_x.is_none() && nx0 < 0.0 {
+                    nx0 = 0.0;
+                    nx1 = nx1.max(1e-4);
+                }
                 plot_ui
                     .set_plot_bounds(egui_plot::PlotBounds::from_min_max([nx0, ny0], [nx1, ny1]));
+                draw_subtle_grid_marks(plot_ui);
+                return;
             }
         }
+    }
+
+    if !user_zoomed {
+        let (mut x0, mut x1) = preset_x.unwrap_or(fallback_x);
+        let (mut y0, mut y1) = preset_y.unwrap_or(fallback_y);
+        if !x0.is_finite() || !x1.is_finite() {
+            x0 = 0.0;
+            x1 = 1.0;
+        }
+        if !y0.is_finite() || !y1.is_finite() {
+            y0 = -0.5;
+            y1 = 0.5;
+        }
+        if x1 < x0 {
+            std::mem::swap(&mut x0, &mut x1);
+        }
+        if y1 < y0 {
+            std::mem::swap(&mut y0, &mut y1);
+        }
+        if clamp_x_non_negative && preset_x.is_none() {
+            x0 = x0.max(0.0);
+            if (x1 - x0).abs() < 1e-6 {
+                x1 = x0 + 0.1;
+            }
+        } else if (x1 - x0).abs() < 1e-6 {
+            x0 -= 0.5;
+            x1 += 0.5;
+        }
+        if (y1 - y0).abs() < 1e-6 {
+            y0 -= 0.5;
+            y1 += 0.5;
+        }
+        plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max([x0, y0], [x1, y1]));
+    } else if clamp_x_non_negative && preset_x.is_none() {
+        let b = plot_ui.plot_bounds();
+        let min = b.min();
+        let max = b.max();
+        if min[0].is_finite() && max[0].is_finite() && min[0] < 0.0 {
+            let span_x = (max[0] - min[0]).max(1e-4);
+            plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(
+                [0.0, min[1]],
+                [span_x, max[1]],
+            ));
+        }
+    }
+    draw_subtle_grid_marks(plot_ui);
+}
+
+pub fn draw_subtle_grid_marks(plot_ui: &mut egui_plot::PlotUi<'_>) {
+    let b = plot_ui.plot_bounds();
+    let min = b.min();
+    let max = b.max();
+    if !min[0].is_finite()
+        || !max[0].is_finite()
+        || !min[1].is_finite()
+        || !max[1].is_finite()
+        || max[0] <= min[0]
+        || max[1] <= min[1]
+    {
+        return;
+    }
+    let rect = plot_ui.response().rect;
+    let w_px = (rect.width().max(80.0)) as f64;
+    let h_px = (rect.height().max(80.0)) as f64;
+    let dark = plot_ui.ctx().style().visuals.dark_mode;
+    let major_col = if dark {
+        Color32::from_rgba_unmultiplied(226, 232, 240, 28) // ~11% subtle major grid
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 26)
+    };
+    let minor_col = if dark {
+        Color32::from_rgba_unmultiplied(226, 232, 240, 14) // ~5.5% subtle minor grid
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 13)
+    };
+
+    let spacer = egui_plot::log_grid_spacer(10);
+    let span_x = (max[0] - min[0]).max(1e-12);
+    let x_marks = spacer(egui_plot::GridInput {
+        bounds: (min[0], max[0]),
+        base_step_size: (span_x / w_px) * 18.0,
+    });
+    let max_x_step = x_marks.iter().map(|m| m.step_size).fold(0.0_f64, f64::max);
+    for m in x_marks {
+        if m.value > min[0] && m.value < max[0] {
+            let spacing_px = (m.step_size / span_x) * w_px;
+            if spacing_px < 22.0 {
+                continue;
+            }
+            let col = if m.step_size >= max_x_step * 0.5 || spacing_px >= 90.0 {
+                major_col
+            } else {
+                minor_col
+            };
+            plot_ui.vline(
+                egui_plot::VLine::new(m.value)
+                    .color(col)
+                    .width(1.0_f32)
+                    .allow_hover(false),
+            );
+        }
+    }
+
+    let span_y = (max[1] - min[1]).max(1e-12);
+    let y_marks = spacer(egui_plot::GridInput {
+        bounds: (min[1], max[1]),
+        base_step_size: (span_y / h_px) * 18.0,
+    });
+    let max_y_step = y_marks.iter().map(|m| m.step_size).fold(0.0_f64, f64::max);
+    for m in y_marks {
+        if m.value > min[1] && m.value < max[1] {
+            let spacing_px = (m.step_size / span_y) * h_px;
+            if spacing_px < 20.0 {
+                continue;
+            }
+            let col = if m.step_size >= max_y_step * 0.5 || spacing_px >= 70.0 {
+                major_col
+            } else {
+                minor_col
+            };
+            plot_ui.hline(
+                egui_plot::HLine::new(m.value)
+                    .color(col)
+                    .width(1.0_f32)
+                    .allow_hover(false),
+            );
+        }
+    }
+}
+
+/// Candidate datapoint slice for exact cursor snapping inside [`snap_plot_cursor`].
+pub struct SnapSeries<'a> {
+    pub name: &'a str,
+    pub points: &'a [[f64; 2]],
+    pub color: Color32,
+}
+
+/// Nearest real datapoint selected when hovering a scientific plot.
+#[derive(Debug, Clone)]
+pub struct SnappedDatapoint {
+    pub series_name: String,
+    pub x: f64,
+    pub y: f64,
+    pub color: Color32,
+}
+
+/// Finds the nearest actual datapoint `(x_i, y_i)` in normalized screen-pixel coordinates when
+/// hovering `plot_ui`, and draws a crisp cyan ring + center dot directly on that datapoint.
+pub fn snap_plot_cursor(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    pal: &Palette,
+    series: &[SnapSeries<'_>],
+) -> Option<SnappedDatapoint> {
+    if !plot_ui.response().hovered() {
+        return None;
+    }
+    let ptr = plot_ui.pointer_coordinate()?;
+    let b = plot_ui.plot_bounds();
+    let min = b.min();
+    let max = b.max();
+    let span_x = (max[0] - min[0]).abs().max(1e-12);
+    let span_y = (max[1] - min[1]).abs().max(1e-12);
+    let rect = plot_ui.response().rect;
+    let w_px = (rect.width().max(1.0)) as f64;
+    let h_px = (rect.height().max(1.0)) as f64;
+
+    let mut best: Option<(f64, &str, [f64; 2], Color32)> = None;
+    for s in series {
+        for &pt in s.points {
+            if !pt[0].is_finite() || !pt[1].is_finite() {
+                continue;
+            }
+            if pt[0] < min[0] - 0.03 * span_x
+                || pt[0] > max[0] + 0.03 * span_x
+                || pt[1] < min[1] - 0.03 * span_y
+                || pt[1] > max[1] + 0.03 * span_y
+            {
+                continue;
+            }
+            let dx_px = ((pt[0] - ptr.x) / span_x) * w_px;
+            let dy_px = ((pt[1] - ptr.y) / span_y) * h_px;
+            let d2 = dx_px * dx_px + dy_px * dy_px;
+            if best.map_or(true, |(best_d2, _, _, _)| d2 < best_d2) {
+                best = Some((d2, s.name, pt, s.color));
+            }
+        }
+    }
+
+    let (_, name, [nx, ny], col) = best?;
+    plot_ui.points(
+        egui_plot::Points::new(vec![[nx, ny]])
+            .radius(6.5_f32)
+            .shape(egui_plot::MarkerShape::Circle)
+            .filled(false)
+            .color(pal.cyan),
+    );
+    plot_ui.points(
+        egui_plot::Points::new(vec![[nx, ny]])
+            .radius(3.0_f32)
+            .shape(egui_plot::MarkerShape::Circle)
+            .filled(true)
+            .color(pal.cyan),
+    );
+
+    Some(SnappedDatapoint {
+        series_name: name.to_string(),
+        x: nx,
+        y: ny,
+        color: col,
+    })
+}
+
+/// Renders a crisp hover tooltip anchored to the pointer for a [`SnappedDatapoint`].
+pub fn show_snapped_hover_tooltip(
+    response: egui::Response,
+    pal: &Palette,
+    snapped: Option<SnappedDatapoint>,
+    fmt_coords: impl FnOnce(f64, f64) -> String,
+) {
+    if let Some(snap) = snapped {
+        let coord_text = fmt_coords(snap.x, snap.y);
+        response.on_hover_ui_at_pointer(|ui| {
+            ui.set_max_width(300.0);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, snap.color);
+                ui.label(
+                    egui::RichText::new(&snap.series_name)
+                        .size(12.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+            });
+            ui.label(
+                egui::RichText::new(coord_text)
+                    .monospace()
+                    .size(11.8)
+                    .color(pal.text_secondary),
+            );
+        });
     }
 }

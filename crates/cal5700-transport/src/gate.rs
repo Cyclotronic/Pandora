@@ -22,7 +22,12 @@ fn check_single_subcommand(
     full_cmd: &str,
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
-    let uc = sub.to_uppercase();
+    let trimmed_sub = sub.trim();
+    if is_datron_r2d2_candidate(trimmed_sub) {
+        return check_datron_r2d2_command(trimmed_sub, full_cmd, mode);
+    }
+
+    let uc = trimmed_sub.to_uppercase();
     let tokens: Vec<&str> = uc
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -93,6 +98,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*TST?",
                 "ISR?",
                 "OUT?",
                 "RANGE?",
@@ -160,11 +166,11 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC", "NDIG", "NRDGS",
-                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
-                "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
-                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
-                "CSB",
+                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC",
+                "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND",
+                "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV",
+                "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP",
+                "MATH", "CSB",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -173,6 +179,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*TST?",
                 "ISR?",
                 "OUT?",
                 "RANGE?",
@@ -248,11 +255,11 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC", "NDIG", "NRDGS",
-                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
-                "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
-                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
-                "CSB",
+                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC",
+                "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND",
+                "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV",
+                "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP",
+                "MATH", "CSB",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -261,6 +268,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*TST?",
                 "ISR?",
                 "OUT?",
                 "RANGE?",
@@ -454,6 +462,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*TST?",
                 "ISR?",
                 "OUT?",
                 "RANGE?",
@@ -1003,6 +1012,421 @@ fn check_3458a_input_envelope(
     Ok(())
 }
 
+// ============================================================================
+// Datron 4708 / 4808 IEEE-488 ("R2D2") Deterministic Parser & Safety Gate
+// ============================================================================
+
+/// Parsed single command code from a Datron 4708 / 4808 IEEE-488 program string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DatronR2d2Token {
+    /// `K0..K7`: Output terminator format.
+    K(u8),
+    /// `L0..L3`: Scientific/engineering notation & legend format.
+    L(u8),
+    /// `Q0..Q2`: SRQ mask selection.
+    Q(u8),
+    /// `W0` (Cal Disable) / `W1` (Cal Enable).
+    W(u8),
+    /// `I<up to 16 chars>`: Aide-Memoire non-volatile calibration message (requires trailing `'='`).
+    I(String),
+    /// `O0` (Output OFF / Standby) / `O1` (Output ON / Operate).
+    O(u8),
+    /// `G0` (Local Guard) / `G1` (Remote Guard).
+    G(u8),
+    /// `D0` (3s HV delay active) / `D1` (HV delay override).
+    D(u8),
+    /// `F0..F4`: Function (`0`=DCV, `1`=ACV, `2`=DCI, `3`=ACI, `4`=Resistance).
+    F(u8),
+    /// `R0..R9`: Range (`0`=Autorange, `1..9`=fixed decade ranges).
+    R(u8),
+    /// `M[+-]?<float>`: Programmed main output value (or non-nominal `SET` value in Cal mode).
+    M(f64),
+    /// `A0..A2`: Cardinal point (`0`=Zero, `1`=+Full Range, `2`=-Full Range).
+    A(u8),
+    /// `S0` (Local Sense 2W) / `S1` (Remote Sense 4W).
+    S(u8),
+    /// `H<float>`: Programmed AC frequency in Hz.
+    H(f64),
+    /// `T0..T5`: Spot frequency cancel (`0`) or recall (`1..5`).
+    T(u8),
+    /// `C0..C5`: Autocalibration NVM / RAM computation triggers (`CAL`, `SET`, `STD`, `±0`, Lin).
+    C(u8),
+    /// `P0..P2`: Relative specification query (`24h`, `90d`, `1y`).
+    P(u8),
+    /// `U0..U5`: Lower (`0..2`) / Upper (`3..5`) absolute limit query.
+    U(u8),
+    /// `V0..V8`: State/output/frequency/status/firmware recall query.
+    V(u8),
+    /// `X0..X8`: Calibration constant store / Aide-Memoire recall query.
+    X(u8),
+}
+
+/// Returns `true` when `sub` should be evaluated by the Datron 4708/4808 R2D2 gate
+/// rather than the Fluke 57xx / HP 3458A HPL verb gate:
+/// - Any subcommand ending with `'='` (never valid in Fluke 57xx or 3458A HPL), OR
+/// - Any whitespace-free string consisting strictly of valid Datron letter+digit/float tokens
+///   (never matching `FUNC`, `OHMF`, `MREAD`, `MATH`, `MEM`, `RESET`, `RANGE`, `OFORMAT`,
+///   `OCOMP`, `OPT?`, `OUT`, `OPER`, `CAL`, `ID?`, etc.).
+pub fn is_datron_r2d2_candidate(sub: &str) -> bool {
+    let s = sub.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if s.ends_with('=') {
+        return true;
+    }
+    if s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    parse_datron_r2d2_tokens(s).is_ok()
+}
+
+/// Strictly parses a Datron 4708/4808 R2D2 command string into typed tokens.
+pub fn parse_datron_r2d2_tokens(raw: &str) -> Result<Vec<DatronR2d2Token>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty Datron R2D2 command".to_string());
+    }
+    let has_trailing_eq = trimmed.ends_with('=');
+    let body = if let Some(stripped) = trimmed.strip_suffix('=') {
+        stripped
+    } else {
+        trimmed
+    };
+    if body.contains('=') {
+        return Err("unexpected `=` before end of Datron R2D2 command".to_string());
+    }
+    if !has_trailing_eq && body.chars().any(char::is_whitespace) {
+        return Err("whitespace in untitled Datron R2D2 string without `=`".to_string());
+    }
+
+    let bytes = body.as_bytes();
+    let mut idx = 0usize;
+    let mut out = Vec::new();
+
+    while idx < bytes.len() {
+        if has_trailing_eq && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+            continue;
+        }
+        let code = (bytes[idx] as char).to_ascii_uppercase();
+        idx += 1;
+
+        let parse_bounded_digit =
+            |idx_ref: &mut usize, max_digit: u8, label: char| -> Result<u8, String> {
+                if *idx_ref >= bytes.len() || !bytes[*idx_ref].is_ascii_digit() {
+                    return Err(format!("Datron `{label}` missing digit `0..{max_digit}`"));
+                }
+                let d = bytes[*idx_ref] - b'0';
+                *idx_ref += 1;
+                if d > max_digit {
+                    return Err(format!(
+                        "Datron `{label}{d}` out of valid range `{label}0..{label}{max_digit}`"
+                    ));
+                }
+                // Guard against multi-digit suffixes like `F01` or `O00`.
+                if *idx_ref < bytes.len()
+                    && (bytes[*idx_ref].is_ascii_digit() || bytes[*idx_ref] == b'.')
+                {
+                    return Err(format!(
+                        "Datron `{label}{d}` followed by unexpected numeric character"
+                    ));
+                }
+                Ok(d)
+            };
+
+        match code {
+            'K' => out.push(DatronR2d2Token::K(parse_bounded_digit(&mut idx, 7, 'K')?)),
+            'L' => out.push(DatronR2d2Token::L(parse_bounded_digit(&mut idx, 3, 'L')?)),
+            'Q' => out.push(DatronR2d2Token::Q(parse_bounded_digit(&mut idx, 2, 'Q')?)),
+            'W' => out.push(DatronR2d2Token::W(parse_bounded_digit(&mut idx, 1, 'W')?)),
+            'O' => out.push(DatronR2d2Token::O(parse_bounded_digit(&mut idx, 1, 'O')?)),
+            'G' => out.push(DatronR2d2Token::G(parse_bounded_digit(&mut idx, 1, 'G')?)),
+            'D' => out.push(DatronR2d2Token::D(parse_bounded_digit(&mut idx, 1, 'D')?)),
+            'F' => out.push(DatronR2d2Token::F(parse_bounded_digit(&mut idx, 4, 'F')?)),
+            'R' => out.push(DatronR2d2Token::R(parse_bounded_digit(&mut idx, 9, 'R')?)),
+            'A' => out.push(DatronR2d2Token::A(parse_bounded_digit(&mut idx, 2, 'A')?)),
+            'S' => out.push(DatronR2d2Token::S(parse_bounded_digit(&mut idx, 1, 'S')?)),
+            'T' => out.push(DatronR2d2Token::T(parse_bounded_digit(&mut idx, 5, 'T')?)),
+            'C' => out.push(DatronR2d2Token::C(parse_bounded_digit(&mut idx, 5, 'C')?)),
+            'P' => out.push(DatronR2d2Token::P(parse_bounded_digit(&mut idx, 2, 'P')?)),
+            'U' => out.push(DatronR2d2Token::U(parse_bounded_digit(&mut idx, 5, 'U')?)),
+            'V' => out.push(DatronR2d2Token::V(parse_bounded_digit(&mut idx, 8, 'V')?)),
+            'X' => out.push(DatronR2d2Token::X(parse_bounded_digit(&mut idx, 8, 'X')?)),
+            'M' => {
+                let val = parse_datron_float(body, &mut idx, 'M')?;
+                out.push(DatronR2d2Token::M(val));
+            }
+            'H' => {
+                let freq = parse_datron_float(body, &mut idx, 'H')?;
+                if freq < 0.0 {
+                    return Err("Datron `H` frequency cannot be negative".to_string());
+                }
+                out.push(DatronR2d2Token::H(freq));
+            }
+            'I' => {
+                if !has_trailing_eq {
+                    return Err("Datron `I<msg>=` requires explicit trailing `=`".to_string());
+                }
+                let msg = &body[idx..];
+                if msg.len() > 16 {
+                    return Err(format!(
+                        "Datron `I` aide-memoire message length {} exceeds 16 chars",
+                        msg.len()
+                    ));
+                }
+                if !msg.bytes().all(|b| (0x20..=0x7E).contains(&b) && b != b';') {
+                    return Err("Datron `I` message contains non-printable ASCII".to_string());
+                }
+                idx = bytes.len();
+                out.push(DatronR2d2Token::I(msg.to_string()));
+            }
+            other => {
+                return Err(format!("unrecognized Datron R2D2 code `{other}`"));
+            }
+        }
+    }
+
+    if out.is_empty() {
+        return Err("Datron R2D2 command contains no tokens".to_string());
+    }
+    Ok(out)
+}
+
+fn parse_datron_float(body: &str, idx: &mut usize, label: char) -> Result<f64, String> {
+    let bytes = body.as_bytes();
+    let start = *idx;
+    if start >= bytes.len() {
+        return Err(format!("Datron `{label}` missing numeric argument"));
+    }
+    let mut p = start;
+    if bytes[p] == b'+' || bytes[p] == b'-' {
+        p += 1;
+    }
+    let mut mantissa_digits = 0usize;
+    while p < bytes.len() && bytes[p].is_ascii_digit() {
+        mantissa_digits += 1;
+        p += 1;
+    }
+    if p < bytes.len() && bytes[p] == b'.' {
+        p += 1;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            mantissa_digits += 1;
+            p += 1;
+        }
+    }
+    if mantissa_digits == 0 {
+        return Err(format!("Datron `{label}` missing mantissa digits"));
+    }
+    if p < bytes.len() && (bytes[p] == b'E' || bytes[p] == b'e') {
+        p += 1;
+        if p < bytes.len() && (bytes[p] == b'+' || bytes[p] == b'-') {
+            p += 1;
+        }
+        let exp_start = p;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == exp_start {
+            return Err(format!("Datron `{label}` exponent missing digits"));
+        }
+    }
+    let slice = &body[start..p];
+    let val = slice
+        .parse::<f64>()
+        .map_err(|_| format!("Datron `{label}` invalid float `{slice}`"))?;
+    if !val.is_finite() {
+        return Err(format!("Datron `{label}` non-finite float `{slice}`"));
+    }
+    *idx = p;
+    Ok(val)
+}
+
+/// Validates a Datron 4708 / 4808 R2D2 command string against the active `WriteGateMode`,
+/// high-voltage interlock (`allow_hv_above_100v`), and HP 3458A input limits.
+pub fn check_datron_r2d2_command(
+    sub: &str,
+    full_cmd: &str,
+    mode: WriteGateMode,
+) -> Result<(), TransportError> {
+    let make_err = |reason: String| -> TransportError {
+        TransportError::GateRefused {
+            cmd: full_cmd.to_string(),
+            mode,
+            reason,
+        }
+    };
+    let refuse = |reason: String| -> Result<(), TransportError> { Err(make_err(reason)) };
+
+    let tokens = parse_datron_r2d2_tokens(sub).map_err(make_err)?;
+
+    // Emergency Output OFF / Standby (`O0=` or `O0`) is unconditionally allowed in ALL gate modes.
+    if matches!(tokens.as_slice(), [DatronR2d2Token::O(0)]) {
+        return Ok(());
+    }
+
+    match mode {
+        WriteGateMode::Meter3458AArtifactCalUnlocked => {
+            return refuse(
+                "Datron R2D2 commands (other than emergency `O0=`) are blocked during 3458A artifact adjustment"
+                    .into(),
+            );
+        }
+        WriteGateMode::ReadOnly => {
+            for tok in &tokens {
+                let ok = matches!(
+                    tok,
+                    DatronR2d2Token::O(0)
+                        | DatronR2d2Token::K(_)
+                        | DatronR2d2Token::L(_)
+                        | DatronR2d2Token::Q(_)
+                        | DatronR2d2Token::P(_)
+                        | DatronR2d2Token::U(_)
+                        | DatronR2d2Token::V(_)
+                        | DatronR2d2Token::X(_)
+                );
+                if !ok {
+                    return refuse(format!(
+                        "Datron token `{tok:?}` is blocked in ReadOnly mode"
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        WriteGateMode::VerificationOutput {
+            allow_hv_above_100v,
+        }
+        | WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v,
+        } => {
+            for tok in &tokens {
+                if matches!(
+                    tok,
+                    DatronR2d2Token::W(1) | DatronR2d2Token::C(_) | DatronR2d2Token::I(_)
+                ) {
+                    return refuse(format!(
+                        "Datron calibration write/trigger `{tok:?}` is blocked in {mode:?}"
+                    ));
+                }
+            }
+            enforce_datron_hv_and_3458a_limits(&tokens, allow_hv_above_100v, mode, &refuse)?;
+        }
+        WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v,
+            ..
+        } => {
+            enforce_datron_hv_and_3458a_limits(&tokens, allow_hv_above_100v, mode, &refuse)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn enforce_datron_hv_and_3458a_limits<F>(
+    tokens: &[DatronR2d2Token],
+    allow_hv_above_100v: bool,
+    mode: WriteGateMode,
+    refuse: &F,
+) -> Result<(), TransportError>
+where
+    F: Fn(String) -> Result<(), TransportError>,
+{
+    let has_f0 = tokens.contains(&DatronR2d2Token::F(0));
+    let has_f1 = tokens.contains(&DatronR2d2Token::F(1));
+    let has_f2 = tokens.contains(&DatronR2d2Token::F(2));
+    let has_f3 = tokens.contains(&DatronR2d2Token::F(3));
+    let has_r8 = tokens.contains(&DatronR2d2Token::R(8));
+    let has_r6 = tokens.contains(&DatronR2d2Token::R(6));
+    let has_cardinal_fs = tokens
+        .iter()
+        .any(|t| matches!(t, DatronR2d2Token::A(1 | 2)));
+    let is_verification_3458a = matches!(mode, WriteGateMode::VerificationOutput { .. });
+
+    // Note: in `F4` Resistance, `R7`/`R8`/`R9` and `M` up to `100 MΩ` represent Ohms, NOT Volts.
+    if has_f0 || has_f1 {
+        if !allow_hv_above_100v && has_r8 {
+            return refuse(
+                "Datron 1000 V range (`R8` on `F0`/`F1`) requires explicit high-voltage unlock"
+                    .into(),
+            );
+        }
+        for tok in tokens {
+            if let DatronR2d2Token::M(v_ref) = tok {
+                let v = *v_ref;
+                let v_abs = v.abs();
+                if !allow_hv_above_100v && v_abs > 100.0 {
+                    return refuse(format!(
+                        "Datron voltage `{v} V` > 100 V requires explicit high-voltage unlock"
+                    ));
+                }
+                if has_f0 {
+                    let max_dcv = if is_verification_3458a {
+                        1050.0
+                    } else {
+                        1100.0
+                    };
+                    if v_abs > max_dcv {
+                        return refuse(format!(
+                            "Datron DCV `{v} V` exceeds {max_dcv} V safety ceiling"
+                        ));
+                    }
+                }
+                if has_f1 {
+                    let max_acv = if is_verification_3458a { 750.0 } else { 1100.0 };
+                    if v_abs > max_acv {
+                        return refuse(format!(
+                            "Datron ACV `{v} V` exceeds {max_acv} V RMS safety ceiling"
+                        ));
+                    }
+                    if is_verification_3458a {
+                        for h_tok in tokens {
+                            if let DatronR2d2Token::H(freq_ref) = h_tok {
+                                let freq = *freq_ref;
+                                if v_abs * freq > HP3458A_MAX_VOLT_HZ {
+                                    return refuse(format!(
+                                        "Datron ACV `{v} V @ {freq} Hz` exceeds {HP3458A_MAX_VOLT_HZ:.1e} V*Hz limit"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if has_f1 && is_verification_3458a && has_r8 && has_cardinal_fs {
+            return refuse(
+                "Datron `F1R8A1` (1000 V AC full range) exceeds HP 3458A 750 V RMS limit".into(),
+            );
+        }
+    }
+
+    if has_f2 || has_f3 {
+        let max_i = if is_verification_3458a {
+            HP3458A_MAX_DIRECT_AMPS
+        } else {
+            20.0
+        };
+        if is_verification_3458a && has_r6 && has_cardinal_fs {
+            return refuse(
+                "Datron `R6A1` (10 A range) exceeds HP 3458A 1.05 A direct current input limit"
+                    .into(),
+            );
+        }
+        for tok in tokens {
+            if let DatronR2d2Token::M(amps_ref) = tok {
+                let amps = *amps_ref;
+                if amps.abs() > max_i {
+                    return refuse(format!(
+                        "Datron current `{amps} A` exceeds {max_i} A safety limit"
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1174,5 +1598,141 @@ mod tests {
                 "Expected WriteGate to refuse unsafe command `{cmd}`, got {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn cal_chk_and_tst_allowed_in_verification_and_extended_modes() {
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let ext = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: false,
+        };
+        assert!(check_gate("CAL_CHK; *WAI", verify).is_ok());
+        assert!(check_gate("*TST?", verify).is_ok());
+        assert!(check_gate("CAL_CHK", ext).is_ok());
+        assert!(check_gate("*TST?", ext).is_ok());
+        assert!(check_gate("*TST?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("CAL_CHK", WriteGateMode::ReadOnly).is_err());
+    }
+
+    #[test]
+    fn datron_r2d2_gate_enforces_modes_hv_3458a_and_emergency_standby() {
+        let ro = WriteGateMode::ReadOnly;
+        let ver_low = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let ver_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: true,
+        };
+        let cal_low = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: false,
+            allow_wizard_cco: false,
+        };
+        let cal_hv = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+            allow_wizard_cco: false,
+        };
+
+        // 1. Emergency `O0=` / `O0` unconditionally allowed in ALL gate modes
+        for mode in [
+            ro,
+            ver_low,
+            ver_hv,
+            cal_low,
+            cal_hv,
+            WriteGateMode::Meter3458AArtifactCalUnlocked,
+        ] {
+            assert!(check_gate("O0=", mode).is_ok());
+            assert!(check_gate("O0", mode).is_ok());
+        }
+
+        // 2. ReadOnly: allows K/L/Q/O0/P/U/V/X; blocks O1, F, R, M, A, W1, C, I
+        assert!(check_gate("K0L0Q2=", ro).is_ok());
+        assert!(check_gate("V3=", ro).is_ok());
+        assert!(check_gate("V2=", ro).is_ok());
+        assert!(check_gate("V0=", ro).is_ok());
+        assert!(check_gate("P1=", ro).is_ok());
+        assert!(check_gate("U1U4=", ro).is_ok());
+        assert!(check_gate("X0X1X8=", ro).is_ok());
+        for blocked_ro in [
+            "O1=",
+            "O0F0R6=",
+            "M+10.0=",
+            "A1=",
+            "W1=",
+            "C0=",
+            "I2026-12-07 CAL  =",
+        ] {
+            assert!(
+                check_gate(blocked_ro, ro).is_err(),
+                "expected ReadOnly to block `{blocked_ro}`"
+            );
+        }
+
+        // 3. VerificationOutput: HV locked vs unlocked, F4 resistance up to 100 MOhm allowed, W1/C/I blocked
+        assert!(check_gate("O0F0R6M+10.000000S1O1=", ver_low).is_ok());
+        assert!(check_gate("O0F0R7M-100.00000S1=", ver_low).is_ok());
+        // Resistance R8 (10 MOhm) and R9 (100 MOhm) are Ohms, NOT high voltage!
+        assert!(check_gate("O0F4R8A1S1O1=", ver_low).is_ok());
+        assert!(check_gate("O0F4R9A1S0O1=", ver_low).is_ok());
+        assert!(check_gate("O0F4R9M+1.0000000E+08S0O1=", ver_low).is_ok());
+
+        // HV > 100 V or R8 on F0/F1 blocked when allow_hv_above_100v == false
+        assert!(check_gate("O0F0R8M+1000.0000S1=", ver_low).is_err());
+        assert!(check_gate("O0F0R7M+120.00000S1=", ver_low).is_err());
+        assert!(check_gate("O0F1R8M+700.0000H1000.0=", ver_low).is_err());
+
+        // Allowed once HV unlocked (within 3458A limits: <=1050 V DC, <=750 V AC, <=1.05 A)
+        assert!(check_gate("O0F0R8M+1000.0000S1=", ver_hv).is_ok());
+        assert!(check_gate("O1=", ver_hv).is_ok());
+        assert!(check_gate("O0F1R8M+700.0000H1000.0=", ver_hv).is_ok());
+        assert!(check_gate("O0F2R5M+1.0000000S0O1=", ver_hv).is_ok());
+
+        // Exceeding 3458A input limits in VerificationOutput is blocked even with HV unlocked
+        assert!(check_gate("O0F0R8M+1080.0=", ver_hv).is_err());
+        assert!(check_gate("O0F1R8M+900.0H1000.0=", ver_hv).is_err());
+        assert!(check_gate("O0F2R6M+2.0=", ver_hv).is_err());
+
+        // Cal triggers W1, C0..C5, I blocked in VerificationOutput
+        for cal_cmd in ["W1=", "C0=", "C1=", "C2=", "C3=", "I2026-12-07 CAL  ="] {
+            assert!(
+                check_gate(cal_cmd, ver_hv).is_err(),
+                "expected VerificationOutput to block `{cal_cmd}`"
+            );
+        }
+
+        // 4. CalibrationUnlocked: allows W1, C0..C5, I<=16chars=, while still honoring HV lock
+        assert!(check_gate("W1=", cal_low).is_ok());
+        assert!(check_gate("M+10000.018C1=", cal_low).is_ok());
+        assert!(check_gate("C0=", cal_low).is_ok());
+        assert!(check_gate("C2=", cal_low).is_ok());
+        assert!(check_gate("C3=", cal_low).is_ok());
+        assert!(check_gate("I2026-12-07 CAL  =", cal_low).is_ok());
+        assert!(check_gate("W0=", cal_low).is_ok());
+        assert!(check_gate("O0F0R8M+1000.0=", cal_low).is_err());
+        assert!(check_gate("O0F0R8M+1000.0=", cal_hv).is_ok());
+        // >16 char Aide-Memoire rejected
+        assert!(check_gate("I0123456789ABCDEFG=", cal_hv).is_err());
+
+        // 5. HPL / Fluke commands never misclassified as Datron R2D2, and smuggling `=` rejected
+        for hpl in [
+            "FUNC OHMF, 10000",
+            "OHMF 10000",
+            "MREAD 393216",
+            "MATH OFF",
+            "MEM OFF",
+            "RESET",
+            "RANGE 10",
+            "OFORMAT ASCII",
+            "OCOMP ON",
+            "OPT?",
+            "OUT 10 V, 0 HZ",
+            "OPER",
+        ] {
+            assert!(!is_datron_r2d2_candidate(hpl), "`{hpl}` misclassified");
+            assert!(check_gate(hpl, ver_low).is_ok(), "`{hpl}` should pass");
+        }
+        assert!(check_gate("FORMAT ALL=", cal_hv).is_err());
     }
 }

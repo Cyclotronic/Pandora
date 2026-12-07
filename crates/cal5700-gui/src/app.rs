@@ -3,9 +3,10 @@
 
 use crate::panels::{
     cal72_analyzer_ui::compute_deep_for_slot, cal72_monitor::Cal72MonitorPanel,
-    config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
-    header::HeaderPanel, modals::Modals, plots::PlotsPanel, results::ResultsPanel,
-    sequencer::SequencerPanel, service_panel::ServicePanel, vault::VaultPanel,
+    calcheck_service::CalCheckAndLinearityWorkspace, config_modal::ConfigModal,
+    connection::ConnectionPanel, gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
+    plots::PlotsPanel, results::ResultsPanel, sequencer::SequencerPanel,
+    service_panel::ServicePanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -20,11 +21,11 @@ use crate::AppFlavor;
 use cal5700_core::{
     analyze_slot_with_limit, generate_example_log_template, renormalize_samples,
     AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig, Cal72PollMode, Cal72Sample,
-    Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase, ConstantCategory, ConstantDiffRow,
-    DeepSlotAnalysis, EngineChannels, EngineCommand, EngineEvent, ExternalLogFormat,
-    LiveSampleEvent, LogLevel, OperationMode, OperatorGate, RangePointResult, RestoreSummary,
-    RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison,
-    WebSecurityConfig,
+    Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase, CalibratorFamily, ConstantCategory,
+    ConstantDiffRow, DeepSlotAnalysis, EngineChannels, EngineCommand, EngineEvent,
+    ExternalLogFormat, LiveSampleEvent, LogLevel, OperationMode, OperatorGate, RangePointResult,
+    RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade,
+    VaultComparison, WebSecurityConfig,
 };
 use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
 use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
@@ -61,6 +62,7 @@ pub enum WorkspaceTab {
     Vault = 3,
     GpibMonitor = 4,
     WebAndService = 5,
+    ServiceAndLinearity = 6,
 }
 
 /// Left-rail navigation items when `TopFunctionalArea::DriftLab` (`3458aStudy`) is active.
@@ -122,6 +124,26 @@ impl EndpointFormState {
             vxi11_pad: 4,
             sim_profile: "fluke5720a".to_string(),
             sim_pad: 4,
+        }
+    }
+
+    pub fn default_datron(sim: bool) -> Self {
+        Self {
+            backend_idx: if sim { 4 } else { 0 },
+            visa_resource: "GPIB0::16::INSTR".to_string(),
+            prologix_host: "127.0.0.1".to_string(),
+            prologix_port: 1234,
+            prologix_pad: 16,
+            prologix_sad_enabled: false,
+            prologix_sad: 0,
+            usb_port_name: "COM3".to_string(),
+            usb_baud_rate: 115_200,
+            usb_pad: 16,
+            vxi11_host: String::new(),
+            vxi11_interface: "gpib0".to_string(),
+            vxi11_pad: 16,
+            sim_profile: "4808".to_string(),
+            sim_pad: 16,
         }
     }
 
@@ -452,7 +474,8 @@ pub struct Cal5700App {
     pub service_status_queried_once: bool,
     pub service_preview_tab: usize,
 
-    // Automated Visual QA Tour
+    // Automated Visual QA Tour & Service/Linearity Workspace
+    pub service_linearity_ws: CalCheckAndLinearityWorkspace,
     pub screenshot_tour: Option<ScreenshotTour>,
 }
 
@@ -476,7 +499,7 @@ impl Cal5700App {
     pub fn open_wiring_help_guide(&mut self, _ctx: &egui::Context, anchor: &str) {
         let key = anchor.trim().trim_start_matches('#').to_ascii_lowercase();
         self.wiring_guide_tab = match self.flavor {
-            AppFlavor::Cal57xx => {
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 if key.contains("pentahose") {
                     7
                 } else if key.contains("hexahose") {
@@ -571,17 +594,26 @@ impl Cal5700App {
 
     pub fn open_web_and_service_tab(&mut self) {
         match self.flavor {
-            AppFlavor::Cal57xx => self.active_workspace = WorkspaceTab::WebAndService,
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                self.active_workspace = WorkspaceTab::WebAndService
+            }
             AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::WebAndService,
         }
     }
 
     pub fn new_for_flavor(flavor: AppFlavor, channels: EngineChannels, start_in_sim: bool) -> Self {
-        let cal_ep_form = EndpointFormState::default_calibrator(start_in_sim);
+        let cal_ep_form = match flavor {
+            AppFlavor::Datron4708 => EndpointFormState::default_datron(start_in_sim),
+            _ => EndpointFormState::default_calibrator(start_in_sim),
+        };
         let meter_ep_form = EndpointFormState::default_meter(start_in_sim);
         let config = RunConfiguration {
             calibrator_endpoint: cal_ep_form.to_endpoint(),
             meter_endpoint: meter_ep_form.to_endpoint(),
+            calibrator_family: match flavor {
+                AppFlavor::Datron4708 => CalibratorFamily::Datron4808,
+                _ => CalibratorFamily::Fluke57xx,
+            },
             perform_adjustment: false,
             ..Default::default()
         };
@@ -615,7 +647,7 @@ impl Cal5700App {
             .unwrap_or_else(|_| "metrology".to_string());
         let detected_lan_ip = detect_primary_lan_ipv4();
         let top_area = match flavor {
-            AppFlavor::Cal57xx => TopFunctionalArea::Calibration,
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => TopFunctionalArea::Calibration,
             AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
         };
         let web_security = WebSecurityConfig {
@@ -694,10 +726,10 @@ impl Cal5700App {
             console_target_is_meter: matches!(flavor, AppFlavor::Study3458a),
             console_study_slot_idx: 0,
             console_custom_ep: EndpointFormState::default_meter(start_in_sim),
-            console_query: if matches!(flavor, AppFlavor::Study3458a) {
-                "ID?".to_string()
-            } else {
-                "*IDN?".to_string()
+            console_query: match flavor {
+                AppFlavor::Study3458a => "ID?".to_string(),
+                AppFlavor::Datron4708 => "V3=".to_string(),
+                AppFlavor::Cal57xx => "*IDN?".to_string(),
             },
             console_last_reply: None,
             vault_diff: None,
@@ -800,6 +832,7 @@ impl Cal5700App {
                 "Click 'Refresh Status' or 'Install' to configure background OS service.".into(),
             service_status_queried_once: false,
             service_preview_tab: 0,
+            service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
             screenshot_tour: None,
         }
     }
@@ -833,7 +866,7 @@ impl Cal5700App {
                         start_immediately,
                     });
             }
-            AppFlavor::Cal57xx => {
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 if self.phase_status.3 {
                     self.channels.trigger_emergency_standby();
                 }
@@ -842,8 +875,9 @@ impl Cal5700App {
                     let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
                     let arch_dir = self.config.output_dir.join(format!("archive_{ts}"));
                     let _ = std::fs::create_dir_all(&arch_dir);
-                    let csv_path = arch_dir.join(format!("57xxCal_archived_{ts}.csv"));
-                    let json_path = arch_dir.join(format!("57xxCal_archived_{ts}.json"));
+                    let bin = self.flavor.bin_name();
+                    let csv_path = arch_dir.join(format!("{bin}_archived_{ts}.csv"));
+                    let json_path = arch_dir.join(format!("{bin}_archived_{ts}.json"));
                     let _ = self.channels.cmd_tx.send(EngineCommand::ExportCsvJson {
                         results: self.completed_results.clone(),
                         csv_path,
@@ -1000,6 +1034,7 @@ impl Cal5700App {
             acal_dcv_wait_secs: self.cal72_acal_dcv_wait_secs.clamp(10, 1800),
             acal_all_wait_secs: self.cal72_acal_all_wait_secs.clamp(30, 3600),
             drift_limit_ppm_per_day: self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0),
+            save_all_253_constants: Cal72MonitorConfig::save_all_253_default(),
         }
     }
 
@@ -1152,7 +1187,7 @@ impl Cal5700App {
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
             self.config.nplc = snap.nplc;
-            self.config.readings_per_point = snap.readings_per_point.clamp(1, 2000);
+            self.config.readings_per_point = snap.readings_per_point.clamp(1, 1_000_000);
             self.config.discard_first_readings = snap
                 .discard_first_readings
                 .min(self.config.readings_per_point.saturating_sub(1));
@@ -1163,6 +1198,7 @@ impl Cal5700App {
                 self.cal72_log_dir_text = snap.cal72_log_dir_text.clone();
             }
             if let Some(ref c72) = snap.cal72_monitor {
+                Cal72MonitorConfig::set_save_all_253_default(c72.save_all_253_constants);
                 self.cal72_poll_mode = c72.poll_mode;
                 self.cal72_interval_minutes = c72.interval_minutes;
                 self.cal72_sim_accel_secs = c72.sim_accelerated_secs;
@@ -1601,7 +1637,9 @@ impl Cal5700App {
         let now = Utc::now();
         let ts_slug = now.format("%Y%m%d_%H%M%SZ");
         let preferred_dir = match self.flavor {
-            AppFlavor::Cal57xx => PathBuf::from(self.output_dir_text.trim()),
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                PathBuf::from(self.output_dir_text.trim())
+            }
             AppFlavor::Study3458a => PathBuf::from(self.cal72_log_dir_text.trim()),
         };
         let out_dir = if !preferred_dir.as_os_str().is_empty()
@@ -1642,7 +1680,7 @@ impl Cal5700App {
         );
 
         match self.flavor {
-            AppFlavor::Cal57xx => {
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 let _ = writeln!(buf, "[Configuration]");
                 let _ = writeln!(
                     buf,
@@ -1830,24 +1868,37 @@ impl Cal5700App {
 
     /// Populates realistic metrology data for `--smoke` and `--capture-screenshots`.
     pub fn seed_demo_data(&mut self) {
+        let is_datron_flavor = self.flavor == AppFlavor::Datron4708;
         self.calibrator_state = Some(CalibratorLiveState {
             updated_at: Utc::now(),
             model: CalibratorModel::Fluke5720A,
-            serial: "0000100".into(),
-            firmware: "V1.4+B+*".into(),
+            serial: if is_datron_flavor {
+                "Datron 4808".into()
+            } else {
+                "0000100".into()
+            },
+            firmware: if is_datron_flavor {
+                "890088 - 06".into()
+            } else {
+                "V1.4+B+*".into()
+            },
             operate: true,
             high_voltage_active: false,
             function: Some(CalFunction::DcVolts),
             output_value: 10.0,
             output_unit: "V".into(),
             frequency_hz: 0.0,
-            active_range: "DC11V".into(),
-            range_locked: false,
+            active_range: if is_datron_flavor {
+                "R6".into()
+            } else {
+                "DC11V".into()
+            },
+            range_locked: true,
             ext_sense: true,
             ext_guard: false,
             boost_5725a: false,
             cal_switch_enabled: Some(true),
-            cal_temp_c: Some(23.1),
+            cal_temp_c: if is_datron_flavor { None } else { Some(23.1) },
             last_fault: None,
         });
         self.meter_state = Some(Meter3458ALiveState {
@@ -1902,6 +1953,9 @@ impl Cal5700App {
                 spec_ppm: 3.3,
                 tur: Some(1.25),
                 meter_temp_c: Some(31.4),
+                env_temp_c: Some(23.08),
+                env_rh_pct: Some(44.2),
+                env_pressure_hpa: Some(1013.2),
             });
         }
         for (i, &v) in post_vals.iter().enumerate() {
@@ -1918,6 +1972,9 @@ impl Cal5700App {
                 spec_ppm: 3.3,
                 tur: Some(1.25),
                 meter_temp_c: Some(31.4),
+                env_temp_c: Some(23.08),
+                env_rh_pct: Some(44.2),
+                env_pressure_hpa: Some(1013.2),
             });
         }
 
@@ -1998,8 +2055,15 @@ impl Cal5700App {
                 post_stats: Some(post_s),
                 applied_adjustment: Some(-uut_out * pre_p * 1e-6),
                 notes: String::new(),
-                spec_source: "UNCERT? live".to_string(),
+                spec_source: if is_datron_flavor {
+                    "Datron 4808 (90 Days)".to_string()
+                } else {
+                    "UNCERT? live".to_string()
+                },
                 skipped_reason: None,
+                env_temp_c: Some(23.08),
+                env_rh_pct: Some(44.2),
+                env_pressure_hpa: Some(1013.2),
             });
         }
         self.selected_result_idx = Some(2);
@@ -2414,6 +2478,13 @@ impl Cal5700App {
             ),
             (
                 ThemeMode::Dark,
+                WorkspaceTab::ServiceAndLinearity,
+                PlotsPanel::OVERVIEW,
+                0,
+                "57xx_09_service_linearity_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
                 WorkspaceTab::Workflow,
                 PlotsPanel::OVERVIEW,
                 3,
@@ -2425,6 +2496,44 @@ impl Cal5700App {
                 PlotsPanel::OVERVIEW,
                 4,
                 "57xx_08_pentahose_hexahose_modal_dark.png",
+            ),
+        ];
+
+        let datron_plan: &[(ThemeMode, WorkspaceTab, usize, u8, &str)] = &[
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Connect,
+                PlotsPanel::OVERVIEW,
+                0,
+                "datron_01_connect_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                0,
+                "datron_02_workflow_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                0,
+                "datron_03_workflow_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::OVERVIEW,
+                0,
+                "datron_04_results_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::ServiceAndLinearity,
+                PlotsPanel::OVERVIEW,
+                0,
+                "datron_05_linearity_dark.png",
             ),
         ];
 
@@ -2521,12 +2630,14 @@ impl Cal5700App {
 
         let total_steps = match self.flavor {
             AppFlavor::Cal57xx => cal57xx_plan.len(),
+            AppFlavor::Datron4708 => datron_plan.len(),
             AppFlavor::Study3458a => study3458a_plan.len(),
         };
 
         if let Some(img) = received_img {
             let filename_opt = match self.flavor {
                 AppFlavor::Cal57xx => cal57xx_plan.get(tour.step).map(|t| t.4),
+                AppFlavor::Datron4708 => datron_plan.get(tour.step).map(|t| t.4),
                 AppFlavor::Study3458a => study3458a_plan.get(tour.step).map(|t| t.5),
             };
             if let Some(filename) = filename_opt {
@@ -2544,8 +2655,18 @@ impl Cal5700App {
         }
 
         match self.flavor {
-            AppFlavor::Cal57xx => {
-                let (t_mode, ws_tab, p_tab, modal_kind, _) = cal57xx_plan[tour.step];
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                let active_plan = if self.flavor == AppFlavor::Datron4708 {
+                    datron_plan
+                } else {
+                    cal57xx_plan
+                };
+                let (t_mode, ws_tab, p_tab, modal_kind, _) = active_plan[tour.step];
+                if ws_tab == WorkspaceTab::ServiceAndLinearity
+                    && self.flavor == AppFlavor::Datron4708
+                {
+                    self.service_linearity_ws.active_subtab = 1;
+                }
                 if self.theme_mode != t_mode {
                     self.theme_mode = t_mode;
                     self.style_dirty = true;
@@ -2669,11 +2790,11 @@ impl Cal5700App {
                 .strong()
                 .color(pal.text_muted),
         );
-        ui.label(
-            RichText::new("Fluke 5700 / 5720 / 5730A")
-                .size(12.0)
-                .color(pal.text_secondary),
-        );
+        let rail_sub = match self.flavor {
+            AppFlavor::Datron4708 => "Datron / Wavetek 4708 & 4808",
+            _ => "Fluke 5700 / 5720 / 5730A",
+        };
+        ui.label(RichText::new(rail_sub).size(12.0).color(pal.text_secondary));
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -2683,7 +2804,7 @@ impl Cal5700App {
             .web_running_bind()
             .and_then(|b| b.rsplit_once(':').map(|(_, p)| format!(":{p}")))
             .unwrap_or_else(|| "6380".to_string());
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 6] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 7] = [
             (
                 WorkspaceTab::Connect,
                 "1. Bench Connection",
@@ -2707,20 +2828,25 @@ impl Cal5700App {
                     .then(|| format!("{} pts", self.completed_results.len())),
             ),
             (
+                WorkspaceTab::ServiceAndLinearity,
+                "4. Service & Linearity",
+                Some("CHK/INL".to_string()),
+            ),
+            (
                 WorkspaceTab::Vault,
-                "4. Cal Constants",
+                "5. Cal Constants",
                 self.vault_diff
                     .as_ref()
                     .map(|d| format!("{} Δ", d.changed_count)),
             ),
             (
                 WorkspaceTab::GpibMonitor,
-                "5. GPIB Bus Monitor",
+                "6. GPIB Bus Monitor",
                 (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len())),
             ),
             (
                 WorkspaceTab::WebAndService,
-                "6. Web & OS Service",
+                "7. Web & OS Service",
                 Some(web_badge),
             ),
         ];
@@ -2992,7 +3118,7 @@ impl Cal5700App {
         self.cal72_pointer_over_plot = false;
         let pal = self.palette();
         self.top_area = match self.flavor {
-            AppFlavor::Cal57xx => TopFunctionalArea::Calibration,
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => TopFunctionalArea::Calibration,
             AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
         };
 
@@ -3009,8 +3135,8 @@ impl Cal5700App {
                 HeaderPanel::show_top_functional_bar(self, ui, &pal);
             });
 
-        // 2. Calibration Instrument Bezels Deck (57xxCal)
-        if self.flavor == AppFlavor::Cal57xx {
+        // 2. Calibration Instrument Bezels Deck (57xxCal & DatronCal)
+        if self.flavor.is_calibrator_suite() {
             egui::TopBottomPanel::top("instrument_deck")
                 .resizable(false)
                 .frame(
@@ -3026,7 +3152,7 @@ impl Cal5700App {
 
         // 3. Persistent Left Navigation Rail (never hijacked by plot subtabs!)
         let rail_id = match self.flavor {
-            AppFlavor::Cal57xx => "cal_workspace_rail",
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => "cal_workspace_rail",
             AppFlavor::Study3458a => "drift_lab_rail",
         };
         egui::SidePanel::left(rail_id)
@@ -3051,7 +3177,7 @@ impl Cal5700App {
                     .inner_margin(Margin::symmetric(18, 12)),
             )
             .show(ctx, |ui| match self.flavor {
-                AppFlavor::Cal57xx => match self.active_workspace {
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => match self.active_workspace {
                     WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
                     WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
                     WorkspaceTab::GraphAndResults => {
@@ -3066,6 +3192,18 @@ impl Cal5700App {
                         });
                         ui.add_space(10.0);
                         ResultsPanel::show(self, ui, &pal);
+                    }
+                    WorkspaceTab::ServiceAndLinearity => {
+                        self.sync_config_from_forms();
+                        self.service_linearity_ws.show(
+                            ui,
+                            &pal,
+                            &self.config,
+                            &self.channels,
+                            self.calibrator_state.as_ref(),
+                            &self.completed_results,
+                            self.phase_status.3,
+                        );
                     }
                     WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
                     WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
@@ -3251,6 +3389,7 @@ impl Cal5700App {
                 slot_data,
             } => {
                 if let Some(cfg) = config {
+                    Cal72MonitorConfig::set_save_all_253_default(cfg.save_all_253_constants);
                     self.cal72_poll_mode = cfg.poll_mode;
                     self.cal72_interval_minutes = cfg.interval_minutes;
                     self.cal72_sim_accel_secs = cfg.sim_accelerated_secs;
@@ -3328,6 +3467,28 @@ impl Cal5700App {
                 self.cal72_last_cycle_utc = last_cycle_utc;
                 self.cal72_next_due_utc = next_due_utc;
             }
+            EngineEvent::CalCheckCompleted(summary) => {
+                let out_dir = PathBuf::from(self.output_dir_text.trim());
+                self.service_linearity_ws
+                    .service
+                    .on_calcheck_completed(summary, &out_dir);
+            }
+            EngineEvent::SelfTestCompleted {
+                status_code,
+                faults,
+            } => {
+                self.service_linearity_ws
+                    .service
+                    .on_self_test_completed(status_code, faults);
+            }
+            EngineEvent::LinearityPointCompleted(rec) => {
+                self.service_linearity_ws.linearity.on_point_completed(rec);
+            }
+            EngineEvent::LinearitySweepCompleted { records, aborted } => {
+                self.service_linearity_ws
+                    .linearity
+                    .on_sweep_completed(records, aborted);
+            }
             EngineEvent::Error { context, message } => {
                 let ctx_up = context.to_ascii_uppercase();
                 if ctx_up.contains("PDF") || ctx_up.contains("CSV") || ctx_up.contains("JSON") {
@@ -3347,7 +3508,11 @@ mod tests {
     #[test]
     fn headless_ui_renders_both_flavors_themes_and_modals_without_panic() {
         let ctx = egui::Context::default();
-        for flavor in [AppFlavor::Cal57xx, AppFlavor::Study3458a] {
+        for flavor in [
+            AppFlavor::Cal57xx,
+            AppFlavor::Datron4708,
+            AppFlavor::Study3458a,
+        ] {
             let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
             let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
             app.seed_demo_data();
@@ -3355,11 +3520,12 @@ mod tests {
                 app.theme_mode = mode;
                 app.style_dirty = true;
                 match flavor {
-                    AppFlavor::Cal57xx => {
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                         for ws in [
                             WorkspaceTab::Connect,
                             WorkspaceTab::Workflow,
                             WorkspaceTab::GraphAndResults,
+                            WorkspaceTab::ServiceAndLinearity,
                             WorkspaceTab::Vault,
                             WorkspaceTab::GpibMonitor,
                         ] {

@@ -2,18 +2,26 @@
 
 use crate::{
     cal72_monitor::{self, Cal72MonitorConfig, Cal72PollMode, Cal72Sample, Cal72SessionCheckpoint},
-    manual_specs::{self, ManualVerificationRow},
+    datron_specs::{
+        generate_datron_autocal_table, generate_datron_verification_table, DatronLeadSetup,
+        DatronSpecInterval,
+    },
+    manual_specs::{self, ManualVerificationRow, VerificationPointProfile},
     protocol::{
-        EngineChannels, EngineCommand, EngineEvent, GateDecision, LiveSampleEvent, LogLevel,
-        OperatorGate, RangePointResult, RunConfiguration, SampleStage,
+        compute_best_fit_inl_ppm_fs, export_linearity_records, CalCheckSummary, CalibratorFamily,
+        EngineChannels, EngineCommand, EngineEvent, EnvSensorConfig, GateDecision, LabEnvSummary,
+        LinearityPointRecord, LinearitySweepConfig, LiveSampleEvent, LogLevel, OperatorGate,
+        RangePointResult, RunConfiguration, SampleStage,
     },
     report, vault, CableHarnessMode, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
 };
 use cal5700_instruments::{
-    fluke5700::Fluke5700Driver,
+    datron4708::{Datron4708Driver, DatronModel, DatronOutputRequest},
+    fluke5700::{append_calcheck_csv, Fluke5700Driver},
     hp3458a::{AcalKind, Hp3458ADriver},
+    thp_sensor::{query_thp_reading, ThpSensorConfig},
     units::format_out,
-    CalFunction,
+    CalFunction, CalibratorLiveState, CalibratorModel,
 };
 use cal5700_transport::{
     gate::{
@@ -64,15 +72,17 @@ fn required_dmm_wiring_group(
     match harness {
         CableHarnessMode::Pentahose5Wire => WiringGroup::DmmPentahose5Wire,
         CableHarnessMode::Hexahose6WireGuard => WiringGroup::DmmHexahose6Wire,
-        CableHarnessMode::IndividualLeads => match func_code {
-            "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
-            "OHM" if max_mag >= 10e6 => WiringGroup::DmmHighResistance2WGuarded,
-            "OHM" => WiringGroup::DmmResistance4WLeads,
-            "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
-                external_shunt_ohms: None,
-            },
-            _ => WiringGroup::OpenTerminals,
-        },
+        CableHarnessMode::IndividualLeads | CableHarnessMode::ShieldedServiceManual => {
+            match func_code {
+                "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
+                "OHM" if max_mag >= 10e6 => WiringGroup::DmmHighResistance2WGuarded,
+                "OHM" => WiringGroup::DmmResistance4WLeads,
+                "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
+                    external_shunt_ohms: None,
+                },
+                _ => WiringGroup::OpenTerminals,
+            }
+        }
     }
 }
 
@@ -265,7 +275,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let cal72_stop_flag = Arc::new(AtomicBool::new(false));
     let leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>> =
         Arc::new(std::sync::Mutex::new(None));
-    let active_calibrator_ep: Arc<std::sync::Mutex<Option<EndpointConfig>>> =
+    let active_calibrator_ep: Arc<std::sync::Mutex<Option<(EndpointConfig, CalibratorFamily)>>> =
         Arc::new(std::sync::Mutex::new(None));
 
     let cal72_stop_router = cal72_stop_flag.clone();
@@ -288,7 +298,9 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     EngineCommand::EmergencyStandby => {
                         emergency_stop_router.store(true, Ordering::SeqCst);
                         cal72_stop_router.store(true, Ordering::SeqCst);
-                        if let Some(ep) = active_cal_ep_router.lock().ok().and_then(|g| g.clone()) {
+                        if let Some((ep, fam)) =
+                            active_cal_ep_router.lock().ok().and_then(|g| g.clone())
+                        {
                             let hub_stby = hub_router.clone();
                             let ev_stby = ev_tx_router.clone();
                             let _ = thread::Builder::new()
@@ -296,24 +308,40 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                 .spawn(move || {
                                     let bus_lock = hub_stby.bus_lock_for(&ep);
                                     let _guard = bus_lock.try_lock_for(Duration::from_secs(2));
-                                    let tgt = ep.format_bus_target("Fluke 57xx", false);
+                                    let tgt = ep.format_bus_target(fam.short_label(), false);
                                     match hub_stby.open_session_with_timeout(
                                         &tgt,
                                         ep,
                                         WriteGateMode::ReadOnly,
                                         Duration::from_secs(2),
                                     ) {
-                                        Ok(sess) => {
-                                            let mut drv = Fluke5700Driver::new(sess)
-                                                .with_io_timeout(Duration::from_secs(2));
-                                            if let Err(e) = drv.standby() {
-                                                let _ = ev_stby.send(EngineEvent::Log {
-                                                    timestamp: Utc::now(),
-                                                    level: LogLevel::Error,
-                                                    message: format!(
-                                                        "Out-of-band Emergency STBY verification failed: {e}"
-                                                    ),
-                                                });
+                                        Ok(mut sess) => {
+                                            if fam == CalibratorFamily::Fluke57xx {
+                                                let mut drv = Fluke5700Driver::new(sess)
+                                                    .with_io_timeout(Duration::from_secs(2));
+                                                if let Err(e) = drv.standby() {
+                                                    let _ = ev_stby.send(EngineEvent::Log {
+                                                        timestamp: Utc::now(),
+                                                        level: LogLevel::Error,
+                                                        message: format!(
+                                                            "Out-of-band Emergency STBY verification failed: {e}"
+                                                        ),
+                                                    });
+                                                }
+                                            } else {
+                                                let mut drv = Datron4708Driver::with_timeout(
+                                                    &mut *sess,
+                                                    Duration::from_secs(2),
+                                                );
+                                                if let Err(e) = drv.standby() {
+                                                    let _ = ev_stby.send(EngineEvent::Log {
+                                                        timestamp: Utc::now(),
+                                                        level: LogLevel::Error,
+                                                        message: format!(
+                                                            "Out-of-band Emergency O0= standby failed: {e}"
+                                                        ),
+                                                    });
+                                                }
                                             }
                                         }
                                         Err(e) => {
@@ -331,9 +359,13 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                         let _ = cal_cmd_tx.send(EngineCommand::EmergencyStandby);
                     }
                     EngineCommand::ConnectAndPoll { ref config }
-                    | EngineCommand::StartCampaign { ref config, .. } => {
+                    | EngineCommand::StartCampaign { ref config, .. }
+                    | EngineCommand::StartLinearitySweep { ref config, .. } => {
                         if let Ok(mut g) = active_cal_ep_router.lock() {
-                            *g = Some(config.calibrator_endpoint.clone());
+                            *g = Some((
+                                config.calibrator_endpoint.clone(),
+                                config.calibrator_family,
+                            ));
                         }
                         let _ = cal_cmd_tx.send(cmd);
                     }
@@ -374,6 +406,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         leased_campaign_meter: leased_campaign_meter.clone(),
         active_calibrator_ep,
         active_wiring: None,
+        skipped_wiring_group: None,
+        latest_env: None,
         active_campaign_harness: CableHarnessMode::IndividualLeads,
         hv_continuity_verified_for_wiring: false,
         shunt_continuity_verified_for_wiring: false,
@@ -422,8 +456,10 @@ struct EngineWorker {
     ev_tx: Sender<EngineEvent>,
     emergency_stop: Arc<AtomicBool>,
     leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
-    active_calibrator_ep: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
+    active_calibrator_ep: Arc<std::sync::Mutex<Option<(EndpointConfig, CalibratorFamily)>>>,
     active_wiring: Option<WiringGroup>,
+    skipped_wiring_group: Option<WiringGroup>,
+    latest_env: Option<(f64, f64, Option<f64>)>,
     active_campaign_harness: CableHarnessMode,
     hv_continuity_verified_for_wiring: bool,
     shunt_continuity_verified_for_wiring: bool,
@@ -636,7 +672,7 @@ impl EngineWorker {
                 let tmo = config.io_timeout();
                 let cal_tgt = config
                     .calibrator_endpoint
-                    .format_bus_target("Fluke 57xx", false);
+                    .format_bus_target(config.calibrator_family.short_label(), false);
                 let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
 
                 let mut fluke_desc = None;
@@ -646,32 +682,83 @@ impl EngineWorker {
                     WriteGateMode::ReadOnly,
                     tmo,
                 ) {
-                    Ok(sess) => {
-                        let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
-                        match fluke.identify() {
-                            Ok(st) => {
-                                fluke_desc = Some(format!(
-                                    "{} SN {} (FW {})",
-                                    crate::protocol::model_display_str(st.model),
-                                    st.serial,
-                                    st.firmware
-                                ));
-                                let _ = fluke.query_options();
-                                let _ = fluke.snapshot_metadata();
-                                let _ = fluke.drain_faults();
-                                if let Some(state) = fluke.live_state() {
-                                    let _ = self
-                                        .ev_tx
-                                        .send(EngineEvent::CalibratorState(state.clone()));
+                    Ok(mut sess) => {
+                        if config.calibrator_family == CalibratorFamily::Fluke57xx {
+                            let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                            match fluke.identify() {
+                                Ok(st) => {
+                                    fluke_desc = Some(format!(
+                                        "{} SN {} (FW {})",
+                                        crate::protocol::model_display_str(st.model),
+                                        st.serial,
+                                        st.firmware
+                                    ));
+                                    let _ = fluke.query_options();
+                                    let _ = fluke.snapshot_metadata();
+                                    let _ = fluke.drain_faults();
+                                    if let Some(state) = fluke.live_state() {
+                                        let _ = self
+                                            .ev_tx
+                                            .send(EngineEvent::CalibratorState(state.clone()));
+                                    }
                                 }
-                            }
-                            Err(e) => self.emit_error(
-                                &format!(
-                                    "Calibrator identify ({})",
-                                    config.calibrator_endpoint.bus_summary()
+                                Err(e) => self.emit_error(
+                                    &format!(
+                                        "Calibrator identify ({})",
+                                        config.calibrator_endpoint.bus_summary()
+                                    ),
+                                    e.to_string(),
                                 ),
-                                e.to_string(),
-                            ),
+                            }
+                        } else {
+                            let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
+                            match datron.identify() {
+                                Ok(id) => {
+                                    let v0_pair =
+                                        datron.query_output_v0().unwrap_or((0.0, "V".to_string()));
+                                    fluke_desc = Some(format!(
+                                        "{} (FW {}, Stamp '{}')",
+                                        id.model.display_name(),
+                                        id.firmware_v3,
+                                        id.cal_message_x8.trim()
+                                    ));
+                                    let synth = CalibratorLiveState {
+                                        updated_at: Utc::now(),
+                                        model: CalibratorModel::Fluke5720A,
+                                        serial: id.model.display_name().to_string(),
+                                        firmware: id.firmware_v3.clone(),
+                                        operate: id.status_v2.operate,
+                                        high_voltage_active: id.stb.high_voltage_active,
+                                        function: Some(
+                                            id.status_v2
+                                                .function
+                                                .to_cal_function(id.status_v2.remote_sense),
+                                        ),
+                                        output_value: v0_pair.0,
+                                        output_unit: v0_pair.1,
+                                        frequency_hz: 0.0,
+                                        active_range: format!("R{}", id.status_v2.range_code),
+                                        range_locked: !id.status_v2.autorange,
+                                        ext_sense: id.status_v2.remote_sense,
+                                        ext_guard: id.status_v2.remote_guard,
+                                        boost_5725a: false,
+                                        cal_switch_enabled: Some(id.status_v2.cal_enabled_w1),
+                                        cal_temp_c: None,
+                                        last_fault: id
+                                            .stb
+                                            .error_code
+                                            .map(|c| (u16::from(c), format!("Datron STB Err {c}"))),
+                                    };
+                                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                                }
+                                Err(e) => self.emit_error(
+                                    &format!(
+                                        "Datron identify ({})",
+                                        config.calibrator_endpoint.bus_summary()
+                                    ),
+                                    e.to_string(),
+                                ),
+                            }
                         }
                     }
                     Err(e) => self.emit_error(
@@ -725,9 +812,9 @@ impl EngineWorker {
                 let tmo = config.io_timeout();
                 let cal_tgt = config
                     .calibrator_endpoint
-                    .format_bus_target("Fluke 57xx", false);
+                    .format_bus_target(config.calibrator_family.short_label(), false);
                 let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
-                if let Ok(sess) = self.hub.open_session_with_timeout(
+                if let Ok(mut sess) = self.hub.open_session_with_timeout(
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
@@ -735,9 +822,15 @@ impl EngineWorker {
                     },
                     tmo,
                 ) {
-                    let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
-                    let _ = fluke.restore_safe_idle_state();
-                    let _ = fluke.disconnect_local();
+                    if config.calibrator_family == CalibratorFamily::Fluke57xx {
+                        let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                        let _ = fluke.restore_safe_idle_state();
+                        let _ = fluke.disconnect_local();
+                    } else {
+                        let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
+                        let _ = datron.standby();
+                        let _ = sess.go_local();
+                    }
                 }
                 if let Ok(sess) = self.hub.open_session_with_timeout(
                     &dmm_tgt,
@@ -786,7 +879,58 @@ impl EngineWorker {
                 let tmo = config.io_timeout();
                 let cal_tgt = config
                     .calibrator_endpoint
-                    .format_bus_target("Fluke 57xx", false);
+                    .format_bus_target(config.calibrator_family.short_label(), false);
+                if config.calibrator_family != CalibratorFamily::Fluke57xx {
+                    self.emit_phase(
+                        None,
+                        "Capturing Datron X0..X8 calibration store backup...",
+                        0.2,
+                        true,
+                    );
+                    match self.hub.open_session_with_timeout(
+                        &cal_tgt,
+                        config.calibrator_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
+                            match datron.backup_calibration_stores() {
+                                Ok(manifest) => {
+                                    let _ = std::fs::create_dir_all(&config.output_dir);
+                                    let stamp = Utc::now().format("%Y%m%d_%H%M%S");
+                                    let path = config.output_dir.join(format!(
+                                        "datron_{}_cal_stores_{stamp}.json",
+                                        manifest.model.short_name()
+                                    ));
+                                    match serde_json::to_string_pretty(&manifest)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|s| {
+                                            std::fs::write(&path, s).map_err(|e| e.to_string())
+                                        }) {
+                                        Ok(()) => self.log(
+                                            LogLevel::Success,
+                                            format!(
+                                                "Saved SHA-256 verified {} X0..X8 backup ({} range stores, F4 base {:?}) -> {}",
+                                                manifest.model.display_name(),
+                                                manifest.entries.len(),
+                                                manifest.resistance_base,
+                                                path.display()
+                                            ),
+                                        ),
+                                        Err(e) => self.emit_error("Datron backup write", e),
+                                    }
+                                }
+                                Err(e) => self.emit_error("Datron backup", e.to_string()),
+                            }
+                        }
+                        Err(e) => self.emit_error("Datron open", e.to_string()),
+                    }
+                    self.emit_phase(None, "Idle", 1.0, false);
+                    return;
+                }
                 self.emit_phase(None, "Capturing 5700/5720A CAL_CLST? backup...", 0.2, true);
                 match self.hub.open_session_with_timeout(
                     &cal_tgt,
@@ -1033,11 +1177,14 @@ impl EngineWorker {
             },
             EngineCommand::GeneratePdfReport {
                 results,
-                config,
+                mut config,
                 calibrator_id,
                 meter_id,
                 output_path,
             } => {
+                if config.lab_env_summary.is_none() {
+                    config.lab_env_summary = LabEnvSummary::from_results(&results);
+                }
                 match report::generate_pdf_reports_for_session(
                     &results,
                     &config,
@@ -1107,7 +1254,7 @@ impl EngineWorker {
             EngineCommand::StartCampaign { config, phases } => {
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 if let Ok(mut g) = self.active_calibrator_ep.lock() {
-                    *g = Some(config.calibrator_endpoint.clone());
+                    *g = Some((config.calibrator_endpoint.clone(), config.calibrator_family));
                 }
                 self.last_config = config.clone();
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
@@ -1145,27 +1292,157 @@ impl EngineWorker {
                     .send(EngineEvent::CampaignFinished { aborted, summary });
                 self.emit_phase(None, "Idle", 1.0, false);
             }
+            EngineCommand::RunCalCheck { config } => {
+                self.last_config = config.clone();
+                let tmo = config.io_timeout();
+                let cal_tgt = config
+                    .calibrator_endpoint
+                    .format_bus_target("Fluke 57xx", false);
+                self.emit_phase(
+                    None,
+                    "Running internal CAL_CHK (CalCheck) in STANDBY...",
+                    0.35,
+                    true,
+                );
+                match self.hub.open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: false,
+                    },
+                    tmo,
+                ) {
+                    Ok(sess) => {
+                        let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                        match fluke.execute_cal_check() {
+                            Ok(exec) => {
+                                let csv_opt = append_calcheck_csv(&config.output_dir, &exec).ok();
+                                let mut summary = CalCheckSummary::from(exec);
+                                summary.history_csv_path = csv_opt.clone();
+                                self.log(
+                                    LogLevel::Success,
+                                    format!(
+                                        "Completed CAL_CHK on {} SN {} ({} shift entries; CSV: {:?})",
+                                        summary.model,
+                                        summary.serial,
+                                        summary.shifts.len(),
+                                        csv_opt
+                                    ),
+                                );
+                                let _ = self.ev_tx.send(EngineEvent::CalCheckCompleted(summary));
+                            }
+                            Err(e) => self.emit_error("CAL_CHK", e.to_string()),
+                        }
+                    }
+                    Err(e) => self.emit_error("Calibrator open for CAL_CHK", e.to_string()),
+                }
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
+            EngineCommand::RunSelfTest { config } => {
+                self.last_config = config.clone();
+                let tmo = config.io_timeout();
+                let cal_tgt = config
+                    .calibrator_endpoint
+                    .format_bus_target("Fluke 57xx", false);
+                self.emit_phase(
+                    None,
+                    "Running internal *TST? self-diagnostics in STANDBY...",
+                    0.4,
+                    true,
+                );
+                match self.hub.open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                    tmo,
+                ) {
+                    Ok(sess) => {
+                        let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                        match fluke.execute_self_test() {
+                            Ok((status_code, faults)) => {
+                                self.log(
+                                    if status_code == 0 && faults.is_empty() {
+                                        LogLevel::Success
+                                    } else {
+                                        LogLevel::Warn
+                                    },
+                                    format!(
+                                        "Completed *TST? self-test: code={status_code}, faults={faults:?}"
+                                    ),
+                                );
+                                let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
+                                    status_code,
+                                    faults,
+                                });
+                            }
+                            Err(e) => self.emit_error("*TST? self-test", e.to_string()),
+                        }
+                    }
+                    Err(e) => self.emit_error("Calibrator open for *TST?", e.to_string()),
+                }
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
+            EngineCommand::StartLinearitySweep { config, sweep } => {
+                self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
+                self.last_config = config.clone();
+                if let Ok(mut lease) = self.leased_campaign_meter.lock() {
+                    *lease = Some(config.meter_endpoint.clone());
+                }
+                let res = self.execute_linearity_sweep(&config, &sweep);
+                if let Ok(mut lease) = self.leased_campaign_meter.lock() {
+                    *lease = None;
+                }
+                match res {
+                    Ok(records) => {
+                        let _ = self.ev_tx.send(EngineEvent::LinearitySweepCompleted {
+                            records,
+                            aborted: false,
+                        });
+                    }
+                    Err((partial, msg)) => {
+                        self.log(LogLevel::Warn, format!("Linearity sweep stopped: {msg}"));
+                        let _ = self.ev_tx.send(EngineEvent::LinearitySweepCompleted {
+                            records: partial,
+                            aborted: true,
+                        });
+                    }
+                }
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
             EngineCommand::EmergencyStandby => {
                 if let Some(ep) = &self.last_calibrator_ep {
                     let bus_lock = self.hub.bus_lock_for(ep);
                     let _bus_guard = bus_lock.try_lock_for(Duration::from_secs(2));
-                    let tgt = ep.format_bus_target("Fluke 57xx", false);
-                    if let Ok(sess) =
+                    let fam = self.last_config.calibrator_family;
+                    let tgt = ep.format_bus_target(fam.short_label(), false);
+                    if let Ok(mut sess) =
                         self.hub
                             .open_session(&tgt, ep.clone(), WriteGateMode::ReadOnly)
                     {
-                        let mut drv =
-                            Fluke5700Driver::new(sess).with_io_timeout(Duration::from_secs(2));
-                        if let Err(e) = drv.standby() {
-                            self.log(
-                                LogLevel::Error,
-                                format!("Emergency STANDBY (STBY) verification failed: {e}"),
-                            );
-                            return;
+                        if fam == CalibratorFamily::Fluke57xx {
+                            let mut drv =
+                                Fluke5700Driver::new(sess).with_io_timeout(Duration::from_secs(2));
+                            if let Err(e) = drv.standby() {
+                                self.log(
+                                    LogLevel::Error,
+                                    format!("Emergency STANDBY (STBY) verification failed: {e}"),
+                                );
+                                return;
+                            }
+                        } else {
+                            let mut drv =
+                                Datron4708Driver::with_timeout(&mut *sess, Duration::from_secs(2));
+                            if let Err(e) = drv.standby() {
+                                self.log(
+                                    LogLevel::Error,
+                                    format!("Emergency Datron O0= standby failed: {e}"),
+                                );
+                                return;
+                            }
                         }
                     }
                 }
-                self.log(LogLevel::Warn, "Emergency STANDBY (STBY) executed".into());
+                self.log(LogLevel::Warn, "Emergency STANDBY executed".into());
             }
             _ => {}
         }
@@ -1209,6 +1486,10 @@ impl EngineWorker {
             let res = self.run_3458a_artifact_adjustment(&mut meter, &config, is_meter_sim);
             meter.release_to_free_run();
             return res;
+        }
+
+        if config.calibrator_family != CalibratorFamily::Fluke57xx {
+            return self.run_datron_campaign(&config, &phases, is_both_sim);
         }
 
         let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration;
@@ -1357,8 +1638,41 @@ impl EngineWorker {
                 format!("Calibrator LIMIT clamping note: {e}"),
             );
         }
+        let _ = fluke.set_ext_guard(config.ext_guard_enabled);
+        let _ = fluke.set_current_post(config.current_post.to_fluke_selection());
+
+        for line in config
+            .pre_run_calibrator_cmds
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            fluke
+                .session_mut()
+                .write(line, config.io_timeout())
+                .map_err(|e| {
+                    let _ = fluke.standby();
+                    CampaignAbort::Error(format!("Pre-run calibrator command `{line}` failed: {e}"))
+                })?;
+        }
+        for line in config
+            .pre_run_meter_cmds
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            meter
+                .session_mut()
+                .write(line, config.io_timeout())
+                .map_err(|e| {
+                    let _ = fluke.standby();
+                    CampaignAbort::Error(format!("Pre-run 3458A command `{line}` failed: {e}"))
+                })?;
+        }
 
         self.active_wiring = None;
+        self.skipped_wiring_group = None;
+        self.latest_env = None;
         self.hv_continuity_verified_for_wiring = false;
         self.shunt_continuity_verified_for_wiring = false;
         self.active_campaign_harness = config.cable_harness;
@@ -2079,6 +2393,11 @@ impl EngineWorker {
                 let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
             }
 
+            self.refresh_env_reading(&config.env_sensor, is_both_sim);
+            let (env_temp_c, env_rh_pct, env_pressure_hpa) = match self.latest_env {
+                Some((t, h, p)) => (Some(t), Some(h), p),
+                None => (None, None, None),
+            };
             let idx = *point_counter;
             *point_counter += 1;
             let _ = self
@@ -2107,6 +2426,9 @@ impl EngineWorker {
                     notes: pt_notes,
                     spec_source,
                     skipped_reason: None,
+                    env_temp_c,
+                    env_rh_pct,
+                    env_pressure_hpa,
                 }));
         }
 
@@ -2122,24 +2444,107 @@ impl EngineWorker {
         auto_gate: bool,
         point_counter: &mut usize,
     ) -> Result<(), CampaignAbort> {
-        let mut table_plan: Vec<(&'static str, &'static str, &'static [ManualVerificationRow])> =
-            Vec::new();
-        for f in &config.enabled_functions {
-            match f.trim().to_ascii_uppercase().as_str() {
-                "OHM" => table_plan.push(("OHM", "OHM", manual_specs::OHM_3_16)),
-                "DCV" => table_plan.push(("DCV", "V", manual_specs::DCV_3_18)),
-                "DCI" => table_plan.push(("DCI", "A", manual_specs::DCI_3_20)),
-                "ACV" => table_plan.push(("ACV", "V", manual_specs::ACV_3_23)),
-                "ACI" => table_plan.push(("ACI", "A", manual_specs::ACI_VERIFY)),
-                _ => {}
+        struct DynVerifyRow {
+            func_code: String,
+            unit_str: String,
+            range_token: String,
+            nominal: f64,
+            freq_hz: f64,
+            range_lock_from: Option<f64>,
+            spec_fallback_ppm: f64,
+            ref_override_ppm: Option<f64>,
+            settle_secs: Option<f64>,
+            note: Option<String>,
+            errata_note: Option<String>,
+        }
+
+        let mut dyn_rows: Vec<DynVerifyRow> = Vec::new();
+        match config.point_profile {
+            VerificationPointProfile::ServiceManual => {
+                for f in &config.enabled_functions {
+                    let (fc, u, tbl): (&str, &str, &[ManualVerificationRow]) =
+                        match f.trim().to_ascii_uppercase().as_str() {
+                            "OHM" => ("OHM", "OHM", manual_specs::OHM_3_16),
+                            "DCV" => ("DCV", "V", manual_specs::DCV_3_18),
+                            "DCI" => ("DCI", "A", manual_specs::DCI_3_20),
+                            "ACV" => ("ACV", "V", manual_specs::ACV_3_23),
+                            "ACI" => ("ACI", "A", manual_specs::ACI_VERIFY),
+                            _ => continue,
+                        };
+                    for r in tbl {
+                        dyn_rows.push(DynVerifyRow {
+                            func_code: fc.to_string(),
+                            unit_str: u.to_string(),
+                            range_token: r.range_token.to_string(),
+                            nominal: r.nominal,
+                            freq_hz: r.freq_hz,
+                            range_lock_from: r.range_lock_from,
+                            spec_fallback_ppm: r.effective_spec_90d_ppm().max(1e-6),
+                            ref_override_ppm: r.ref_spec_ppm,
+                            settle_secs: None,
+                            note: r.manual_note.map(str::to_string),
+                            errata_note: r.manual_errata_note.map(str::to_string),
+                        });
+                    }
+                }
+            }
+            VerificationPointProfile::Dmm3458AAligned => {
+                for f in &config.enabled_functions {
+                    let fc = f.trim().to_ascii_uppercase();
+                    for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
+                        let spec_fb = match config.ref_spec_interval {
+                            manual_specs::CalInterval::Hours24
+                            | manual_specs::CalInterval::Days90 => ap.spec_90d_ppm,
+                            manual_specs::CalInterval::Year1
+                            | manual_specs::CalInterval::Years2 => ap.spec_1y_ppm,
+                        };
+                        dyn_rows.push(DynVerifyRow {
+                            func_code: ap.function.to_string(),
+                            unit_str: ap.unit.to_string(),
+                            range_token: ap.range_token.to_string(),
+                            nominal: ap.nominal,
+                            freq_hz: ap.freq_hz,
+                            range_lock_from: ap.range_lock_from,
+                            spec_fallback_ppm: spec_fb.max(1e-6),
+                            ref_override_ppm: None,
+                            settle_secs: Some(ap.settle_secs),
+                            note: (!ap.note.is_empty()).then(|| ap.note.to_string()),
+                            errata_note: None,
+                        });
+                    }
+                }
+            }
+            VerificationPointProfile::CustomTable => {
+                for cp in &config.custom_points {
+                    if !cp.enabled {
+                        continue;
+                    }
+                    let fc = cp.function.trim().to_ascii_uppercase();
+                    if !config
+                        .enabled_functions
+                        .iter()
+                        .any(|ef| ef.eq_ignore_ascii_case(&fc))
+                    {
+                        continue;
+                    }
+                    dyn_rows.push(DynVerifyRow {
+                        func_code: fc,
+                        unit_str: cp.unit.trim().to_string(),
+                        range_token: cp.range_token.trim().to_string(),
+                        nominal: cp.value,
+                        freq_hz: cp.freq_hz,
+                        range_lock_from: None,
+                        spec_fallback_ppm: 10.0,
+                        ref_override_ppm: cp.custom_ref_uncert_ppm,
+                        settle_secs: None,
+                        note: Some("Custom protocol row".to_string()),
+                        errata_note: None,
+                    });
+                }
             }
         }
 
-        let total_rows: usize = table_plan
-            .iter()
-            .map(|(_, _, t)| t.len())
-            .sum::<usize>()
-            .max(1);
+        let total_rows = dyn_rows.len().max(1);
         let mut seen_rows = 0usize;
 
         let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration;
@@ -2151,13 +2556,15 @@ impl EngineWorker {
                 .any(|f| f.eq_ignore_ascii_case("ACV"))
         {
             self.log(
-                LogLevel::Warn,
-                "Extended Calibration: automated Fluke 5790A GPIB readout is not active; measuring ACV directly on HP 3458A within 700 V RMS / 1000 V pk envelope using 3458A specifications"
+                LogLevel::Info,
+                "Extended Calibration: using Fluke 5790A reference specifications for ACV uncertainty budget (measuring within 3458A 700 V RMS envelope unless external 5790A GPIB is attached)"
                     .to_string(),
             );
         }
-        for (func_code, unit_str, rows) in table_plan {
-            for row in rows {
+        for row in dyn_rows {
+            let func_code = row.func_code.as_str();
+            let unit_str = row.unit_str.as_str();
+            {
                 seen_rows += 1;
                 self.check_abort(fluke)?;
 
@@ -2188,13 +2595,13 @@ impl EngineWorker {
                                 completed_at: Utc::now(),
                                 phase: CalibrationPhase::PerformanceVerification,
                                 function: func_code.to_string(),
-                                range_token: row.range_token.to_string(),
+                                range_token: row.range_token.clone(),
                                 point_label: point_label.clone(),
                                 nominal_setpoint: Some(row.nominal),
                                 nominal: 0.0,
                                 unit: unit_str.to_string(),
                                 freq_hz: row.freq_hz,
-                                spec_ppm: row.effective_spec_90d_ppm().max(1e-6),
+                                spec_ppm: row.spec_fallback_ppm,
                                 ref_uncert_ppm: None,
                                 tur: None,
                                 pre_stats: SampleBurstStats::compute_with_discard(
@@ -2210,8 +2617,11 @@ impl EngineWorker {
                                 pct_of_spec_pre: 0.0,
                                 pct_of_spec_post: None,
                                 notes,
-                                spec_source: "Manual table (skipped)".to_string(),
+                                spec_source: "Protocol table (skipped)".to_string(),
                                 skipped_reason: Some(reason),
+                                env_temp_c: None,
+                                env_rh_pct: None,
+                                env_pressure_hpa: None,
                             }));
                     };
 
@@ -2503,65 +2913,79 @@ impl EngineWorker {
 
                 let (spec_ppm, spec_source) = match fluke.query_live_uncert(ref_nominal) {
                     Ok(u) => (u.ppm.max(1e-6), "UNCERT? live".to_string()),
-                    Err(_) => (
-                        row.effective_spec_90d_ppm().max(1e-6),
-                        "Manual table fallback".to_string(),
-                    ),
+                    Err(_) => (row.spec_fallback_ppm, "Protocol table fallback".to_string()),
                 };
-                let ref_uncert_ppm = if use_ext_752a {
-                    let u_752 = config.extended_standards.dcv_752a_uncert_ppm.max(0.1);
-                    let u_3458_10v = manual_specs::meter_3458a_uncertainty_for_tier(
-                        "DCV",
-                        10.0,
-                        0.0,
-                        config.ref_spec_interval,
-                        config.effective_meter_ref_tier(),
-                        Some(10.0),
-                    )
-                    .unwrap_or(0.0);
-                    Some(u_752.hypot(u_3458_10v))
-                } else if let Some(r_shunt) = active_shunt_ohms {
-                    let u_shunt = config.extended_standards.current_shunt_uncert_ppm.max(1.0);
-                    let v_drop = (ref_nominal.abs() * r_shunt).max(1e-6);
-                    let v_func_str = if func_code == "ACI" { "ACV" } else { "DCV" };
-                    let u_3458_v = manual_specs::meter_3458a_uncertainty_for_tier(
-                        v_func_str,
-                        v_drop,
-                        row.freq_hz,
-                        config.ref_spec_interval,
-                        config.effective_meter_ref_tier(),
-                        None,
-                    )
-                    .unwrap_or(0.0);
-                    Some(u_shunt.hypot(u_3458_v))
-                } else {
-                    let eff_func = if func_code == "OHM" && !ext_sense {
-                        "OHM2W"
+                let ref_uncert_ppm =
+                    if let Some(custom_u) = row.ref_override_ppm.or(config.custom_ref_uncert_ppm) {
+                        Some(custom_u.max(0.01))
+                    } else if is_extended
+                        && func_code == "ACV"
+                        && config.extended_standards.use_5790a_acv
+                    {
+                        manual_specs::fluke_5790a_acv_uncert_ppm_checked(
+                            ref_nominal,
+                            row.freq_hz,
+                            config.ref_spec_interval,
+                        )
+                        .or(Some(
+                            config.extended_standards.acv_5790a_uncert_ppm.max(1.0),
+                        ))
+                    } else if use_ext_752a {
+                        let u_752 = config.extended_standards.dcv_752a_uncert_ppm.max(0.1);
+                        let u_3458_10v = manual_specs::meter_3458a_uncertainty_for_tier(
+                            "DCV",
+                            10.0,
+                            0.0,
+                            config.ref_spec_interval,
+                            config.effective_meter_ref_tier(),
+                            Some(10.0),
+                        )
+                        .unwrap_or(0.0);
+                        Some(u_752.hypot(u_3458_10v))
+                    } else if let Some(r_shunt) = active_shunt_ohms {
+                        let u_shunt = config.extended_standards.current_shunt_uncert_ppm.max(1.0);
+                        let v_drop = (ref_nominal.abs() * r_shunt).max(1e-6);
+                        let v_func_str = if func_code == "ACI" { "ACV" } else { "DCV" };
+                        let u_3458_v = manual_specs::meter_3458a_uncertainty_for_tier(
+                            v_func_str,
+                            v_drop,
+                            row.freq_hz,
+                            config.ref_spec_interval,
+                            config.effective_meter_ref_tier(),
+                            None,
+                        )
+                        .unwrap_or(0.0);
+                        Some(u_shunt.hypot(u_3458_v))
                     } else {
-                        func_code
+                        let eff_func = if func_code == "OHM" && !ext_sense {
+                            "OHM2W"
+                        } else {
+                            func_code
+                        };
+                        manual_specs::meter_3458a_uncertainty_for_tier(
+                            eff_func,
+                            ref_nominal,
+                            row.freq_hz,
+                            config.ref_spec_interval,
+                            config.effective_meter_ref_tier(),
+                            fixed_meter_range,
+                        )
                     };
-                    manual_specs::meter_3458a_uncertainty_for_tier(
-                        eff_func,
-                        ref_nominal,
-                        row.freq_hz,
-                        config.ref_spec_interval,
-                        config.effective_meter_ref_tier(),
-                        fixed_meter_range,
-                    )
-                    .or(row.ref_spec_ppm)
-                };
                 let prelim_tur =
                     ref_uncert_ppm.and_then(|ru| manual_specs::compute_tur(spec_ppm, ru));
 
-                let settle_secs = manual_specs::lookup_range_adjust_point(row.range_token)
-                    .map(|p| p.settle_secs)
-                    .unwrap_or(5.0);
+                let settle_secs = row.settle_secs.unwrap_or_else(|| {
+                    manual_specs::lookup_range_adjust_point(&row.range_token)
+                        .map(|p| p.settle_secs)
+                        .unwrap_or(5.0)
+                });
                 let eff_settle = if is_both_sim && config.sim_fast_settle {
                     0.02
                 } else {
                     settle_secs
                 };
-                self.wait_with_countdown_and_abort(fluke, row.range_token, eff_settle)?;
+                self.wait_with_countdown_and_abort(fluke, &row.range_token, eff_settle)?;
+                self.refresh_env_reading(&config.env_sensor, is_both_sim);
 
                 let readings = self.acquire_streaming_burst(
                     fluke,
@@ -2605,22 +3029,31 @@ impl EngineWorker {
                     } else {
                         "Std: Fluke 752A (10:1) + 3458A"
                     });
+                } else if is_extended
+                    && func_code == "ACV"
+                    && config.extended_standards.use_5790a_acv
+                {
+                    notes.push_str("Std: Fluke 5790A AC Spec Budget");
                 } else if let Some(rs) = active_shunt_ohms {
                     notes.push_str(&format!("Std: Fixed Shunt ({rs} Ω) + 3458A"));
                 }
-                if let Some(n) = row.manual_note {
+                if let Some(ref n) = row.note {
                     if !notes.is_empty() {
                         notes.push_str(" | ");
                     }
                     notes.push_str(n);
                 }
-                if let Some(en) = row.manual_errata_note {
+                if let Some(ref en) = row.errata_note {
                     if !notes.is_empty() {
                         notes.push_str(" | ");
                     }
                     notes.push_str(en);
                 }
 
+                let (env_temp_c, env_rh_pct, env_pressure_hpa) = match self.latest_env {
+                    Some((t, h, p)) => (Some(t), Some(h), p),
+                    None => (None, None, None),
+                };
                 let idx = *point_counter;
                 *point_counter += 1;
                 let _ = self
@@ -2630,7 +3063,7 @@ impl EngineWorker {
                         completed_at: Utc::now(),
                         phase: CalibrationPhase::PerformanceVerification,
                         function: func_code.to_string(),
-                        range_token: row.range_token.to_string(),
+                        range_token: row.range_token,
                         point_label,
                         nominal_setpoint: Some(row.nominal),
                         nominal: ref_nominal,
@@ -2649,6 +3082,9 @@ impl EngineWorker {
                         notes,
                         spec_source,
                         skipped_reason: None,
+                        env_temp_c,
+                        env_rh_pct,
+                        env_pressure_hpa,
                     }));
             }
         }
@@ -2678,6 +3114,10 @@ impl EngineWorker {
         let mut scaled_readings = Vec::with_capacity(total);
         let mut abort_seen = false;
 
+        let (env_temp_c, env_rh_pct, env_pressure_hpa) = match self.latest_env {
+            Some((t, h, p)) => (Some(t), Some(h), p),
+            None => (None, None, None),
+        };
         let stop_ref = &self.emergency_stop;
         let ev_tx_ref = &self.ev_tx;
         let res = meter.read_burst_streaming_cancellable(
@@ -2714,6 +3154,9 @@ impl EngineWorker {
                     spec_ppm,
                     tur,
                     meter_temp_c: st.internal_temp_c,
+                    env_temp_c,
+                    env_rh_pct,
+                    env_pressure_hpa,
                 }));
                 let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
                 std::ops::ControlFlow::Continue(())
@@ -3322,6 +3765,12 @@ impl EngineWorker {
         is_both_sim: bool,
         auto_confirm: bool,
     ) -> Result<GateDecision, CampaignAbort> {
+        if self.skipped_wiring_group == Some(group) {
+            return Ok(GateDecision::SkipStep);
+        }
+        if self.skipped_wiring_group.is_some_and(|g| g != group) {
+            self.skipped_wiring_group = None;
+        }
         if self.active_wiring != Some(group) {
             let (title, instructions) = describe_wiring_group(group);
             let res = self.await_operator_gate(
@@ -3335,6 +3784,10 @@ impl EngineWorker {
             )?;
             if res == GateDecision::AbortToStandby {
                 return Err(CampaignAbort::GateAborted);
+            }
+            if res == GateDecision::SkipStep {
+                self.skipped_wiring_group = Some(group);
+                return Ok(GateDecision::SkipStep);
             }
             let eff_group = match res {
                 GateDecision::Proceed => group,
@@ -3690,6 +4143,903 @@ impl EngineWorker {
             query,
             reply,
         });
+    }
+
+    fn refresh_env_reading(&mut self, env_cfg: &EnvSensorConfig, simulated: bool) {
+        if !env_cfg.enabled {
+            self.latest_env = None;
+            return;
+        }
+        let cfg = ThpSensorConfig {
+            enabled: true,
+            host: env_cfg.host.clone(),
+            port: env_cfg.port,
+            timeout_ms: 1500,
+        };
+        match query_thp_reading(&cfg, simulated) {
+            Ok(r) => {
+                self.latest_env = Some((r.temp_c, r.rh_pct, r.pressure_hpa));
+            }
+            Err(e) => {
+                if self.latest_env.is_none() {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "LAN THP sensor ({}:{}) read warning: {e}",
+                            env_cfg.host, env_cfg.port
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    fn execute_linearity_sweep(
+        &mut self,
+        config: &RunConfiguration,
+        sweep: &LinearitySweepConfig,
+    ) -> Result<Vec<LinearityPointRecord>, (Vec<LinearityPointRecord>, String)> {
+        let is_both_sim = matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
+            && matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
+        let tmo = config.io_timeout();
+        let fs = sweep.full_scale_value.abs().max(1e-9);
+        let func_up = sweep.function.trim().to_ascii_uppercase();
+        let needs_hv = (func_up == "DCV" || func_up == "ACV") && fs > 100.0;
+        if needs_hv && !config.allow_hv_above_100v {
+            return Err((
+                Vec::new(),
+                "Linearity sweep full-scale > 100 V requires HV >100 V safety unlock".to_string(),
+            ));
+        }
+
+        let cal_tgt = config
+            .calibrator_endpoint
+            .format_bus_target(config.calibrator_family.short_label(), false);
+        let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+        let gate = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: config.allow_hv_above_100v,
+        };
+
+        let mut cal_sess = self
+            .hub
+            .open_session_with_timeout(&cal_tgt, config.calibrator_endpoint.clone(), gate, tmo)
+            .map_err(|e| (Vec::new(), format!("Calibrator open failed: {e}")))?;
+        let mut meter = Hp3458ADriver::new(
+            self.hub
+                .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
+                .map_err(|e| (Vec::new(), format!("HP 3458A open failed: {e}")))?,
+        )
+        .with_io_timeout(tmo);
+        meter.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
+        meter
+            .initialize_for_metrology(sweep.nplc)
+            .map_err(|e| (Vec::new(), format!("HP 3458A init failed: {e}")))?;
+
+        let cal_func = match func_up.as_str() {
+            "ACV" => CalFunction::AcVolts,
+            "DCI" => CalFunction::DcCurrent,
+            "ACI" => CalFunction::AcCurrent,
+            _ => CalFunction::DcVolts,
+        };
+        let freq_opt = (sweep.freq_hz > 0.0).then_some(sweep.freq_hz);
+        meter
+            .configure_measurement_with_freq(cal_func, fs, freq_opt)
+            .map_err(|e| (Vec::new(), format!("HP 3458A range configure failed: {e}")))?;
+
+        let step_n = sweep.step_count.clamp(2, 2001);
+        let mut step_indices: Vec<usize> = (0..step_n).collect();
+        if sweep.randomized_order {
+            let mut rng_state: u64 = 0xD1B5_4A32_D192_ED03;
+            for i in (1..step_n).rev() {
+                rng_state ^= rng_state >> 12;
+                rng_state ^= rng_state << 25;
+                rng_state ^= rng_state >> 27;
+                let j = (rng_state.wrapping_mul(0x2545_F491_4F6C_DD1D) as usize) % (i + 1);
+                step_indices.swap(i, j);
+            }
+        }
+
+        let mut records: Vec<LinearityPointRecord> = Vec::with_capacity(step_n);
+        let is_datron = config.calibrator_family != CalibratorFamily::Fluke57xx;
+
+        if !is_datron {
+            let mut fluke = Fluke5700Driver::new(cal_sess).with_io_timeout(tmo);
+            let _ = fluke.standby();
+            let _ = fluke.identify();
+            let cur_aux = fs <= 2.2 && (func_up == "DCI" || func_up == "ACI");
+            if sweep.range_lock {
+                if let Err(e) = fluke.program_and_verify_output(
+                    cal_func,
+                    sweep.full_scale_value,
+                    sweep.freq_hz,
+                    false,
+                    cur_aux,
+                    true,
+                ) {
+                    let _ = fluke.standby();
+                    meter.release_to_free_run();
+                    return Err((Vec::new(), format!("Range lock setup failed: {e}")));
+                }
+            }
+
+            for (order_idx, &step_idx) in step_indices.iter().enumerate() {
+                if self.check_abort_no_stby().is_err() {
+                    let _ = fluke.standby();
+                    meter.release_to_free_run();
+                    return Err((records, "Aborted by operator".to_string()));
+                }
+                let frac = (step_idx as f64) / ((step_n - 1) as f64);
+                let pct = sweep.start_pct_fs + (sweep.stop_pct_fs - sweep.start_pct_fs) * frac;
+                let nominal = sweep.full_scale_value * (pct / 100.0);
+                if (func_up == "ACV" || func_up == "ACI") && nominal <= 0.0 {
+                    continue;
+                }
+
+                self.emit_phase(
+                    None,
+                    &format!(
+                        "Linearity {func_up}: {pct:+.2}% FS ({nominal:.6} {}) [{}/{}]",
+                        sweep.unit,
+                        order_idx + 1,
+                        step_n
+                    ),
+                    (order_idx as f32) / (step_n as f32),
+                    true,
+                );
+
+                let out_res = if sweep.range_lock {
+                    let cmd = format_out(nominal, &sweep.unit, sweep.freq_hz);
+                    fluke
+                        .session_mut()
+                        .write(&format!("{cmd}; *WAI"), tmo.max(Duration::from_secs(15)))
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| fluke.operate().map_err(|e| e.to_string()))
+                } else {
+                    fluke
+                        .program_and_verify_output(
+                            cal_func,
+                            nominal,
+                            sweep.freq_hz,
+                            false,
+                            cur_aux,
+                            false,
+                        )
+                        .and_then(|_| fluke.operate())
+                        .map_err(|e| e.to_string())
+                };
+                if let Err(e) = out_res {
+                    let _ = fluke.standby();
+                    meter.release_to_free_run();
+                    return Err((records, e));
+                }
+
+                let eff_soak = if is_both_sim && config.sim_fast_settle {
+                    0.01
+                } else {
+                    sweep.soak_secs.max(0.0)
+                };
+                if self
+                    .wait_with_countdown_and_abort(&mut fluke, "Linearity soak", eff_soak)
+                    .is_err()
+                {
+                    let _ = fluke.standby();
+                    meter.release_to_free_run();
+                    return Err((records, "Aborted during soak".to_string()));
+                }
+                self.refresh_env_reading(&config.env_sensor, is_both_sim);
+                let lbl = format!("Lin {pct:+.1}% FS");
+                let rds = match self.acquire_streaming_burst(
+                    &mut fluke,
+                    &mut meter,
+                    sweep.samples_per_step.max(1),
+                    sweep.reject_first_samples,
+                    sweep.nplc,
+                    1.0,
+                    &lbl,
+                    &func_up,
+                    SampleStage::Pre,
+                    nominal,
+                    5.0,
+                    None,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = fluke.standby();
+                        meter.release_to_free_run();
+                        return Err((records, format!("{e:?}")));
+                    }
+                };
+                let st = SampleBurstStats::compute_with_discard(
+                    nominal,
+                    rds,
+                    sweep.reject_first_samples,
+                    None,
+                );
+                let raw_err_ppm_fs = ((st.mean - nominal) / fs) * 1e6;
+                let stdev_ppm_fs = if st.readings.len() >= 2 {
+                    let m = st.mean;
+                    let var = st.readings.iter().map(|&x| (x - m).powi(2)).sum::<f64>()
+                        / ((st.readings.len() - 1) as f64);
+                    (var.sqrt() / fs) * 1e6
+                } else {
+                    0.0
+                };
+                let (env_t, env_h, env_p) = match self.latest_env {
+                    Some((t, h, p)) => (Some(t), Some(h), p),
+                    None => (None, None, None),
+                };
+                let rec = LinearityPointRecord {
+                    step_index: step_idx,
+                    sweep_order_index: order_idx,
+                    completed_at: Utc::now(),
+                    function: func_up.clone(),
+                    range_token: sweep.range_token.clone(),
+                    pct_full_scale: pct,
+                    nominal,
+                    unit: sweep.unit.clone(),
+                    freq_hz: sweep.freq_hz,
+                    measured_mean: st.mean,
+                    measured_median: st.median,
+                    raw_error_ppm_fs: raw_err_ppm_fs,
+                    inl_residual_ppm_fs: raw_err_ppm_fs,
+                    stdev_ppm_fs,
+                    kept_samples: st.effective_kept_count(),
+                    discarded_samples: st.effective_discarded_count(),
+                    meter_temp_c: meter.live_state().internal_temp_c,
+                    env_temp_c: env_t,
+                    env_rh_pct: env_h,
+                    env_pressure_hpa: env_p,
+                };
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::LinearityPointCompleted(rec.clone()));
+                records.push(rec);
+            }
+            let _ = fluke.restore_safe_idle_state();
+        } else {
+            let mut datron = Datron4708Driver::with_timeout(&mut *cal_sess, tmo);
+            let _ = datron.identify();
+            let _ = datron.standby();
+            for (order_idx, &step_idx) in step_indices.iter().enumerate() {
+                if self.check_abort_no_stby().is_err() {
+                    let _ = datron.standby();
+                    meter.release_to_free_run();
+                    return Err((records, "Aborted by operator".to_string()));
+                }
+                let frac = (step_idx as f64) / ((step_n - 1) as f64);
+                let pct = sweep.start_pct_fs + (sweep.stop_pct_fs - sweep.start_pct_fs) * frac;
+                let nominal = sweep.full_scale_value * (pct / 100.0);
+                if (func_up == "ACV" || func_up == "ACI") && nominal <= 0.0 {
+                    continue;
+                }
+                let req = match func_up.as_str() {
+                    "ACV" => DatronOutputRequest::acv(
+                        6,
+                        nominal.abs(),
+                        sweep.freq_hz.max(10.0),
+                        false,
+                        true,
+                    ),
+                    "DCI" => DatronOutputRequest::dci(5, nominal, true),
+                    "ACI" => {
+                        DatronOutputRequest::aci(5, nominal.abs(), sweep.freq_hz.max(10.0), true)
+                    }
+                    _ => DatronOutputRequest::dcv(
+                        if fs > 110.0 {
+                            8
+                        } else if fs > 11.0 {
+                            7
+                        } else if fs > 1.1 {
+                            6
+                        } else {
+                            5
+                        },
+                        nominal,
+                        false,
+                        true,
+                    ),
+                };
+                if let Err(e) = datron.program_and_verify_output(&req) {
+                    let _ = datron.standby();
+                    meter.release_to_free_run();
+                    return Err((records, e.to_string()));
+                }
+                if !(is_both_sim && config.sim_fast_settle) && sweep.soak_secs > 0.0 {
+                    thread::sleep(Duration::from_secs_f64(sweep.soak_secs.min(30.0)));
+                }
+                self.refresh_env_reading(&config.env_sensor, is_both_sim);
+                let stop_ref = &self.emergency_stop;
+                let rds = match meter.read_burst_streaming_cancellable(
+                    sweep.samples_per_step.max(1),
+                    sweep.nplc,
+                    || stop_ref.load(Ordering::SeqCst),
+                    |_, _, _| std::ops::ControlFlow::Continue(()),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = datron.standby();
+                        meter.release_to_free_run();
+                        return Err((records, e.to_string()));
+                    }
+                };
+                let st = SampleBurstStats::compute_with_discard(
+                    nominal,
+                    rds,
+                    sweep.reject_first_samples,
+                    None,
+                );
+                let raw_err_ppm_fs = ((st.mean - nominal) / fs) * 1e6;
+                let (env_t, env_h, env_p) = match self.latest_env {
+                    Some((t, h, p)) => (Some(t), Some(h), p),
+                    None => (None, None, None),
+                };
+                let rec = LinearityPointRecord {
+                    step_index: step_idx,
+                    sweep_order_index: order_idx,
+                    completed_at: Utc::now(),
+                    function: func_up.clone(),
+                    range_token: sweep.range_token.clone(),
+                    pct_full_scale: pct,
+                    nominal,
+                    unit: sweep.unit.clone(),
+                    freq_hz: sweep.freq_hz,
+                    measured_mean: st.mean,
+                    measured_median: st.median,
+                    raw_error_ppm_fs: raw_err_ppm_fs,
+                    inl_residual_ppm_fs: raw_err_ppm_fs,
+                    stdev_ppm_fs: st.stdev_ppm,
+                    kept_samples: st.effective_kept_count(),
+                    discarded_samples: st.effective_discarded_count(),
+                    meter_temp_c: meter.live_state().internal_temp_c,
+                    env_temp_c: env_t,
+                    env_rh_pct: env_h,
+                    env_pressure_hpa: env_p,
+                };
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::LinearityPointCompleted(rec.clone()));
+                records.push(rec);
+            }
+            let _ = datron.standby();
+        }
+
+        meter.release_to_free_run();
+        records.sort_by_key(|r| r.step_index);
+        compute_best_fit_inl_ppm_fs(&mut records, sweep.full_scale_value);
+        let stamp = Utc::now().format("%Y%m%d_%H%M%S");
+        let out_path = config.output_dir.join(format!(
+            "linearity_{}_{stamp}.dsv",
+            func_up.to_ascii_lowercase()
+        ));
+        if export_linearity_records(&records, &out_path, true).is_ok() {
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "Saved Linearity / Flatness sweep ({} points) -> {}",
+                    records.len(),
+                    out_path.display()
+                ),
+            );
+        }
+        Ok(records)
+    }
+
+    fn run_datron_campaign(
+        &mut self,
+        config: &RunConfiguration,
+        phases: &[CalibrationPhase],
+        is_both_sim: bool,
+    ) -> Result<String, CampaignAbort> {
+        let tmo = config.io_timeout();
+        let cal_tgt = config
+            .calibrator_endpoint
+            .format_bus_target(config.calibrator_family.short_label(), false);
+        let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+        let auto_gate = is_both_sim && config.auto_confirm_gates_in_sim;
+
+        let needs_unlock = phases.iter().any(|p| {
+            matches!(
+                p,
+                CalibrationPhase::ZeroCalibration
+                    | CalibrationPhase::ExternalArtifactCal
+                    | CalibrationPhase::WidebandAndBoostCal
+            ) || (*p == CalibrationPhase::RangeAdjustment && config.perform_adjustment)
+        });
+        let cal_gate = if needs_unlock {
+            WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_wizard_cco: false,
+            }
+        } else if config.operation_mode == crate::OperationMode::ExtendedCalibration {
+            WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v: config.allow_hv_above_100v,
+            }
+        } else {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: config.allow_hv_above_100v,
+            }
+        };
+
+        let mut cal_sess = self
+            .hub
+            .open_session_with_timeout(&cal_tgt, config.calibrator_endpoint.clone(), cal_gate, tmo)
+            .map_err(|e| CampaignAbort::Error(format!("Datron connect failed: {e}")))?;
+        let mut meter = Hp3458ADriver::new(
+            self.hub
+                .open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: config.allow_hv_above_100v,
+                    },
+                    tmo,
+                )
+                .map_err(|e| CampaignAbort::Error(format!("HP 3458A connect failed: {e}")))?,
+        )
+        .with_io_timeout(tmo);
+        meter.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
+
+        let mut datron = Datron4708Driver::with_timeout(&mut *cal_sess, tmo);
+        let id = datron
+            .identify()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        let _ = datron
+            .standby()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        let res_base = datron
+            .detect_resistance_range_base()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+
+        let target_model = match config.calibrator_family {
+            CalibratorFamily::Datron4708 => DatronModel::Datron4708,
+            _ => id.model,
+        };
+        self.log(
+            LogLevel::Info,
+            format!(
+                "Identified {} (V3='{}', X8='{}', F4 Resistance mapping: {:?})",
+                target_model.display_name(),
+                id.firmware_v3,
+                id.cal_message_x8.trim(),
+                res_base
+            ),
+        );
+
+        meter
+            .identify()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        meter
+            .initialize_for_metrology(config.nplc)
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        let is_front = meter
+            .query_terminals_front()
+            .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
+        if !is_front {
+            let _ = datron.standby();
+            return Err(CampaignAbort::Error(
+                "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT"
+                    .to_string(),
+            ));
+        }
+        let _ = meter.query_temp_c();
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::MeterState(meter.live_state().clone()));
+
+        if phases.contains(&CalibrationPhase::PreflightAndBackup) {
+            self.emit_phase(
+                Some(CalibrationPhase::PreflightAndBackup),
+                "Datron Preflight: Backing up X0..X8 calibration stores...",
+                0.08,
+                true,
+            );
+            let manifest = datron.backup_calibration_stores().map_err(|e| {
+                let _ = datron.standby();
+                CampaignAbort::Error(e.to_string())
+            })?;
+            let _ = std::fs::create_dir_all(&config.output_dir);
+            let stamp = Utc::now().format("%Y%m%d_%H%M%S");
+            let path = config.output_dir.join(format!(
+                "datron_{}_cal_stores_{stamp}.json",
+                target_model.short_name()
+            ));
+            if let Ok(json_s) = serde_json::to_string_pretty(&manifest) {
+                let _ = std::fs::write(&path, json_s);
+            }
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "Saved SHA-256 verified Datron X0..X8 store backup ({} entries) -> {}",
+                    manifest.entries.len(),
+                    path.display()
+                ),
+            );
+        }
+
+        let spec_interval = match config.ref_spec_interval {
+            manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
+            manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
+            manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
+                DatronSpecInterval::Year1
+            }
+        };
+        let options = target_model.default_options();
+
+        if needs_unlock {
+            let stamp_16 = format!("CAL {:<12}", Utc::now().format("%Y-%m-%d"));
+            let autocal_rows = generate_datron_autocal_table(
+                target_model,
+                &options,
+                res_base,
+                config.allow_hv_above_100v,
+                &stamp_16,
+            );
+            let mut active_lead: Option<DatronLeadSetup> = None;
+            for row in &autocal_rows {
+                if self.check_abort_no_stby().is_err() {
+                    let _ = datron.standby();
+                    meter.release_to_free_run();
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                if active_lead != Some(row.lead_setup) || row.external_artifact_prompt.is_some() {
+                    let _ = datron.standby();
+                    let grp = match row.lead_setup {
+                        DatronLeadSetup::Rs1KelvinSense => WiringGroup::DmmResistance4WLeads,
+                        DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
+                        DatronLeadSetup::Rs3CurrentTerminals => WiringGroup::DmmCurrentLeads {
+                            external_shunt_ohms: None,
+                        },
+                    };
+                    let instructions = row
+                        .external_artifact_prompt
+                        .clone()
+                        .unwrap_or_else(|| row.lead_setup.operator_prompt().to_string());
+                    match self.await_meter_only_gate(
+                        OperatorGate::WiringChange {
+                            group: grp,
+                            title: format!("{} — {}", row.step_id, row.description),
+                            instructions,
+                        },
+                        auto_gate,
+                    )? {
+                        GateDecision::AbortToStandby => {
+                            let _ = datron.standby();
+                            meter.release_to_free_run();
+                            return Err(CampaignAbort::GateAborted);
+                        }
+                        GateDecision::SkipStep => continue,
+                        _ => active_lead = Some(row.lead_setup),
+                    }
+                }
+                if let Err(e) = datron.run_autocal_step(&row.request) {
+                    let _ = datron.standby();
+                    meter.release_to_free_run();
+                    return Err(CampaignAbort::Error(e.to_string()));
+                }
+            }
+        }
+
+        let mut completed_pts = 0usize;
+        if phases.contains(&CalibrationPhase::PerformanceVerification)
+            || (phases.contains(&CalibrationPhase::RangeAdjustment) && !config.perform_adjustment)
+        {
+            let all_pts = generate_datron_verification_table(
+                target_model,
+                spec_interval,
+                &options,
+                res_base,
+                true,
+            );
+            let filtered: Vec<_> = all_pts
+                .into_iter()
+                .filter(|p| {
+                    let fc = crate::protocol::function_code_str(p.cal_function);
+                    config
+                        .enabled_functions
+                        .iter()
+                        .any(|ef| ef.eq_ignore_ascii_case(fc))
+                })
+                .collect();
+
+            let total_pts = filtered.len().max(1);
+            let mut active_lead: Option<DatronLeadSetup> = None;
+            let mut skipped_lead: Option<DatronLeadSetup> = None;
+
+            for (idx, pt) in filtered.into_iter().enumerate() {
+                if self.check_abort_no_stby().is_err() {
+                    let _ = datron.standby();
+                    meter.release_to_free_run();
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                let fc = crate::protocol::function_code_str(pt.cal_function);
+                let freq_hz = pt.frequency_hz.unwrap_or(0.0);
+                let point_label = if freq_hz > 0.0 {
+                    format!("{} {} @ {:.0} Hz", pt.nominal_value, pt.unit, freq_hz)
+                } else {
+                    format!("{} {}", pt.nominal_value, pt.unit)
+                };
+                let spec_ppm = pt.spec.total_ppm.unwrap_or(10.0).max(1e-6);
+
+                if (pt.requires_hv_unlock && !config.allow_hv_above_100v)
+                    || pt.requires_external_standard
+                {
+                    let reason = if pt.requires_hv_unlock && !config.allow_hv_above_100v {
+                        "HV >100 V safety lock is active".to_string()
+                    } else {
+                        "Exceeds direct HP 3458A input envelope (external standard required)"
+                            .to_string()
+                    };
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::PointCompleted(RangePointResult {
+                            index: completed_pts,
+                            completed_at: Utc::now(),
+                            phase: CalibrationPhase::PerformanceVerification,
+                            function: fc.to_string(),
+                            range_token: pt.range_label.clone(),
+                            point_label,
+                            nominal_setpoint: Some(pt.nominal_value),
+                            nominal: 0.0,
+                            unit: pt.unit.to_string(),
+                            freq_hz,
+                            spec_ppm,
+                            ref_uncert_ppm: None,
+                            tur: None,
+                            pre_stats: SampleBurstStats::compute_with_discard(
+                                pt.nominal_value,
+                                Vec::new(),
+                                0,
+                                None,
+                            ),
+                            post_stats: None,
+                            applied_adjustment: None,
+                            pre_grade: SpecGrade::Weak,
+                            post_grade: None,
+                            pct_of_spec_pre: 0.0,
+                            pct_of_spec_post: None,
+                            notes: format!("SKIPPED: {reason}"),
+                            spec_source: format!("{} Section 7", target_model.display_name()),
+                            skipped_reason: Some(reason),
+                            env_temp_c: None,
+                            env_rh_pct: None,
+                            env_pressure_hpa: None,
+                        }));
+                    completed_pts += 1;
+                    continue;
+                }
+
+                if skipped_lead == Some(pt.lead_setup) {
+                    continue;
+                }
+                if skipped_lead.is_some_and(|l| l != pt.lead_setup) {
+                    skipped_lead = None;
+                }
+                if active_lead != Some(pt.lead_setup) {
+                    let _ = datron.standby();
+                    let grp = match pt.lead_setup {
+                        DatronLeadSetup::Rs1KelvinSense => WiringGroup::DmmResistance4WLeads,
+                        DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
+                        DatronLeadSetup::Rs3CurrentTerminals => WiringGroup::DmmCurrentLeads {
+                            external_shunt_ohms: None,
+                        },
+                    };
+                    match self.await_meter_only_gate(
+                        OperatorGate::WiringChange {
+                            group: grp,
+                            title: format!(
+                                "{} Lead Setup {}",
+                                target_model.display_name(),
+                                pt.lead_setup.code()
+                            ),
+                            instructions: pt.lead_setup.operator_prompt().to_string(),
+                        },
+                        auto_gate,
+                    )? {
+                        GateDecision::AbortToStandby => {
+                            let _ = datron.standby();
+                            meter.release_to_free_run();
+                            return Err(CampaignAbort::GateAborted);
+                        }
+                        GateDecision::SkipStep => {
+                            skipped_lead = Some(pt.lead_setup);
+                            continue;
+                        }
+                        _ => active_lead = Some(pt.lead_setup),
+                    }
+                }
+
+                self.emit_phase(
+                    Some(CalibrationPhase::PerformanceVerification),
+                    &format!(
+                        "{} {fc}: {point_label} [{}/{}]",
+                        target_model.display_name(),
+                        idx + 1,
+                        total_pts
+                    ),
+                    (idx as f32) / (total_pts as f32),
+                    true,
+                );
+
+                meter
+                    .configure_measurement_with_freq(
+                        pt.cal_function,
+                        pt.nominal_value,
+                        pt.frequency_hz,
+                    )
+                    .map_err(|e| {
+                        let _ = datron.standby();
+                        CampaignAbort::Error(e.to_string())
+                    })?;
+
+                let verified = datron
+                    .program_and_verify_output(&pt.output_request)
+                    .map_err(|e| {
+                        let _ = datron.standby();
+                        CampaignAbort::Error(e.to_string())
+                    })?;
+
+                let ref_nominal = if fc == "OHM" {
+                    verified.readback_value
+                } else {
+                    pt.nominal_value
+                };
+                let live_st = CalibratorLiveState {
+                    updated_at: Utc::now(),
+                    model: CalibratorModel::Fluke5720A,
+                    serial: target_model.display_name().to_string(),
+                    firmware: id.firmware_v3.clone(),
+                    operate: verified.status.operate,
+                    high_voltage_active: verified.stb.high_voltage_active,
+                    function: Some(pt.cal_function),
+                    output_value: verified.readback_value,
+                    output_unit: pt.unit.to_string(),
+                    frequency_hz: freq_hz,
+                    active_range: format!("R{}", verified.status.range_code),
+                    range_locked: !verified.status.autorange,
+                    ext_sense: verified.status.remote_sense,
+                    ext_guard: verified.status.remote_guard,
+                    boost_5725a: false,
+                    cal_switch_enabled: Some(verified.status.cal_enabled_w1),
+                    cal_temp_c: None,
+                    last_fault: None,
+                };
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(live_st));
+
+                if !(is_both_sim && config.sim_fast_settle) {
+                    let settle_s = if verified.used_two_step_hv { 6.0 } else { 3.5 };
+                    thread::sleep(Duration::from_secs_f64(settle_s));
+                }
+                self.refresh_env_reading(&config.env_sensor, is_both_sim);
+                let (env_t, env_h, env_p) = match self.latest_env {
+                    Some((t, h, p)) => (Some(t), Some(h), p),
+                    None => (None, None, None),
+                };
+
+                let ref_uncert_ppm = config.custom_ref_uncert_ppm.or_else(|| {
+                    manual_specs::meter_3458a_uncertainty_for_tier(
+                        fc,
+                        ref_nominal,
+                        freq_hz,
+                        config.ref_spec_interval,
+                        config.effective_meter_ref_tier(),
+                        None,
+                    )
+                });
+                let prelim_tur =
+                    ref_uncert_ppm.and_then(|ru| manual_specs::compute_tur(spec_ppm, ru));
+
+                let total_rd = config.readings_per_point.max(1);
+                let eff_disc = config
+                    .discard_first_readings
+                    .min(total_rd.saturating_sub(1));
+                let burst_start = Instant::now();
+                let mut rds = Vec::with_capacity(total_rd);
+                let stop_ref = &self.emergency_stop;
+                let ev_tx_ref = &self.ev_tx;
+                let rd_res = meter.read_burst_streaming_cancellable(
+                    total_rd,
+                    config.nplc,
+                    || stop_ref.load(Ordering::SeqCst),
+                    |i, val, st| {
+                        rds.push(val);
+                        let err_ppm = if ref_nominal.abs() > 0.0 {
+                            ((val - ref_nominal) / ref_nominal) * 1e6
+                        } else {
+                            0.0
+                        };
+                        let _ = ev_tx_ref.send(EngineEvent::LiveSample(LiveSampleEvent {
+                            point_label: point_label.clone(),
+                            function: fc.to_string(),
+                            stage: if i < eff_disc {
+                                SampleStage::Settling
+                            } else {
+                                SampleStage::Pre
+                            },
+                            sample_index: i,
+                            target_samples: total_rd,
+                            elapsed_secs: burst_start.elapsed().as_secs_f64(),
+                            nominal: ref_nominal,
+                            raw_reading: val,
+                            error_ppm: err_ppm,
+                            spec_ppm,
+                            tur: prelim_tur,
+                            meter_temp_c: st.internal_temp_c,
+                            env_temp_c: env_t,
+                            env_rh_pct: env_h,
+                            env_pressure_hpa: env_p,
+                        }));
+                        let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                        std::ops::ControlFlow::Continue(())
+                    },
+                );
+                let _ = datron.standby();
+                if let Err(e) = rd_res {
+                    meter.release_to_free_run();
+                    return match e {
+                        cal5700_instruments::hp3458a::MeterError::Cancelled => {
+                            Err(CampaignAbort::EmergencyStop)
+                        }
+                        other => Err(CampaignAbort::Error(other.to_string())),
+                    };
+                }
+
+                let pre_stats = SampleBurstStats::compute_with_discard(
+                    ref_nominal,
+                    rds,
+                    config.discard_first_readings,
+                    ref_uncert_ppm,
+                );
+                let tur = pre_stats
+                    .full_meas_uncert_ppm
+                    .and_then(|u| manual_specs::compute_tur(spec_ppm, u))
+                    .or(prelim_tur);
+                let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
+                let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::PointCompleted(RangePointResult {
+                        index: completed_pts,
+                        completed_at: Utc::now(),
+                        phase: CalibrationPhase::PerformanceVerification,
+                        function: fc.to_string(),
+                        range_token: pt.range_label,
+                        point_label,
+                        nominal_setpoint: Some(pt.nominal_value),
+                        nominal: ref_nominal,
+                        unit: pt.unit.to_string(),
+                        freq_hz,
+                        spec_ppm,
+                        ref_uncert_ppm,
+                        tur,
+                        pre_stats,
+                        post_stats: None,
+                        applied_adjustment: None,
+                        pre_grade,
+                        post_grade: None,
+                        pct_of_spec_pre: pct_pre,
+                        pct_of_spec_post: None,
+                        notes: format!("Lead setup {}", pt.lead_setup.code()),
+                        spec_source: format!(
+                            "{} ({})",
+                            target_model.display_name(),
+                            spec_interval.label()
+                        ),
+                        skipped_reason: None,
+                        env_temp_c: env_t,
+                        env_rh_pct: env_h,
+                        env_pressure_hpa: env_p,
+                    }));
+                completed_pts += 1;
+            }
+        }
+
+        let _ = datron.standby();
+        meter.release_to_free_run();
+        Ok(format!(
+            "{} campaign completed ({completed_pts} verification points evaluated)",
+            target_model.display_name()
+        ))
     }
 
     fn emit_phase(
@@ -4603,6 +5953,33 @@ impl Cal72MonitorWorker {
                     }
                 };
                 collected_errs.extend(post_acal_errs);
+
+                let is_initial_baseline = self
+                    .histories
+                    .get(&slot.slot_id)
+                    .map_or(true, Vec::is_empty);
+                if self.config.save_all_253_constants
+                    && (poll_mode.runs_acal() || is_initial_baseline)
+                {
+                    let stop_ref = &self.stop_flag;
+                    if let Ok((snap_path, _hist_path)) = dmm.dump_and_save_all_cal_constants_dsv(
+                        &log_dir,
+                        &slot.label,
+                        &id_str,
+                        &rev_str,
+                        Some(temp_c),
+                        || stop_ref.load(Ordering::SeqCst),
+                    ) {
+                        self.log(
+                            LogLevel::Info,
+                            format!(
+                                "Saved all 253 CAL? constants for {} -> {}",
+                                slot.label,
+                                snap_path.display()
+                            ),
+                        );
+                    }
+                }
 
                 let (dcv_mean_v, rms_noise_ppm, allan_dev_ppm, nplc1_vs_100_ppm) = if run_noise {
                     match dmm.measure_dcv_noise_and_aperture_linearity(

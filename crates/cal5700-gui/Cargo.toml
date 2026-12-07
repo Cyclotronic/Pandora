@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Native egui Command & Control desktop suite: 57xxCal (Fluke 5700/5720/5730A) and 3458aStudy (HP/Keysight 3458A CAL? 72 & U180 Lab)."
+description = "Native egui Command & Control desktop suite: 57xxCal (Fluke 5700/5720/5730A), DatronCal (Datron/Wavetek 4708/4808), and 3458aStudy (HP/Keysight 3458A CAL? 72 & U180 Lab)."
 
 [lib]
 name = "cal5700_gui"
@@ -19,6 +19,10 @@ path = "src/bin/57xx_cal.rs"
 [[bin]]
 name = "3458aStudy"
 path = "src/bin/3458a_study.rs"
+
+[[bin]]
+name = "DatronCal"
+path = "src/bin/datron_cal.rs"
 
 [dependencies]
 chrono.workspace = true

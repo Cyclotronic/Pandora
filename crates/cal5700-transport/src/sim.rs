@@ -2,7 +2,7 @@
 //! faithfully modeling Fluke 5700A/5720A/5730A V1.4 ROM quirks, A/B EEPROM constant banks,
 //! `TW1`..`TW60` per-range adjustment multipliers, and the HP 3458A HPL reference multimeter.
 
-use crate::gate::check_gate;
+use crate::gate::{check_gate, parse_datron_r2d2_tokens, DatronR2d2Token};
 use crate::journal::BusMonitor;
 use crate::{BusDirection, BusEvent, EndpointConfig, GpibSession, TransportError, WriteGateMode};
 use chrono::Utc;
@@ -322,8 +322,8 @@ fn parse_rom_quantity(text: &str) -> Result<(f64, Option<&'static str>), ()> {
 // 3. Shared SimBench & Sim5720AState
 // ============================================================================
 
-/// Shared virtual calibration bench connecting `Sim5720AState` (pad 9), primary `Sim3458AState`
-/// (pad 22/25), and any number of auxiliary `Sim3458AState` units for multi-meter `CAL? 72` monitoring.
+/// Shared virtual calibration bench connecting `Sim5720AState` (pad 9), `SimDatronState` (pad 16),
+/// primary `Sim3458AState` (pad 22/25), and any number of auxiliary `Sim3458AState` units.
 pub struct SimBench {
     pub fast_settle: bool,
     pub inject_linear_drift_ppm_per_read: f64,
@@ -332,6 +332,7 @@ pub struct SimBench {
     pub sense_leads_open: bool,
     pub external_shunt_ohms: Option<f64>,
     pub calibrator: Sim5720AState,
+    pub datron: SimDatronState,
     pub meter: Sim3458AState,
     pub extra_meters: BTreeMap<String, Sim3458AState>,
 }
@@ -356,6 +357,7 @@ impl SimBench {
             sense_leads_open: false,
             external_shunt_ohms: None,
             calibrator: Sim5720AState::new(seed ^ 0x5720_AAAA_5555_0009),
+            datron: SimDatronState::new(seed ^ 0x4808_DDDD_7777_0010),
             meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
             extra_meters: BTreeMap::new(),
         }
@@ -861,6 +863,10 @@ impl Sim5720AState {
             "*OPC?" => {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
             }
+            "*TST?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message("0\n".to_string()));
+            }
             "*OPC" | "*WAI" => {}
             "*CLS" => {
                 self.faults.clear();
@@ -1287,7 +1293,7 @@ impl Sim5720AState {
                 }
             }
             "CAL_CHK" => {
-                self.populate_internal_calcheck_shifts();
+                self.populate_internal_calcheck_subppm_shifts();
             }
             "CAL_STORE" => {
                 if self.check_cal_write_allowed() {
@@ -1423,6 +1429,23 @@ impl Sim5720AState {
         ] {
             let cur = self.eeprom_active.get(key).copied().unwrap_or(1.0);
             let updated = cur * ref_ratio * (1.0 + drift_ppm * 1e-6);
+            self.calcheck.insert(key.to_string(), updated);
+        }
+    }
+
+    fn populate_internal_calcheck_subppm_shifts(&mut self) {
+        for &(key, drift_ppm) in &[
+            ("KV6", 0.34),
+            ("KV13", 0.42),
+            ("D3P", -0.27),
+            ("D4P", -0.22),
+            ("KDAC", 0.18),
+            ("A6FJ", 0.14),
+            ("A6FK", -0.19),
+            ("A6FL", 0.16),
+        ] {
+            let cur = self.eeprom_active.get(key).copied().unwrap_or(1.0);
+            let updated = cur * (1.0 + drift_ppm * 1e-6);
             self.calcheck.insert(key.to_string(), updated);
         }
     }
@@ -1653,6 +1676,857 @@ impl Sim5720AState {
 }
 
 // ============================================================================
+// 3b. SimDatronState (Datron / Wavetek 4708 & 4808 Autocal Multifunction Standard)
+// ============================================================================
+
+const DATRON_OHM_DECADES: [f64; 8] = [10.0, 100.0, 1.0e3, 10.0e3, 100.0e3, 1.0e6, 10.0e6, 100.0e6];
+
+/// Behavioral model of a Datron / Wavetek 4708 or 4808 Autocal Multifunction Standard
+/// using non-SCPI IEEE-488 ("R2D2") command strings.
+#[derive(Debug, Clone)]
+pub struct SimDatronState {
+    pub is_4808: bool,
+    pub firmware: String,
+    pub cal_enable_switch: bool,
+    /// When `false` (default Table 5.4), `10 Ω..100 MΩ` map to `R2..R9`.
+    /// When `true`, `10 Ω..100 MΩ` map to `R1..R8`.
+    pub resistance_uses_r1_to_r8: bool,
+
+    pub operate: bool,
+    pub func: u8,
+    pub autorange: bool,
+    pub range_code: u8,
+    pub programmed_value: f64,
+    pub cardinal_zero_a0: bool,
+    pub freq_hz: f64,
+    pub spot_t: u8,
+    pub spot_freqs: [f64; 5],
+    pub remote_sense: bool,
+    pub remote_guard: bool,
+    pub hv_delay_override: bool,
+    pub cal_mode_w1: bool,
+    pub terminator_k: u8,
+    pub notation_l: u8,
+    pub srq_mask_q: u8,
+    pub cal_message_x8: String,
+
+    pub syntax_error_bit7: bool,
+    pub fail_or_overload_code: Option<u8>,
+
+    /// True characterized cardinal resistance deviation from nominal (ppm) for `10 Ω..100 MΩ`.
+    pub resistor_true_ppm: [f64; 8],
+    /// Residual physical output drift (ppm) per `(func, range_code)` before `C0` autocalibration.
+    pub range_drift_ppm: BTreeMap<(u8, u8), f64>,
+    /// Residual physical zero offset (SI units) per `(func, range_code)` before `C3` zero precal.
+    pub range_zero_offset: BTreeMap<(u8, u8), f64>,
+    /// Non-volatile calibration stores `X0..X7` keyed by `(func, range_code, x_idx)`.
+    pub x_stores: BTreeMap<(u8, u8, u8), f64>,
+    pending_set_value: Option<f64>,
+
+    rng: SimRng,
+    tx_queue: VecDeque<SimReply>,
+}
+
+impl SimDatronState {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = SimRng::new(seed);
+        // True calibrated resistance offsets (`10 kΩ` = `+1.8 ppm` -> `" +1.0000018E+04R \r\n"`).
+        let resistor_true_ppm = [-4.2, 1.4, -1.1, 1.8, -2.3, 5.6, -11.0, 18.5];
+
+        let mut range_drift_ppm = BTreeMap::new();
+        let mut range_zero_offset = BTreeMap::new();
+        let mut x_stores = BTreeMap::new();
+
+        for f in 0u8..=4 {
+            for r in 1u8..=9 {
+                let sign = if (f + r) % 2 == 0 { 1.0 } else { -1.0 };
+                let base_ppm = match f {
+                    0 => 0.8 + (r as f64) * 0.25,
+                    1 => 18.0 + (r as f64) * 2.5,
+                    2 => 8.0 + (r as f64) * 1.5,
+                    3 => 35.0 + (r as f64) * 4.0,
+                    _ => 1.1 + (r as f64) * 0.35,
+                };
+                let drift = sign * (base_ppm + rng.gauss(0.0, 0.15).abs());
+                range_drift_ppm.insert((f, r), drift);
+                range_zero_offset.insert((f, r), 0.0);
+
+                x_stores.insert((f, r, 0), sign * 1.2e-7); // X0 Zero Cal
+                x_stores.insert((f, r, 1), 1.0 + sign * 14.2e-6); // X1 Gain Cal
+                x_stores.insert((f, r, 2), 1.000_001_8); // X2 STD Factor
+                x_stores.insert((f, r, 3), 0.0); // X3 Zero Off
+                x_stores.insert((f, r, 4), 0.0); // X4 Gain Off
+                x_stores.insert((f, r, 5), 0.0); // X5 Linearity
+                x_stores.insert((f, r, 6), 1.000_000_5); // X6 Ref Div
+                x_stores.insert((f, r, 7), 0.0); // X7 Aux
+            }
+        }
+
+        Self {
+            is_4808: true,
+            firmware: "890088 - 06".to_string(),
+            cal_enable_switch: true,
+            resistance_uses_r1_to_r8: false,
+            operate: false,
+            func: 0,
+            autorange: false,
+            range_code: 6, // 10 V default power-on range
+            programmed_value: 0.0,
+            cardinal_zero_a0: false,
+            freq_hz: 1000.0,
+            spot_t: 0,
+            spot_freqs: [100.0, 1000.0, 10_000.0, 100_000.0, 1_000_000.0],
+            remote_sense: false,
+            remote_guard: false,
+            hv_delay_override: false,
+            cal_mode_w1: false,
+            terminator_k: 0,
+            notation_l: 0,
+            srq_mask_q: 0,
+            cal_message_x8: "2025-10-18 LAB  ".to_string(),
+            syntax_error_bit7: false,
+            fail_or_overload_code: None,
+            resistor_true_ppm,
+            range_drift_ppm,
+            range_zero_offset,
+            x_stores,
+            pending_set_value: None,
+            rng,
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn set_model_4808(&mut self) {
+        self.is_4808 = true;
+        self.firmware = "890088 - 06".to_string();
+    }
+
+    pub fn set_model_4708(&mut self) {
+        self.is_4808 = false;
+        self.firmware = "890077 - 04".to_string();
+        if (self.func == 2 || self.func == 3) && self.range_code == 6 {
+            self.range_code = 5;
+        }
+    }
+
+    pub fn clear_io(&mut self) {
+        self.tx_queue.clear();
+        self.syntax_error_bit7 = false;
+    }
+
+    pub fn active_function_code(&self) -> &'static str {
+        match self.func {
+            0 => "DCV",
+            1 => "ACV",
+            2 => "DCI",
+            3 => "ACI",
+            _ => "OHM",
+        }
+    }
+
+    pub fn is_hv_state(&self) -> bool {
+        match self.func {
+            0 => self.range_code == 8 || self.programmed_value.abs() > 110.0,
+            1 => self.range_code == 8 || self.programmed_value.abs() > 75.0,
+            _ => false,
+        }
+    }
+
+    pub fn stb_byte(&self) -> u8 {
+        let mut stb = 0u8;
+        if self.syntax_error_bit7 {
+            stb |= 0x80;
+        }
+        if let Some(err_code) = self.fail_or_overload_code {
+            stb |= 0x20 | (err_code & 0x1F);
+            if self.srq_mask_q != 2 {
+                stb |= 0x40;
+            }
+        } else {
+            if self.operate {
+                stb |= 0x01;
+                if self.is_hv_state() {
+                    stb |= 0x08;
+                }
+            }
+            if self.srq_mask_q == 0 && self.syntax_error_bit7 {
+                stb |= 0x40;
+            }
+        }
+        stb
+    }
+
+    fn ohm_decade_index(&self, r_code: u8) -> Option<usize> {
+        if self.resistance_uses_r1_to_r8 {
+            if (1..=8).contains(&r_code) {
+                Some((r_code - 1) as usize)
+            } else {
+                None
+            }
+        } else if (2..=9).contains(&r_code) {
+            Some((r_code - 2) as usize)
+        } else {
+            None
+        }
+    }
+
+    fn range_full_scale_for(&self, func: u8, r_code: u8) -> Option<f64> {
+        match func {
+            0 => match r_code {
+                1 => Some(100.0e-6),
+                2 => Some(1.0e-3),
+                3 => Some(10.0e-3),
+                4 => Some(100.0e-3),
+                5 => Some(1.0),
+                6 => Some(10.0),
+                7 => Some(100.0),
+                8 => Some(1000.0),
+                _ => None,
+            },
+            1 => match r_code {
+                2 => Some(1.0e-3),
+                3 => Some(10.0e-3),
+                4 => Some(100.0e-3),
+                5 => Some(1.0),
+                6 => Some(10.0),
+                7 => Some(100.0),
+                8 => Some(1000.0),
+                _ => None,
+            },
+            2 | 3 => match r_code {
+                1 => Some(100.0e-6),
+                2 => Some(1.0e-3),
+                3 => Some(10.0e-3),
+                4 => Some(100.0e-3),
+                5 => Some(1.0),
+                6 if self.is_4808 => Some(10.0),
+                _ => None,
+            },
+            4 => self
+                .ohm_decade_index(r_code)
+                .map(|idx| DATRON_OHM_DECADES[idx]),
+            _ => None,
+        }
+    }
+
+    fn autorange_for_value(&self, func: u8, val: f64) -> u8 {
+        let mag = val.abs();
+        match func {
+            0 => {
+                for (r, fs) in [
+                    (1, 100e-6),
+                    (2, 1e-3),
+                    (3, 10e-3),
+                    (4, 100e-3),
+                    (5, 1.0),
+                    (6, 10.0),
+                    (7, 100.0),
+                ] {
+                    if mag <= fs * 1.999_999 {
+                        return r;
+                    }
+                }
+                8
+            }
+            1 => {
+                for (r, fs) in [
+                    (2, 1e-3),
+                    (3, 10e-3),
+                    (4, 100e-3),
+                    (5, 1.0),
+                    (6, 10.0),
+                    (7, 100.0),
+                ] {
+                    if mag <= fs * 1.999_999 {
+                        return r;
+                    }
+                }
+                8
+            }
+            2 | 3 => {
+                for (r, fs) in [(1, 100e-6), (2, 1e-3), (3, 10e-3), (4, 100e-3), (5, 2.0)] {
+                    if mag <= fs {
+                        return r;
+                    }
+                }
+                if self.is_4808 {
+                    6
+                } else {
+                    5
+                }
+            }
+            _ => {
+                let mut best_idx = 0usize;
+                let mut best_diff = f64::INFINITY;
+                for (i, &nom) in DATRON_OHM_DECADES.iter().enumerate() {
+                    let d = (nom - mag).abs();
+                    if d < best_diff {
+                        best_diff = d;
+                        best_idx = i;
+                    }
+                }
+                if self.resistance_uses_r1_to_r8 {
+                    (best_idx as u8) + 1
+                } else {
+                    (best_idx as u8) + 2
+                }
+            }
+        }
+    }
+
+    /// Value reported by `V0=` (programmed value for V/I, or true characterized cardinal resistance for `F4`).
+    pub fn reported_v0_value(&self) -> f64 {
+        if self.func == 4 {
+            if self.cardinal_zero_a0 {
+                return 0.0;
+            }
+            if let Some(idx) = self.ohm_decade_index(self.range_code) {
+                let nom = DATRON_OHM_DECADES[idx];
+                let ppm = self.resistor_true_ppm[idx];
+                return nom * (1.0 + ppm * 1e-6);
+            }
+            0.0
+        } else {
+            self.programmed_value
+        }
+    }
+
+    /// Physical quantity delivered to the output binding posts (`None` when in `O0` standby).
+    pub fn terminal_output(&self) -> Option<f64> {
+        if !self.operate {
+            return None;
+        }
+        let drift_ppm = self
+            .range_drift_ppm
+            .get(&(self.func, self.range_code))
+            .copied()
+            .unwrap_or(0.0);
+        let z_off = self
+            .range_zero_offset
+            .get(&(self.func, self.range_code))
+            .copied()
+            .unwrap_or(0.0);
+        let base = self.reported_v0_value();
+        Some(base * (1.0 + drift_ppm * 1e-6) + z_off)
+    }
+
+    fn terminator_str(&self) -> &'static str {
+        match self.terminator_k {
+            0 | 1 => "\r\n",
+            2 | 3 => "\r",
+            4 | 5 => "\n",
+            _ => "",
+        }
+    }
+
+    fn unit_legend(&self) -> &'static str {
+        if matches!(self.notation_l, 1 | 3) {
+            return "";
+        }
+        match self.func {
+            0 => "V ",
+            1 => "V~",
+            2 => "A ",
+            3 => "A~",
+            _ => "R ",
+        }
+    }
+
+    fn relative_spec_pu(&self, interval_idx: u8) -> (f64, f64) {
+        // Returns `(rel_pu, floor_abs)` for `P0..P2` / `U0..U5` (`0`=24h, `1`=90d, `2`=1y).
+        let scale = match interval_idx {
+            0 => 0.5,
+            1 => 1.0,
+            _ => 2.5,
+        };
+        let model_mult = if self.is_4808 { 1.0 } else { 1.8 };
+        match self.func {
+            0 => {
+                let (ppm90, floor) = match self.range_code {
+                    1..=4 => (3.0, 0.4e-6),
+                    5 => (2.0, 0.8e-6),
+                    6 => (1.0, 3.0e-6),
+                    7 => (2.0, 50.0e-6),
+                    _ => (3.0, 500.0e-6),
+                };
+                let ppm = if self.is_4808 && self.range_code == 6 && interval_idx == 2 {
+                    3.0
+                } else {
+                    ppm90 * scale * model_mult
+                };
+                (ppm * 1e-6, floor)
+            }
+            4 => {
+                let ppm90 = match self.ohm_decade_index(self.range_code).unwrap_or(3) {
+                    0 => 10.0,
+                    1..=4 => 3.0,
+                    5 => 10.0,
+                    6 => 25.0,
+                    _ => 30.0,
+                };
+                let ppm = if self.is_4808
+                    && (1..=3).contains(&self.ohm_decade_index(self.range_code).unwrap_or(0))
+                    && interval_idx == 2
+                {
+                    9.0
+                } else {
+                    ppm90 * scale * model_mult
+                };
+                (ppm * 1e-6, 0.0)
+            }
+            1 => (65.0e-6 * scale * model_mult, 10.0e-6),
+            2 => (25.0e-6 * scale * model_mult, 1.0e-8),
+            _ => (120.0e-6 * scale * model_mult, 5.0e-8),
+        }
+    }
+
+    fn token_priority(tok: &DatronR2d2Token) -> u8 {
+        // Hardware internal execution order:
+        // K -> L -> Q -> W -> I -> O0 -> G -> D -> F -> R -> M -> A -> S -> H -> T -> O1 -> C -> P -> U -> V -> X
+        match tok {
+            DatronR2d2Token::K(_) => 1,
+            DatronR2d2Token::L(_) => 2,
+            DatronR2d2Token::Q(_) => 3,
+            DatronR2d2Token::W(_) => 4,
+            DatronR2d2Token::I(_) => 5,
+            DatronR2d2Token::O(0) => 6,
+            DatronR2d2Token::G(_) => 7,
+            DatronR2d2Token::D(_) => 8,
+            DatronR2d2Token::F(_) => 9,
+            DatronR2d2Token::R(_) => 10,
+            DatronR2d2Token::M(_) => 11,
+            DatronR2d2Token::A(_) => 12,
+            DatronR2d2Token::S(_) => 13,
+            DatronR2d2Token::H(_) => 14,
+            DatronR2d2Token::T(_) => 15,
+            DatronR2d2Token::O(_) => 16,
+            DatronR2d2Token::C(_) => 17,
+            DatronR2d2Token::P(_) => 18,
+            DatronR2d2Token::U(_) => 19,
+            DatronR2d2Token::V(_) => 20,
+            DatronR2d2Token::X(_) => 21,
+        }
+    }
+
+    pub fn handle_command_chain(&mut self, full_cmd: &str) {
+        for raw_sub in full_cmd.split(';') {
+            let sub = raw_sub.trim();
+            if !sub.is_empty() {
+                self.handle_single_r2d2_string(sub);
+            }
+        }
+    }
+
+    fn handle_single_r2d2_string(&mut self, sub: &str) {
+        // Non-SCPI hardware: `*IDN?`, `*RST`, `*CLS`, or any unrecognized token sets STB bit 7 (`0x80`)
+        // and causes the entire command string to be ignored with no reply queued.
+        let Ok(mut tokens) = parse_datron_r2d2_tokens(sub) else {
+            self.syntax_error_bit7 = true;
+            return;
+        };
+
+        let snapshot = self.clone();
+        let was_w1_prior = self.cal_mode_w1;
+        let has_setup_change = tokens.iter().any(|t| {
+            matches!(
+                t,
+                DatronR2d2Token::F(_)
+                    | DatronR2d2Token::R(_)
+                    | DatronR2d2Token::M(_)
+                    | DatronR2d2Token::A(_)
+            )
+        });
+        let has_explicit_d = tokens.iter().any(|t| matches!(t, DatronR2d2Token::D(_)));
+        let has_c1_set = tokens.contains(&DatronR2d2Token::C(1));
+
+        self.syntax_error_bit7 = false;
+        tokens.sort_by_key(Self::token_priority);
+
+        let mut new_replies: Vec<SimReply> = Vec::new();
+        let mut abort_error = false;
+        let mut hv_o1_inhibited = false;
+
+        for tok in tokens {
+            match tok {
+                DatronR2d2Token::K(k) => self.terminator_k = k,
+                DatronR2d2Token::L(l) => self.notation_l = l,
+                DatronR2d2Token::Q(q) => self.srq_mask_q = q,
+                DatronR2d2Token::W(0) => {
+                    self.cal_mode_w1 = false;
+                    self.pending_set_value = None;
+                }
+                DatronR2d2Token::W(_) => {
+                    if self.cal_enable_switch {
+                        self.cal_mode_w1 = true;
+                    } else {
+                        abort_error = true;
+                        break;
+                    }
+                }
+                DatronR2d2Token::I(msg) => {
+                    // Requires W1 sent in a prior command string and rear cal switch enabled.
+                    if !was_w1_prior || !self.cal_enable_switch {
+                        abort_error = true;
+                        break;
+                    }
+                    self.cal_message_x8 = format!("{msg:<16}").chars().take(16).collect();
+                }
+                DatronR2d2Token::O(0) => {
+                    self.operate = false;
+                    self.fail_or_overload_code = None;
+                }
+                DatronR2d2Token::G(g) => self.remote_guard = g == 1,
+                DatronR2d2Token::D(d) => self.hv_delay_override = d == 1,
+                DatronR2d2Token::F(f) => {
+                    // Sending F0..F4 drops output to O0 and cancels Spot Frequency (`T0`, `1 kHz`).
+                    self.operate = false;
+                    self.spot_t = 0;
+                    self.freq_hz = 1000.0;
+                    self.cardinal_zero_a0 = false;
+                    if !has_explicit_d {
+                        self.hv_delay_override = false;
+                    }
+                    self.func = f;
+                    // Ensure active range_code is valid for the new function; default sensibly if not.
+                    if self.range_full_scale_for(f, self.range_code).is_none() {
+                        self.range_code = match f {
+                            0 | 1 => 6,
+                            2 | 3 => 2,
+                            _ => {
+                                if self.resistance_uses_r1_to_r8 {
+                                    4
+                                } else {
+                                    5
+                                }
+                            }
+                        };
+                    }
+                    if matches!(f, 2 | 3) {
+                        self.remote_sense = false;
+                    }
+                }
+                DatronR2d2Token::R(0) => {
+                    self.autorange = true;
+                    if !has_explicit_d {
+                        self.hv_delay_override = false;
+                    }
+                    self.range_code = self.autorange_for_value(self.func, self.programmed_value);
+                }
+                DatronR2d2Token::R(r) => {
+                    if let Some(fs) = self.range_full_scale_for(self.func, r) {
+                        self.autorange = false;
+                        if self.range_code != r && !has_explicit_d {
+                            self.hv_delay_override = false;
+                        }
+                        self.range_code = r;
+                        if self.func == 4 {
+                            self.cardinal_zero_a0 = false;
+                            self.programmed_value = fs;
+                        } else if matches!(self.func, 0 | 1) && r <= 4 {
+                            self.remote_sense = false;
+                        }
+                    } else {
+                        abort_error = true;
+                        break;
+                    }
+                }
+                DatronR2d2Token::M(val) => {
+                    if self.func == 4 && has_c1_set {
+                        self.pending_set_value = Some(val);
+                    } else if self.func == 4 {
+                        if val == 0.0 {
+                            self.cardinal_zero_a0 = true;
+                            self.programmed_value = 0.0;
+                        } else {
+                            self.cardinal_zero_a0 = false;
+                            if self.autorange {
+                                self.range_code = self.autorange_for_value(4, val);
+                            }
+                            if let Some(fs) = self.range_full_scale_for(4, self.range_code) {
+                                self.programmed_value = fs;
+                            }
+                        }
+                    } else {
+                        if matches!(self.func, 1 | 3) && val < 0.0 {
+                            abort_error = true;
+                            break;
+                        }
+                        if self.autorange {
+                            self.range_code = self.autorange_for_value(self.func, val);
+                        }
+                        if let Some(fs) = self.range_full_scale_for(self.func, self.range_code) {
+                            let max_allowed = if matches!(self.func, 0 | 1) && self.range_code == 8
+                            {
+                                1100.0
+                            } else {
+                                fs * 2.0
+                            };
+                            if val.abs() > max_allowed * (1.0 + 1e-9) {
+                                abort_error = true;
+                                break;
+                            }
+                        }
+                        self.programmed_value = val;
+                    }
+                }
+                DatronR2d2Token::A(a) => {
+                    if self.autorange {
+                        abort_error = true;
+                        break;
+                    }
+                    let Some(fs) = self.range_full_scale_for(self.func, self.range_code) else {
+                        abort_error = true;
+                        break;
+                    };
+                    match a {
+                        0 => {
+                            self.programmed_value = 0.0;
+                            if self.func == 4 {
+                                self.cardinal_zero_a0 = true;
+                            }
+                        }
+                        1 => {
+                            self.programmed_value = fs;
+                            if self.func == 4 {
+                                self.cardinal_zero_a0 = false;
+                            }
+                        }
+                        _ => {
+                            if self.func == 4 {
+                                self.programmed_value = fs;
+                                self.cardinal_zero_a0 = false;
+                            } else if matches!(self.func, 1 | 3) {
+                                abort_error = true;
+                                break;
+                            } else {
+                                self.programmed_value = -fs;
+                            }
+                        }
+                    }
+                }
+                DatronR2d2Token::S(0) => self.remote_sense = false,
+                DatronR2d2Token::S(_) => {
+                    let s1_ok = match self.func {
+                        4 => true,
+                        0 | 1 => self.range_code >= 5,
+                        _ => false,
+                    };
+                    if s1_ok {
+                        self.remote_sense = true;
+                    } else {
+                        abort_error = true;
+                        break;
+                    }
+                }
+                DatronR2d2Token::H(freq) => {
+                    if !(10.0..=1_000_000.0).contains(&freq) && freq != 0.0 {
+                        abort_error = true;
+                        break;
+                    }
+                    self.spot_t = 0;
+                    if freq > 0.0 {
+                        self.freq_hz = freq;
+                    }
+                }
+                DatronR2d2Token::T(0) => {
+                    self.spot_t = 0;
+                    self.freq_hz = 1000.0;
+                }
+                DatronR2d2Token::T(t) => {
+                    self.spot_t = t;
+                    self.freq_hz = self.spot_freqs[(t - 1) as usize];
+                }
+                DatronR2d2Token::O(_) => {
+                    // Real Datron two-step HV safety rule:
+                    // Entering HV (>110 V DC or >75 V AC, or R8 1000 V) requires `O1=` in a
+                    // separate command string AFTER function/range/value setup.
+                    if self.is_hv_state() && has_setup_change {
+                        self.operate = false;
+                        hv_o1_inhibited = true;
+                    } else {
+                        self.operate = true;
+                    }
+                }
+                DatronR2d2Token::C(c) => {
+                    if !self.cal_mode_w1 || !self.cal_enable_switch {
+                        abort_error = true;
+                        break;
+                    }
+                    match c {
+                        3 => {
+                            // `C3` = `±0` Zero Precal
+                            self.range_zero_offset
+                                .insert((self.func, self.range_code), 0.0);
+                            self.x_stores.insert((self.func, self.range_code, 0), 0.0);
+                        }
+                        2 => {
+                            // `C2` = `STD` Master Reference transfer
+                            let std_f = self
+                                .pending_set_value
+                                .take()
+                                .map(|v| v / 10.0)
+                                .unwrap_or(1.0);
+                            for f in 0u8..=4 {
+                                for r in 1u8..=9 {
+                                    self.x_stores.insert((f, r, 2), std_f);
+                                }
+                            }
+                        }
+                        1 => {
+                            // `C1` = `SET` non-nominal external standard value
+                            if self.pending_set_value.is_none() {
+                                self.pending_set_value = Some(self.programmed_value);
+                            }
+                        }
+                        0 => {
+                            // `C0` = `CAL` trigger: trims active `(func, range_code)` to sub-ppm residual!
+                            let residual = self.rng.gauss(0.0, 0.08).clamp(-0.20, 0.20);
+                            self.range_drift_ppm
+                                .insert((self.func, self.range_code), residual);
+                            if self.func == 4 {
+                                if let (Some(set_v), Some(idx)) = (
+                                    self.pending_set_value.take(),
+                                    self.ohm_decade_index(self.range_code),
+                                ) {
+                                    let nom = DATRON_OHM_DECADES[idx];
+                                    if nom > 0.0 && set_v > 0.0 {
+                                        self.resistor_true_ppm[idx] = ((set_v - nom) / nom) * 1e6;
+                                    }
+                                }
+                            } else {
+                                self.pending_set_value = None;
+                            }
+                            self.x_stores
+                                .insert((self.func, self.range_code, 1), 1.0 + residual * 1e-6);
+                        }
+                        4 | 5 => {
+                            self.x_stores.insert((self.func, self.range_code, 5), 0.0);
+                        }
+                        _ => {}
+                    }
+                }
+                DatronR2d2Token::P(p) => {
+                    let (gain_pu, floor_abs) = self.relative_spec_pu(p);
+                    let v = self.reported_v0_value().abs().max(1e-9);
+                    let rel_pu = gain_pu + floor_abs / v;
+                    let leg = if matches!(self.notation_l, 1 | 3) {
+                        ""
+                    } else {
+                        "  "
+                    };
+                    let msg = format!(
+                        " {}{}{}",
+                        fmt_sci_c(rel_pu, 3, true),
+                        leg,
+                        self.terminator_str()
+                    );
+                    new_replies.push(SimReply::Message(msg));
+                }
+                DatronR2d2Token::U(u) => {
+                    let interval_idx = u % 3;
+                    let is_upper = u >= 3;
+                    let (rel_pu, floor_abs) = self.relative_spec_pu(interval_idx);
+                    let val = self.reported_v0_value();
+                    let span = val.abs() * rel_pu + floor_abs;
+                    let lim = if is_upper { val + span } else { val - span };
+                    let msg = format!(
+                        " {}{}{}",
+                        fmt_sci_c(lim, 7, true),
+                        self.unit_legend(),
+                        self.terminator_str()
+                    );
+                    new_replies.push(SimReply::Message(msg));
+                }
+                DatronR2d2Token::V(v) => {
+                    let term = self.terminator_str();
+                    let msg = match v {
+                        0 => format!(
+                            " {}{}{}",
+                            fmt_sci_c(self.reported_v0_value(), 7, true),
+                            self.unit_legend(),
+                            term
+                        ),
+                        1 => {
+                            let leg = if matches!(self.notation_l, 1 | 3) {
+                                ""
+                            } else {
+                                "H "
+                            };
+                            format!(" {}{}{}", fmt_sci_c(self.freq_hz, 3, true), leg, term)
+                        }
+                        2 => {
+                            let r_ch = if self.autorange { 'r' } else { 'R' };
+                            format!(
+                                " {}{}F{}O{}G{}S{}W{}Q{}D{}L{}K{}{}",
+                                r_ch,
+                                self.range_code,
+                                self.func,
+                                u8::from(self.operate),
+                                u8::from(self.remote_guard),
+                                u8::from(self.remote_sense),
+                                u8::from(self.cal_mode_w1),
+                                self.srq_mask_q,
+                                u8::from(self.hv_delay_override),
+                                self.notation_l,
+                                self.terminator_k,
+                                term
+                            )
+                        }
+                        3 => format!(" {}{}", self.firmware, term),
+                        4..=8 => {
+                            let sf = self.spot_freqs[(v - 4) as usize];
+                            let leg = if matches!(self.notation_l, 1 | 3) {
+                                ""
+                            } else {
+                                "H "
+                            };
+                            format!(" {}{}{}", fmt_sci_c(sf, 3, true), leg, term)
+                        }
+                        _ => String::new(),
+                    };
+                    new_replies.push(SimReply::Message(msg));
+                }
+                DatronR2d2Token::X(8) => {
+                    let msg = format!(" {:<16}{}", self.cal_message_x8, self.terminator_str());
+                    new_replies.push(SimReply::Message(msg));
+                }
+                DatronR2d2Token::X(x) => {
+                    let val = self
+                        .x_stores
+                        .get(&(self.func, self.range_code, x))
+                        .copied()
+                        .unwrap_or(0.0);
+                    let leg = if matches!(self.notation_l, 1 | 3) {
+                        ""
+                    } else {
+                        "  "
+                    };
+                    let msg = format!(
+                        " {}{}{}",
+                        fmt_sci_c(val, 7, true),
+                        leg,
+                        self.terminator_str()
+                    );
+                    new_replies.push(SimReply::Message(msg));
+                }
+            }
+        }
+
+        if abort_error {
+            *self = snapshot;
+            self.syntax_error_bit7 = true;
+            return;
+        }
+        if hv_o1_inhibited {
+            self.syntax_error_bit7 = true;
+        }
+        for rep in new_replies {
+            self.tx_queue.push_back(rep);
+        }
+    }
+}
+
+// ============================================================================
 // 4. Sim3458AState (HP 3458A HPL Reference Multimeter)
 // ============================================================================
 
@@ -1877,6 +2751,7 @@ impl Sim3458AState {
         &mut self,
         full_cmd: &str,
         calibrator: &Sim5720AState,
+        datron: &SimDatronState,
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
@@ -1889,6 +2764,7 @@ impl Sim3458AState {
                 self.handle_single_command(
                     sub,
                     calibrator,
+                    datron,
                     ambient_temp_c,
                     drift_ppm_per_read,
                     outlier_every_n,
@@ -1904,6 +2780,7 @@ impl Sim3458AState {
         &mut self,
         sub: &str,
         calibrator: &Sim5720AState,
+        datron: &SimDatronState,
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
@@ -2144,6 +3021,7 @@ impl Sim3458AState {
                         self.tarm_mode = "HOLD".to_string();
                         let rdg = self.sample_terminal_reading(
                             calibrator,
+                            datron,
                             drift_ppm_per_read,
                             outlier_every_n,
                             sense_leads_open,
@@ -2159,6 +3037,7 @@ impl Sim3458AState {
                 if mode == "SGL" && self.tarm_mode != "HOLD" {
                     let rdg = self.sample_terminal_reading(
                         calibrator,
+                        datron,
                         drift_ppm_per_read,
                         outlier_every_n,
                         sense_leads_open,
@@ -2295,6 +3174,7 @@ impl Sim3458AState {
     fn sample_terminal_reading(
         &mut self,
         calibrator: &Sim5720AState,
+        datron: &SimDatronState,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
         sense_leads_open: bool,
@@ -2308,8 +3188,18 @@ impl Sim3458AState {
             return OVERLOAD_STR.to_string();
         }
 
-        let Some(term_val) = calibrator.terminal_output() else {
-            // Calibrator in STBY (open output relays / shorted DMM zero check): Ohms sees overload!
+        // Couple active Datron 4708/4808 (`O1`) or Fluke 57xx (`OPER`) output into the 3458A.
+        let active_source: Option<(f64, &'static str)> = if let Some(dv) = datron.terminal_output()
+        {
+            Some((dv, datron.active_function_code()))
+        } else {
+            calibrator
+                .terminal_output()
+                .map(|cv| (cv, calibrator.active_function()))
+        };
+
+        let Some((term_val, src_fn)) = active_source else {
+            // Calibrator in STBY / O0 (open output relays / shorted DMM zero check): Ohms sees overload!
             if f == "OHM" || f == "OHMF" {
                 return OVERLOAD_STR.to_string();
             }
@@ -2325,8 +3215,6 @@ impl Sim3458AState {
             let open_noise = self.rng.gauss(aperture_bias_v, sigma_v.max(1.5e-8));
             return fmt_sci_c(open_noise, 9, true);
         };
-
-        let src_fn = calibrator.active_function();
         let raw_sig = match f {
             "DCV" => {
                 if src_fn == "DCV" {
@@ -2459,7 +3347,16 @@ impl SimSession {
             monitor: monitor.into(),
             desync_suspected: false,
         };
-        if !sess.is_meter() {
+        if sess.is_datron() {
+            if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
+                let up = profile.to_uppercase();
+                if up.contains("4708") {
+                    sess.bench.lock().datron.set_model_4708();
+                } else {
+                    sess.bench.lock().datron.set_model_4808();
+                }
+            }
+        } else if !sess.is_meter() {
             if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
                 let up = profile.to_uppercase();
                 if up.contains("5730") {
@@ -2479,7 +3376,22 @@ impl SimSession {
         self.monitor = monitor;
     }
 
+    fn is_datron(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            let p = profile.to_ascii_uppercase();
+            if p.contains("4808") || p.contains("4708") || p.contains("DATRON") {
+                return true;
+            }
+        }
+        self.target_name.to_ascii_uppercase().contains("4808")
+            || self.target_name.to_ascii_uppercase().contains("4708")
+            || self.target_name.to_ascii_uppercase().contains("DATRON")
+    }
+
     fn is_meter(&self) -> bool {
+        if self.is_datron() {
+            return false;
+        }
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
             let p = profile.to_ascii_uppercase();
             if p.contains("3458") {
@@ -2491,7 +3403,10 @@ impl SimSession {
         }
         self.pad == 22
             || self.pad == 25
-            || (self.pad != 4 && self.pad != 9 && self.target_name.to_uppercase().contains("3458"))
+            || (self.pad != 4
+                && self.pad != 9
+                && self.pad != 16
+                && self.target_name.to_uppercase().contains("3458"))
     }
 
     fn extra_meter_key(&self) -> Option<(String, String, u8)> {
@@ -2582,6 +3497,7 @@ impl GpibSession for SimSession {
                         sense_leads_open,
                         external_shunt_ohms,
                         ref calibrator,
+                        ref datron,
                         ref mut extra_meters,
                         ..
                     } = *b;
@@ -2589,6 +3505,7 @@ impl GpibSession for SimSession {
                         m.handle_command_chain(
                             cmd,
                             calibrator,
+                            datron,
                             ambient_temp_c,
                             inject_linear_drift_ppm_per_read,
                             inject_outlier_every_n,
@@ -2604,12 +3521,14 @@ impl GpibSession for SimSession {
                         sense_leads_open,
                         external_shunt_ohms,
                         ref calibrator,
+                        ref datron,
                         ref mut meter,
                         ..
                     } = *b;
                     meter.handle_command_chain(
                         cmd,
                         calibrator,
+                        datron,
                         ambient_temp_c,
                         inject_linear_drift_ppm_per_read,
                         inject_outlier_every_n,
@@ -2617,6 +3536,8 @@ impl GpibSession for SimSession {
                         external_shunt_ohms,
                     );
                 }
+            } else if self.is_datron() {
+                b.datron.handle_command_chain(cmd);
             } else {
                 b.calibrator.handle_command_chain(cmd);
             }
@@ -2649,6 +3570,8 @@ impl GpibSession for SimSession {
                 } else {
                     b.meter.tx_queue.pop_front()
                 }
+            } else if self.is_datron() {
+                b.datron.tx_queue.pop_front()
             } else {
                 b.calibrator.tx_queue.pop_front()
             }
@@ -2695,6 +3618,8 @@ impl GpibSession for SimSession {
                 } else {
                     b.meter.stb_byte()
                 }
+            } else if self.is_datron() {
+                b.datron.stb_byte()
             } else {
                 b.calibrator.stb_byte()
             }
@@ -2722,6 +3647,8 @@ impl GpibSession for SimSession {
                 } else {
                     b.meter.clear_io();
                 }
+            } else if self.is_datron() {
+                b.datron.clear_io();
             } else {
                 b.calibrator.clear_io();
             }
@@ -3326,5 +4253,117 @@ mod tests {
         let id = dmm.read_to_eoi(t).unwrap();
         assert_eq!(id, "HP3458A");
         assert_eq!(dmm.query("REV?", t).unwrap(), "9,2");
+    }
+
+    #[test]
+    fn fluke5720a_tst_and_cal_chk_populate_subppm_shifts() {
+        let t = Duration::from_secs(1);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
+
+        assert_eq!(cal.query("*TST?", t).unwrap(), "0\n");
+        cal.write("CAL_CHK; *WAI", t).unwrap();
+        let shift = cal.query("CAL_SHIFT?", t).unwrap();
+        assert!(shift.contains("KV6,+0.340,PPM"), "got {shift}");
+        let rpt = cal.query("CAL_RPT? CHECK", t).unwrap();
+        assert!(rpt.contains("KV6") && rpt.contains("SHIFT=+0.34 PPM"));
+    }
+
+    #[test]
+    fn datron_4808_4708_r2d2_state_machine_hv_two_step_and_3458a_coupling() {
+        let t = Duration::from_millis(100);
+        let bench = Arc::new(Mutex::new(SimBench::new()));
+        let verify_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: true,
+        };
+        let mut dat = SimSession::new(
+            "datron4808",
+            EndpointConfig::Simulated {
+                profile: "4808".into(),
+                pad: 16,
+            },
+            verify_hv,
+            bench.clone(),
+            16,
+        );
+        let mut dmm = SimSession::new(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".into(),
+                pad: 22,
+            },
+            verify_hv,
+            bench.clone(),
+            22,
+        );
+
+        // 1. `*IDN?` is rejected on real Datron hardware: sets STB bit 7 (`0x80`) and times out
+        dat.write("*IDN?", t).unwrap();
+        assert_eq!(dat.read_stb().unwrap() & 0x80, 0x80);
+        assert!(matches!(
+            dat.read_to_eoi(t),
+            Err(TransportError::Timeout(_))
+        ));
+        dat.clear().unwrap();
+        assert_eq!(dat.read_stb().unwrap() & 0x80, 0);
+
+        // 2. Safe identity & status queries (`V3=`, `V2=`, `X8=`)
+        dat.write("K0L0Q2=", t).unwrap();
+        assert_eq!(dat.query("V3=", t).unwrap(), " 890088 - 06\r\n");
+        assert_eq!(dat.query("V2=", t).unwrap(), " R6F0O0G0S0W0Q2D0L0K0\r\n");
+        assert_eq!(dat.query("X8=", t).unwrap(), " 2025-10-18 LAB  \r\n");
+
+        // Switch profile to 4708 and verify `890077 - 04`
+        let mut dat4708 = SimSession::new(
+            "datron4708",
+            EndpointConfig::Simulated {
+                profile: "4708".into(),
+                pad: 16,
+            },
+            verify_hv,
+            bench.clone(),
+            16,
+        );
+        assert_eq!(dat4708.query("V3=", t).unwrap(), " 890077 - 04\r\n");
+        bench.lock().datron.set_model_4808();
+
+        // 3. Program 10 V DCV (`O1`), verify `V0=` & `P1=`/`U1=`/`U4=`, and read with Sim3458A
+        dat.write("O0F0R6M+10.000000S1O1=", t).unwrap();
+        assert_eq!(dat.query("V0=", t).unwrap(), " +1.0000000E+01V \r\n");
+        assert!(dat.query("P1=", t).unwrap().contains("+1.300E-06"));
+        assert!(dat.query("U1=", t).unwrap().contains("+9.9999870E+00V "));
+        assert!(dat.query("U4=", t).unwrap().contains("+1.0000013E+01V "));
+
+        dmm.write("DCV 10; NPLC 10; TARM HOLD; TARM SGL", t)
+            .unwrap();
+        let rdg_10v: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+        assert!((rdg_10v - 10.0).abs() < 1e-3, "got {rdg_10v}");
+
+        // 4. Function change `F4` automatically drops output to `O0`; cardinal 10 kOhm reports `+1.0000018E+04R `
+        assert_eq!(
+            dat.query("F4R5S1V2=", t).unwrap(),
+            " R5F4O0G0S1W0Q2D0L0K0\r\n"
+        );
+        assert_eq!(dat.query("V0=", t).unwrap(), " +1.0000018E+04R \r\n");
+        dat.write("O1=", t).unwrap();
+        dmm.write("OHMF 10000; TARM SGL", t).unwrap();
+        let rdg_10k: f64 = dmm.read_to_eoi(t).unwrap().parse().unwrap();
+        assert!((rdg_10k - 10_000.018).abs() < 0.2, "got {rdg_10k}");
+
+        // 5. Two-step HV rule: single-step `O0F0R8M+1000.0S1O1=` stays in `O0` and sets STB bit 7!
+        dat.write("O0F0R8M+1000.0000S1O1=", t).unwrap();
+        assert_eq!(dat.read_stb().unwrap() & 0x80, 0x80);
+        assert!(dat.query("V2=", t).unwrap().contains("O0"));
+        // Separate `O1=` engages HV (`O1`, STB bit 0 + bit 3 = `0x09`)!
+        dat.write("O1=", t).unwrap();
+        let stb_hv = dat.read_stb().unwrap();
+        assert_eq!(stb_hv & 0x89, 0x09);
+        assert!(dat.query("V2=", t).unwrap().contains("O1"));
+
+        // 6. Internal execution order: `V2O0=` executes `O0` BEFORE `V2`!
+        assert!(dat.query("V2O0=", t).unwrap().contains("O0"));
+        assert_eq!(dat.query("V1=", t).unwrap(), " +1.000E+03H \r\n");
     }
 }

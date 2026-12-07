@@ -94,6 +94,7 @@ impl ServiceInstallSpec {
         match self.flavor {
             AppFlavor::Cal57xx => "57xxCalService",
             AppFlavor::Study3458a => "3458aStudyService",
+            AppFlavor::Datron4708 => "DatronCalService",
         }
     }
 
@@ -101,6 +102,7 @@ impl ServiceInstallSpec {
         match self.flavor {
             AppFlavor::Cal57xx => "57xxCal Fluke 5700/5720/5730A Calibration & Web Service",
             AppFlavor::Study3458a => "3458aStudy HP/Keysight 3458A Stability & Web Service",
+            AppFlavor::Datron4708 => "DatronCal Datron/Wavetek 4708/4808 Calibration & Web Service",
         }
     }
 
@@ -108,6 +110,7 @@ impl ServiceInstallSpec {
         match self.flavor {
             AppFlavor::Cal57xx => "57xxcal.service",
             AppFlavor::Study3458a => "3458astudy.service",
+            AppFlavor::Datron4708 => "datroncal.service",
         }
     }
 
@@ -150,6 +153,9 @@ pub fn generate_systemd_unit(spec: &ServiceInstallSpec) -> String {
         }
         AppFlavor::Study3458a => {
             "3458aStudy — Multi-Unit HP/Keysight 3458A Stability Monitor & Web Daemon"
+        }
+        AppFlavor::Datron4708 => {
+            "DatronCal — Datron/Wavetek 4708/4808 Calibration, Verification & Web Daemon"
         }
     };
     let exe_s = spec.exe_path.display().to_string().replace('\\', "/");
@@ -273,6 +279,7 @@ fn is_valid_linux_username(user: &str) -> bool {
     first_ok && rest_ok
 }
 
+#[cfg(target_os = "windows")]
 fn encode_powershell_utf16le_base64(script: &str) -> String {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bytes = Vec::with_capacity(script.len() * 2);
@@ -301,6 +308,7 @@ fn encode_powershell_utf16le_base64(script: &str) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
 fn is_windows_access_denied(combined: &str) -> bool {
     let lower = combined.to_ascii_lowercase();
     lower.contains("access is denied")
@@ -821,6 +829,7 @@ mod win_scm {
         let svc_name = match flavor {
             AppFlavor::Cal57xx => "57xxCalService",
             AppFlavor::Study3458a => "3458aStudyService",
+            AppFlavor::Datron4708 => "DatronCalService",
         };
         let mut wide: Vec<u16> = svc_name.encode_utf16().collect();
         wide.push(0);

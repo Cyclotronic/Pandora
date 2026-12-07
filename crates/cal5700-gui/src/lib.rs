@@ -31,13 +31,20 @@ pub enum AppFlavor {
     Cal57xx,
     /// `3458aStudy` — Multi-Unit HP / Agilent / Keysight 3458A `CAL? 72` & `U180` Stability Lab.
     Study3458a,
+    /// `DatronCal` — Datron / Wavetek 4708 & 4808 Autocal Multifunction Standard Suite.
+    Datron4708,
 }
 
 impl AppFlavor {
+    pub fn is_calibrator_suite(self) -> bool {
+        matches!(self, Self::Cal57xx | Self::Datron4708)
+    }
+
     pub fn bin_name(self) -> &'static str {
         match self {
             Self::Cal57xx => "57xxCal",
             Self::Study3458a => "3458aStudy",
+            Self::Datron4708 => "DatronCal",
         }
     }
 
@@ -51,6 +58,10 @@ impl AppFlavor {
                 "3458aStudy {} — HP / Keysight 3458A CAL? 72 & U180 Stability Lab",
                 updater::APP_VERSION_TAG
             ),
+            Self::Datron4708 => format!(
+                "DatronCal {} — Datron / Wavetek 4708 & 4808 Calibration & Verification",
+                updater::APP_VERSION_TAG
+            ),
         }
     }
 
@@ -58,6 +69,7 @@ impl AppFlavor {
         match self {
             Self::Cal57xx => "57xxCal",
             Self::Study3458a => "3458aStudy",
+            Self::Datron4708 => "DatronCal",
         }
     }
 
@@ -65,6 +77,7 @@ impl AppFlavor {
         match self {
             Self::Cal57xx => "5700A / 5720A / 5730A Metrology",
             Self::Study3458a => "3458A Stability Lab",
+            Self::Datron4708 => "Datron 4708 / 4808 Metrology",
         }
     }
 
@@ -82,6 +95,7 @@ impl AppFlavor {
         match self {
             Self::Cal57xx => "57xxCal.local.json",
             Self::Study3458a => "3458aStudy.local.json",
+            Self::Datron4708 => "DatronCal.local.json",
         }
     }
 
@@ -89,6 +103,7 @@ impl AppFlavor {
         match self {
             Self::Cal57xx => "57xxCal-bench.config.json",
             Self::Study3458a => "3458aStudy-bench.config.json",
+            Self::Datron4708 => "DatronCal-bench.config.json",
         }
     }
 }
@@ -103,11 +118,12 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.theme_mode = mode;
         app.style_dirty = true;
         match flavor {
-            AppFlavor::Cal57xx => {
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 for ws in [
                     WorkspaceTab::Connect,
                     WorkspaceTab::Workflow,
                     WorkspaceTab::GraphAndResults,
+                    WorkspaceTab::ServiceAndLinearity,
                     WorkspaceTab::Vault,
                     WorkspaceTab::GpibMonitor,
                     WorkspaceTab::WebAndService,

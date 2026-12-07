@@ -244,6 +244,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     let mut act_out_hi = false;
     let mut act_out_lo = false;
     let mut act_guard = false;
+    let mut act_gnd = false;
     let mut act_sns_hi = false;
     let mut act_sns_lo = false;
     let mut act_aux = false;
@@ -302,11 +303,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 },
                 "4W KELVIN + CASE GUARD",
             ),
-            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "2W SHIELDED + V-GUARD"),
+            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "SHIELD -> V-GUARD • NC AT 3458A"),
             WiringGroup::DmmHighVoltage2WireLeads => {
                 ("HP 3458A FRONT (HV)", "HV > 200 Vpk • SENSE OPEN!")
             }
-            WiringGroup::DmmResistance4WLeads => ("HP 3458A FRONT (OHMF)", "4W KELVIN + V-GUARD"),
+            WiringGroup::DmmResistance4WLeads => {
+                ("HP 3458A FRONT (OHMF)", "DUAL SHIELDED 4W • V-GUARD ONLY")
+            }
             WiringGroup::DmmHighResistance2WGuarded => {
                 ("HP 3458A FRONT (2W OHM)", "≥10 MΩ COAX 2W GUARDED")
             }
@@ -326,10 +329,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             } => ("FLUKE 752A -> 3458A", "752A 100:1 HV DIVIDER"),
             WiringGroup::Extended5790AAcv {
                 high_voltage_input: false,
-            } => ("FLUKE 5790A AC STD", "TYPE-N COAXIAL ACV"),
+            } => ("FLUKE 5790A AC STD", "SHORT COAX + GND -> GUARD"),
             WiringGroup::Extended5790AAcv {
                 high_voltage_input: true,
-            } => ("FLUKE 5790A HV INPUT", "HV ACV (> 220 V TO 1000 V)"),
+            } => ("FLUKE 5790A HV INPUT", "HV COAX/LEADS + GND -> GUARD"),
             WiringGroup::Meter3458AZeroShort {
                 rear_terminals: false,
             } => ("HP 3458A FRONT", "CAL 0 • 4W SHORTING PLUG"),
@@ -399,18 +402,56 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_binding_post(&painter, r_case, col_grd, "CASE / GUARD", false);
             }
             WiringGroup::DmmVoltageLeads => {
+                // Fluke SM Fig. 3600: Shielded dual cable; shield tied ONLY to 57xx V-GUARD and NC (open) at 3458A!
                 act_out_hi = true;
                 act_out_lo = true;
                 act_guard = true;
-                let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
+                let shield_rect = Rect::from_min_max(
+                    Pos2::new(left_box.right() + 18.0, l_out_hi.y - 13.0),
+                    Pos2::new(right_box.left() - 28.0, l_out_lo.y + 13.0),
+                );
+                painter.rect_filled(
+                    shield_rect,
+                    CornerRadius::same(9),
+                    Color32::from_rgba_unmultiplied(16, 185, 129, 22),
+                );
+                painter.rect_stroke(
+                    shield_rect,
+                    CornerRadius::same(9),
+                    Stroke::new(1.2_f32, col_grd),
+                    StrokeKind::Inside,
+                );
+                // Drain wire ONLY on 57xx side (V-GUARD -> cable shield); NC (open) at 3458A end!
+                draw_lead_curve(
+                    &painter,
+                    l_guard,
+                    Pos2::new(shield_rect.left() + 8.0, shield_rect.bottom() - 4.0),
+                    col_grd,
+                );
+                let nc_pos = Pos2::new(shield_rect.right() + 3.0, shield_rect.bottom() - 4.0);
+                painter.circle_stroke(nc_pos, 3.6, Stroke::new(1.4_f32, col_grd));
+                painter.text(
+                    Pos2::new(shield_rect.center().x, shield_rect.bottom() + 12.0),
+                    Align2::CENTER_CENTER,
+                    "SHIELD TIED TO 57xx V-GUARD ONLY • NC (OPEN) AT 3458A",
+                    FontId::monospace(9.4),
+                    col_grd,
+                );
+                painter.text(
+                    Pos2::new(shield_rect.center().x, shield_rect.bottom() + 25.0),
+                    Align2::CENTER_CENTER,
+                    "57xx: EXTSENSE OFF, EXTGUARD OFF",
+                    FontId::monospace(9.4),
+                    Color32::from_rgb(203, 213, 225),
+                );
+                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
                 );
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_guard, r_grd, col_grd);
                 draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
                 );
             }
@@ -436,22 +477,68 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 );
             }
             WiringGroup::DmmResistance4WLeads => {
+                // Fluke SM Fig. 3601: Two separate shielded pairs (OUTPUT HI/LO + SENSE HI/LO);
+                // BOTH shields tied ONLY to 57xx V-GUARD and NC (open) at 3458A (EXTSENSE ON)!
                 act_out_hi = true;
                 act_out_lo = true;
                 act_sns_hi = true;
                 act_sns_lo = true;
                 act_guard = true;
-                let (r_hi, r_lo, r_grd, r_shi, r_slo, _) = draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+
+                let sh_out = Rect::from_min_max(
+                    Pos2::new(left_box.right() + 18.0, l_out_hi.y - 10.0),
+                    Pos2::new(right_box.left() - 28.0, l_out_lo.y + 8.0),
+                );
+                let sh_sns = Rect::from_min_max(
+                    Pos2::new(left_box.right() + 18.0, l_sns_hi.y - 8.0),
+                    Pos2::new(right_box.left() - 28.0, l_sns_lo.y + 10.0),
+                );
+                for sh in [sh_out, sh_sns] {
+                    painter.rect_filled(
+                        sh,
+                        CornerRadius::same(7),
+                        Color32::from_rgba_unmultiplied(16, 185, 129, 20),
+                    );
+                    painter.rect_stroke(
+                        sh,
+                        CornerRadius::same(7),
+                        Stroke::new(1.1_f32, col_grd),
+                        StrokeKind::Inside,
+                    );
+                    let nc_pt = Pos2::new(sh.right() + 3.0, sh.center().y);
+                    painter.circle_stroke(nc_pt, 3.2, Stroke::new(1.3_f32, col_grd));
+                }
+                // Tie both cable shields ONLY to 57xx V-GUARD
+                draw_lead_curve(
+                    &painter,
+                    l_guard,
+                    Pos2::new(sh_out.left() + 6.0, sh_out.bottom() - 3.0),
+                    col_grd,
+                );
+                draw_lead_curve(
+                    &painter,
+                    l_guard,
+                    Pos2::new(sh_sns.left() + 6.0, sh_sns.bottom() - 3.0),
+                    col_grd,
+                );
+                painter.text(
+                    Pos2::new(rect.center().x, sh_sns.bottom() + 14.0),
+                    Align2::CENTER_CENTER,
+                    "2x SHIELDED PAIRS: BOTH SHIELDS -> 57xx V-GUARD • NC AT 3458A (EXTSENSE ON)",
+                    FontId::monospace(9.1),
+                    col_grd,
+                );
+
+                let (r_hi, r_lo, _, r_shi, r_slo, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_shi, col_slo, col_dim, false,
                     false,
                 );
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
                 draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
                 draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
-                draw_lead_curve(&painter, l_guard, r_grd, col_grd);
                 draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                    &painter, right_box, col_hi, col_lo, col_dim, col_shi, col_slo, col_dim, false,
                     false,
                 );
             }
@@ -688,12 +775,42 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 );
             }
             WiringGroup::Extended5790AAcv { high_voltage_input } => {
+                // Fluke SM Fig. 3602: Short Coax HI/LO + separate 57xx GROUND -> 5790A GUARD
+                // (57xx: EXTSENSE OFF, EXTGUARD OFF; 5790A: EXT GUARD ON)
                 act_out_hi = true;
                 act_out_lo = true;
-                let r_hi = Pos2::new(rx, ry(0) + 12.0);
-                let r_lo = Pos2::new(rx, ry(2) + 8.0);
+                act_gnd = true;
+                let r_hi = Pos2::new(rx, ry(0) + 6.0);
+                let r_lo = Pos2::new(rx, ry(1) + 12.0);
+                let r_grd = Pos2::new(rx, ry(3) + 6.0);
+
+                let coax_rect = Rect::from_min_max(
+                    Pos2::new(left_box.right() + 20.0, l_out_hi.y - 10.0),
+                    Pos2::new(right_box.left() - 20.0, l_out_lo.y + 12.0),
+                );
+                painter.rect_filled(
+                    coax_rect,
+                    CornerRadius::same(8),
+                    Color32::from_rgba_unmultiplied(56, 189, 248, 20),
+                );
+                painter.rect_stroke(
+                    coax_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.1_f32, col_slo),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    Pos2::new(coax_rect.center().x, coax_rect.bottom() + 11.0),
+                    Align2::CENTER_CENTER,
+                    "SHORT LOW-LOSS COAX (CENTER HI / SHIELD LO)",
+                    FontId::monospace(9.3),
+                    col_slo,
+                );
+
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_lead_curve(&painter, l_gnd, r_grd, col_grd);
+
                 draw_binding_post(
                     &painter,
                     r_hi,
@@ -701,11 +818,29 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     if high_voltage_input {
                         "HV INPUT HI"
                     } else {
-                        "INPUT1 (Type-N)"
+                        "INPUT1 (Type-N HI)"
                     },
                     false,
                 );
-                draw_binding_post(&painter, r_lo, col_lo, "LO / SHIELD", false);
+                draw_binding_post(&painter, r_lo, col_lo, "COAX SHIELD (LO)", false);
+                draw_binding_post(&painter, r_grd, col_grd, "GUARD (EXT GUARD ON)", false);
+
+                let sw_rect = Rect::from_min_max(
+                    Pos2::new(right_box.left() + 10.0, right_box.bottom() - 28.0),
+                    Pos2::new(right_box.right() - 10.0, right_box.bottom() - 8.0),
+                );
+                painter.rect_filled(
+                    sw_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(19, 56, 46),
+                );
+                painter.text(
+                    sw_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "57xx: EXTSENSE/GUARD OFF • 5790A: EXT GUARD ON",
+                    FontId::monospace(8.8),
+                    Color32::from_rgb(110, 231, 183),
+                );
             }
             WiringGroup::Meter3458AZeroShort { rear_terminals } => {
                 let (r_hi, r_lo, _, r_shi, r_slo, _) = draw_dmm_3458a_posts(
@@ -846,7 +981,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             "V-GUARD",
             true,
         );
-        draw_binding_post(&painter, l_gnd, col_dim, "GND", true);
+        draw_binding_post(
+            &painter,
+            l_gnd,
+            if act_gnd { col_grd } else { col_dim },
+            "GND",
+            true,
+        );
         draw_binding_post(
             &painter,
             l_sns_hi,
@@ -898,10 +1039,15 @@ impl Modals {
                     .inner_margin(Margin::symmetric(22, 18)),
             )
             .show(ctx, |ui| match app.flavor {
-                AppFlavor::Cal57xx => {
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     ui.horizontal_wrapped(|ui| {
                         draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
-                        draw_pill(ui, "FLUKE 5700 / 5720 / 5730A <-> HP 3458A", Color32::WHITE, pal.good);
+                        let badge_lbl = if app.flavor == AppFlavor::Datron4708 {
+                            "DATRON 4708 / 4808 <-> HP 3458A"
+                        } else {
+                            "FLUKE 5700 / 5720 / 5730A <-> HP 3458A"
+                        };
+                        draw_pill(ui, badge_lbl, Color32::WHITE, pal.good);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Close (Esc)").clicked() {
                                 app.wiring_guide_modal_open = false;
@@ -921,9 +1067,9 @@ impl Modals {
                     ui.horizontal_wrapped(|ui| {
                         for (idx, lbl) in [
                             (0usize, "Overview"),
-                            (1, "2W Voltage (+Guard)"),
+                            (1, "2W DCV Shielded (SM)"),
                             (2, "HV > 200 Vpk"),
-                            (3, "4W Ohms (≤ 1.9 MΩ)"),
+                            (3, "4W Ohms Dual-Shield (SM)"),
                             (4, "2W High-Ohms (≥ 10 MΩ)"),
                             (5, "Direct Current (AUX->I)"),
                             (6, "> 1 A Ext Shunt"),
@@ -931,6 +1077,7 @@ impl Modals {
                             (8, "6-Wire Guarded"),
                             (9, "732B 10 V Ref"),
                             (10, "742A 4W Ohms"),
+                            (11, "5790A Coax ACV (SM)"),
                         ] {
                             ui.selectable_value(&mut app.wiring_guide_tab, idx, lbl);
                         }
@@ -941,9 +1088,9 @@ impl Modals {
                         1 => (
                             WiringGroup::DmmVoltageLeads,
                             &[
-                                "1. SHIELDED 2-WIRE PAIR: Connect low-thermal copper leads from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
-                                "2. V-GUARD & 3458A GUARD SWITCH: Connect 57xx V-GUARD (shield drain at MFC end) -> 3458A GUARD and set the 3458A GUARD push-switch to OPEN.",
-                                "3. Keep 3458A HI SENSE, LO SENSE, and AMPS (1A) open. Above 10 kHz ACV, use low-capacitance coax/twinax.",
+                                "1. SHIELDED 2-WIRE DCV (Fluke Service Manual): Connect shielded dual low-thermal copper cable from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
+                                "2. SINGLE-ENDED V-GUARD SHIELD: Connect the cable shield drain ONLY to 57xx V-GUARD and leave the shield NC (open / floating) at the 3458A end (EXTSENSE OFF, EXTGUARD OFF).",
+                                "3. Keep 3458A HI SENSE, LO SENSE, and AMPS (1A) open, with 3458A GUARD switch set to TO LO.",
                             ],
                         ),
                         2 => (
@@ -957,9 +1104,9 @@ impl Modals {
                         3 => (
                             WiringGroup::DmmResistance4WLeads,
                             &[
-                                "1. 4-WIRE KELVIN (1 Ohm .. 1.9 MOhm): Connect 57xx OUTPUT HI/LO -> 3458A INPUT HI/LO and 57xx SENSE HI/LO -> 3458A HI/LO SENSE.",
-                                "2. GUARD: Connect 57xx V-GUARD -> 3458A GUARD with the 3458A GUARD switch set to OPEN.",
-                                "3. OCOMP + DELAY: 57xxCal enables 3458A OCOMP ON + DELAY 0.20 s up through the 100 kOhm range (covering 19 kOhm and 100 kOhm thermal EMFs).",
+                                "1. DUAL-BUNDLE SHIELDED 4W OHMS (Fluke Service Manual): Run two separate shielded pairs — Pair 1: 57xx OUTPUT HI/LO -> 3458A INPUT HI/LO; Pair 2: 57xx SENSE HI/LO -> 3458A HI/LO SENSE.",
+                                "2. SINGLE-ENDED SHIELDS: Tie BOTH cable shields ONLY to 57xx V-GUARD and leave both shields NC (open) at the 3458A end (EXTSENSE ON, EXTGUARD OFF).",
+                                "3. OCOMP + DELAY: 57xxCal enables 3458A OCOMP ON + DELAY 0.20 s up through the 100 kOhm range.",
                             ],
                         ),
                         4 => (
@@ -1026,6 +1173,16 @@ impl Modals {
                                 "3. Enter the exact temperature-corrected standard value in '2. Calibrate & Verify' before CAL_REF.",
                             ],
                         ),
+                        11 => (
+                            WiringGroup::Extended5790AAcv {
+                                high_voltage_input: false,
+                            },
+                            &[
+                                "1. SHORT COAX ACV (Fluke Service Manual): Connect short low-loss coaxial cable from 57xx OUTPUT HI/LO -> Fluke 5790A Type-N INPUT (or 3458A INPUT HI/LO).",
+                                "2. CHASSIS GROUND TO GUARD: Connect a separate jumper wire from 57xx GND (chassis ground) -> 5790A GUARD terminal.",
+                                "3. GUARD SETTINGS: Set 57xx EXTSENSE OFF and EXTGUARD OFF; enable EXT GUARD ON on the Fluke 5790A.",
+                            ],
+                        ),
                         _ => (
                             WiringGroup::OpenTerminals,
                             &[
@@ -1054,8 +1211,9 @@ impl Modals {
 
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
-                        if matches!(app.wiring_guide_tab, 1 | 3 | 4 | 5 | 7 | 8) {
+                        if matches!(app.wiring_guide_tab, 1 | 3 | 4 | 5 | 7 | 8 | 11) {
                             let target_mode = match app.wiring_guide_tab {
+                                1 | 3 | 11 => CableHarnessMode::ShieldedServiceManual,
                                 7 => CableHarnessMode::Pentahose5Wire,
                                 8 => CableHarnessMode::Hexahose6WireGuard,
                                 _ => CableHarnessMode::IndividualLeads,
@@ -1259,46 +1417,37 @@ impl Modals {
                         });
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new(eff_title).strong().size(18.0));
-
-                    if is_selectable {
-                        ui.add_space(6.0);
-                        Frame::NONE
-                            .fill(pal.accent_soft_bg)
-                            .stroke(Stroke::new(1.0_f32, pal.accent))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(
-                                        "Which cable configuration is connected between MFC and HP 3458A?",
-                                    )
-                                    .size(13.0)
-                                    .strong()
-                                    .color(pal.text_primary),
-                                );
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    for mode in [
-                                        CableHarnessMode::IndividualLeads,
-                                        CableHarnessMode::Pentahose5Wire,
-                                        CableHarnessMode::Hexahose6WireGuard,
-                                    ] {
-                                        if ui
-                                            .selectable_value(
-                                                &mut app.config.cable_harness,
-                                                mode,
-                                                mode.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            app.persist_local_state();
-                                        }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(eff_title).strong().size(18.0));
+                        if is_selectable {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let prev = app.config.cable_harness;
+                                    egui::ComboBox::from_id_salt("modal_compact_harness_combo")
+                                        .selected_text(app.config.cable_harness.label())
+                                        .width(265.0)
+                                        .show_ui(ui, |ui| {
+                                            for mode in CableHarnessMode::ALL {
+                                                ui.selectable_value(
+                                                    &mut app.config.cable_harness,
+                                                    mode,
+                                                    mode.label(),
+                                                );
+                                            }
+                                        });
+                                    if app.config.cable_harness != prev {
+                                        app.persist_local_state();
                                     }
-                                });
-                            });
-                    }
+                                    ui.label(
+                                        RichText::new("Harness:")
+                                            .size(12.5)
+                                            .color(pal.text_secondary),
+                                    );
+                                },
+                            );
+                        }
+                    });
 
                     ui.add_space(8.0);
 
@@ -1320,13 +1469,13 @@ impl Modals {
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         let ok_btn = egui::Button::new(
-                            RichText::new("Confirm Leads Connected & Proceed")
-                                .size(15.0)
+                            RichText::new("Confirmed — PROCEED")
+                                .size(15.5)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(280.0, 40.0));
+                        .min_size(egui::vec2(260.0, 42.0));
                         if ui.add(ok_btn).clicked() {
                             let decision = if is_selectable {
                                 GateDecision::ProceedWithHarness(app.config.cable_harness)
@@ -1340,24 +1489,14 @@ impl Modals {
                             app.pending_gate = None;
                         }
 
-                        if ui
-                            .add_sized([110.0, 40.0], egui::Button::new("Skip Step"))
-                            .clicked()
-                        {
-                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
-                                gate_id,
-                                decision: GateDecision::SkipStep,
-                            });
-                            app.pending_gate = None;
-                        }
-
                         let abort_btn = egui::Button::new(
-                            RichText::new("Abort (STBY)")
+                            RichText::new("ABORT (STBY)")
+                                .size(15.0)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(130.0, 40.0));
+                        .min_size(egui::vec2(165.0, 42.0));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -1365,6 +1504,26 @@ impl Modals {
                             });
                             app.pending_gate = None;
                         }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_sized(
+                                    [195.0, 36.0],
+                                    egui::Button::new(
+                                        RichText::new("Skip Entire Function Group")
+                                            .size(12.5)
+                                            .color(pal.text_secondary),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                    gate_id,
+                                    decision: GateDecision::SkipStep,
+                                });
+                                app.pending_gate = None;
+                            }
+                        });
                     });
                 }
                 OperatorGate::AcalRecommended {

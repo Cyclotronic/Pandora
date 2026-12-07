@@ -14,9 +14,11 @@
 use crate::app::{Cal5700App, DriftLabSubView};
 use crate::panels::cal72_monitor::Cal72MonitorPanel;
 use crate::theme::{
-    apply_plot_zoom_and_preset_bounds, begin_plot_safe_scroll_area, card_frame,
-    decimate_minmax_pts, draw_external_legend, draw_pill, interactive_plot, time_gradient_color,
-    LegendGlyph, Palette,
+    apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
+    begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
+    interactive_plot, mark_scroll_content_origin, remaining_viewport_height,
+    show_snapped_hover_tooltip, snap_plot_cursor, time_gradient_color, with_subtle_plot_grid,
+    LegendGlyph, Palette, SnapSeries,
 };
 use cal5700_core::{
     analyze_slot_deep, constant_short_title, AnalysisWindowMode, DeepSlotAnalysis, EngineCommand,
@@ -77,6 +79,7 @@ impl Cal72AnalyzerPanel {
         let deep = app.get_or_compute_deep_analysis(slot_idx);
 
         begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+            mark_scroll_content_origin(ui);
             Self::show_analyzer_header_card(app, ui, pal, slot_idx, &deep);
             ui.add_space(4.0);
 
@@ -569,10 +572,11 @@ impl Cal72AnalyzerPanel {
             let primary_ci = d
                 .bivariate_ols_ci95_ppm_per_day
                 .or(d.recommended_ci95_ppm_per_day);
+            let kpi1_title = deep.kpi_stability_title();
             Self::kpi_box(
                 &mut cols[0],
                 pal,
-                "1. Temp & LTZ-Corrected Drift",
+                &kpi1_title,
                 &fmt_rate(primary_val),
                 rate_col(primary_val),
                 &format!(
@@ -733,13 +737,18 @@ impl Cal72AnalyzerPanel {
         };
         let unit_col = Cal72MonitorPanel::slot_color(slot_idx, pal.is_dark);
 
-        let x0 = deep.points.first().map(|p| p.hours / 24.0).unwrap_or(0.0);
+        let x0 = deep
+            .points
+            .first()
+            .map(|p| (p.hours / 24.0).max(0.0))
+            .unwrap_or(0.0);
         let x1 = deep
             .points
             .last()
-            .map(|p| p.hours / 24.0)
+            .map(|p| (p.hours / 24.0).max(0.0))
             .unwrap_or(1.0)
             .max(x0 + 0.05);
+        let x1_padded = x1 + (x1 - x0).max(0.05) * 0.02;
 
         let mut min_y = -0.25_f64;
         let mut max_y = 0.25_f64;
@@ -750,6 +759,10 @@ impl Cal72AnalyzerPanel {
         }
         let pad_y = ((max_y - min_y) * 0.14).max(0.08);
         let fallback_y = (min_y - pad_y, max_y + pad_y);
+
+        // Dynamic full-viewport chart sizing across both rows of the 2x2 grid
+        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+        let row_plot_h = ((avail_h - 148.0) * 0.5).max(220.0);
 
         // ---------------- TOP ROW OF 2x2 GRID ----------------
         ui.columns(2, |top_cols| {
@@ -774,16 +787,6 @@ impl Cal72AnalyzerPanel {
                         .or(deep.drift.recommended_ppm_per_day)
                         .unwrap_or(0.0);
                     let corr_slope_yr = corr_slope_d * 365.25;
-                    let tc_txt = deep
-                        .drift
-                        .tempco_ppm_per_c
-                        .map(|b| {
-                            format!(
-                                "TC corr: {b:+.2} ppm/K @ {:.1}°C",
-                                deep.drift.reference_temp_c
-                            )
-                        })
-                        .unwrap_or_else(|| "TC corr: 0.00 ppm/K".into());
                     let corr_leg =
                         format!("Temp-Corrected ({corr_slope_d:+.3}/d, {corr_slope_yr:+.2}/yr)");
                     let mut tl_leg: Vec<(LegendGlyph, String)> = vec![
@@ -802,7 +805,6 @@ impl Cal72AnalyzerPanel {
                             .unwrap_or_else(|| "LTZ1000 Ref (CAL? 2,1)".into());
                         tl_leg.push((LegendGlyph::FilledDiamond(red_ltz), ltz_s));
                     }
-                    tl_leg.push((LegendGlyph::DottedLine(green_tri), tc_txt));
                     let tl_refs: Vec<(LegendGlyph, &str)> =
                         tl_leg.iter().map(|(g, s)| (*g, s.as_str())).collect();
                     draw_external_legend(ui, pal, &tl_refs);
@@ -810,186 +812,197 @@ impl Cal72AnalyzerPanel {
                     let raw_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .map(|p| [p.hours / 24.0, p.raw_ppm])
+                        .map(|p| [(p.hours / 24.0).max(0.0), p.raw_ppm])
                         .collect();
                     let corr_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .map(|p| [p.hours / 24.0, p.temp_normalized_ppm])
-                        .collect();
-                    let fit_pts: Vec<[f64; 2]> = deep
-                        .points
-                        .iter()
-                        .map(|p| [p.hours / 24.0, p.ols_fitted_ppm])
+                        .map(|p| [(p.hours / 24.0).max(0.0), p.temp_normalized_ppm])
                         .collect();
                     let ltz_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .filter_map(|p| Some([p.hours / 24.0, p.ltz_shift_ppm?]))
+                        .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.ltz_shift_ppm?]))
                         .collect();
                     let iso_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
                         .filter(|p| p.is_iso_matched)
-                        .map(|p| [p.hours / 24.0, p.temp_normalized_ppm])
+                        .map(|p| [(p.hours / 24.0).max(0.0), p.temp_normalized_ppm])
                         .collect();
 
-                    interactive_plot("xdevs_2x2_tl_stability", nonce)
-                        .height(178.0)
-                        .grid_spacing(18.0..=42.0)
-                        .y_axis_min_width(52.0)
-                        .link_cursor(x_link, [true, false])
-                        .link_axis(x_link, [true, false])
-                        .x_axis_label("Elapsed Time (Days)")
-                        .y_axis_label(format!("{const_short} Δ (ppm)"))
-                        .show(ui, |plot_ui| {
-                            apply_plot_zoom_and_preset_bounds(
-                                plot_ui,
-                                "xdevs_2x2_tl_stability",
-                                nonce,
-                                (x0, x1),
-                                fallback_y,
-                                preset_x,
-                                preset_y,
-                            );
-                            plot_ui.hline(
-                                HLine::new(0.0)
-                                    .color(pal.border_strong)
-                                    .style(LineStyle::Dashed { length: 4.0 }),
-                            );
+                    let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                        interactive_plot("xdevs_2x2_tl_stability", nonce)
+                            .height(row_plot_h)
+                            .grid_spacing(18.0..=42.0)
+                            .y_axis_min_width(52.0)
+                            .link_axis(x_link, [true, false])
+                            .x_axis_label("Elapsed Time (Days)")
+                            .y_axis_label(format!("{const_short} Δ (ppm)"))
+                            .show(ui, |plot_ui| {
+                                apply_time_plot_zoom_and_bounds(
+                                    plot_ui,
+                                    "xdevs_2x2_tl_stability",
+                                    nonce,
+                                    (x0, x1_padded),
+                                    fallback_y,
+                                    preset_x,
+                                    preset_y,
+                                );
+                                plot_ui.hline(
+                                    HLine::new(0.0)
+                                        .color(pal.border_strong)
+                                        .style(LineStyle::Dashed { length: 4.0 }),
+                                );
 
-                            if app.cal72_show_sn18a_cone && x1 > x0 {
-                                let y0 = corr_pts.first().map(|p| p[1]).unwrap_or(0.0);
-                                let bound = app.cal72_drift_limit_ppm_day * (x1 - x0);
-                                plot_ui.polygon(
-                                    Polygon::new(PlotPoints::from(vec![
-                                        [x0, y0],
-                                        [x1, y0 + bound],
-                                        [x1, y0 - bound],
-                                    ]))
-                                    .fill_color(pal.bad.gamma_multiply(if pal.is_dark {
-                                        0.08
-                                    } else {
-                                        0.06
-                                    }))
-                                    .stroke(egui::Stroke::NONE),
-                                );
-                                plot_ui.line(
-                                    Line::new(vec![[x0, y0], [x1, y0 + bound]])
-                                        .color(pal.bad)
-                                        .width(1.2_f32)
-                                        .style(LineStyle::Dotted { spacing: 5.0 }),
-                                );
-                                plot_ui.line(
-                                    Line::new(vec![[x0, y0], [x1, y0 - bound]])
-                                        .color(pal.bad)
-                                        .width(1.2_f32)
-                                        .style(LineStyle::Dotted { spacing: 5.0 }),
-                                );
-                            }
-
-                            // 1. Uncorrected Raw (open circles + subtle connecting line)
-                            if !raw_pts.is_empty() {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&raw_pts, 400))
-                                        .name("Uncorrected Raw")
-                                        .color(raw_col.gamma_multiply(0.55))
-                                        .width(1.2_f32),
-                                );
-                                let stride = (raw_pts.len() / 160).max(1);
-                                let raw_markers: Vec<[f64; 2]> =
-                                    raw_pts.iter().step_by(stride).copied().collect();
-                                plot_ui.points(
-                                    Points::new(raw_markers)
-                                        .name("Uncorrected Raw")
-                                        .color(raw_col)
-                                        .filled(false)
-                                        .radius(3.8_f32)
-                                        .shape(MarkerShape::Circle),
-                                );
-                            }
-
-                            // 2. Temp + LTZ-Corrected (green triangles + dotted trendline)
-                            if !corr_pts.is_empty() {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&corr_pts, 400))
-                                        .name("Temp-Corrected")
-                                        .color(green_tri.gamma_multiply(0.75))
-                                        .width(1.5_f32),
-                                );
-                                let stride = (corr_pts.len() / 160).max(1);
-                                let tri_markers: Vec<[f64; 2]> =
-                                    corr_pts.iter().step_by(stride).copied().collect();
-                                plot_ui.points(
-                                    Points::new(tri_markers)
-                                        .name("Temp-Corrected")
-                                        .color(green_tri)
-                                        .radius(4.6_f32)
-                                        .shape(MarkerShape::Up),
-                                );
-                            }
-                            if fit_pts.len() >= 2 {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&fit_pts, 120))
-                                        .name("Corrected Trend")
-                                        .color(green_tri)
-                                        .width(2.0_f32)
-                                        .style(LineStyle::Dotted { spacing: 4.5 }),
-                                );
-                            }
-
-                            // 3. LTZ1000 A9 Reference Drift (red diamonds + dotted linear trend)
-                            if has_ltz_trace {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&ltz_pts, 300))
-                                        .name("LTZ1000 CAL? 2,1")
-                                        .color(red_ltz.gamma_multiply(0.55))
-                                        .width(1.2_f32),
-                                );
-                                let ext_diamonds: Vec<[f64; 2]> =
-                                    if !deep.ltz_ext_cal_points.is_empty() {
-                                        deep.ltz_ext_cal_points
-                                            .iter()
-                                            .map(|&(h, v)| [h / 24.0, v])
-                                            .collect()
-                                    } else {
-                                        let st = (ltz_pts.len() / 40).max(1);
-                                        ltz_pts.iter().step_by(st).copied().collect()
-                                    };
-                                plot_ui.points(
-                                    Points::new(ext_diamonds)
-                                        .name("LTZ1000 Ext Cal")
-                                        .color(red_ltz)
-                                        .radius(5.0_f32)
-                                        .shape(MarkerShape::Diamond),
-                                );
-                                if let (Some(ltz_d), Some(ltz_ic)) =
-                                    (deep.ltz_drift_ppm_per_day, deep.ltz_intercept_ppm)
-                                {
+                                if app.cal72_show_sn18a_cone && x1 > x0 {
+                                    let y0 = corr_pts.first().map(|p| p[1]).unwrap_or(0.0);
+                                    let bound = app.cal72_drift_limit_ppm_day * (x1 - x0);
+                                    plot_ui.polygon(
+                                        Polygon::new(PlotPoints::from(vec![
+                                            [x0, y0],
+                                            [x1, y0 + bound],
+                                            [x1, y0 - bound],
+                                        ]))
+                                        .fill_color(pal.bad.gamma_multiply(if pal.is_dark {
+                                            0.08
+                                        } else {
+                                            0.06
+                                        }))
+                                        .stroke(egui::Stroke::NONE),
+                                    );
                                     plot_ui.line(
-                                        Line::new(vec![
-                                            [x0, ltz_ic + ltz_d * x0],
-                                            [x1, ltz_ic + ltz_d * x1],
-                                        ])
-                                        .name("LTZ1000 Trend")
-                                        .color(red_ltz)
-                                        .width(1.8_f32)
-                                        .style(LineStyle::Dotted { spacing: 4.5 }),
+                                        Line::new(vec![[x0, y0], [x1, y0 + bound]])
+                                            .color(pal.bad)
+                                            .width(1.2_f32)
+                                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![[x0, y0], [x1, y0 - bound]])
+                                            .color(pal.bad)
+                                            .width(1.2_f32)
+                                            .style(LineStyle::Dotted { spacing: 5.0 }),
                                     );
                                 }
-                            }
 
-                            if !iso_pts.is_empty() && iso_pts.len() <= 200 {
-                                plot_ui.points(
-                                    Points::new(iso_pts)
-                                        .name("Same-TEMP? Match")
-                                        .color(gold_iso)
-                                        .filled(false)
-                                        .radius(5.4_f32)
-                                        .shape(MarkerShape::Circle),
-                                );
-                            }
-                        });
+                                // 1. Uncorrected Raw (open circles + subtle connecting line)
+                                if !raw_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&raw_pts, 400))
+                                            .name("Uncorrected Raw")
+                                            .color(raw_col.gamma_multiply(0.55))
+                                            .width(1.2_f32),
+                                    );
+                                    let stride = (raw_pts.len() / 160).max(1);
+                                    let raw_markers: Vec<[f64; 2]> =
+                                        raw_pts.iter().step_by(stride).copied().collect();
+                                    plot_ui.points(
+                                        Points::new(raw_markers)
+                                            .name("Uncorrected Raw")
+                                            .color(raw_col)
+                                            .filled(false)
+                                            .radius(3.8_f32)
+                                            .shape(MarkerShape::Circle),
+                                    );
+                                }
+
+                                // 2. Temp + LTZ-Corrected (green triangles + connecting trace; TC corr line omitted per #575)
+                                if !corr_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&corr_pts, 400))
+                                            .name("Temp-Corrected")
+                                            .color(green_tri.gamma_multiply(0.75))
+                                            .width(1.5_f32),
+                                    );
+                                    let stride = (corr_pts.len() / 160).max(1);
+                                    let tri_markers: Vec<[f64; 2]> =
+                                        corr_pts.iter().step_by(stride).copied().collect();
+                                    plot_ui.points(
+                                        Points::new(tri_markers)
+                                            .name("Temp-Corrected")
+                                            .color(green_tri)
+                                            .radius(4.6_f32)
+                                            .shape(MarkerShape::Up),
+                                    );
+                                }
+
+                                // 3. LTZ1000 A9 Reference Stability (red diamonds + dotted linear trend)
+                                if has_ltz_trace {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&ltz_pts, 300))
+                                            .name("LTZ1000 CAL? 2,1")
+                                            .color(red_ltz.gamma_multiply(0.55))
+                                            .width(1.2_f32),
+                                    );
+                                    let ext_diamonds: Vec<[f64; 2]> =
+                                        if !deep.ltz_ext_cal_points.is_empty() {
+                                            deep.ltz_ext_cal_points
+                                                .iter()
+                                                .map(|&(h, v)| [(h / 24.0).max(0.0), v])
+                                                .collect()
+                                        } else {
+                                            let st = (ltz_pts.len() / 40).max(1);
+                                            ltz_pts.iter().step_by(st).copied().collect()
+                                        };
+                                    plot_ui.points(
+                                        Points::new(ext_diamonds)
+                                            .name("LTZ1000 Ext Cal")
+                                            .color(red_ltz)
+                                            .radius(5.0_f32)
+                                            .shape(MarkerShape::Diamond),
+                                    );
+                                    if let (Some(ltz_d), Some(ltz_ic)) =
+                                        (deep.ltz_drift_ppm_per_day, deep.ltz_intercept_ppm)
+                                    {
+                                        plot_ui.line(
+                                            Line::new(vec![
+                                                [x0, ltz_ic + ltz_d * x0],
+                                                [x1, ltz_ic + ltz_d * x1],
+                                            ])
+                                            .name("LTZ1000 Trend")
+                                            .color(red_ltz)
+                                            .width(1.8_f32)
+                                            .style(LineStyle::Dotted { spacing: 4.5 }),
+                                        );
+                                    }
+                                }
+
+                                if !iso_pts.is_empty() && iso_pts.len() <= 200 {
+                                    plot_ui.points(
+                                        Points::new(iso_pts.clone())
+                                            .name("Same-TEMP? Match")
+                                            .color(gold_iso)
+                                            .filled(false)
+                                            .radius(5.4_f32)
+                                            .shape(MarkerShape::Circle),
+                                    );
+                                }
+
+                                let mut snap_list = vec![
+                                    SnapSeries {
+                                        name: "Temp-Corrected",
+                                        points: &corr_pts,
+                                        color: green_tri,
+                                    },
+                                    SnapSeries {
+                                        name: "Uncorrected Raw",
+                                        points: &raw_pts,
+                                        color: raw_col,
+                                    },
+                                ];
+                                if has_ltz_trace && !ltz_pts.is_empty() {
+                                    snap_list.push(SnapSeries {
+                                        name: "LTZ1000 Ref (CAL? 2,1)",
+                                        points: &ltz_pts,
+                                        color: red_ltz,
+                                    });
+                                }
+                                snap_plot_cursor(plot_ui, pal, &snap_list)
+                            })
+                    });
+                    show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
+                        format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0)
+                    });
                 });
 
             // [0, 1] Top-Right: `<Constant> ppms vs TEMP? (°C)` Tempco Trend Chart
@@ -1044,97 +1057,120 @@ impl Cal72AnalyzerPanel {
                         dy_max = dy_max.max(p.time_detrended_ppm);
                     }
                     let dy_pad = ((dy_max - dy_min) * 0.15).max(0.06);
+                    let sc_pts: Vec<[f64; 2]> = deep
+                        .points
+                        .iter()
+                        .map(|p| [p.temp_c, p.time_detrended_ppm])
+                        .collect();
+                    let tr_series_lbl = format!("{const_short} Detrended");
 
-                    interactive_plot("xdevs_2x2_tr_tempco", nonce)
-                        .height(178.0)
-                        .grid_spacing(18.0..=42.0)
-                        .y_axis_min_width(48.0)
-                        .x_axis_label("Internal Temperature TEMP? (°C)")
-                        .y_axis_label(format!("{const_short} Detrended (ppm)"))
-                        .show(ui, |plot_ui| {
-                            apply_plot_zoom_and_preset_bounds(
-                                plot_ui,
-                                "xdevs_2x2_tr_tempco",
-                                nonce,
-                                (t_lo, t_hi),
-                                (dy_min - dy_pad, dy_max + dy_pad),
-                                None,
-                                preset_y,
-                            );
-                            plot_ui.hline(
-                                HLine::new(0.0)
-                                    .color(pal.border_strong)
-                                    .style(LineStyle::Dashed { length: 4.0 }),
-                            );
-                            let sc_pts: Vec<[f64; 2]> = deep
-                                .points
-                                .iter()
-                                .map(|p| [p.temp_c, p.time_detrended_ppm])
-                                .collect();
-                            if !sc_pts.is_empty() {
-                                plot_ui.points(
-                                    Points::new(sc_pts)
-                                        .name(format!("{const_short} vs TEMP?"))
-                                        .color(unit_col)
-                                        .radius(4.0_f32)
-                                        .shape(MarkerShape::Circle),
+                    let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                        interactive_plot("xdevs_2x2_tr_tempco", nonce)
+                            .height(row_plot_h)
+                            .grid_spacing(18.0..=42.0)
+                            .y_axis_min_width(48.0)
+                            .x_axis_label("Internal Temperature TEMP? (°C)")
+                            .y_axis_label(format!("{const_short} Detrended (ppm)"))
+                            .show(ui, |plot_ui| {
+                                apply_plot_zoom_and_preset_bounds(
+                                    plot_ui,
+                                    "xdevs_2x2_tr_tempco",
+                                    nonce,
+                                    (t_lo, t_hi),
+                                    (dy_min - dy_pad, dy_max + dy_pad),
+                                    None,
+                                    preset_y,
                                 );
-                            }
-
-                            let n_pts = deep.points.len();
-                            if tt.pk_to_pk_c >= 0.15 && n_pts > 0 {
-                                let ref_t = deep.drift.reference_temp_c;
-                                let mean_y = deep
-                                    .points
-                                    .iter()
-                                    .map(|p| p.time_detrended_ppm)
-                                    .sum::<f64>()
-                                    / (n_pts as f64);
-                                if let Some(beta) = deep.drift.tempco_ppm_per_c {
-                                    let mean_u =
-                                        deep.points.iter().map(|p| p.temp_c - ref_t).sum::<f64>()
-                                            / (n_pts as f64);
-                                    let c0 = mean_y - beta * mean_u;
-                                    let y_a = c0 + beta * (tt.min_c - ref_t);
-                                    let y_b = c0 + beta * (tt.max_c - ref_t);
-                                    plot_ui.line(
-                                        Line::new(vec![[tt.min_c, y_a], [tt.max_c, y_b]])
-                                            .name(format!("Linear TC ({beta:+.3} ppm/K)"))
-                                            .color(green_tri)
-                                            .width(2.2_f32)
-                                            .style(LineStyle::Dashed { length: 6.0 }),
+                                plot_ui.hline(
+                                    HLine::new(0.0)
+                                        .color(pal.border_strong)
+                                        .style(LineStyle::Dashed { length: 4.0 }),
+                                );
+                                if !sc_pts.is_empty() {
+                                    plot_ui.points(
+                                        Points::new(sc_pts.clone())
+                                            .name(format!("{const_short} vs TEMP?"))
+                                            .color(unit_col)
+                                            .radius(4.0_f32)
+                                            .shape(MarkerShape::Circle),
                                     );
                                 }
-                                if let (Some(b1), Some(b2)) =
-                                    (tt.quadratic_beta1_ppm_per_c, tt.quadratic_beta2_ppm_per_c2)
-                                {
-                                    let mean_u =
-                                        deep.points.iter().map(|p| p.temp_c - ref_t).sum::<f64>()
-                                            / (n_pts as f64);
-                                    let mean_q = deep
+
+                                let n_pts = deep.points.len();
+                                if tt.pk_to_pk_c >= 0.15 && n_pts > 0 {
+                                    let ref_t = deep.drift.reference_temp_c;
+                                    let mean_y = deep
                                         .points
                                         .iter()
-                                        .map(|p| (p.temp_c - ref_t).powi(2))
+                                        .map(|p| p.time_detrended_ppm)
                                         .sum::<f64>()
                                         / (n_pts as f64);
-                                    let ic = mean_y - b1 * mean_u - b2 * mean_q;
-                                    let curve: Vec<[f64; 2]> = (0..=40)
-                                        .map(|s| {
-                                            let t = tt.min_c
-                                                + (tt.max_c - tt.min_c) * (s as f64 / 40.0);
-                                            let u = t - ref_t;
-                                            [t, ic + b1 * u + b2 * u * u]
-                                        })
-                                        .collect();
-                                    plot_ui.line(
-                                        Line::new(curve)
-                                            .name("Parabolic Tempco")
-                                            .color(gold_iso)
-                                            .width(1.9_f32),
-                                    );
+                                    if let Some(beta) = deep.drift.tempco_ppm_per_c {
+                                        let mean_u = deep
+                                            .points
+                                            .iter()
+                                            .map(|p| p.temp_c - ref_t)
+                                            .sum::<f64>()
+                                            / (n_pts as f64);
+                                        let c0 = mean_y - beta * mean_u;
+                                        let y_a = c0 + beta * (tt.min_c - ref_t);
+                                        let y_b = c0 + beta * (tt.max_c - ref_t);
+                                        plot_ui.line(
+                                            Line::new(vec![[tt.min_c, y_a], [tt.max_c, y_b]])
+                                                .name(format!("Linear TC ({beta:+.3} ppm/K)"))
+                                                .color(green_tri)
+                                                .width(2.2_f32)
+                                                .style(LineStyle::Dashed { length: 6.0 }),
+                                        );
+                                    }
+                                    if let (Some(b1), Some(b2)) = (
+                                        tt.quadratic_beta1_ppm_per_c,
+                                        tt.quadratic_beta2_ppm_per_c2,
+                                    ) {
+                                        let mean_u = deep
+                                            .points
+                                            .iter()
+                                            .map(|p| p.temp_c - ref_t)
+                                            .sum::<f64>()
+                                            / (n_pts as f64);
+                                        let mean_q = deep
+                                            .points
+                                            .iter()
+                                            .map(|p| (p.temp_c - ref_t).powi(2))
+                                            .sum::<f64>()
+                                            / (n_pts as f64);
+                                        let ic = mean_y - b1 * mean_u - b2 * mean_q;
+                                        let curve: Vec<[f64; 2]> = (0..=40)
+                                            .map(|s| {
+                                                let t = tt.min_c
+                                                    + (tt.max_c - tt.min_c) * (s as f64 / 40.0);
+                                                let u = t - ref_t;
+                                                [t, ic + b1 * u + b2 * u * u]
+                                            })
+                                            .collect();
+                                        plot_ui.line(
+                                            Line::new(curve)
+                                                .name("Parabolic Tempco")
+                                                .color(gold_iso)
+                                                .width(1.9_f32),
+                                        );
+                                    }
                                 }
-                            }
-                        });
+
+                                snap_plot_cursor(
+                                    plot_ui,
+                                    pal,
+                                    &[SnapSeries {
+                                        name: &tr_series_lbl,
+                                        points: &sc_pts,
+                                        color: unit_col,
+                                    }],
+                                )
+                            })
+                    });
+                    show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
+                        format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
+                    });
                 });
         });
 
@@ -1180,70 +1216,88 @@ impl Cal72AnalyzerPanel {
                     let temp_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .map(|p| [p.hours / 24.0, p.temp_c])
+                        .map(|p| [(p.hours / 24.0).max(0.0), p.temp_c])
                         .collect();
                     let t176_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .filter_map(|p| Some([p.hours / 24.0, p.acal_temp_176_c?]))
+                        .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.acal_temp_176_c?]))
                         .collect();
 
-                    interactive_plot("xdevs_2x2_bl_temp", nonce)
-                        .height(168.0)
-                        .grid_spacing(18.0..=42.0)
-                        .y_axis_min_width(52.0)
-                        .link_cursor(x_link, [true, false])
-                        .link_axis(x_link, [true, false])
-                        .x_axis_label("Elapsed Time (Days)")
-                        .y_axis_label("TEMP? (°C)")
-                        .show(ui, |plot_ui| {
-                            apply_plot_zoom_and_preset_bounds(
-                                plot_ui,
-                                "xdevs_2x2_bl_temp",
-                                nonce,
-                                (x0, x1),
-                                (
-                                    (tt.min_c - 0.5).min(tt.modal_c - 0.8),
-                                    (tt.max_c + 0.5).max(tt.modal_c + 0.8),
-                                ),
-                                preset_x,
-                                None,
-                            );
-                            plot_ui.hline(
-                                HLine::new(tt.modal_c)
-                                    .color(purple_temp.gamma_multiply(0.75))
-                                    .style(LineStyle::Dotted { spacing: 4.5 }),
-                            );
-                            if !temp_pts.is_empty() {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&temp_pts, 400))
-                                        .name("TEMP?")
-                                        .color(purple_temp.gamma_multiply(0.60))
-                                        .width(1.3_f32),
+                    let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                        interactive_plot("xdevs_2x2_bl_temp", nonce)
+                            .height(row_plot_h)
+                            .grid_spacing(18.0..=42.0)
+                            .y_axis_min_width(52.0)
+                            .link_axis(x_link, [true, false])
+                            .x_axis_label("Elapsed Time (Days)")
+                            .y_axis_label("TEMP? (°C)")
+                            .show(ui, |plot_ui| {
+                                apply_time_plot_zoom_and_bounds(
+                                    plot_ui,
+                                    "xdevs_2x2_bl_temp",
+                                    nonce,
+                                    (x0, x1_padded),
+                                    (
+                                        (tt.min_c - 0.5).min(tt.modal_c - 0.8),
+                                        (tt.max_c + 0.5).max(tt.modal_c + 0.8),
+                                    ),
+                                    preset_x,
+                                    None,
                                 );
-                                let stride = (temp_pts.len() / 160).max(1);
-                                let cross_pts: Vec<[f64; 2]> =
-                                    temp_pts.iter().step_by(stride).copied().collect();
-                                plot_ui.points(
-                                    Points::new(cross_pts)
-                                        .name("TEMP? (°C)")
-                                        .color(purple_temp)
-                                        .radius(4.2_f32)
-                                        .shape(MarkerShape::Cross),
+                                plot_ui.hline(
+                                    HLine::new(tt.modal_c)
+                                        .color(purple_temp.gamma_multiply(0.75))
+                                        .style(LineStyle::Dotted { spacing: 4.5 }),
                                 );
-                            }
-                            if !t176_pts.is_empty() {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&t176_pts, 400))
-                                        .name("CAL? 176")
-                                        .color(pal.pass)
-                                        .width(1.6_f32),
-                                );
-                            }
-                        });
+                                if !temp_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&temp_pts, 400))
+                                            .name("TEMP?")
+                                            .color(purple_temp.gamma_multiply(0.60))
+                                            .width(1.3_f32),
+                                    );
+                                    let stride = (temp_pts.len() / 160).max(1);
+                                    let cross_pts: Vec<[f64; 2]> =
+                                        temp_pts.iter().step_by(stride).copied().collect();
+                                    plot_ui.points(
+                                        Points::new(cross_pts)
+                                            .name("TEMP? (°C)")
+                                            .color(purple_temp)
+                                            .radius(4.2_f32)
+                                            .shape(MarkerShape::Cross),
+                                    );
+                                }
+                                if !t176_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&t176_pts, 400))
+                                            .name("CAL? 176")
+                                            .color(pal.pass)
+                                            .width(1.6_f32),
+                                    );
+                                }
+
+                                let mut snap_list = vec![SnapSeries {
+                                    name: "TEMP? (°C)",
+                                    points: &temp_pts,
+                                    color: purple_temp,
+                                }];
+                                if !t176_pts.is_empty() {
+                                    snap_list.push(SnapSeries {
+                                        name: "CAL? 176 ACAL Temp",
+                                        points: &t176_pts,
+                                        color: pal.pass,
+                                    });
+                                }
+                                snap_plot_cursor(plot_ui, pal, &snap_list)
+                            })
+                    });
+                    show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
+                        format!("Day {x:.3} d ({:.1} h)\nTEMP? = {y:.2} °C", x * 24.0)
+                    });
                 });
 
-            // [1, 1] Bottom-Right: LTZ1000 & 40 kΩ Reference Drift | Allan σy(τ) | OLS Residuals
+            // [1, 1] Bottom-Right: LTZ1000 & 40 kΩ Reference Stability | Allan σy(τ) | OLS Residuals
             Frame::NONE
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
@@ -1253,7 +1307,7 @@ impl Cal72AnalyzerPanel {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         let sub_title = match app.cal72_bottom_right_chart {
-                            0 => "LTZ1000 & 40 kΩ Drift",
+                            0 => "LTZ1000 & 40 kΩ Reference Stability",
                             1 => "Log-Log Allan σy(τ)",
                             _ => "OLS Residuals",
                         };
@@ -1288,12 +1342,14 @@ impl Cal72AnalyzerPanel {
                             let ltz_pts: Vec<[f64; 2]> = deep
                                 .points
                                 .iter()
-                                .filter_map(|p| Some([p.hours / 24.0, p.ltz_shift_ppm?]))
+                                .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.ltz_shift_ppm?]))
                                 .collect();
                             let r40_pts: Vec<[f64; 2]> = deep
                                 .points
                                 .iter()
-                                .filter_map(|p| Some([p.hours / 24.0, p.r40k_shift_ppm?]))
+                                .filter_map(|p| {
+                                    Some([(p.hours / 24.0).max(0.0), p.r40k_shift_ppm?])
+                                })
                                 .collect();
                             let mut ry0 = -0.2_f64;
                             let mut ry1 = 0.2_f64;
@@ -1305,64 +1361,88 @@ impl Cal72AnalyzerPanel {
                             }
                             let rpad = ((ry1 - ry0) * 0.16).max(0.08);
 
-                            interactive_plot("xdevs_2x2_br_refs", nonce)
-                                .height(168.0)
-                                .grid_spacing(18.0..=42.0)
-                                .y_axis_min_width(52.0)
-                                .link_cursor(x_link, [true, false])
-                                .link_axis(x_link, [true, false])
-                                .x_axis_label("Elapsed Time (Days)")
-                                .y_axis_label("Ref Shift (ppm)")
-                                .show(ui, |plot_ui| {
-                                    apply_plot_zoom_and_preset_bounds(
-                                        plot_ui,
-                                        "xdevs_2x2_br_refs",
-                                        nonce,
-                                        (x0, x1),
-                                        (ry0 - rpad, ry1 + rpad),
-                                        preset_x,
-                                        preset_y,
-                                    );
-                                    plot_ui.hline(
-                                        HLine::new(0.0)
-                                            .color(pal.border_strong)
-                                            .style(LineStyle::Dashed { length: 4.0 }),
-                                    );
-                                    if !ltz_pts.is_empty() {
-                                        plot_ui.line(
-                                            Line::new(decimate_minmax_pts(&ltz_pts, 300))
-                                                .name("CAL? 2,1 (7V LTZ)")
-                                                .color(red_ltz)
-                                                .width(1.7_f32),
+                            let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                                interactive_plot("xdevs_2x2_br_refs", nonce)
+                                    .height(row_plot_h)
+                                    .grid_spacing(18.0..=42.0)
+                                    .y_axis_min_width(52.0)
+                                    .link_axis(x_link, [true, false])
+                                    .x_axis_label("Elapsed Time (Days)")
+                                    .y_axis_label("Ref Relative Change (ppm)")
+                                    .show(ui, |plot_ui| {
+                                        apply_time_plot_zoom_and_bounds(
+                                            plot_ui,
+                                            "xdevs_2x2_br_refs",
+                                            nonce,
+                                            (x0, x1_padded),
+                                            (ry0 - rpad, ry1 + rpad),
+                                            preset_x,
+                                            preset_y,
                                         );
-                                        let st = (ltz_pts.len() / 80).max(1);
-                                        let dm: Vec<[f64; 2]> =
-                                            ltz_pts.iter().step_by(st).copied().collect();
-                                        plot_ui.points(
-                                            Points::new(dm)
-                                                .color(red_ltz)
-                                                .radius(4.5_f32)
-                                                .shape(MarkerShape::Diamond),
+                                        plot_ui.hline(
+                                            HLine::new(0.0)
+                                                .color(pal.border_strong)
+                                                .style(LineStyle::Dashed { length: 4.0 }),
                                         );
-                                    }
-                                    if !r40_pts.is_empty() {
-                                        plot_ui.line(
-                                            Line::new(decimate_minmax_pts(&r40_pts, 300))
-                                                .name("CAL? 1,1 (40 kΩ)")
-                                                .color(pal.pass)
-                                                .width(1.6_f32),
-                                        );
-                                        let st = (r40_pts.len() / 80).max(1);
-                                        let cm: Vec<[f64; 2]> =
-                                            r40_pts.iter().step_by(st).copied().collect();
-                                        plot_ui.points(
-                                            Points::new(cm)
-                                                .color(pal.pass)
-                                                .radius(3.4_f32)
-                                                .shape(MarkerShape::Circle),
-                                        );
-                                    }
-                                });
+                                        if !ltz_pts.is_empty() {
+                                            plot_ui.line(
+                                                Line::new(decimate_minmax_pts(&ltz_pts, 300))
+                                                    .name("CAL? 2,1 (7V LTZ)")
+                                                    .color(red_ltz)
+                                                    .width(1.7_f32),
+                                            );
+                                            let st = (ltz_pts.len() / 80).max(1);
+                                            let dm: Vec<[f64; 2]> =
+                                                ltz_pts.iter().step_by(st).copied().collect();
+                                            plot_ui.points(
+                                                Points::new(dm)
+                                                    .color(red_ltz)
+                                                    .radius(4.5_f32)
+                                                    .shape(MarkerShape::Diamond),
+                                            );
+                                        }
+                                        if !r40_pts.is_empty() {
+                                            plot_ui.line(
+                                                Line::new(decimate_minmax_pts(&r40_pts, 300))
+                                                    .name("CAL? 1,1 (40 kΩ)")
+                                                    .color(pal.pass)
+                                                    .width(1.6_f32),
+                                            );
+                                            let st = (r40_pts.len() / 80).max(1);
+                                            let cm: Vec<[f64; 2]> =
+                                                r40_pts.iter().step_by(st).copied().collect();
+                                            plot_ui.points(
+                                                Points::new(cm)
+                                                    .color(pal.pass)
+                                                    .radius(3.4_f32)
+                                                    .shape(MarkerShape::Circle),
+                                            );
+                                        }
+
+                                        let mut snap_list = Vec::new();
+                                        if !ltz_pts.is_empty() {
+                                            snap_list.push(SnapSeries {
+                                                name: "CAL? 2,1 LTZ1000 7V",
+                                                points: &ltz_pts,
+                                                color: red_ltz,
+                                            });
+                                        }
+                                        if !r40_pts.is_empty() {
+                                            snap_list.push(SnapSeries {
+                                                name: "CAL? 1,1 40 kΩ",
+                                                points: &r40_pts,
+                                                color: pal.pass,
+                                            });
+                                        }
+                                        snap_plot_cursor(plot_ui, pal, &snap_list)
+                                    })
+                            });
+                            show_snapped_hover_tooltip(
+                                plot_resp.response,
+                                pal,
+                                plot_resp.inner,
+                                |x, y| format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0),
+                            );
                         }
                         1 => {
                             let br_leg = [
@@ -1380,7 +1460,7 @@ impl Cal72AnalyzerPanel {
                                 deep,
                                 "xdevs_2x2_br_allan",
                                 nonce,
-                                168.0,
+                                row_plot_h,
                             );
                         }
                         _ => {
@@ -1401,55 +1481,80 @@ impl Cal72AnalyzerPanel {
                             let res_pts: Vec<[f64; 2]> = deep
                                 .points
                                 .iter()
-                                .map(|p| [p.hours / 24.0, p.ols_residual_ppm])
+                                .map(|p| [(p.hours / 24.0).max(0.0), p.ols_residual_ppm])
                                 .collect();
-                            let bound_r = (res_rms * 3.0).max(0.15);
-                            interactive_plot("xdevs_2x2_br_resid", nonce)
-                                .height(168.0)
-                                .grid_spacing(18.0..=42.0)
-                                .y_axis_min_width(52.0)
-                                .link_cursor(x_link, [true, false])
-                                .link_axis(x_link, [true, false])
-                                .x_axis_label("Elapsed Time (Days)")
-                                .y_axis_label("Residual (ppm)")
-                                .show(ui, |plot_ui| {
-                                    apply_plot_zoom_and_preset_bounds(
-                                        plot_ui,
-                                        "xdevs_2x2_br_resid",
-                                        nonce,
-                                        (x0, x1),
-                                        (-bound_r, bound_r),
-                                        preset_x,
-                                        preset_y,
-                                    );
-                                    plot_ui.hline(HLine::new(0.0).color(pal.border_strong));
-                                    if res_rms > 1e-6 {
-                                        plot_ui.hline(
-                                            HLine::new(2.0 * res_rms)
-                                                .color(pal.weak)
-                                                .style(LineStyle::Dotted { spacing: 4.0 }),
+                            let max_abs_r =
+                                res_pts.iter().map(|p| p[1].abs()).fold(0.0_f64, f64::max);
+                            let bound_r = (res_rms * 3.0).max(max_abs_r * 1.15).max(0.15);
+
+                            let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                                interactive_plot("xdevs_2x2_br_resid", nonce)
+                                    .height(row_plot_h)
+                                    .grid_spacing(18.0..=42.0)
+                                    .y_axis_min_width(52.0)
+                                    .link_axis(x_link, [true, false])
+                                    .x_axis_label("Elapsed Time (Days)")
+                                    .y_axis_label("Residual (ppm)")
+                                    .show(ui, |plot_ui| {
+                                        apply_time_plot_zoom_and_bounds(
+                                            plot_ui,
+                                            "xdevs_2x2_br_resid",
+                                            nonce,
+                                            (x0, x1_padded),
+                                            (-bound_r, bound_r),
+                                            preset_x,
+                                            preset_y,
                                         );
-                                        plot_ui.hline(
-                                            HLine::new(-2.0 * res_rms)
-                                                .color(pal.weak)
-                                                .style(LineStyle::Dotted { spacing: 4.0 }),
-                                        );
-                                    }
-                                    if !res_pts.is_empty() {
-                                        plot_ui.line(
-                                            Line::new(decimate_minmax_pts(&res_pts, 400))
-                                                .color(unit_col.gamma_multiply(0.78))
-                                                .width(1.4_f32),
-                                        );
-                                        if res_pts.len() <= 140 {
-                                            plot_ui.points(
-                                                Points::new(res_pts)
-                                                    .color(unit_col)
-                                                    .radius(2.8_f32),
+                                        plot_ui.hline(HLine::new(0.0).color(pal.border_strong));
+                                        if res_rms > 1e-6 {
+                                            plot_ui.hline(
+                                                HLine::new(2.0 * res_rms)
+                                                    .color(pal.weak)
+                                                    .style(LineStyle::Dotted { spacing: 4.0 }),
+                                            );
+                                            plot_ui.hline(
+                                                HLine::new(-2.0 * res_rms)
+                                                    .color(pal.weak)
+                                                    .style(LineStyle::Dotted { spacing: 4.0 }),
                                             );
                                         }
-                                    }
-                                });
+                                        if !res_pts.is_empty() {
+                                            plot_ui.line(
+                                                Line::new(decimate_minmax_pts(&res_pts, 400))
+                                                    .color(unit_col.gamma_multiply(0.78))
+                                                    .width(1.4_f32),
+                                            );
+                                            if res_pts.len() <= 140 {
+                                                plot_ui.points(
+                                                    Points::new(res_pts.clone())
+                                                        .color(unit_col)
+                                                        .radius(2.8_f32),
+                                                );
+                                            }
+                                        }
+
+                                        snap_plot_cursor(
+                                            plot_ui,
+                                            pal,
+                                            &[SnapSeries {
+                                                name: "OLS Residual",
+                                                points: &res_pts,
+                                                color: unit_col,
+                                            }],
+                                        )
+                                    })
+                            });
+                            show_snapped_hover_tooltip(
+                                plot_resp.response,
+                                pal,
+                                plot_resp.inner,
+                                |x, y| {
+                                    format!(
+                                        "Day {x:.3} d ({:.1} h)\nResidual = {y:+.4} ppm",
+                                        x * 24.0
+                                    )
+                                },
+                            );
                         }
                     }
                 });
@@ -1494,6 +1599,9 @@ impl Cal72AnalyzerPanel {
         });
         ui.add_space(5.0);
 
+        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+        let plot_h = (avail_h - 245.0).max(300.0);
+
         ui.columns(2, |cols| {
             cols[0].label(
                 RichText::new(format!(
@@ -1516,104 +1624,137 @@ impl Cal72AnalyzerPanel {
                 dy_min = dy_min.min(p.time_detrended_ppm);
                 dy_max = dy_max.max(p.time_detrended_ppm);
             }
-            interactive_plot("deep_tempco_hysteresis_plot", nonce)
-                .grid_spacing(18.0..=44.0)
-                .y_axis_min_width(48.0)
-                .height(205.0)
-                .x_axis_label("Internal Temperature TEMP? (°C)")
-                .y_axis_label("Time-Detrended Δ ppm")
-                .show(&mut cols[0], |plot_ui| {
-                    apply_plot_zoom_and_preset_bounds(
-                        plot_ui,
-                        "deep_tempco_hysteresis_plot",
-                        nonce,
-                        (tt.min_c - 0.3, tt.max_c + 0.3),
-                        (dy_min * 1.15, dy_max * 1.15),
-                        None,
-                        preset_y,
-                    );
-                    if n_pts >= 2 {
-                        let bands = 8usize.min(n_pts - 1);
-                        for b_idx in 0..bands {
-                            let i0 = (b_idx * (n_pts - 1)) / bands;
-                            let i1 = (((b_idx + 1) * (n_pts - 1)) / bands).min(n_pts - 1);
-                            if i1 > i0 {
-                                let seg: Vec<[f64; 2]> = deep.points[i0..=i1]
-                                    .iter()
-                                    .map(|p| [p.temp_c, p.time_detrended_ppm])
-                                    .collect();
-                                let frac = (b_idx as f32 + 0.5) / (bands as f32);
-                                let seg_col = time_gradient_color(frac, pal.is_dark);
+            let dy_pad = ((dy_max - dy_min) * 0.15).max(0.06);
+            let mut warm_pts = Vec::new();
+            let mut cool_pts = Vec::new();
+            let mut steady_pts = Vec::new();
+            for p in &deep.points {
+                let xy = [p.temp_c, p.time_detrended_ppm];
+                if p.temp_rate_c_per_h >= 0.04 {
+                    warm_pts.push(xy);
+                } else if p.temp_rate_c_per_h <= -0.04 {
+                    cool_pts.push(xy);
+                } else {
+                    steady_pts.push(xy);
+                }
+            }
+
+            let hys_resp = with_subtle_plot_grid(&mut cols[0], pal, |ui| {
+                interactive_plot("deep_tempco_hysteresis_plot", nonce)
+                    .grid_spacing(18.0..=44.0)
+                    .y_axis_min_width(48.0)
+                    .height(plot_h)
+                    .x_axis_label("Internal Temperature TEMP? (°C)")
+                    .y_axis_label("Time-Detrended Δ ppm")
+                    .show(ui, |plot_ui| {
+                        apply_plot_zoom_and_preset_bounds(
+                            plot_ui,
+                            "deep_tempco_hysteresis_plot",
+                            nonce,
+                            (
+                                (tt.min_c - 0.3).min(tt.modal_c - 0.5),
+                                (tt.max_c + 0.3).max(tt.modal_c + 0.5),
+                            ),
+                            (dy_min - dy_pad, dy_max + dy_pad),
+                            None,
+                            preset_y,
+                        );
+                        if n_pts >= 2 {
+                            let bands = 8usize.min(n_pts - 1);
+                            for b_idx in 0..bands {
+                                let i0 = (b_idx * (n_pts - 1)) / bands;
+                                let i1 = (((b_idx + 1) * (n_pts - 1)) / bands).min(n_pts - 1);
+                                if i1 > i0 {
+                                    let seg: Vec<[f64; 2]> = deep.points[i0..=i1]
+                                        .iter()
+                                        .map(|p| [p.temp_c, p.time_detrended_ppm])
+                                        .collect();
+                                    let frac = (b_idx as f32 + 0.5) / (bands as f32);
+                                    let seg_col = time_gradient_color(frac, pal.is_dark);
+                                    plot_ui.line(
+                                        Line::new(seg)
+                                            .color(seg_col.gamma_multiply(0.72))
+                                            .width(1.6_f32),
+                                    );
+                                }
+                            }
+                        }
+
+                        if !warm_pts.is_empty() {
+                            plot_ui.points(
+                                Points::new(warm_pts.clone())
+                                    .color(pal.fail)
+                                    .radius(4.8_f32)
+                                    .shape(MarkerShape::Up),
+                            );
+                        }
+                        if !cool_pts.is_empty() {
+                            plot_ui.points(
+                                Points::new(cool_pts.clone())
+                                    .color(pal.pass)
+                                    .radius(4.8_f32)
+                                    .shape(MarkerShape::Down),
+                            );
+                        }
+                        if !steady_pts.is_empty() {
+                            plot_ui.points(
+                                Points::new(steady_pts.clone())
+                                    .color(col)
+                                    .radius(3.8_f32)
+                                    .shape(MarkerShape::Circle),
+                            );
+                        }
+
+                        if tt.pk_to_pk_c >= 0.15 && n_pts > 0 {
+                            let ref_t = deep.drift.reference_temp_c;
+                            let mean_y = deep
+                                .points
+                                .iter()
+                                .map(|p| p.time_detrended_ppm)
+                                .sum::<f64>()
+                                / (n_pts as f64);
+                            if let Some(beta) = deep.drift.tempco_ppm_per_c {
+                                let mean_u =
+                                    deep.points.iter().map(|p| p.temp_c - ref_t).sum::<f64>()
+                                        / (n_pts as f64);
+                                let c0 = mean_y - beta * mean_u;
+                                let y_lo = c0 + beta * (tt.min_c - ref_t);
+                                let y_hi = c0 + beta * (tt.max_c - ref_t);
                                 plot_ui.line(
-                                    Line::new(seg)
-                                        .color(seg_col.gamma_multiply(0.72))
-                                        .width(1.6_f32),
+                                    Line::new(vec![[tt.min_c, y_lo], [tt.max_c, y_hi]])
+                                        .color(pal.good)
+                                        .width(2.0_f32)
+                                        .style(LineStyle::Dashed { length: 6.0 }),
                                 );
                             }
                         }
-                    }
 
-                    let mut warm_pts = Vec::new();
-                    let mut cool_pts = Vec::new();
-                    let mut steady_pts = Vec::new();
-                    for p in &deep.points {
-                        let xy = [p.temp_c, p.time_detrended_ppm];
-                        if p.temp_rate_c_per_h >= 0.04 {
-                            warm_pts.push(xy);
-                        } else if p.temp_rate_c_per_h <= -0.04 {
-                            cool_pts.push(xy);
-                        } else {
-                            steady_pts.push(xy);
-                        }
-                    }
-                    if !warm_pts.is_empty() {
-                        plot_ui.points(
-                            Points::new(warm_pts)
-                                .color(pal.fail)
-                                .radius(4.8_f32)
-                                .shape(MarkerShape::Up),
-                        );
-                    }
-                    if !cool_pts.is_empty() {
-                        plot_ui.points(
-                            Points::new(cool_pts)
-                                .color(pal.pass)
-                                .radius(4.8_f32)
-                                .shape(MarkerShape::Down),
-                        );
-                    }
-                    if !steady_pts.is_empty() {
-                        plot_ui.points(
-                            Points::new(steady_pts)
-                                .color(col)
-                                .radius(3.8_f32)
-                                .shape(MarkerShape::Circle),
-                        );
-                    }
-
-                    if tt.pk_to_pk_c >= 0.15 && n_pts > 0 {
-                        let ref_t = deep.drift.reference_temp_c;
-                        let mean_y = deep
-                            .points
-                            .iter()
-                            .map(|p| p.time_detrended_ppm)
-                            .sum::<f64>()
-                            / (n_pts as f64);
-                        if let Some(beta) = deep.drift.tempco_ppm_per_c {
-                            let mean_u = deep.points.iter().map(|p| p.temp_c - ref_t).sum::<f64>()
-                                / (n_pts as f64);
-                            let c0 = mean_y - beta * mean_u;
-                            let y_lo = c0 + beta * (tt.min_c - ref_t);
-                            let y_hi = c0 + beta * (tt.max_c - ref_t);
-                            plot_ui.line(
-                                Line::new(vec![[tt.min_c, y_lo], [tt.max_c, y_hi]])
-                                    .color(pal.good)
-                                    .width(2.0_f32)
-                                    .style(LineStyle::Dashed { length: 6.0 }),
-                            );
-                        }
-                    }
-                });
+                        snap_plot_cursor(
+                            plot_ui,
+                            pal,
+                            &[
+                                SnapSeries {
+                                    name: "Warming (dT/dt > 0)",
+                                    points: &warm_pts,
+                                    color: pal.fail,
+                                },
+                                SnapSeries {
+                                    name: "Cooling (dT/dt < 0)",
+                                    points: &cool_pts,
+                                    color: pal.pass,
+                                },
+                                SnapSeries {
+                                    name: "Quasi-Steady TEMP?",
+                                    points: &steady_pts,
+                                    color: col,
+                                },
+                            ],
+                        )
+                    })
+            });
+            show_snapped_hover_tooltip(hys_resp.response, pal, hys_resp.inner, |x, y| {
+                format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
+            });
 
             cols[1].label(
                 RichText::new(format!(
@@ -1635,25 +1776,53 @@ impl Cal72AnalyzerPanel {
                         .stroke(Stroke::new(1.0_f32, pal.border_strong))
                 })
                 .collect();
-            interactive_plot("deep_temp_hist_plot", nonce)
-                .grid_spacing(34.0..=86.0)
-                .height(205.0)
-                .x_axis_label("TEMP? Bin Center (°C)")
-                .y_axis_label("Session Share (%)")
-                .show(&mut cols[1], |plot_ui| {
-                    apply_plot_zoom_and_preset_bounds(
-                        plot_ui,
-                        "deep_temp_hist_plot",
-                        nonce,
-                        (tt.min_c - 0.5, tt.max_c + 0.5),
-                        (0.0, 100.0),
-                        None,
-                        None,
-                    );
-                    if !bars.is_empty() {
-                        plot_ui.bar_chart(BarChart::new(bars));
-                    }
-                });
+            let bin_pts: Vec<[f64; 2]> = tt
+                .histogram_bins
+                .iter()
+                .map(|b| [b.bin_center_c, b.share_pct])
+                .collect();
+            let max_share = tt
+                .histogram_bins
+                .iter()
+                .map(|b| b.share_pct)
+                .fold(10.0_f64, f64::max);
+
+            let hist_resp = with_subtle_plot_grid(&mut cols[1], pal, |ui| {
+                interactive_plot("deep_temp_hist_plot", nonce)
+                    .grid_spacing(34.0..=86.0)
+                    .height(plot_h)
+                    .x_axis_label("TEMP? Bin Center (°C)")
+                    .y_axis_label("Session Share (%)")
+                    .show(ui, |plot_ui| {
+                        apply_plot_zoom_and_preset_bounds(
+                            plot_ui,
+                            "deep_temp_hist_plot",
+                            nonce,
+                            (
+                                (tt.min_c - 0.5).min(tt.modal_c - 0.8),
+                                (tt.max_c + 0.5).max(tt.modal_c + 0.8),
+                            ),
+                            (0.0, (max_share * 1.15).clamp(15.0, 105.0)),
+                            None,
+                            None,
+                        );
+                        if !bars.is_empty() {
+                            plot_ui.bar_chart(BarChart::new(bars));
+                        }
+                        snap_plot_cursor(
+                            plot_ui,
+                            pal,
+                            &[SnapSeries {
+                                name: "0.5 °C TEMP? Occupancy Bin",
+                                points: &bin_pts,
+                                color: col,
+                            }],
+                        )
+                    })
+            });
+            show_snapped_hover_tooltip(hist_resp.response, pal, hist_resp.inner, |x, y| {
+                format!("Bin Center = {x:.1} °C\nOccupancy = {y:.1} %")
+            });
         });
 
         ui.add_space(7.0);
@@ -1829,7 +1998,7 @@ impl Cal72AnalyzerPanel {
 
         ui.label(
             RichText::new(format!(
-                "{meter_hdr} — {const_short} 30-Day Forward Drift Forecast  (α = {:+.4} ± {:.4} ppm/d, Thermal Guard ±{:.3} ppm)",
+                "{meter_hdr} — {const_short} 30-Day Forward Stability Forecast  (α = {:+.4} ± {:.4} ppm/d, Thermal Guard ±{:.3} ppm)",
                 pr.used_drift_ppm_per_day, pr.used_ci95_ppm_per_day, thermal_guard
             ))
             .size(13.0)
@@ -1852,9 +2021,13 @@ impl Cal72AnalyzerPanel {
         let hist_pts: Vec<[f64; 2]> = deep
             .points
             .iter()
-            .map(|p| [p.hours / 24.0, p.temp_normalized_ppm])
+            .map(|p| [(p.hours / 24.0).max(0.0), p.temp_normalized_ppm])
             .collect();
-        let t_now_d = deep.points.last().map(|p| p.hours / 24.0).unwrap_or(0.0);
+        let t_now_d = deep
+            .points
+            .last()
+            .map(|p| (p.hours / 24.0).max(0.0))
+            .unwrap_or(0.0);
         let y_now = deep
             .points
             .last()
@@ -1876,6 +2049,12 @@ impl Cal72AnalyzerPanel {
         let mut inner_lo = Vec::with_capacity(21);
         let mut outer_hi = Vec::with_capacity(21);
         let mut outer_lo = Vec::with_capacity(21);
+        let mut proj_min_y = -2.8_f64;
+        let mut proj_max_y = 2.8_f64;
+        for p in &hist_pts {
+            proj_min_y = proj_min_y.min(p[1]);
+            proj_max_y = proj_max_y.max(p[1]);
+        }
         for s in 0..=20 {
             let dt = proj_span_d * (s as f64 / 20.0);
             let x = t_now_d + dt;
@@ -1883,76 +2062,105 @@ impl Cal72AnalyzerPanel {
             let stat_b =
                 ((pr.used_ci95_ppm_per_day * dt).powi(2) + obs_scatter * obs_scatter).sqrt();
             let tot_b = stat_b + thermal_guard;
+            proj_min_y = proj_min_y.min(ym - tot_b);
+            proj_max_y = proj_max_y.max(ym + tot_b);
             mean_ray.push([x, ym]);
             inner_hi.push([x, ym + stat_b]);
             inner_lo.push([x, ym - stat_b]);
             outer_hi.push([x, ym + tot_b]);
             outer_lo.push([x, ym - tot_b]);
         }
+        let proj_pad_y = ((proj_max_y - proj_min_y) * 0.10).max(0.2);
 
         let mut outer_poly = outer_hi.clone();
         outer_poly.extend(outer_lo.iter().rev().copied());
         let mut inner_poly = inner_hi.clone();
         inner_poly.extend(inner_lo.iter().rev().copied());
 
-        interactive_plot("deep_projection_cone_plot", nonce)
-            .grid_spacing(18.0..=44.0)
-            .y_axis_min_width(50.0)
-            .height(185.0)
-            .x_axis_label("Elapsed Time (Days: Historical + 30-Day Forward Forecast)")
-            .y_axis_label("Projected Δ ppm")
-            .show(ui, |plot_ui| {
-                apply_plot_zoom_and_preset_bounds(
-                    plot_ui,
-                    "deep_projection_cone_plot",
-                    nonce,
-                    (0.0, t_now_d + proj_span_d),
-                    (-3.2, 3.2),
-                    preset_x,
-                    preset_y,
-                );
-                plot_ui.hline(
-                    HLine::new(2.60)
-                        .color(pal.bad.gamma_multiply(0.75))
-                        .style(LineStyle::Dotted { spacing: 5.0 }),
-                );
-                plot_ui.hline(
-                    HLine::new(-2.60)
-                        .color(pal.bad.gamma_multiply(0.75))
-                        .style(LineStyle::Dotted { spacing: 5.0 }),
-                );
-                plot_ui.vline(
-                    VLine::new(t_now_d)
-                        .color(pal.border_strong)
-                        .style(LineStyle::Dashed { length: 4.0 }),
-                );
-                plot_ui.polygon(
-                    Polygon::new(PlotPoints::from(outer_poly))
-                        .fill_color(
-                            pal.weak
-                                .gamma_multiply(if pal.is_dark { 0.14 } else { 0.12 }),
-                        )
-                        .stroke(egui::Stroke::new(1.0_f32, pal.weak.gamma_multiply(0.65))),
-                );
-                plot_ui.polygon(
-                    Polygon::new(PlotPoints::from(inner_poly))
-                        .fill_color(col.gamma_multiply(if pal.is_dark { 0.22 } else { 0.18 }))
-                        .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.65))),
-                );
-                if !hist_pts.is_empty() {
-                    plot_ui.line(
-                        Line::new(decimate_minmax_pts(&hist_pts, 400))
-                            .color(col)
-                            .width(2.2_f32),
+        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+        let proj_plot_h = (avail_h - 235.0).max(300.0);
+
+        let proj_resp = with_subtle_plot_grid(ui, pal, |ui| {
+            interactive_plot("deep_projection_cone_plot", nonce)
+                .grid_spacing(18.0..=44.0)
+                .y_axis_min_width(50.0)
+                .height(proj_plot_h)
+                .x_axis_label("Elapsed Time (Days: Historical + 30-Day Forward Forecast)")
+                .y_axis_label("Projected Δ ppm")
+                .show(ui, |plot_ui| {
+                    apply_time_plot_zoom_and_bounds(
+                        plot_ui,
+                        "deep_projection_cone_plot",
+                        nonce,
+                        (0.0, (t_now_d + proj_span_d) * 1.02),
+                        (proj_min_y - proj_pad_y, proj_max_y + proj_pad_y),
+                        preset_x,
+                        preset_y,
                     );
-                }
-                plot_ui.line(
-                    Line::new(mean_ray)
-                        .color(col)
-                        .width(2.0_f32)
-                        .style(LineStyle::Dashed { length: 6.0 }),
-                );
-            });
+                    plot_ui.hline(
+                        HLine::new(2.60)
+                            .color(pal.bad.gamma_multiply(0.75))
+                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                    );
+                    plot_ui.hline(
+                        HLine::new(-2.60)
+                            .color(pal.bad.gamma_multiply(0.75))
+                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                    );
+                    plot_ui.vline(
+                        VLine::new(t_now_d)
+                            .color(pal.border_strong)
+                            .style(LineStyle::Dashed { length: 4.0 }),
+                    );
+                    plot_ui.polygon(
+                        Polygon::new(PlotPoints::from(outer_poly))
+                            .fill_color(pal.weak.gamma_multiply(if pal.is_dark {
+                                0.14
+                            } else {
+                                0.12
+                            }))
+                            .stroke(egui::Stroke::new(1.0_f32, pal.weak.gamma_multiply(0.65))),
+                    );
+                    plot_ui.polygon(
+                        Polygon::new(PlotPoints::from(inner_poly))
+                            .fill_color(col.gamma_multiply(if pal.is_dark { 0.22 } else { 0.18 }))
+                            .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.65))),
+                    );
+                    if !hist_pts.is_empty() {
+                        plot_ui.line(
+                            Line::new(decimate_minmax_pts(&hist_pts, 400))
+                                .color(col)
+                                .width(2.2_f32),
+                        );
+                    }
+                    plot_ui.line(
+                        Line::new(mean_ray.clone())
+                            .color(col)
+                            .width(2.0_f32)
+                            .style(LineStyle::Dashed { length: 6.0 }),
+                    );
+
+                    snap_plot_cursor(
+                        plot_ui,
+                        pal,
+                        &[
+                            SnapSeries {
+                                name: "Observed Temp-Corrected",
+                                points: &hist_pts,
+                                color: col,
+                            },
+                            SnapSeries {
+                                name: "30-Day Forecast Trajectory",
+                                points: &mean_ray,
+                                color: col,
+                            },
+                        ],
+                    )
+                })
+        });
+        show_snapped_hover_tooltip(proj_resp.response, pal, proj_resp.inner, |x, y| {
+            format!("Day {x:.2} d\nΔ = {y:+.4} ppm")
+        });
 
         ui.add_space(7.0);
         ui.columns(2, |cols| {
@@ -2056,148 +2264,187 @@ impl Cal72AnalyzerPanel {
         height: f32,
     ) {
         let st = &deep.stability;
-        interactive_plot(id_str, nonce)
-            .grid_spacing(20.0..=48.0)
-            .y_axis_min_width(52.0)
-            .height(height)
-            .x_axis_label("Averaging Interval τ (Log Scale)")
-            .y_axis_label("Allan σy(τ) ppm (Log Scale)")
-            .x_axis_formatter(format_log10_tau_hours)
-            .y_axis_formatter(format_log10_ppm)
-            .label_formatter(|name, val| {
-                let tau_h = 10.0_f64.powf(val.x);
-                let sig = 10.0_f64.powf(val.y);
-                if name.is_empty() {
-                    format!(
-                        "τ = {tau_h:.2} h ({:.2} d)\nσy = {sig:.4} ppm",
-                        tau_h / 24.0
-                    )
-                } else {
-                    format!("{name}\nτ = {tau_h:.2} h\nσy = {sig:.4} ppm")
-                }
+        let raw_ll: Vec<[f64; 2]> = st
+            .allan_strides
+            .iter()
+            .map(|a| {
+                [
+                    a.tau_hours.max(1e-3).log10(),
+                    a.raw_allan_ppm.max(1e-5).log10(),
+                ]
             })
-            .show(ui, |plot_ui| {
-                apply_plot_zoom_and_preset_bounds(
-                    plot_ui,
-                    id_str,
-                    nonce,
-                    (0.5, 2.5),
-                    (-3.0, 0.0),
-                    None,
-                    None,
-                );
-                if st.allan_strides.is_empty() {
-                    return;
-                }
-                let raw_ll: Vec<[f64; 2]> = st
-                    .allan_strides
-                    .iter()
-                    .map(|a| {
-                        [
-                            a.tau_hours.max(1e-3).log10(),
-                            a.raw_allan_ppm.max(1e-5).log10(),
-                        ]
-                    })
-                    .collect();
-                let norm_ll: Vec<[f64; 2]> = st
-                    .allan_strides
-                    .iter()
-                    .map(|a| {
-                        [
-                            a.tau_hours.max(1e-3).log10(),
-                            a.temp_norm_allan_ppm.max(1e-5).log10(),
-                        ]
-                    })
-                    .collect();
+            .collect();
+        let norm_ll: Vec<[f64; 2]> = st
+            .allan_strides
+            .iter()
+            .map(|a| {
+                [
+                    a.tau_hours.max(1e-3).log10(),
+                    a.temp_norm_allan_ppm.max(1e-5).log10(),
+                ]
+            })
+            .collect();
+        let (ax0, ax1, ay0, ay1) = if st.allan_strides.is_empty() {
+            (0.0, 2.5, -3.0, 0.0)
+        } else {
+            let mut lx0 = f64::INFINITY;
+            let mut lx1 = f64::NEG_INFINITY;
+            let mut ly0 = f64::INFINITY;
+            let mut ly1 = f64::NEG_INFINITY;
+            for a in &st.allan_strides {
+                let lx = a.tau_hours.max(1e-3).log10();
+                let lo = a.norm_ci_low_ppm.min(a.raw_allan_ppm).max(1e-5).log10();
+                let hi = a.norm_ci_high_ppm.max(a.raw_allan_ppm).max(1e-5).log10();
+                lx0 = lx0.min(lx);
+                lx1 = lx1.max(lx);
+                ly0 = ly0.min(lo);
+                ly1 = ly1.max(hi);
+            }
+            (
+                lx0 - 0.12,
+                (lx1 + 0.12).max(lx0 + 0.3),
+                ly0 - 0.18,
+                (ly1 + 0.18).max(ly0 + 0.4),
+            )
+        };
 
-                if let (Some(first), Some(last)) = (norm_ll.first(), norm_ll.last()) {
-                    let dx = (last[0] - first[0]).max(0.2);
-                    plot_ui.line(
-                        Line::new(vec![first.to_owned(), [first[0] + dx, first[1] - 0.5 * dx]])
-                            .name("τ^(-1/2) White Noise")
-                            .color(pal.text_muted)
-                            .width(1.2_f32)
-                            .style(LineStyle::Dashed { length: 5.0 }),
+        let allan_resp = with_subtle_plot_grid(ui, pal, |ui| {
+            interactive_plot(id_str, nonce)
+                .grid_spacing(20.0..=48.0)
+                .y_axis_min_width(52.0)
+                .height(height)
+                .x_axis_label("Averaging Interval τ (Log Scale)")
+                .y_axis_label("Allan σy(τ) ppm (Log Scale)")
+                .x_axis_formatter(format_log10_tau_hours)
+                .y_axis_formatter(format_log10_ppm)
+                .show(ui, |plot_ui| {
+                    apply_plot_zoom_and_preset_bounds(
+                        plot_ui,
+                        id_str,
+                        nonce,
+                        (ax0, ax1),
+                        (ay0, ay1),
+                        None,
+                        None,
                     );
-                }
-                if norm_ll.len() >= 2 {
-                    let min_pt = norm_ll
-                        .iter()
-                        .copied()
-                        .min_by(|a, b| a[1].total_cmp(&b[1]))
-                        .unwrap();
-                    let x_last = norm_ll.last().unwrap()[0];
-                    if x_last > min_pt[0] + 0.05 {
-                        let dx = x_last - min_pt[0];
+                    if st.allan_strides.is_empty() {
+                        return None;
+                    }
+
+                    if let (Some(first), Some(last)) = (norm_ll.first(), norm_ll.last()) {
+                        let dx = (last[0] - first[0]).max(0.2);
                         plot_ui.line(
-                            Line::new(vec![min_pt, [x_last, min_pt[1] + 0.5 * dx]])
-                                .name("τ^(+1/2) Rate Drift")
-                                .color(pal.weak.gamma_multiply(0.85))
+                            Line::new(vec![first.to_owned(), [first[0] + dx, first[1] - 0.5 * dx]])
+                                .name("τ^(-1/2) White Noise")
+                                .color(pal.text_muted)
                                 .width(1.2_f32)
-                                .style(LineStyle::Dotted { spacing: 4.0 }),
+                                .style(LineStyle::Dashed { length: 5.0 }),
                         );
                     }
-                }
-
-                plot_ui.line(
-                    Line::new(raw_ll)
-                        .name("Raw σy(τ)")
-                        .color(col.gamma_multiply(0.48))
-                        .width(1.5_f32)
-                        .style(LineStyle::Dotted { spacing: 4.0 }),
-                );
-                plot_ui.line(
-                    Line::new(norm_ll)
-                        .name("Temp-Norm σy(τ)")
-                        .color(col)
-                        .width(2.2_f32),
-                );
-
-                let mut hi_conf_pts = Vec::new();
-                let mut low_edf_pts = Vec::new();
-                for a in &st.allan_strides {
-                    let x = a.tau_hours.max(1e-3).log10();
-                    let y = a.temp_norm_allan_ppm.max(1e-5).log10();
-                    let y_lo = a.norm_ci_low_ppm.max(1e-5).log10();
-                    let y_hi = a.norm_ci_high_ppm.max(1e-5).log10();
-                    let w_col = if a.reliable {
-                        col.gamma_multiply(0.85)
-                    } else {
-                        col.gamma_multiply(0.40)
-                    };
-                    plot_ui.line(
-                        Line::new(vec![[x, y_lo], [x, y_hi]])
-                            .color(w_col)
-                            .width(1.5_f32),
-                    );
-                    plot_ui.line(
-                        Line::new(vec![[x - 0.025, y_lo], [x + 0.025, y_lo]])
-                            .color(w_col)
-                            .width(1.3_f32),
-                    );
-                    plot_ui.line(
-                        Line::new(vec![[x - 0.025, y_hi], [x + 0.025, y_hi]])
-                            .color(w_col)
-                            .width(1.3_f32),
-                    );
-                    if a.reliable {
-                        hi_conf_pts.push([x, y]);
-                    } else {
-                        low_edf_pts.push([x, y]);
+                    if norm_ll.len() >= 2 {
+                        let min_pt = norm_ll
+                            .iter()
+                            .copied()
+                            .min_by(|a, b| a[1].total_cmp(&b[1]))
+                            .unwrap();
+                        let x_last = norm_ll.last().unwrap()[0];
+                        if x_last > min_pt[0] + 0.05 {
+                            let dx = x_last - min_pt[0];
+                            plot_ui.line(
+                                Line::new(vec![min_pt, [x_last, min_pt[1] + 0.5 * dx]])
+                                    .name("τ^(+1/2) Rate Drift")
+                                    .color(pal.weak.gamma_multiply(0.85))
+                                    .width(1.2_f32)
+                                    .style(LineStyle::Dotted { spacing: 4.0 }),
+                            );
+                        }
                     }
-                }
-                if !hi_conf_pts.is_empty() {
-                    plot_ui.points(Points::new(hi_conf_pts).color(col).radius(4.5_f32));
-                }
-                if !low_edf_pts.is_empty() {
-                    plot_ui.points(
-                        Points::new(low_edf_pts)
-                            .color(col.gamma_multiply(0.55))
-                            .filled(false)
-                            .radius(4.5_f32),
+
+                    plot_ui.line(
+                        Line::new(raw_ll.clone())
+                            .name("Raw σy(τ)")
+                            .color(col.gamma_multiply(0.48))
+                            .width(1.5_f32)
+                            .style(LineStyle::Dotted { spacing: 4.0 }),
                     );
-                }
-            });
+                    plot_ui.line(
+                        Line::new(norm_ll.clone())
+                            .name("Temp-Norm σy(τ)")
+                            .color(col)
+                            .width(2.2_f32),
+                    );
+
+                    let mut hi_conf_pts = Vec::new();
+                    let mut low_edf_pts = Vec::new();
+                    for a in &st.allan_strides {
+                        let x = a.tau_hours.max(1e-3).log10();
+                        let y = a.temp_norm_allan_ppm.max(1e-5).log10();
+                        let y_lo = a.norm_ci_low_ppm.max(1e-5).log10();
+                        let y_hi = a.norm_ci_high_ppm.max(1e-5).log10();
+                        let w_col = if a.reliable {
+                            col.gamma_multiply(0.85)
+                        } else {
+                            col.gamma_multiply(0.40)
+                        };
+                        plot_ui.line(
+                            Line::new(vec![[x, y_lo], [x, y_hi]])
+                                .color(w_col)
+                                .width(1.5_f32),
+                        );
+                        plot_ui.line(
+                            Line::new(vec![[x - 0.025, y_lo], [x + 0.025, y_lo]])
+                                .color(w_col)
+                                .width(1.3_f32),
+                        );
+                        plot_ui.line(
+                            Line::new(vec![[x - 0.025, y_hi], [x + 0.025, y_hi]])
+                                .color(w_col)
+                                .width(1.3_f32),
+                        );
+                        if a.reliable {
+                            hi_conf_pts.push([x, y]);
+                        } else {
+                            low_edf_pts.push([x, y]);
+                        }
+                    }
+                    if !hi_conf_pts.is_empty() {
+                        plot_ui.points(Points::new(hi_conf_pts).color(col).radius(4.5_f32));
+                    }
+                    if !low_edf_pts.is_empty() {
+                        plot_ui.points(
+                            Points::new(low_edf_pts)
+                                .color(col.gamma_multiply(0.55))
+                                .filled(false)
+                                .radius(4.5_f32),
+                        );
+                    }
+
+                    snap_plot_cursor(
+                        plot_ui,
+                        pal,
+                        &[
+                            SnapSeries {
+                                name: "Temp-Norm σy(τ)",
+                                points: &norm_ll,
+                                color: col,
+                            },
+                            SnapSeries {
+                                name: "Raw σy(τ)",
+                                points: &raw_ll,
+                                color: col.gamma_multiply(0.65),
+                            },
+                        ],
+                    )
+                })
+        });
+        show_snapped_hover_tooltip(allan_resp.response, pal, allan_resp.inner, |lx, ly| {
+            let tau_h = 10.0_f64.powf(lx);
+            let sig = 10.0_f64.powf(ly);
+            format!(
+                "τ = {tau_h:.2} h ({:.2} d)\nσy(τ) = {sig:.4} ppm",
+                tau_h / 24.0
+            )
+        });
     }
 
     // ========================================================================
@@ -2248,6 +2495,9 @@ impl Cal72AnalyzerPanel {
         });
         ui.add_space(6.0);
 
+        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+        let tab4_plot_h = (avail_h - 225.0).max(300.0);
+
         ui.columns(2, |cols| {
             cols[0].label(
                 RichText::new(format!("{meter_hdr} — {const_short} Log-Log Allan σy(τ)"))
@@ -2268,7 +2518,7 @@ impl Cal72AnalyzerPanel {
                 deep,
                 "deep_allan_loglog_plot",
                 nonce,
-                195.0,
+                tab4_plot_h,
             );
 
             let max_abs_inv = st
@@ -2296,70 +2546,91 @@ impl Cal72AnalyzerPanel {
             let step_pts: Vec<[f64; 2]> = st
                 .detrended_step_innovations
                 .iter()
-                .map(|&(h, inv)| [h / 24.0, inv])
+                .map(|&(h, inv)| [(h / 24.0).max(0.0), inv])
                 .collect();
             let flagged_pts: Vec<[f64; 2]> = st
                 .step_jumps
                 .iter()
-                .map(|j| [j.elapsed_hours / 24.0, j.temp_adjusted_step_ppm])
+                .map(|j| [(j.elapsed_hours / 24.0).max(0.0), j.temp_adjusted_step_ppm])
                 .collect();
-            let x_max_s = step_pts.last().map(|p| p[0]).unwrap_or(1.0).max(0.1);
+            let x_max_s = step_pts.last().map(|p| p[0]).unwrap_or(1.0).max(0.1) * 1.02;
             let y_lim_s = max_abs_inv.max(thresh_val * 0.5).max(0.1) * 1.2;
 
-            interactive_plot("deep_step_diff_plot", nonce)
-                .grid_spacing(18.0..=44.0)
-                .y_axis_min_width(52.0)
-                .height(195.0)
-                .x_axis_label("Elapsed Time (Days)")
-                .y_axis_label("Detrended Step Δ ppm")
-                .show(&mut cols[1], |plot_ui| {
-                    apply_plot_zoom_and_preset_bounds(
-                        plot_ui,
-                        "deep_step_diff_plot",
-                        nonce,
-                        (0.0, x_max_s),
-                        (-y_lim_s, y_lim_s),
-                        preset_x,
-                        preset_y,
-                    );
-                    plot_ui.hline(
-                        HLine::new(0.0)
-                            .color(pal.border_strong)
-                            .style(LineStyle::Dashed { length: 4.0 }),
-                    );
-                    if draw_thresh_lines {
-                        if let Some(th) = st.step_threshold_ppm {
-                            plot_ui.hline(
-                                HLine::new(th)
-                                    .color(pal.bad)
-                                    .style(LineStyle::Dashed { length: 6.0 }),
+            let step_resp = with_subtle_plot_grid(&mut cols[1], pal, |ui| {
+                interactive_plot("deep_step_diff_plot", nonce)
+                    .grid_spacing(18.0..=44.0)
+                    .y_axis_min_width(52.0)
+                    .height(tab4_plot_h)
+                    .x_axis_label("Elapsed Time (Days)")
+                    .y_axis_label("Detrended Step Δ ppm")
+                    .show(ui, |plot_ui| {
+                        apply_time_plot_zoom_and_bounds(
+                            plot_ui,
+                            "deep_step_diff_plot",
+                            nonce,
+                            (0.0, x_max_s),
+                            (-y_lim_s, y_lim_s),
+                            preset_x,
+                            preset_y,
+                        );
+                        plot_ui.hline(
+                            HLine::new(0.0)
+                                .color(pal.border_strong)
+                                .style(LineStyle::Dashed { length: 4.0 }),
+                        );
+                        if draw_thresh_lines {
+                            if let Some(th) = st.step_threshold_ppm {
+                                plot_ui.hline(
+                                    HLine::new(th)
+                                        .color(pal.bad)
+                                        .style(LineStyle::Dashed { length: 6.0 }),
+                                );
+                                plot_ui.hline(
+                                    HLine::new(-th)
+                                        .color(pal.bad)
+                                        .style(LineStyle::Dashed { length: 6.0 }),
+                                );
+                            }
+                        }
+                        if !step_pts.is_empty() {
+                            plot_ui.line(
+                                Line::new(decimate_minmax_pts(&step_pts, 450))
+                                    .color(col)
+                                    .width(1.5_f32),
                             );
-                            plot_ui.hline(
-                                HLine::new(-th)
+                            if step_pts.len() <= 140 {
+                                plot_ui.points(
+                                    Points::new(step_pts.clone()).color(col).radius(3.0_f32),
+                                );
+                            }
+                        }
+                        if !flagged_pts.is_empty() {
+                            plot_ui.points(
+                                Points::new(flagged_pts.clone())
                                     .color(pal.bad)
-                                    .style(LineStyle::Dashed { length: 6.0 }),
+                                    .radius(6.2_f32)
+                                    .shape(MarkerShape::Diamond),
                             );
                         }
-                    }
-                    if !step_pts.is_empty() {
-                        plot_ui.line(
-                            Line::new(decimate_minmax_pts(&step_pts, 450))
-                                .color(col)
-                                .width(1.5_f32),
-                        );
-                        if step_pts.len() <= 140 {
-                            plot_ui.points(Points::new(step_pts).color(col).radius(3.0_f32));
+
+                        let mut snap_list = vec![SnapSeries {
+                            name: "Detrended Step Innovation",
+                            points: &step_pts,
+                            color: col,
+                        }];
+                        if !flagged_pts.is_empty() {
+                            snap_list.push(SnapSeries {
+                                name: "Persistent Step Jump",
+                                points: &flagged_pts,
+                                color: pal.bad,
+                            });
                         }
-                    }
-                    if !flagged_pts.is_empty() {
-                        plot_ui.points(
-                            Points::new(flagged_pts)
-                                .color(pal.bad)
-                                .radius(6.2_f32)
-                                .shape(MarkerShape::Diamond),
-                        );
-                    }
-                });
+                        snap_plot_cursor(plot_ui, pal, &snap_list)
+                    })
+            });
+            show_snapped_hover_tooltip(step_resp.response, pal, step_resp.inner, |x, y| {
+                format!("Day {x:.3} d ({:.1} h)\nStep Δ = {y:+.4} ppm", x * 24.0)
+            });
         });
 
         ui.add_space(6.0);

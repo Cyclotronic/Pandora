@@ -47,6 +47,7 @@ jobs:
       - name: Run headless UI smoke check
         run: |
           cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
+          cargo run -p cal5700-gui --bin DatronCal --locked -- --smoke
           cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
 
       - name: Build release binaries

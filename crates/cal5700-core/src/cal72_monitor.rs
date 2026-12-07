@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 
 /// Agilent Service Note `3458A-18A` maximum permissible A3 `CAL? 72` time-drift rate (`ppm/day`).
@@ -155,6 +156,12 @@ fn default_drift_limit_ppm_per_day() -> f64 {
     DEFAULT_DRIFT_LIMIT_PPM_PER_DAY
 }
 
+fn default_true() -> bool {
+    true
+}
+
+static GLOBAL_SAVE_ALL_253_CONSTANTS: AtomicBool = AtomicBool::new(true);
+
 /// Complete configuration for a multi-3458A `CAL? 72` monitoring campaign.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Cal72MonitorConfig {
@@ -189,6 +196,10 @@ pub struct Cal72MonitorConfig {
     /// User-configurable daily drift watch limit (`ppm/day`, default `0.05 ppm/day`).
     #[serde(default = "default_drift_limit_ppm_per_day")]
     pub drift_limit_ppm_per_day: f64,
+    /// Automatically dumps and saves all 253 calibration constants (`CAL? 1,1` .. `CAL? 253,1`)
+    /// into per-meter `.dsv` snapshot and rolling history files after each `ACAL` batch.
+    #[serde(default = "default_true")]
+    pub save_all_253_constants: bool,
 }
 
 impl Default for Cal72MonitorConfig {
@@ -198,6 +209,14 @@ impl Default for Cal72MonitorConfig {
 }
 
 impl Cal72MonitorConfig {
+    pub fn save_all_253_default() -> bool {
+        GLOBAL_SAVE_ALL_253_CONSTANTS.load(Ordering::Relaxed)
+    }
+
+    pub fn set_save_all_253_default(enabled: bool) {
+        GLOBAL_SAVE_ALL_253_CONSTANTS.store(enabled, Ordering::Relaxed);
+    }
+
     pub fn new_with_mode(sim: bool) -> Self {
         Self {
             slots: Cal72SlotConfig::default_four(sim),
@@ -214,6 +233,7 @@ impl Cal72MonitorConfig {
             acal_dcv_wait_secs: default_acal_dcv_wait_secs(),
             acal_all_wait_secs: default_acal_all_wait_secs(),
             drift_limit_ppm_per_day: default_drift_limit_ppm_per_day(),
+            save_all_253_constants: Self::save_all_253_default(),
         }
     }
 
@@ -410,6 +430,101 @@ impl Cal72Sample {
     }
 }
 
+/// Official HP 3458A calibration constant name lookup (`03458-90014` / `03458-90017`) for `CAL? 1..=253`.
+pub fn hp3458a_constant_official_name(idx: u16) -> Option<&'static str> {
+    match idx {
+        1 => Some("40kΩ Internal Ref"),
+        2 => Some("7V LTZ1000 Ref"),
+        59 => Some("Ext 10V Cal Temp"),
+        60 => Some("Ext 10kΩ Cal Temp"),
+        64 => Some("DCV Zero 100mV Front"),
+        65 => Some("DCV Zero 1V Front"),
+        66 => Some("DCV Zero 10V Front"),
+        67 => Some("DCV Zero 100V Front"),
+        68 => Some("DCV Zero 1000V Front"),
+        70 => Some("100mV DCV Gain"),
+        71 => Some("1V DCV Gain"),
+        72 => Some("10V Gain"),
+        73 => Some("100V DCV Gain"),
+        74 => Some("1000V DCV Gain"),
+        75 => Some("10Ω 2W Gain"),
+        76 => Some("100Ω 2W Gain"),
+        77 => Some("1kΩ 2W Gain"),
+        78 => Some("10kΩ 2W Gain"),
+        79 => Some("100kΩ 2W Gain"),
+        80 => Some("1MΩ 2W Gain"),
+        81 => Some("10MΩ 2W Gain"),
+        82 => Some("100MΩ 2W Gain"),
+        83 => Some("1GΩ 2W Gain"),
+        84 => Some("10Ω OCOMP Gain"),
+        85 => Some("100Ω OCOMP Gain"),
+        86 => Some("1kΩ OCOMP Gain"),
+        87 => Some("10kΩ OCOMP Gain"),
+        88 => Some("100kΩ OCOMP Gain"),
+        94 => Some("100nA DCI Gain"),
+        95 => Some("1µA DCI Gain"),
+        96 => Some("10µA DCI Gain"),
+        97 => Some("1mA DCI Gain"),
+        98 => Some("10mA DCI Gain"),
+        99 => Some("100mA DCI Gain"),
+        100 => Some("1A DCI Gain"),
+        175 => Some("ACAL Ohms Temp"),
+        176 => Some("ACAL DCV Temp"),
+        177 => Some("ACAL AC Temp"),
+        _ => None,
+    }
+}
+
+fn parse_cal_key_number(key: &str) -> Option<u16> {
+    let digits: String = key
+        .trim()
+        .strip_prefix("CAL")
+        .or_else(|| key.trim().strip_prefix("cal_"))
+        .or_else(|| key.trim().strip_prefix("cal"))?
+        .trim_start_matches('?')
+        .trim_start_matches('_')
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let idx = digits.parse::<u16>().ok()?;
+    (1..=253).contains(&idx).then_some(idx)
+}
+
+/// Concise metrology KPI constant title (e.g. `"CAL? 72 10V Gain"`, `"CAL? 78 10kΩ 2W Gain"`, `"CAL? 145"`)
+/// used to construct `"1. <Constant> Stability"` without generic `"Drift"` wording.
+pub fn constant_kpi_stability_title(key: &str) -> String {
+    match key {
+        "" | "CAL72" => "CAL? 72 10V Gain".to_string(),
+        "CAL2" | "CAL_7V" => "CAL? 2,1 7V LTZ1000 Ref".to_string(),
+        "CAL1" | "CAL_40K" => "CAL? 1,1 40kΩ Internal Ref".to_string(),
+        "CAL73" => "CAL? 73 100V DCV Gain".to_string(),
+        "CAL71_DCV1V" => "CAL? 71 1V DCV Gain".to_string(),
+        "CAL70_DCV100mV" => "CAL? 70 100mV DCV Gain".to_string(),
+        "CAL78_R10k" => "CAL? 78 10kΩ 2W Gain".to_string(),
+        "CAL79_R100k" => "CAL? 79 100kΩ 2W Gain".to_string(),
+        "CAL86_R1kO" => "CAL? 86 1kΩ OCOMP Gain".to_string(),
+        "CAL87_R10kO" => "CAL? 87 10kΩ OCOMP Gain".to_string(),
+        "CAL97_DCI1mA" => "CAL? 97 1mA DCI Gain".to_string(),
+        "CAL176_ACAL_TEMP" => "CAL? 176 ACAL DCV Temp".to_string(),
+        "CAL59_CAL10V_TEMP" => "CAL? 59 Ext 10V Cal Temp".to_string(),
+        other => {
+            if let Some(idx) = parse_cal_key_number(other) {
+                match idx {
+                    1 => "CAL? 1,1 40kΩ Internal Ref".to_string(),
+                    2 => "CAL? 2,1 7V LTZ1000 Ref".to_string(),
+                    _ => match hp3458a_constant_official_name(idx) {
+                        Some(name) => format!("CAL? {idx} {name}"),
+                        None => format!("CAL? {idx}"),
+                    },
+                }
+            } else {
+                other.to_string()
+            }
+        }
+    }
+}
+
 /// Human-readable label for a canonical 3458A `CAL?` constant key.
 pub fn constant_display_label(key: &str) -> String {
     match key {
@@ -426,27 +541,45 @@ pub fn constant_display_label(key: &str) -> String {
         "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI Gain)".to_string(),
         "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Internal Temp C)".to_string(),
         "CAL59_CAL10V_TEMP" => "CAL? 59 (Ext 10 V Cal Temp C)".to_string(),
-        other => other.to_string(),
+        other => {
+            if let Some(idx) = parse_cal_key_number(other) {
+                match hp3458a_constant_official_name(idx) {
+                    Some(name) => format!("CAL? {idx},1 ({name})"),
+                    None => format!("CAL? {idx},1"),
+                }
+            } else {
+                other.to_string()
+            }
+        }
     }
 }
 
 /// Short compact chart title token for a canonical 3458A `CAL?` constant key.
 pub fn constant_short_title(key: &str) -> String {
     match key {
-        "" | "CAL72" => "CAL72 (10 V DCV)".to_string(),
+        "" | "CAL72" => "CAL? 72 (10 V Gain)".to_string(),
         "CAL2" | "CAL_7V" => "CAL? 2,1 (LTZ1000 7V)".to_string(),
         "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kOhm Ref)".to_string(),
-        "CAL73" => "CAL73 (100 V DCV)".to_string(),
-        "CAL71_DCV1V" => "CAL71 (1 V DCV)".to_string(),
-        "CAL70_DCV100mV" => "CAL70 (100 mV DCV)".to_string(),
-        "CAL78_R10k" => "CAL78 (10 kOhm)".to_string(),
-        "CAL79_R100k" => "CAL79 (100 kOhm)".to_string(),
-        "CAL86_R1kO" => "CAL86 (1 kOhm OCOMP)".to_string(),
-        "CAL87_R10kO" => "CAL87 (10 kOhm OCOMP)".to_string(),
-        "CAL97_DCI1mA" => "CAL97 (1 mA DCI)".to_string(),
-        "CAL176_ACAL_TEMP" => "CAL176 (ACAL Temp)".to_string(),
-        "CAL59_CAL10V_TEMP" => "CAL59 (Cal 10V Temp)".to_string(),
-        other => other.to_string(),
+        "CAL73" => "CAL? 73 (100 V DCV)".to_string(),
+        "CAL71_DCV1V" => "CAL? 71 (1 V DCV)".to_string(),
+        "CAL70_DCV100mV" => "CAL? 70 (100 mV DCV)".to_string(),
+        "CAL78_R10k" => "CAL? 78 (10 kOhm)".to_string(),
+        "CAL79_R100k" => "CAL? 79 (100 kOhm)".to_string(),
+        "CAL86_R1kO" => "CAL? 86 (1 kOhm OCOMP)".to_string(),
+        "CAL87_R10kO" => "CAL? 87 (10 kOhm OCOMP)".to_string(),
+        "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI)".to_string(),
+        "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Temp)".to_string(),
+        "CAL59_CAL10V_TEMP" => "CAL? 59 (Cal 10V Temp)".to_string(),
+        other => {
+            if let Some(idx) = parse_cal_key_number(other) {
+                match hp3458a_constant_official_name(idx) {
+                    Some(name) => format!("CAL? {idx} ({name})"),
+                    None => format!("CAL? {idx}"),
+                }
+            } else {
+                other.to_string()
+            }
+        }
     }
 }
 
@@ -1462,6 +1595,25 @@ fn map_header_or_tag_to_extra_constant_key(raw_label: &str) -> Option<String> {
             .collect();
         if !digits.is_empty() && !matches!(digits.as_str(), "1" | "2" | "72") {
             return Some(format!("CAL{digits}"));
+        }
+    }
+    if let Some(rest) = low.strip_prefix("cal_") {
+        if let Ok(idx) = rest.trim().parse::<u16>() {
+            return match idx {
+                1 | 2 | 72 => None,
+                59 => Some("CAL59_CAL10V_TEMP".to_string()),
+                70 => Some("CAL70_DCV100mV".to_string()),
+                71 => Some("CAL71_DCV1V".to_string()),
+                73 => Some("CAL73".to_string()),
+                78 => Some("CAL78_R10k".to_string()),
+                79 => Some("CAL79_R100k".to_string()),
+                86 => Some("CAL86_R1kO".to_string()),
+                87 => Some("CAL87_R10kO".to_string()),
+                97 => Some("CAL97_DCI1mA".to_string()),
+                176 => Some("CAL176_ACAL_TEMP".to_string()),
+                3..=253 => Some(format!("CAL{idx}")),
+                _ => None,
+            };
         }
     }
     None
@@ -2976,12 +3128,15 @@ pub fn analyze_slot_with_limit(
 
     let beta_for_comp = eff_beta.unwrap_or(0.0);
     let temp_compensated_trace: Vec<(f64, f64)> = if is_biv_decoupled || ltz_epochs > 1 {
+        let base_temp_c = samples[0].temp_c;
+        let base_y_ppm = samples[0].cal72_ppm - ltz_shifts_ppm[0];
         samples
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let comp = y_ppm[i] - beta_for_comp * (s.temp_c - modal_temp_c);
-                (s.elapsed_hours, comp)
+                let s_y = s.cal72_ppm - ltz_shifts_ppm[i];
+                let comp = (s_y - base_y_ppm) - beta_for_comp * (s.temp_c - base_temp_c);
+                (s.elapsed_hours.max(0.0), comp)
             })
             .collect()
     } else {

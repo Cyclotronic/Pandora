@@ -2,6 +2,7 @@
 
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
+pub mod datron_specs;
 pub mod engine;
 pub mod manual_specs;
 pub mod protocol;
@@ -12,6 +13,7 @@ pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
 pub use protocol::*;
+pub use report::write_calcheck_pdf_report;
 
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.
 pub fn spawn_engine() -> EngineChannels {
@@ -125,14 +127,23 @@ impl OperationMode {
 pub enum CableHarnessMode {
     #[default]
     IndividualLeads,
+    ShieldedServiceManual,
     Pentahose5Wire,
     Hexahose6WireGuard,
 }
 
 impl CableHarnessMode {
+    pub const ALL: [Self; 4] = [
+        Self::IndividualLeads,
+        Self::ShieldedServiceManual,
+        Self::Pentahose5Wire,
+        Self::Hexahose6WireGuard,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::IndividualLeads => "Individual Leads (2W / 4W / AUX)",
+            Self::ShieldedServiceManual => "Shielded Service-Manual Leads (V-GUARD / Coax)",
             Self::Pentahose5Wire => "5-Wire Harness (Output + Sense + AUX)",
             Self::Hexahose6WireGuard => "6-Wire Guarded Harness (+ Guard)",
         }
@@ -200,10 +211,12 @@ impl WiringGroup {
         match mode {
             CableHarnessMode::Pentahose5Wire => Self::DmmPentahose5Wire,
             CableHarnessMode::Hexahose6WireGuard => Self::DmmHexahose6Wire,
-            CableHarnessMode::IndividualLeads => match self {
-                Self::DmmPentahose5Wire | Self::DmmHexahose6Wire => Self::DmmVoltageLeads,
-                other => other,
-            },
+            CableHarnessMode::IndividualLeads | CableHarnessMode::ShieldedServiceManual => {
+                match self {
+                    Self::DmmPentahose5Wire | Self::DmmHexahose6Wire => Self::DmmVoltageLeads,
+                    other => other,
+                }
+            }
         }
     }
 }
@@ -310,14 +323,60 @@ impl ConformanceVerdict {
     }
 }
 
+/// Maximum number of raw sample points retained in serialized/plotted vectors per burst
+/// (statistics are always computed over ALL kept samples, up to `1_000_000+`).
+pub const MAX_STORED_BURST_SAMPLES: usize = 4096;
+
+fn exact_median_slice(values: &[f64]) -> f64 {
+    let n = values.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let mut scratch = values.to_vec();
+    let mid = n / 2;
+    let (_, &mut hi_med, _) = scratch.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    if n % 2 == 1 {
+        hi_med
+    } else {
+        let lo_med = scratch[..mid]
+            .iter()
+            .copied()
+            .max_by(|a, b| a.total_cmp(b))
+            .unwrap_or(hi_med);
+        0.5 * (lo_med + hi_med)
+    }
+}
+
+fn stride_decimate_slice(values: &[f64], max_points: usize) -> Vec<f64> {
+    let n = values.len();
+    if n <= max_points || max_points == 0 {
+        return values.to_vec();
+    }
+    if max_points == 1 {
+        return vec![values[0]];
+    }
+    (0..max_points)
+        .map(|k| {
+            let idx = (k as u128 * (n - 1) as u128 / (max_points - 1) as u128) as usize;
+            values[idx]
+        })
+        .collect()
+}
+
 /// Statistical summary of a multi-reading measurement burst (`NReads` at `NPLC`),
 /// using Hampel/MAD + leave-one-out studentized outlier detection (unmasked at `N <= 8`)
 /// and a two-sided Student-`t` regression test for intra-burst settling drift.
+/// Supports up to `1_000_000` samples in $O(N)$ time while stride-decimating stored vectors
+/// to `<= 4096` points so JSON reports and GUI plots never lag.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleBurstStats {
     pub nominal: f64,
     #[serde(default)]
     pub is_zero_nominal: bool,
+    #[serde(default)]
+    pub total_kept_count: usize,
+    #[serde(default)]
+    pub total_discarded_count: usize,
     pub readings: Vec<f64>,
     pub errors_ppm: Vec<f64>,
     #[serde(default)]
@@ -326,6 +385,10 @@ pub struct SampleBurstStats {
     pub discarded_errors_ppm: Vec<f64>,
     pub mean: f64,
     pub mean_ppm: f64,
+    #[serde(default)]
+    pub median: f64,
+    #[serde(default)]
+    pub median_ppm: f64,
     pub stdev_ppm: f64,
     #[serde(default)]
     pub sem_ppm: f64,
@@ -351,12 +414,31 @@ pub struct SampleBurstStats {
 }
 
 impl SampleBurstStats {
+    /// True count of kept samples used to compute `mean`, `median`, `stdev_ppm`, and GUM uncertainty
+    /// (falls back to `readings.len()` when loading legacy JSON records without `total_kept_count`).
+    pub fn effective_kept_count(&self) -> usize {
+        if self.total_kept_count > 0 {
+            self.total_kept_count
+        } else {
+            self.readings.len()
+        }
+    }
+
+    /// True count of rejected initial soak samples (falls back to `discarded_readings.len()` for legacy JSON).
+    pub fn effective_discarded_count(&self) -> usize {
+        if self.total_discarded_count > 0 {
+            self.total_discarded_count
+        } else {
+            self.discarded_readings.len()
+        }
+    }
+
     /// Rejects the first `discard_first` readings (clamped so at least 1 sample remains when
     /// `all_readings` is non-empty) and computes full statistics + GUM combined uncertainty
-    /// (`U_meas = sqrt(U_ref^2 + U_typeA^2)`).
+    /// (`U_meas = sqrt(U_ref^2 + U_typeA^2)`) over ALL kept samples before stride-decimating stored vectors.
     pub fn compute_with_discard(
         nominal: f64,
-        all_readings: Vec<f64>,
+        mut all_readings: Vec<f64>,
         discard_first: usize,
         ref_uncert_ppm: Option<f64>,
     ) -> Self {
@@ -365,7 +447,8 @@ impl SampleBurstStats {
         } else {
             discard_first.min(all_readings.len() - 1)
         };
-        let discarded_readings = all_readings[..eff_discard].to_vec();
+        let discarded_slice = &all_readings[..eff_discard];
+        let discarded_readings = stride_decimate_slice(discarded_slice, MAX_STORED_BURST_SAMPLES);
         let discarded_errors_ppm: Vec<f64> = if nominal.abs() > 1e-15 {
             discarded_readings
                 .iter()
@@ -374,8 +457,13 @@ impl SampleBurstStats {
         } else {
             vec![0.0; discarded_readings.len()]
         };
-        let kept = all_readings[eff_discard..].to_vec();
+        let kept = if eff_discard == 0 {
+            all_readings
+        } else {
+            all_readings.split_off(eff_discard)
+        };
         let mut stats = Self::compute(nominal, kept);
+        stats.total_discarded_count = eff_discard;
         stats.discarded_readings = discarded_readings;
         stats.discarded_errors_ppm = discarded_errors_ppm;
 
@@ -383,7 +471,8 @@ impl SampleBurstStats {
             // Type B reference standard limit L_ref is treated as a 95% (k=2) expanded specification -> u_B = L_ref / 2.0
             let u_b = u_ref / 2.0;
             // Type A repeatability of the mean has standard uncertainty u_A = stdev / sqrt(n) with df_A = n - 1
-            let n = stats.readings.len();
+            // over ALL kept samples (`stats.effective_kept_count()`), even when `readings` was decimated!
+            let n = stats.effective_kept_count();
             let u_a = if n >= 2 {
                 stats.outlier_free_stdev_ppm / (n as f64).sqrt()
             } else {
@@ -414,12 +503,16 @@ impl SampleBurstStats {
             return Self {
                 nominal,
                 is_zero_nominal: nominal == 0.0,
+                total_kept_count: 0,
+                total_discarded_count: 0,
                 readings,
                 errors_ppm: Vec::new(),
                 discarded_readings: Vec::new(),
                 discarded_errors_ppm: Vec::new(),
                 mean: 0.0,
                 mean_ppm: 0.0,
+                median: 0.0,
+                median_ppm: 0.0,
                 stdev_ppm: 0.0,
                 sem_ppm: 0.0,
                 coverage_k95: 0.0,
@@ -441,7 +534,7 @@ impl SampleBurstStats {
                 .map(|&r| ((r - nominal) / nominal.abs()) * 1e6)
                 .collect()
         } else {
-            readings.iter().map(|_| 0.0).collect()
+            vec![0.0; n]
         };
         let nf = n as f64;
         let mean = readings.iter().sum::<f64>() / nf;
@@ -450,13 +543,19 @@ impl SampleBurstStats {
         } else {
             0.0
         };
+        let median = exact_median_slice(&readings);
+        let median_ppm = if !is_zero {
+            ((median - nominal) / nominal.abs()) * 1e6
+        } else {
+            0.0
+        };
+        let errors_ssd: f64 = if n >= 2 && !is_zero {
+            errors_ppm.iter().map(|&e| (e - mean_ppm).powi(2)).sum()
+        } else {
+            0.0
+        };
         let stdev_ppm = if n >= 2 && !is_zero {
-            let var = errors_ppm
-                .iter()
-                .map(|&e| (e - mean_ppm).powi(2))
-                .sum::<f64>()
-                / ((n - 1) as f64);
-            var.sqrt()
+            (errors_ssd / ((n - 1) as f64)).sqrt()
         } else {
             0.0
         };
@@ -470,18 +569,19 @@ impl SampleBurstStats {
 
         let (slope_ppm_per_read, slope_t_stat, is_trending) = if n >= 4 && !is_zero {
             let x_mean = ((n - 1) as f64) * 0.5;
-            let x_var: f64 = (0..n).map(|i| ((i as f64) - x_mean).powi(2)).sum();
+            // Closed-form sum_{i=0}^{n-1} (i - (n-1)/2)^2 = n*(n^2 - 1)/12 avoids O(N) precision loss at N=1e6
+            let x_var = nf * (nf * nf - 1.0) / 12.0;
             let slope = if x_var > 0.0 {
-                (0..n)
-                    .map(|i| ((i as f64) - x_mean) * (errors_ppm[i] - mean_ppm))
+                errors_ppm
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &e)| ((i as f64) - x_mean) * (e - mean_ppm))
                     .sum::<f64>()
                     / x_var
             } else {
                 0.0
             };
-            let sse: f64 = (0..n)
-                .map(|i| (errors_ppm[i] - (mean_ppm + slope * ((i as f64) - x_mean))).powi(2))
-                .sum();
+            let sse = (errors_ssd - slope * slope * x_var).max(0.0);
             let s_res = (sse / ((n - 2) as f64)).sqrt();
             let se_slope = if x_var > 0.0 {
                 s_res / x_var.sqrt()
@@ -508,45 +608,44 @@ impl SampleBurstStats {
         } else {
             readings.iter().map(|&r| (r - mean) * 1e6).collect()
         };
+        let work_mean = if !is_zero { mean_ppm } else { 0.0 };
+        let work_ssd = if !is_zero {
+            errors_ssd
+        } else if n >= 2 {
+            work_vals.iter().map(|&v| v * v).sum::<f64>()
+        } else {
+            0.0
+        };
         let work_stdev = if !is_zero {
             stdev_ppm
         } else if n >= 2 {
-            (work_vals.iter().map(|&v| v * v).sum::<f64>() / ((n - 1) as f64)).sqrt()
+            (work_ssd / ((n - 1) as f64)).sqrt()
         } else {
             0.0
         };
 
-        let outlier_indices = if n >= 4 && work_stdev > 1e-12 {
-            let mut sorted = work_vals.clone();
-            sorted.sort_by(|a, b| a.total_cmp(b));
-            let med = if n % 2 == 1 {
-                sorted[n / 2]
+        let raw_outlier_indices: Vec<usize> = if n >= 4 && work_stdev > 1e-12 {
+            let med = if !is_zero {
+                median_ppm
             } else {
-                0.5 * (sorted[n / 2 - 1] + sorted[n / 2])
+                exact_median_slice(&work_vals)
             };
-            let mut abs_devs: Vec<f64> = work_vals.iter().map(|&e| (e - med).abs()).collect();
-            abs_devs.sort_by(|a, b| a.total_cmp(b));
-            let mad = if n % 2 == 1 {
-                abs_devs[n / 2]
-            } else {
-                0.5 * (abs_devs[n / 2 - 1] + abs_devs[n / 2])
-            };
+            let abs_devs: Vec<f64> = work_vals.iter().map(|&e| (e - med).abs()).collect();
+            let mad = exact_median_slice(&abs_devs);
             let sigma_mad = 1.4826 * mad;
-            let total_sum: f64 = work_vals.iter().sum();
+            let total_sum = work_mean * nf;
             let loo_crit = student_t_crit_99((n - 2).max(1) as f64) * 1.25;
+            let rem_n = (n - 1) as f64;
+            let rem_df = (n - 2).max(1) as f64;
             work_vals
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &v)| {
-                    let rem_n = (n - 1) as f64;
                     let rem_mean = (total_sum - v) / rem_n;
-                    let rem_var = work_vals
-                        .iter()
-                        .enumerate()
-                        .filter(|&(j, _)| j != i)
-                        .map(|(_, &x)| (x - rem_mean).powi(2))
-                        .sum::<f64>()
-                        / ((n - 2).max(1) as f64);
+                    // Exact O(1) leave-one-out SSD: SSD_{(-i)} = SSD - (n/(n-1))*(v - work_mean)^2
+                    let d = v - work_mean;
+                    let rem_ssd = (work_ssd - (nf / rem_n) * d * d).max(0.0);
+                    let rem_var = rem_ssd / rem_df;
                     let se_del = (rem_var * (1.0 + 1.0 / rem_n)).sqrt();
                     let phys_glitch = (v - rem_mean).abs() > 2.0;
                     let loo_flag = phys_glitch
@@ -572,51 +671,76 @@ impl SampleBurstStats {
             Vec::new()
         };
 
-        let trimmed_mean_ppm = if outlier_indices.is_empty() || outlier_indices.len() >= n {
-            mean_ppm
-        } else {
-            let kept: Vec<f64> = errors_ppm
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !outlier_indices.contains(i))
-                .map(|(_, &v)| v)
-                .collect();
-            kept.iter().sum::<f64>() / (kept.len() as f64)
-        };
-
-        let (outlier_free_mean, outlier_free_stdev_ppm) =
-            if outlier_indices.is_empty() || outlier_indices.len() >= n {
-                (mean, stdev_ppm)
+        let (trimmed_mean_ppm, outlier_free_mean, outlier_free_stdev_ppm) =
+            if raw_outlier_indices.is_empty() || raw_outlier_indices.len() >= n {
+                (mean_ppm, mean, stdev_ppm)
             } else {
-                let kept_r: Vec<f64> = readings
+                let mut is_out = vec![false; n];
+                for &oi in &raw_outlier_indices {
+                    if oi < n {
+                        is_out[oi] = true;
+                    }
+                }
+                let kept_cnt = (n - raw_outlier_indices.len()) as f64;
+                let sum_r: f64 = readings
                     .iter()
                     .enumerate()
-                    .filter(|(i, _)| !outlier_indices.contains(i))
-                    .map(|(_, &v)| v)
-                    .collect();
-                let kept_e: Vec<f64> = errors_ppm
+                    .filter(|&(i, _)| !is_out[i])
+                    .map(|(_, &r)| r)
+                    .sum();
+                let sum_e: f64 = errors_ppm
                     .iter()
                     .enumerate()
-                    .filter(|(i, _)| !outlier_indices.contains(i))
-                    .map(|(_, &v)| v)
+                    .filter(|&(i, _)| !is_out[i])
+                    .map(|(_, &e)| e)
+                    .sum();
+                let m = sum_r / kept_cnt;
+                let m_ppm = sum_e / kept_cnt;
+                let s_ppm = if kept_cnt >= 2.0 {
+                    let ssd_e: f64 = errors_ppm
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| !is_out[i])
+                        .map(|(_, &e)| (e - m_ppm).powi(2))
+                        .sum();
+                    (ssd_e / (kept_cnt - 1.0)).sqrt()
+                } else {
+                    0.0
+                };
+                (m_ppm, m, s_ppm)
+            };
+
+        let (stored_readings, stored_errors_ppm, stored_outlier_indices) =
+            if n > MAX_STORED_BURST_SAMPLES {
+                let dec_r = stride_decimate_slice(&readings, MAX_STORED_BURST_SAMPLES);
+                let dec_e = stride_decimate_slice(&errors_ppm, MAX_STORED_BURST_SAMPLES);
+                let mut dec_outliers: Vec<usize> = raw_outlier_indices
+                    .iter()
+                    .map(|&orig_i| {
+                        (orig_i as u128 * (MAX_STORED_BURST_SAMPLES - 1) as u128 / (n - 1) as u128)
+                            as usize
+                    })
                     .collect();
-                let k_n = kept_r.len() as f64;
-                let m = kept_r.iter().sum::<f64>() / k_n;
-                let m_ppm = kept_e.iter().sum::<f64>() / k_n;
-                let s_ppm =
-                    (kept_e.iter().map(|&e| (e - m_ppm).powi(2)).sum::<f64>() / (k_n - 1.0)).sqrt();
-                (m, s_ppm)
+                dec_outliers.sort_unstable();
+                dec_outliers.dedup();
+                (dec_r, dec_e, dec_outliers)
+            } else {
+                (readings, errors_ppm, raw_outlier_indices)
             };
 
         Self {
             nominal,
             is_zero_nominal: is_zero,
-            readings,
-            errors_ppm,
+            total_kept_count: n,
+            total_discarded_count: 0,
+            readings: stored_readings,
+            errors_ppm: stored_errors_ppm,
             discarded_readings: Vec::new(),
             discarded_errors_ppm: Vec::new(),
             mean,
             mean_ppm,
+            median,
+            median_ppm,
             stdev_ppm,
             sem_ppm,
             coverage_k95,
@@ -626,7 +750,7 @@ impl SampleBurstStats {
             slope_ppm_per_read,
             slope_t_stat,
             is_trending,
-            outlier_indices,
+            outlier_indices: stored_outlier_indices,
             outlier_free_mean,
             outlier_free_stdev_ppm,
         }
@@ -884,5 +1008,27 @@ mod burst_stats_tests {
         let zero_short = vec![1.0e-7, 1.1e-7, 0.9e-7, 1.0e-7, 1.0e-7, 4.5e-6];
         let zs = SampleBurstStats::compute(0.0, zero_short);
         assert_eq!(zs.outlier_indices, vec![5]);
+    }
+
+    #[test]
+    fn sample_burst_stats_handles_one_million_samples_with_decimation() {
+        let n_total = 1_000_000usize;
+        let discard = 10_000usize;
+        let mut rdgs = Vec::with_capacity(n_total);
+        for i in 0..n_total {
+            let ppm = if i % 2 == 0 { 1.5 } else { 2.5 };
+            rdgs.push(10.0 * (1.0 + ppm * 1e-6));
+        }
+        let st = SampleBurstStats::compute_with_discard(10.0, rdgs, discard, Some(2.15));
+        assert_eq!(st.total_kept_count, n_total - discard);
+        assert_eq!(st.total_discarded_count, discard);
+        assert_eq!(st.readings.len(), MAX_STORED_BURST_SAMPLES);
+        assert_eq!(st.errors_ppm.len(), MAX_STORED_BURST_SAMPLES);
+        assert_eq!(st.discarded_readings.len(), MAX_STORED_BURST_SAMPLES);
+        assert!((st.mean_ppm - 2.0).abs() < 1e-6);
+        assert!((st.median_ppm - 2.0).abs() < 1e-6);
+        assert!((st.stdev_ppm - 0.5).abs() < 1e-3);
+        assert!(st.sem_ppm < 0.001);
+        assert!((st.full_meas_uncert_ppm.unwrap() - 2.15).abs() < 0.01);
     }
 }

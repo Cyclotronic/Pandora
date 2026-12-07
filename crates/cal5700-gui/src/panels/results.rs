@@ -176,6 +176,19 @@ impl ResultsPanel {
                         pal.bad,
                     );
                 }
+                if let Some(env) =
+                    cal5700_core::LabEnvSummary::from_results(&app.completed_results)
+                {
+                    draw_pill(
+                        ui,
+                        &format!(
+                            "THP: {:+.2} °C • {:.1}% RH • {:.1} hPa",
+                            env.mean_temp_c, env.mean_rh_pct, env.mean_pressure_hpa
+                        ),
+                        pal.text_primary,
+                        pal.card_alt_bg,
+                    );
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let pdf_lbl = if any_post {
                         "Save PDF Reports (2)"
@@ -437,10 +450,10 @@ impl ResultsPanel {
                                     stage_stats.outlier_indices.len()
                                 ));
                             }
-                            if !stage_stats.discarded_readings.is_empty() {
+                            if stage_stats.effective_discarded_count() > 0 {
                                 flg.push_str(&format!(
                                     "Rej {} ",
-                                    stage_stats.discarded_readings.len()
+                                    stage_stats.effective_discarded_count()
                                 ));
                             }
                             if !r.notes.is_empty() {

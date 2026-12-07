@@ -6,13 +6,16 @@
 use crate::app::{Cal5700App, Cal72SlotUiState, DriftLabSubView, EndpointFormState};
 use crate::panels::cal72_analyzer_ui::Cal72AnalyzerPanel;
 use crate::theme::{
-    apply_plot_zoom_and_preset_bounds, begin_plot_safe_scroll_area, card_frame,
-    decimate_minmax_pts, draw_external_legend, draw_pill, interactive_plot, LegendGlyph, Palette,
+    apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
+    begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
+    interactive_plot, mark_scroll_content_origin, remaining_viewport_height,
+    show_snapped_hover_tooltip, snap_plot_cursor, with_subtle_plot_grid, LegendGlyph, Palette,
+    SnapSeries,
 };
 use cal5700_core::{
-    analyze_slot_with_limit, available_constants_in_samples, constant_short_title, Cal72PollMode,
-    Cal72SlotAnalysis, EngineCommand, ExternalLogFormat, U180HealthVerdict,
-    APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM,
+    analyze_slot_with_limit, available_constants_in_samples, constant_short_title,
+    Cal72MonitorConfig, Cal72PollMode, Cal72SlotAnalysis, EngineCommand, ExternalLogFormat,
+    U180HealthVerdict, APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM,
 };
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
@@ -99,23 +102,26 @@ impl Cal72MonitorPanel {
             return;
         }
 
-        begin_plot_safe_scroll_area(ui).show(ui, |ui| match app.drift_subview {
-            DriftLabSubView::StackedMonitor => {
-                Self::show_stacked_graphs_card(app, ui, pal);
-                if app.cal72_slots.iter().any(|slot| !slot.samples.is_empty()) {
-                    ui.add_space(10.0);
+        begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+            mark_scroll_content_origin(ui);
+            match app.drift_subview {
+                DriftLabSubView::StackedMonitor => {
+                    Self::show_stacked_graphs_card(app, ui, pal);
+                    if app.cal72_slots.iter().any(|slot| !slot.samples.is_empty()) {
+                        ui.add_space(10.0);
+                        Self::show_tables_and_projections_card(app, ui, pal);
+                    }
+                }
+                DriftLabSubView::SetupAndSchedule => {
+                    Self::show_setup_and_import_drawer(app, ui, pal);
+                }
+                DriftLabSubView::TempcoAndTables => {
                     Self::show_tables_and_projections_card(app, ui, pal);
                 }
-            }
-            DriftLabSubView::SetupAndSchedule => {
-                Self::show_setup_and_import_drawer(app, ui, pal);
-            }
-            DriftLabSubView::TempcoAndTables => {
-                Self::show_tables_and_projections_card(app, ui, pal);
-            }
-            DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
-            DriftLabSubView::UnitAnalyzer(idx) => {
-                Cal72AnalyzerPanel::show(app, ui, pal, idx);
+                DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
+                DriftLabSubView::UnitAnalyzer(idx) => {
+                    Cal72AnalyzerPanel::show(app, ui, pal, idx);
+                }
             }
         });
 
@@ -355,6 +361,42 @@ impl Cal72MonitorPanel {
                     ui,
                     pal,
                     "When enabled, if the host PC reboots while a multi-week stability run is active, relaunching 3458aStudy automatically reloads the CSV history and resumes scheduled ACAL cycles.",
+                );
+            });
+
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                let mut save_all_253 = Cal72MonitorConfig::save_all_253_default();
+                if ui
+                    .checkbox(
+                        &mut save_all_253,
+                        RichText::new("Save All 253 Constants (CAL? 1,1 .. CAL? 253,1) to .dsv")
+                            .strong(),
+                    )
+                    .changed()
+                {
+                    Cal72MonitorConfig::set_save_all_253_default(save_all_253);
+                }
+                Self::draw_help_badge(
+                    ui,
+                    pal,
+                    "After each ACAL batch (and initial baseline), sweeps CAL? 1,1 through CAL? 253,1 and saves both an individual per-ACAL snapshot DSV and a rolling 253-constant time-series history DSV per meter.",
+                );
+                let folder_disp = if app.cal72_log_dir_text.trim().is_empty() {
+                    "cal72_logs"
+                } else {
+                    app.cal72_log_dir_text.trim()
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "•  Saved in `{folder_disp}/<meter>_cal_constants_<YYYYMMDD_HHMMSS>.dsv` & `<meter>_cal_constants_history.dsv`"
+                    ))
+                    .size(11.8)
+                    .color(if save_all_253 {
+                        pal.text_secondary
+                    } else {
+                        pal.text_muted
+                    }),
                 );
             });
 
@@ -974,9 +1016,10 @@ impl Cal72MonitorPanel {
                 .cal72_slots
                 .iter()
                 .filter(|s| s.visible_on_plot)
-                .flat_map(|s| s.samples.iter().map(|p| p.elapsed_hours * x_scale))
+                .flat_map(|s| s.samples.iter().map(|p| (p.elapsed_hours * x_scale).max(0.0)))
                 .fold(0.0_f64, f64::max)
                 .max(0.1);
+            let max_x_padded = max_x * 1.02;
 
             let is_cal72_key = app
                 .cal72_monitor_constant_key
@@ -984,8 +1027,10 @@ impl Cal72MonitorPanel {
 
             // Build external legend entries outside the plot canvas!
             let mut ext_legend_owned: Vec<(LegendGlyph, String)> = Vec::new();
-            let mut min_y_obs = -0.2_f64;
-            let mut max_y_obs = 0.2_f64;
+            let mut min_y_obs = -0.15_f64;
+            let mut max_y_obs = 0.15_f64;
+            let mut min_temp_obs = f64::INFINITY;
+            let mut max_temp_obs = f64::NEG_INFINITY;
             for (i, slot) in app.cal72_slots.iter().enumerate() {
                 if !slot.visible_on_plot || slot.samples.is_empty() {
                     continue;
@@ -1007,6 +1052,8 @@ impl Cal72MonitorPanel {
                     .filter(|v| v.abs() > 1e-15)
                 {
                     for s in &slot.samples {
+                        min_temp_obs = min_temp_obs.min(s.temp_c);
+                        max_temp_obs = max_temp_obs.max(s.temp_c);
                         if let Some(cv) = s.constant_value(&app.cal72_monitor_constant_key) {
                             let y = ((cv - c0) / c0) * 1e6;
                             min_y_obs = min_y_obs.min(y);
@@ -1014,7 +1061,20 @@ impl Cal72MonitorPanel {
                         }
                     }
                 }
+                if is_cal72_key && app.cal72_show_temp_decoupled {
+                    for &(_, cp) in &slot.analysis.temp_compensated_trace {
+                        min_y_obs = min_y_obs.min(cp);
+                        max_y_obs = max_y_obs.max(cp);
+                    }
+                }
             }
+            let y_pad_obs = ((max_y_obs - min_y_obs) * 0.14).max(0.06);
+            if !min_temp_obs.is_finite() || !max_temp_obs.is_finite() {
+                min_temp_obs = 34.0;
+                max_temp_obs = 36.0;
+            }
+            let temp_pad_obs = ((max_temp_obs - min_temp_obs) * 0.18).max(0.5);
+
             if is_cal72_key && app.cal72_show_temp_decoupled {
                 ext_legend_owned.push((
                     LegendGlyph::DashedLine(pal.text_secondary),
@@ -1028,10 +1088,19 @@ impl Cal72MonitorPanel {
                 ));
             }
 
-            // --- STACK 1: Selected Constant Secular Drift (ppm) ---
+            let any_noise_data = app.cal72_slots.iter().any(|s| {
+                s.visible_on_plot
+                    && s.samples.iter().any(|p| {
+                        p.rms_noise_ppm.is_some()
+                            || p.nplc1_vs_100_ppm.is_some()
+                            || p.allan_dev_ppm.is_some()
+                    })
+            });
+
+            // --- STACK 1: Selected Constant Relative Change (ppm) ---
             ui.label(
                 RichText::new(format!(
-                    "1. {meters_summary} — {active_const_title} Drift from Day-0 Baseline (ppm)"
+                    "1. {meters_summary} — {active_const_title} Relative Change from Day-0 Baseline (ppm)"
                 ))
                 .size(12.6)
                 .strong()
@@ -1045,126 +1114,190 @@ impl Cal72MonitorPanel {
                 draw_external_legend(ui, pal, &ext_refs);
             }
 
-            let preset_y = app.cal72_y_scale_preset.map(|sp| (-sp, sp));
+            // Dynamic full-viewport proportional split across StackedMonitor charts (58% / 42% on standard 2-stack view)
+            let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+            let extra_chrome = 42.0
+                + if any_noise_data { 32.0 } else { 0.0 }
+                + if app.cal72_show_tempco_scatter { 32.0 } else { 0.0 };
+            let rem_plot_h = (avail_h - extra_chrome).max(360.0);
+            let (h_drift, h_temp, h_noise, h_scatter) =
+                match (any_noise_data, app.cal72_show_tempco_scatter) {
+                    (false, false) => (
+                        (rem_plot_h * 0.58).max(180.0),
+                        (rem_plot_h * 0.42).max(180.0),
+                        0.0,
+                        0.0,
+                    ),
+                    (true, false) => (
+                        (rem_plot_h * 0.46).max(180.0),
+                        (rem_plot_h * 0.30).max(150.0),
+                        (rem_plot_h * 0.24).max(140.0),
+                        0.0,
+                    ),
+                    (false, true) => (
+                        (rem_plot_h * 0.44).max(180.0),
+                        (rem_plot_h * 0.28).max(150.0),
+                        0.0,
+                        (rem_plot_h * 0.28).max(160.0),
+                    ),
+                    (true, true) => (
+                        (rem_plot_h * 0.36).max(180.0),
+                        (rem_plot_h * 0.22).max(140.0),
+                        (rem_plot_h * 0.20).max(130.0),
+                        (rem_plot_h * 0.22).max(150.0),
+                    ),
+                };
+
+            let preset_y = if app.cal72_custom_y_enabled {
+                Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
+            } else {
+                app.cal72_y_scale_preset.map(|sp| (-sp, sp))
+            };
             let preset_x = app
                 .cal72_custom_x_enabled
                 .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
 
-            interactive_plot("cal72_stack_drift", nonce)
-                .height(186.0)
-                .grid_spacing(18.0..=42.0)
-                .y_axis_min_width(54.0)
-                .link_cursor(time_link, [true, false])
-                .link_axis(time_link, [true, false])
-                .y_axis_label("Δ ppm")
-                .show(ui, |plot_ui| {
-                    apply_plot_zoom_and_preset_bounds(
-                        plot_ui,
-                        "cal72_stack_drift",
-                        nonce,
-                        (0.0, max_x),
-                        (min_y_obs * 1.15, max_y_obs * 1.15),
-                        preset_x,
-                        preset_y,
-                    );
-                    plot_ui.hline(
-                        HLine::new(0.0)
-                            .color(pal.border_strong)
-                            .style(LineStyle::Dashed { length: 4.0 }),
-                    );
-                    if app.cal72_show_sn18a_cone && max_x > 0.0 {
-                        let max_days = if app.cal72_plot_x_days {
-                            max_x
-                        } else {
-                            max_x / 24.0
-                        };
-                        let bound = app.cal72_drift_limit_ppm_day * max_days;
-                        plot_ui.polygon(
-                            Polygon::new(PlotPoints::from(vec![
-                                [0.0, 0.0],
-                                [max_x, bound],
-                                [max_x, -bound],
-                            ]))
-                            .fill_color(pal.bad.gamma_multiply(if pal.is_dark { 0.09 } else { 0.07 }))
-                            .stroke(egui::Stroke::NONE),
-                        );
-                        plot_ui.line(
-                            Line::new(vec![[0.0, 0.0], [max_x, bound]])
-                                .color(pal.bad)
-                                .width(1.3_f32)
-                                .style(LineStyle::Dotted { spacing: 5.0 }),
-                        );
-                        plot_ui.line(
-                            Line::new(vec![[0.0, 0.0], [max_x, -bound]])
-                                .color(pal.bad)
-                                .width(1.3_f32)
-                                .style(LineStyle::Dotted { spacing: 5.0 }),
-                        );
-                    }
+            let x_unit_lbl = if app.cal72_plot_x_days { "d" } else { "h" };
 
-                    for (i, slot) in app.cal72_slots.iter().enumerate() {
-                        if !slot.visible_on_plot || slot.samples.is_empty() {
-                            continue;
+            let mut stack1_traces: Vec<(String, Vec<[f64; 2]>, Color32, bool)> = Vec::new();
+            for (i, slot) in app.cal72_slots.iter().enumerate() {
+                if !slot.visible_on_plot || slot.samples.is_empty() {
+                    continue;
+                }
+                let Some(c0) = slot
+                    .samples
+                    .iter()
+                    .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
+                    .filter(|v| v.abs() > 1e-15)
+                else {
+                    continue;
+                };
+                let col = Self::slot_color(i, pal.is_dark);
+                let raw_pts: Vec<[f64; 2]> = slot
+                    .samples
+                    .iter()
+                    .filter_map(|s| {
+                        let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
+                        Some([(s.elapsed_hours * x_scale).max(0.0), ((cv - c0) / c0) * 1e6])
+                    })
+                    .collect();
+                stack1_traces.push((format!("{} Raw", slot.label), raw_pts, col, false));
+
+                if is_cal72_key
+                    && app.cal72_show_temp_decoupled
+                    && slot.analysis.temp_compensated_trace.len() >= 2
+                {
+                    let comp_pts: Vec<[f64; 2]> = slot
+                        .analysis
+                        .temp_compensated_trace
+                        .iter()
+                        .map(|&(eh, c_ppm)| [(eh * x_scale).max(0.0), c_ppm])
+                        .collect();
+                    stack1_traces.push((format!("{} Temp-Norm", slot.label), comp_pts, col, true));
+                }
+            }
+
+            let drift_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                interactive_plot("cal72_stack_drift", nonce)
+                    .height(h_drift)
+                    .grid_spacing(18.0..=42.0)
+                    .y_axis_min_width(54.0)
+                    .link_axis(time_link, [true, false])
+                    .y_axis_label("Δ ppm")
+                    .show(ui, |plot_ui| {
+                        apply_time_plot_zoom_and_bounds(
+                            plot_ui,
+                            "cal72_stack_drift",
+                            nonce,
+                            (0.0, max_x_padded),
+                            (min_y_obs - y_pad_obs, max_y_obs + y_pad_obs),
+                            preset_x,
+                            preset_y,
+                        );
+                        plot_ui.hline(
+                            HLine::new(0.0)
+                                .color(pal.border_strong)
+                                .style(LineStyle::Dashed { length: 4.0 }),
+                        );
+                        if app.cal72_show_sn18a_cone && max_x > 0.0 {
+                            let max_days = if app.cal72_plot_x_days {
+                                max_x
+                            } else {
+                                max_x / 24.0
+                            };
+                            let bound = app.cal72_drift_limit_ppm_day * max_days;
+                            plot_ui.polygon(
+                                Polygon::new(PlotPoints::from(vec![
+                                    [0.0, 0.0],
+                                    [max_x, bound],
+                                    [max_x, -bound],
+                                ]))
+                                .fill_color(
+                                    pal.bad.gamma_multiply(if pal.is_dark { 0.09 } else { 0.07 }),
+                                )
+                                .stroke(egui::Stroke::NONE),
+                            );
+                            plot_ui.line(
+                                Line::new(vec![[0.0, 0.0], [max_x, bound]])
+                                    .color(pal.bad)
+                                    .width(1.3_f32)
+                                    .style(LineStyle::Dotted { spacing: 5.0 }),
+                            );
+                            plot_ui.line(
+                                Line::new(vec![[0.0, 0.0], [max_x, -bound]])
+                                    .color(pal.bad)
+                                    .width(1.3_f32)
+                                    .style(LineStyle::Dotted { spacing: 5.0 }),
+                            );
                         }
-                        let Some(c0) = slot
-                            .samples
+
+                        for (lbl, pts, col, is_comp) in &stack1_traces {
+                            if *is_comp {
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(pts, 450))
+                                        .name(lbl.clone())
+                                        .color(*col)
+                                        .width(2.2_f32)
+                                        .style(LineStyle::Dashed { length: 6.0 }),
+                                );
+                            } else {
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(pts, 450))
+                                        .name(lbl.clone())
+                                        .color(col.gamma_multiply(
+                                            if is_cal72_key && app.cal72_show_temp_decoupled {
+                                                0.62
+                                            } else {
+                                                1.0
+                                            },
+                                        ))
+                                        .width(1.8_f32),
+                                );
+                                if pts.len() <= 120 {
+                                    plot_ui.points(
+                                        Points::new(pts.clone())
+                                            .color(*col)
+                                            .radius(3.1_f32)
+                                            .shape(MarkerShape::Circle),
+                                    );
+                                }
+                            }
+                        }
+
+                        let snap_refs: Vec<SnapSeries<'_>> = stack1_traces
                             .iter()
-                            .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
-                            .filter(|v| v.abs() > 1e-15)
-                        else {
-                            continue;
-                        };
-                        let col = Self::slot_color(i, pal.is_dark);
-                        let raw_pts: Vec<[f64; 2]> = slot
-                            .samples
-                            .iter()
-                            .filter_map(|s| {
-                                let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
-                                Some([s.elapsed_hours * x_scale, ((cv - c0) / c0) * 1e6])
+                            .map(|(lbl, pts, col, _)| SnapSeries {
+                                name: lbl.as_str(),
+                                points: pts.as_slice(),
+                                color: *col,
                             })
                             .collect();
-                        let dec_raw = decimate_minmax_pts(&raw_pts, 450);
-                        plot_ui.line(
-                            Line::new(dec_raw)
-                                .name(format!("{} Raw", slot.label))
-                                .color(col.gamma_multiply(
-                                    if is_cal72_key && app.cal72_show_temp_decoupled {
-                                        0.62
-                                    } else {
-                                        1.0
-                                    },
-                                ))
-                                .width(1.8_f32),
-                        );
-                        if raw_pts.len() <= 120 {
-                            plot_ui.points(
-                                Points::new(raw_pts)
-                                    .color(col)
-                                    .radius(3.1_f32)
-                                    .shape(MarkerShape::Circle),
-                            );
-                        }
-
-                        if is_cal72_key
-                            && app.cal72_show_temp_decoupled
-                            && slot.analysis.temp_compensated_trace.len() >= 2
-                        {
-                            let comp_pts: Vec<[f64; 2]> = slot
-                                .analysis
-                                .temp_compensated_trace
-                                .iter()
-                                .map(|&(eh, c_ppm)| [eh * x_scale, c_ppm])
-                                .collect();
-                            plot_ui.line(
-                                Line::new(decimate_minmax_pts(&comp_pts, 450))
-                                    .name(format!("{} Temp-Norm", slot.label))
-                                    .color(col)
-                                    .width(2.2_f32)
-                                    .style(LineStyle::Dashed { length: 6.0 }),
-                            );
-                        }
-                    }
-                });
+                        snap_plot_cursor(plot_ui, pal, &snap_refs)
+                    })
+            });
+            show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
+                format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+            });
 
             ui.add_space(5.0);
 
@@ -1177,62 +1310,90 @@ impl Cal72MonitorPanel {
                 .strong()
                 .color(pal.text_primary),
             );
-            interactive_plot("cal72_stack_temp", nonce)
-                .height(92.0)
-                .grid_spacing(18.0..=40.0)
-                .y_axis_min_width(54.0)
-                .link_cursor(time_link, [true, false])
-                .link_axis(time_link, [true, false])
-                .y_axis_label("°C")
-                .show(ui, |plot_ui| {
-                    apply_plot_zoom_and_preset_bounds(
+
+            type TempTraceEntry = (String, Vec<[f64; 2]>, Color32, Option<f64>, bool);
+            let mut stack2_traces: Vec<TempTraceEntry> = Vec::new();
+            for (i, slot) in app.cal72_slots.iter().enumerate() {
+                if !slot.visible_on_plot || slot.samples.is_empty() {
+                    continue;
+                }
+                let col = Self::slot_color(i, pal.is_dark);
+                let t_pts: Vec<[f64; 2]> = slot
+                    .samples
+                    .iter()
+                    .map(|s| [(s.elapsed_hours * x_scale).max(0.0), s.temp_c])
+                    .collect();
+                stack2_traces.push((
+                    format!("{} TEMP?", slot.label),
+                    t_pts,
+                    col,
+                    slot.analysis.modal_temp_c,
+                    i == app.cal72_selected_slot_idx,
+                ));
+            }
+
+            let temp_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                let mut plt = interactive_plot("cal72_stack_temp", nonce)
+                    .height(h_temp)
+                    .grid_spacing(18.0..=40.0)
+                    .y_axis_min_width(54.0)
+                    .link_axis(time_link, [true, false])
+                    .y_axis_label("°C");
+                if !any_noise_data {
+                    plt = plt.x_axis_label(x_label);
+                }
+                plt.show(ui, |plot_ui| {
+                    apply_time_plot_zoom_and_bounds(
                         plot_ui,
                         "cal72_stack_temp",
                         nonce,
-                        (0.0, max_x),
-                        (30.0, 45.0),
+                        (0.0, max_x_padded),
+                        (min_temp_obs - temp_pad_obs, max_temp_obs + temp_pad_obs),
                         preset_x,
                         None,
                     );
-                    for (i, slot) in app.cal72_slots.iter().enumerate() {
-                        if !slot.visible_on_plot || slot.samples.is_empty() {
-                            continue;
-                        }
-                        let col = Self::slot_color(i, pal.is_dark);
-                        let t_pts: Vec<[f64; 2]> = slot
-                            .samples
-                            .iter()
-                            .map(|s| [s.elapsed_hours * x_scale, s.temp_c])
-                            .collect();
+                    for (lbl, t_pts, col, modal_opt, is_focus) in &stack2_traces {
                         plot_ui.line(
-                            Line::new(decimate_minmax_pts(&t_pts, 450))
-                                .name(format!("{} TEMP?", slot.label))
-                                .color(col)
+                            Line::new(decimate_minmax_pts(t_pts, 450))
+                                .name(lbl.clone())
+                                .color(*col)
                                 .width(1.9_f32),
                         );
-                        if let Some(modal_t) = slot.analysis.modal_temp_c {
-                            if i == app.cal72_selected_slot_idx {
+                        if t_pts.len() <= 120 {
+                            plot_ui.points(
+                                Points::new(t_pts.clone())
+                                    .color(*col)
+                                    .radius(2.8_f32)
+                                    .shape(MarkerShape::Circle),
+                            );
+                        }
+                        if *is_focus {
+                            if let Some(modal_t) = modal_opt {
                                 plot_ui.hline(
-                                    HLine::new(modal_t)
-                                        .name(format!("{} Modal ({modal_t:.1} °C)", slot.label))
-                                        .color(col)
+                                    HLine::new(*modal_t)
+                                        .color(*col)
                                         .style(LineStyle::Dotted { spacing: 5.0 }),
                                 );
                             }
                         }
                     }
-                });
 
-            // Only show Stack 3 when at least one slot actually recorded front-short noise/linearity data!
-            let any_noise_data = app.cal72_slots.iter().any(|s| {
-                s.visible_on_plot
-                    && s.samples.iter().any(|p| {
-                        p.rms_noise_ppm.is_some()
-                            || p.nplc1_vs_100_ppm.is_some()
-                            || p.allan_dev_ppm.is_some()
-                    })
+                    let snap_refs: Vec<SnapSeries<'_>> = stack2_traces
+                        .iter()
+                        .map(|(lbl, pts, col, _, _)| SnapSeries {
+                            name: lbl.as_str(),
+                            points: pts.as_slice(),
+                            color: *col,
+                        })
+                        .collect();
+                    snap_plot_cursor(plot_ui, pal, &snap_refs)
+                })
+            });
+            show_snapped_hover_tooltip(temp_resp.response, pal, temp_resp.inner, |x, y| {
+                format!("Elapsed = {x:.3} {x_unit_lbl}\nTEMP? = {y:.2} °C")
             });
 
+            // Only show Stack 3 when at least one slot actually recorded front-short noise/linearity data!
             if any_noise_data {
                 ui.add_space(5.0);
                 ui.horizontal(|ui| {
@@ -1258,82 +1419,114 @@ impl Cal72MonitorPanel {
                     1 => "Δ ppm",
                     _ => "σy ppm",
                 };
-                interactive_plot("cal72_stack_noise", nonce)
-                    .height(92.0)
-                    .grid_spacing(18.0..=40.0)
-                    .y_axis_min_width(54.0)
-                    .link_cursor(time_link, [true, false])
-                    .link_axis(time_link, [true, false])
-                    .x_axis_label(x_label)
-                    .y_axis_label(y3_lbl)
-                    .show(ui, |plot_ui| {
-                        apply_plot_zoom_and_preset_bounds(
-                            plot_ui,
-                            "cal72_stack_noise",
-                            nonce,
-                            (0.0, max_x),
-                            (-0.3, 0.3),
-                            preset_x,
-                            None,
-                        );
-                        if app.cal72_noise_submode == 0 {
-                            plot_ui.hline(
-                                HLine::new(NOISE_WATCH_NPLC100_PPM)
-                                    .name("0.025 ppm Watch (250 nV)")
-                                    .color(pal.weak)
-                                    .style(LineStyle::Dashed { length: 5.0 }),
-                            );
-                        } else if app.cal72_noise_submode == 1 {
-                            plot_ui.hline(
-                                HLine::new(APERTURE_OFFSET_WATCH_PPM)
-                                    .name("+0.25 ppm Linearity Watch")
-                                    .color(pal.weak)
-                                    .style(LineStyle::Dashed { length: 5.0 }),
-                            );
-                            plot_ui.hline(
-                                HLine::new(-APERTURE_OFFSET_WATCH_PPM)
-                                    .name("-0.25 ppm Linearity Watch")
-                                    .color(pal.weak)
-                                    .style(LineStyle::Dashed { length: 5.0 }),
-                            );
-                        }
+                let mut stack3_traces: Vec<(String, Vec<[f64; 2]>, Color32)> = Vec::new();
+                let mut min_n_y = if app.cal72_noise_submode == 1 {
+                    -APERTURE_OFFSET_WATCH_PPM
+                } else {
+                    0.0
+                };
+                let mut max_n_y = if app.cal72_noise_submode == 1 {
+                    APERTURE_OFFSET_WATCH_PPM
+                } else {
+                    NOISE_WATCH_NPLC100_PPM * 1.3
+                };
+                for (i, slot) in app.cal72_slots.iter().enumerate() {
+                    if !slot.visible_on_plot || slot.samples.is_empty() {
+                        continue;
+                    }
+                    let col = Self::slot_color(i, pal.is_dark);
+                    let pts: Vec<[f64; 2]> = slot
+                        .samples
+                        .iter()
+                        .filter_map(|s| {
+                            let y = match app.cal72_noise_submode {
+                                0 => s.rms_noise_ppm?,
+                                1 => s.nplc1_vs_100_ppm?,
+                                _ => s.allan_dev_ppm?,
+                            };
+                            min_n_y = min_n_y.min(y);
+                            max_n_y = max_n_y.max(y);
+                            Some([(s.elapsed_hours * x_scale).max(0.0), y])
+                        })
+                        .collect();
+                    if !pts.is_empty() {
+                        stack3_traces.push((slot.label.clone(), pts, col));
+                    }
+                }
+                let n_pad = ((max_n_y - min_n_y) * 0.16).max(0.005);
 
-                        for (i, slot) in app.cal72_slots.iter().enumerate() {
-                            if !slot.visible_on_plot || slot.samples.is_empty() {
-                                continue;
+                let noise_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                    interactive_plot("cal72_stack_noise", nonce)
+                        .height(h_noise)
+                        .grid_spacing(18.0..=40.0)
+                        .y_axis_min_width(54.0)
+                        .link_axis(time_link, [true, false])
+                        .x_axis_label(x_label)
+                        .y_axis_label(y3_lbl)
+                        .show(ui, |plot_ui| {
+                            apply_time_plot_zoom_and_bounds(
+                                plot_ui,
+                                "cal72_stack_noise",
+                                nonce,
+                                (0.0, max_x_padded),
+                                (min_n_y - n_pad, max_n_y + n_pad),
+                                preset_x,
+                                None,
+                            );
+                            if app.cal72_noise_submode == 0 {
+                                plot_ui.hline(
+                                    HLine::new(NOISE_WATCH_NPLC100_PPM)
+                                        .name("0.025 ppm Watch (250 nV)")
+                                        .color(pal.weak)
+                                        .style(LineStyle::Dashed { length: 5.0 }),
+                                );
+                            } else if app.cal72_noise_submode == 1 {
+                                plot_ui.hline(
+                                    HLine::new(APERTURE_OFFSET_WATCH_PPM)
+                                        .name("+0.25 ppm Linearity Watch")
+                                        .color(pal.weak)
+                                        .style(LineStyle::Dashed { length: 5.0 }),
+                                );
+                                plot_ui.hline(
+                                    HLine::new(-APERTURE_OFFSET_WATCH_PPM)
+                                        .name("-0.25 ppm Linearity Watch")
+                                        .color(pal.weak)
+                                        .style(LineStyle::Dashed { length: 5.0 }),
+                                );
                             }
-                            let col = Self::slot_color(i, pal.is_dark);
-                            let pts: Vec<[f64; 2]> = slot
-                                .samples
-                                .iter()
-                                .filter_map(|s| {
-                                    let y = match app.cal72_noise_submode {
-                                        0 => s.rms_noise_ppm?,
-                                        1 => s.nplc1_vs_100_ppm?,
-                                        _ => s.allan_dev_ppm?,
-                                    };
-                                    Some([s.elapsed_hours * x_scale, y])
-                                })
-                                .collect();
-                            if !pts.is_empty() {
+
+                            for (lbl, pts, col) in &stack3_traces {
                                 plot_ui.line(
                                     Line::new(pts.clone())
-                                        .name(slot.label.clone())
-                                        .color(col)
+                                        .name(lbl.clone())
+                                        .color(*col)
                                         .width(1.9_f32),
                                 );
                                 plot_ui.points(
-                                    Points::new(pts)
-                                        .color(col)
+                                    Points::new(pts.clone())
+                                        .color(*col)
                                         .radius(3.4_f32)
                                         .shape(MarkerShape::Diamond),
                                 );
                             }
-                        }
-                    });
+
+                            let snap_refs: Vec<SnapSeries<'_>> = stack3_traces
+                                .iter()
+                                .map(|(lbl, pts, col)| SnapSeries {
+                                    name: lbl.as_str(),
+                                    points: pts.as_slice(),
+                                    color: *col,
+                                })
+                                .collect();
+                            snap_plot_cursor(plot_ui, pal, &snap_refs)
+                        })
+                });
+                show_snapped_hover_tooltip(noise_resp.response, pal, noise_resp.inner, |x, y| {
+                    format!("Elapsed = {x:.3} {x_unit_lbl}\n{y3_lbl} = {y:.4}")
+                });
             }
 
-            // --- STACK 4: Detrended CAL? 72 vs TEMP? Scatter & Tempco Fit ---
+            // --- STACK 4: Detrended Constant vs TEMP? Scatter & Tempco Fit ---
             if app.cal72_show_tempco_scatter {
                 ui.add_space(6.0);
                 ui.label(
@@ -1344,62 +1537,96 @@ impl Cal72MonitorPanel {
                     .strong()
                     .color(pal.text_primary),
                 );
-                interactive_plot("cal72_stack_tempco_scatter", nonce)
-                    .height(145.0)
-                    .x_axis_label("Internal Temperature TEMP? (°C)")
-                    .y_axis_label("Time-Detrended Δ ppm")
-                    .show(ui, |plot_ui| {
-                        apply_plot_zoom_and_preset_bounds(
-                            plot_ui,
-                            "cal72_stack_tempco_scatter",
-                            nonce,
-                            (30.0, 45.0),
-                            (min_y_obs * 1.15, max_y_obs * 1.15),
-                            None,
-                            preset_y,
-                        );
-                        for (i, slot) in app.cal72_slots.iter().enumerate() {
-                            if !slot.visible_on_plot || slot.samples.is_empty() {
-                                continue;
-                            }
-                            let col = Self::slot_color(i, pal.is_dark);
-                            let alpha = slot.analysis.temp_decoupled_ppm_per_day.unwrap_or(0.0);
-                            let scatter: Vec<[f64; 2]> = slot
-                                .samples
-                                .iter()
-                                .map(|s| {
-                                    let detrended = s.cal72_ppm - alpha * (s.elapsed_hours / 24.0);
-                                    [s.temp_c, detrended]
-                                })
-                                .collect();
-                            plot_ui.points(
-                                Points::new(scatter.clone())
-                                    .name(format!("{} Detrended", slot.label))
-                                    .color(col)
-                                    .radius(4.2_f32),
+
+                type ScatterTraceEntry =
+                    (String, Vec<[f64; 2]>, Color32, Option<([f64; 2], [f64; 2])>);
+                let mut stack4_traces: Vec<ScatterTraceEntry> = Vec::new();
+                let mut sc_min_y = -0.15_f64;
+                let mut sc_max_y = 0.15_f64;
+                for (i, slot) in app.cal72_slots.iter().enumerate() {
+                    if !slot.visible_on_plot || slot.samples.is_empty() {
+                        continue;
+                    }
+                    let col = Self::slot_color(i, pal.is_dark);
+                    let alpha = slot.analysis.temp_decoupled_ppm_per_day.unwrap_or(0.0);
+                    let scatter: Vec<[f64; 2]> = slot
+                        .samples
+                        .iter()
+                        .map(|s| {
+                            let detrended = s.cal72_ppm - alpha * (s.elapsed_hours / 24.0);
+                            sc_min_y = sc_min_y.min(detrended);
+                            sc_max_y = sc_max_y.max(detrended);
+                            [s.temp_c, detrended]
+                        })
+                        .collect();
+                    let fit_seg = if let (Some(beta), Some(min_t), Some(max_t), Some(modal_t)) = (
+                        slot.analysis.tempco_ppm_per_c,
+                        slot.analysis.min_temp_c,
+                        slot.analysis.max_temp_c,
+                        slot.analysis.modal_temp_c,
+                    ) {
+                        if (max_t - min_t) >= 0.15 && !scatter.is_empty() {
+                            let mean_y = scatter.iter().map(|p| p[1]).sum::<f64>()
+                                / (scatter.len() as f64);
+                            let y_lo = mean_y + beta * (min_t - modal_t);
+                            let y_hi = mean_y + beta * (max_t - modal_t);
+                            Some(([min_t, y_lo], [max_t, y_hi]))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    stack4_traces.push((format!("{} Detrended", slot.label), scatter, col, fit_seg));
+                }
+                let sc_pad_y = ((sc_max_y - sc_min_y) * 0.15).max(0.06);
+
+                let sc_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                    interactive_plot("cal72_stack_tempco_scatter", nonce)
+                        .height(h_scatter)
+                        .x_axis_label("Internal Temperature TEMP? (°C)")
+                        .y_axis_label("Time-Detrended Δ ppm")
+                        .show(ui, |plot_ui| {
+                            apply_plot_zoom_and_preset_bounds(
+                                plot_ui,
+                                "cal72_stack_tempco_scatter",
+                                nonce,
+                                (min_temp_obs - temp_pad_obs, max_temp_obs + temp_pad_obs),
+                                (sc_min_y - sc_pad_y, sc_max_y + sc_pad_y),
+                                None,
+                                preset_y,
                             );
-                            if let (Some(beta), Some(min_t), Some(max_t), Some(modal_t)) = (
-                                slot.analysis.tempco_ppm_per_c,
-                                slot.analysis.min_temp_c,
-                                slot.analysis.max_temp_c,
-                                slot.analysis.modal_temp_c,
-                            ) {
-                                if (max_t - min_t) >= 0.15 {
-                                    let mean_y = scatter.iter().map(|p| p[1]).sum::<f64>()
-                                        / (scatter.len() as f64);
-                                    let y_lo = mean_y + beta * (min_t - modal_t);
-                                    let y_hi = mean_y + beta * (max_t - modal_t);
+                            for (lbl, scatter, col, fit_seg) in &stack4_traces {
+                                plot_ui.points(
+                                    Points::new(scatter.clone())
+                                        .name(lbl.clone())
+                                        .color(*col)
+                                        .radius(4.2_f32),
+                                );
+                                if let Some((p0, p1)) = fit_seg {
                                     plot_ui.line(
-                                        Line::new(vec![[min_t, y_lo], [max_t, y_hi]])
-                                            .name(format!("{} Fit ({beta:+.2} ppm/°C)", slot.label))
-                                            .color(col)
+                                        Line::new(vec![*p0, *p1])
+                                            .color(*col)
                                             .width(1.8_f32)
                                             .style(LineStyle::Dashed { length: 5.0 }),
                                     );
                                 }
                             }
-                        }
-                    });
+
+                            let snap_refs: Vec<SnapSeries<'_>> = stack4_traces
+                                .iter()
+                                .map(|(lbl, pts, col, _)| SnapSeries {
+                                    name: lbl.as_str(),
+                                    points: pts.as_slice(),
+                                    color: *col,
+                                })
+                                .collect();
+                            snap_plot_cursor(plot_ui, pal, &snap_refs)
+                        })
+                });
+                show_snapped_hover_tooltip(sc_resp.response, pal, sc_resp.inner, |x, y| {
+                    format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
+                });
             }
         });
     }
@@ -1417,8 +1644,25 @@ impl Cal72MonitorPanel {
         } else {
             "Elapsed Time (Hours)"
         };
-        let preset_y = app.cal72_y_scale_preset.map(|sp| (-sp, sp));
+        let x_unit_lbl = if app.cal72_plot_x_days { "d" } else { "h" };
+        let preset_y = if app.cal72_custom_y_enabled {
+            Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
+        } else {
+            app.cal72_y_scale_preset.map(|sp| (-sp, sp))
+        };
+        let preset_x = app
+            .cal72_custom_x_enabled
+            .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
         let mut open_idx: Option<usize> = None;
+
+        let n_vis = app
+            .cal72_slots
+            .iter()
+            .filter(|s| s.visible_on_plot && (s.enabled || !s.samples.is_empty()))
+            .count()
+            .max(1);
+        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+        let per_card_plot_h = ((avail_h - (n_vis as f32) * 54.0) / (n_vis as f32)).max(170.0);
 
         for i in 0..app.cal72_slots.len() {
             if !app.cal72_slots[i].visible_on_plot {
@@ -1444,7 +1688,7 @@ impl Cal72MonitorPanel {
                         ui.painter().circle_filled(r.center(), 5.0, col);
                         ui.label(
                             RichText::new(format!(
-                                "{} — {}",
+                                "{} — {} Stability",
                                 slot.label,
                                 constant_short_title(&app.cal72_monitor_constant_key)
                             ))
@@ -1496,11 +1740,27 @@ impl Cal72MonitorPanel {
                         .iter()
                         .filter_map(|s| {
                             let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
-                            Some([s.elapsed_hours * x_scale, ((cv - c0) / c0) * 1e6])
+                            Some([(s.elapsed_hours * x_scale).max(0.0), ((cv - c0) / c0) * 1e6])
                         })
                         .collect();
+                    let comp_pts: Vec<[f64; 2]> =
+                        if app.cal72_monitor_constant_key.eq_ignore_ascii_case("CAL72")
+                            && app.cal72_show_temp_decoupled
+                            && a.temp_compensated_trace.len() >= 2
+                        {
+                            a.temp_compensated_trace
+                                .iter()
+                                .map(|&(eh, cp)| [(eh * x_scale).max(0.0), cp])
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                     let max_x = raw_pts.last().map(|p| p[0]).unwrap_or(0.0).max(0.1);
-                    let max_abs_y = raw_pts.iter().map(|p| p[1].abs()).fold(0.1_f64, f64::max);
+                    let max_abs_y = raw_pts
+                        .iter()
+                        .chain(comp_pts.iter())
+                        .map(|p| p[1].abs())
+                        .fold(0.1_f64, f64::max);
 
                     let unit_plot_ids = [
                         "cal72_unit_card_plot_0",
@@ -1513,86 +1773,103 @@ impl Cal72MonitorPanel {
                         "cal72_unit_card_plot_7",
                     ];
                     let pid = unit_plot_ids[i % unit_plot_ids.len()];
-                    interactive_plot(pid, nonce)
-                        .height(92.0)
-                        .grid_spacing(18.0..=38.0)
-                        .y_axis_min_width(52.0)
-                        .link_cursor(time_link, [true, false])
-                        .link_axis(time_link, [true, false])
-                        .x_axis_label(x_lbl)
-                        .y_axis_label("Δ ppm")
-                        .show(ui, |plot_ui| {
-                            apply_plot_zoom_and_preset_bounds(
-                                plot_ui,
-                                pid,
-                                nonce,
-                                (0.0, max_x),
-                                (-max_abs_y * 1.15, max_abs_y * 1.15),
-                                None,
-                                preset_y,
-                            );
-                            plot_ui.hline(
-                                HLine::new(0.0)
-                                    .color(pal.border_strong)
-                                    .style(LineStyle::Dashed { length: 4.0 }),
-                            );
-                            let max_d = if app.cal72_plot_x_days {
-                                max_x
-                            } else {
-                                max_x / 24.0
-                            };
-                            let bound = app.cal72_drift_limit_ppm_day * max_d;
-                            if app.cal72_show_sn18a_cone && max_x > 0.0 && max_abs_y >= 0.25 * bound
-                            {
-                                plot_ui.polygon(
-                                    Polygon::new(PlotPoints::from(vec![
-                                        [0.0, 0.0],
-                                        [max_x, bound],
-                                        [max_x, -bound],
-                                    ]))
-                                    .fill_color(pal.bad.gamma_multiply(0.07))
-                                    .stroke(egui::Stroke::NONE),
+                    let raw_lbl = format!("{} Raw", slot.label);
+                    let comp_lbl = format!("{} Temp-Norm", slot.label);
+
+                    let card_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                        interactive_plot(pid, nonce)
+                            .height(per_card_plot_h)
+                            .grid_spacing(18.0..=38.0)
+                            .y_axis_min_width(52.0)
+                            .link_axis(time_link, [true, false])
+                            .x_axis_label(x_lbl)
+                            .y_axis_label("Δ ppm")
+                            .show(ui, |plot_ui| {
+                                apply_time_plot_zoom_and_bounds(
+                                    plot_ui,
+                                    pid,
+                                    nonce,
+                                    (0.0, max_x * 1.02),
+                                    (-max_abs_y * 1.15, max_abs_y * 1.15),
+                                    preset_x,
+                                    preset_y,
                                 );
-                                plot_ui.line(
-                                    Line::new(vec![[0.0, 0.0], [max_x, bound]])
-                                        .color(pal.bad.gamma_multiply(0.75))
-                                        .width(1.1_f32)
-                                        .style(LineStyle::Dotted { spacing: 5.0 }),
+                                plot_ui.hline(
+                                    HLine::new(0.0)
+                                        .color(pal.border_strong)
+                                        .style(LineStyle::Dashed { length: 4.0 }),
                                 );
-                                plot_ui.line(
-                                    Line::new(vec![[0.0, 0.0], [max_x, -bound]])
-                                        .color(pal.bad.gamma_multiply(0.75))
-                                        .width(1.1_f32)
-                                        .style(LineStyle::Dotted { spacing: 5.0 }),
-                                );
-                            }
-                            if !raw_pts.is_empty() {
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&raw_pts, 300))
-                                        .color(col.gamma_multiply(0.65))
-                                        .width(1.6_f32),
-                                );
-                                if raw_pts.len() <= 100 {
-                                    plot_ui.points(Points::new(raw_pts).color(col).radius(2.8_f32));
+                                let max_d = if app.cal72_plot_x_days {
+                                    max_x
+                                } else {
+                                    max_x / 24.0
+                                };
+                                let bound = app.cal72_drift_limit_ppm_day * max_d;
+                                if app.cal72_show_sn18a_cone
+                                    && max_x > 0.0
+                                    && max_abs_y >= 0.25 * bound
+                                {
+                                    plot_ui.polygon(
+                                        Polygon::new(PlotPoints::from(vec![
+                                            [0.0, 0.0],
+                                            [max_x, bound],
+                                            [max_x, -bound],
+                                        ]))
+                                        .fill_color(pal.bad.gamma_multiply(0.07))
+                                        .stroke(egui::Stroke::NONE),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![[0.0, 0.0], [max_x, bound]])
+                                            .color(pal.bad.gamma_multiply(0.75))
+                                            .width(1.1_f32)
+                                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![[0.0, 0.0], [max_x, -bound]])
+                                            .color(pal.bad.gamma_multiply(0.75))
+                                            .width(1.1_f32)
+                                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                                    );
                                 }
-                            }
-                            if app.cal72_monitor_constant_key.eq_ignore_ascii_case("CAL72")
-                                && app.cal72_show_temp_decoupled
-                                && a.temp_compensated_trace.len() >= 2
-                            {
-                                let comp_pts: Vec<[f64; 2]> = a
-                                    .temp_compensated_trace
-                                    .iter()
-                                    .map(|&(eh, cp)| [eh * x_scale, cp])
-                                    .collect();
-                                plot_ui.line(
-                                    Line::new(decimate_minmax_pts(&comp_pts, 300))
-                                        .color(col)
-                                        .width(2.0_f32)
-                                        .style(LineStyle::Dashed { length: 6.0 }),
-                                );
-                            }
-                        });
+                                if !raw_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&raw_pts, 300))
+                                            .color(col.gamma_multiply(0.65))
+                                            .width(1.6_f32),
+                                    );
+                                    if raw_pts.len() <= 100 {
+                                        plot_ui.points(
+                                            Points::new(raw_pts.clone()).color(col).radius(2.8_f32),
+                                        );
+                                    }
+                                }
+                                if !comp_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(decimate_minmax_pts(&comp_pts, 300))
+                                            .color(col)
+                                            .width(2.0_f32)
+                                            .style(LineStyle::Dashed { length: 6.0 }),
+                                    );
+                                }
+
+                                let mut snap_list = vec![SnapSeries {
+                                    name: &raw_lbl,
+                                    points: &raw_pts,
+                                    color: col,
+                                }];
+                                if !comp_pts.is_empty() {
+                                    snap_list.push(SnapSeries {
+                                        name: &comp_lbl,
+                                        points: &comp_pts,
+                                        color: col,
+                                    });
+                                }
+                                snap_plot_cursor(plot_ui, pal, &snap_list)
+                            })
+                    });
+                    show_snapped_hover_tooltip(card_resp.response, pal, card_resp.inner, |x, y| {
+                        format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                    });
                 });
             ui.add_space(5.0);
         }

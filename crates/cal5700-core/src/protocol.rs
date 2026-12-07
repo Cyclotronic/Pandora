@@ -3,9 +3,16 @@
 
 use crate::{
     cal72_monitor::{Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis},
-    manual_specs::{CalInterval, Meter3458ARefTier},
+    manual_specs::{
+        dmm_3458a_aligned_verify_points, AlignedVerifyPoint, CalInterval, Meter3458ARefTier,
+        VerificationPointProfile, ACI_VERIFY, ACV_3_23, DCI_VERIFY, DCV_3_18, OHM_3_16,
+    },
     CableHarnessMode, CalibrationPhase, CalibratorBackupManifest, OperationMode, SampleBurstStats,
     SpecGrade, WiringGroup,
+};
+pub use cal5700_instruments::fluke5700::{
+    append_calcheck_csv, load_calcheck_csv, CalCheckExecution, CalCheckHistoryRow,
+    CalCheckShiftEntry, CurrentPostSelection,
 };
 use cal5700_instruments::{
     hp3458a::Meter3458ABackup, CalFunction, CalibratorLiveState, CalibratorModel,
@@ -14,7 +21,8 @@ use cal5700_instruments::{
 use cal5700_transport::{BusEvent, EndpointConfig};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 fn default_io_timeout_secs() -> u64 {
     12
@@ -22,6 +30,264 @@ fn default_io_timeout_secs() -> u64 {
 
 fn default_ocomp_delay_secs() -> f64 {
     0.2
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_env_sensor_host() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_env_sensor_port() -> u16 {
+    10001
+}
+
+/// Calibrator instrument family supported across `57xxCal` and `DatronCal`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CalibratorFamily {
+    #[default]
+    Fluke57xx,
+    Datron4808,
+    Datron4708,
+}
+
+impl CalibratorFamily {
+    pub const ALL: [Self; 3] = [Self::Fluke57xx, Self::Datron4808, Self::Datron4708];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fluke57xx => "Fluke 5700A / 5720A / 5730A",
+            Self::Datron4808 => "Datron / Wavetek 4808",
+            Self::Datron4708 => "Datron / Wavetek 4708",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Fluke57xx => "Fluke 57xx",
+            Self::Datron4808 => "Datron 4808",
+            Self::Datron4708 => "Datron 4708",
+        }
+    }
+
+    pub const fn is_datron(self) -> bool {
+        matches!(self, Self::Datron4808 | Self::Datron4708)
+    }
+}
+
+/// Operator selection for the calibrator current output terminal (`CUR_POST NORMAL | AUX | BOOST`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CurrentPostChoice {
+    #[default]
+    Aux,
+    Normal,
+    Boost5725A,
+}
+
+impl CurrentPostChoice {
+    pub const ALL: [Self; 3] = [Self::Aux, Self::Normal, Self::Boost5725A];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Aux => "AUX (Direct <= 2.2 A)",
+            Self::Normal => "NORMAL (OUTPUT HI)",
+            Self::Boost5725A => "5725A BOOST (11 A)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Aux => "AUX",
+            Self::Normal => "NORMAL",
+            Self::Boost5725A => "5725A",
+        }
+    }
+
+    pub const fn to_fluke_selection(self) -> CurrentPostSelection {
+        match self {
+            Self::Aux => CurrentPostSelection::Aux,
+            Self::Normal => CurrentPostSelection::Normal,
+            Self::Boost5725A => CurrentPostSelection::Boost5725A,
+        }
+    }
+}
+
+/// Optional LAN Temperature / Humidity / Barometric Pressure (THP) sensor configuration (`host:port`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EnvSensorConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_env_sensor_host")]
+    pub host: String,
+    #[serde(default = "default_env_sensor_port")]
+    pub port: u16,
+}
+
+impl Default for EnvSensorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: default_env_sensor_host(),
+            port: default_env_sensor_port(),
+        }
+    }
+}
+
+/// User-editable test point row for [`VerificationPointProfile::CustomTable`] and UI protocol previews.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EditableTestPoint {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub function: String,
+    pub range_token: String,
+    pub value: f64,
+    pub unit: String,
+    #[serde(default)]
+    pub freq_hz: f64,
+    #[serde(default)]
+    pub custom_ref_uncert_ppm: Option<f64>,
+}
+
+/// Builds a full default list of [`EditableTestPoint`] rows from either the Fluke Service Manual
+/// verification tables or TiN's `10% / 50% / 100% / 110%` 3458A-aligned tables.
+pub fn default_editable_points_for_profile(
+    profile: VerificationPointProfile,
+) -> Vec<EditableTestPoint> {
+    match profile {
+        VerificationPointProfile::Dmm3458AAligned | VerificationPointProfile::CustomTable => {
+            dmm_3458a_aligned_verify_points()
+                .into_iter()
+                .map(|p: AlignedVerifyPoint| EditableTestPoint {
+                    enabled: true,
+                    function: p.function.to_string(),
+                    range_token: p.range_token.to_string(),
+                    value: p.nominal,
+                    unit: p.unit.to_string(),
+                    freq_hz: p.freq_hz,
+                    custom_ref_uncert_ppm: None,
+                })
+                .collect()
+        }
+        VerificationPointProfile::ServiceManual => {
+            let mut out = Vec::new();
+            for r in DCV_3_18 {
+                out.push(EditableTestPoint {
+                    enabled: true,
+                    function: "DCV".to_string(),
+                    range_token: r.range_token.to_string(),
+                    value: r.nominal,
+                    unit: "V".to_string(),
+                    freq_hz: 0.0,
+                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                });
+            }
+            for r in OHM_3_16 {
+                out.push(EditableTestPoint {
+                    enabled: true,
+                    function: "OHM".to_string(),
+                    range_token: r.range_token.to_string(),
+                    value: r.nominal,
+                    unit: "OHM".to_string(),
+                    freq_hz: 0.0,
+                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                });
+            }
+            for r in ACV_3_23 {
+                out.push(EditableTestPoint {
+                    enabled: true,
+                    function: "ACV".to_string(),
+                    range_token: r.range_token.to_string(),
+                    value: r.nominal,
+                    unit: "V".to_string(),
+                    freq_hz: r.freq_hz,
+                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                });
+            }
+            for r in DCI_VERIFY {
+                out.push(EditableTestPoint {
+                    enabled: true,
+                    function: "DCI".to_string(),
+                    range_token: r.range_token.to_string(),
+                    value: r.nominal,
+                    unit: "A".to_string(),
+                    freq_hz: 0.0,
+                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                });
+            }
+            for r in ACI_VERIFY {
+                out.push(EditableTestPoint {
+                    enabled: true,
+                    function: "ACI".to_string(),
+                    range_token: r.range_token.to_string(),
+                    value: r.nominal,
+                    unit: "A".to_string(),
+                    freq_hz: r.freq_hz,
+                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                });
+            }
+            out
+        }
+    }
+}
+
+/// Aggregated lab environmental summary (`T`, `RH`, `P`) captured across a calibration session.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LabEnvSummary {
+    pub mean_temp_c: f64,
+    pub min_temp_c: f64,
+    pub max_temp_c: f64,
+    pub mean_rh_pct: f64,
+    pub mean_pressure_hpa: f64,
+    pub sample_count: usize,
+}
+
+impl LabEnvSummary {
+    /// Aggregates `env_temp_c`, `env_rh_pct`, and `env_pressure_hpa` across completed `RangePointResult`s.
+    pub fn from_results(results: &[RangePointResult]) -> Option<Self> {
+        let mut temps = Vec::new();
+        let mut rhs = Vec::new();
+        let mut pressures = Vec::new();
+        for r in results {
+            if let Some(t) = r.env_temp_c.filter(|v| v.is_finite()) {
+                temps.push(t);
+            }
+            if let Some(rh) = r.env_rh_pct.filter(|v| v.is_finite()) {
+                rhs.push(rh);
+            }
+            if let Some(p) = r.env_pressure_hpa.filter(|v| v.is_finite()) {
+                pressures.push(p);
+            }
+        }
+        if temps.is_empty() {
+            return None;
+        }
+        let n = temps.len();
+        let mean_temp_c = temps.iter().sum::<f64>() / (n as f64);
+        let min_temp_c = temps.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_temp_c = temps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mean_rh_pct = if rhs.is_empty() {
+            0.0
+        } else {
+            rhs.iter().sum::<f64>() / (rhs.len() as f64)
+        };
+        let mean_pressure_hpa = if pressures.is_empty() {
+            0.0
+        } else {
+            pressures.iter().sum::<f64>() / (pressures.len() as f64)
+        };
+        Some(Self {
+            mean_temp_c,
+            min_temp_c,
+            max_temp_c,
+            mean_rh_pct,
+            mean_pressure_hpa,
+            sample_count: n,
+        })
+    }
 }
 
 /// External standards & transfer setup uncertainties used in `OperationMode::ExtendedCalibration`.
@@ -141,6 +407,26 @@ pub struct RunConfiguration {
     /// and auto-confirms operator connection gates when `auto_confirm_gates_in_sim` is set.
     pub sim_fast_settle: bool,
     pub auto_confirm_gates_in_sim: bool,
+    #[serde(default)]
+    pub calibrator_family: CalibratorFamily,
+    #[serde(default)]
+    pub current_post: CurrentPostChoice,
+    #[serde(default)]
+    pub ext_guard_enabled: bool,
+    #[serde(default)]
+    pub custom_ref_uncert_ppm: Option<f64>,
+    #[serde(default)]
+    pub point_profile: VerificationPointProfile,
+    #[serde(default)]
+    pub custom_points: Vec<EditableTestPoint>,
+    #[serde(default)]
+    pub pre_run_calibrator_cmds: String,
+    #[serde(default)]
+    pub pre_run_meter_cmds: String,
+    #[serde(default)]
+    pub env_sensor: EnvSensorConfig,
+    #[serde(default)]
+    pub lab_env_summary: Option<LabEnvSummary>,
 }
 
 impl Default for RunConfiguration {
@@ -174,6 +460,16 @@ impl Default for RunConfiguration {
             output_dir: PathBuf::from("reports"),
             sim_fast_settle: true,
             auto_confirm_gates_in_sim: false,
+            calibrator_family: CalibratorFamily::Fluke57xx,
+            current_post: CurrentPostChoice::Aux,
+            ext_guard_enabled: false,
+            custom_ref_uncert_ppm: None,
+            point_profile: VerificationPointProfile::ServiceManual,
+            custom_points: Vec::new(),
+            pre_run_calibrator_cmds: String::new(),
+            pre_run_meter_cmds: String::new(),
+            env_sensor: EnvSensorConfig::default(),
+            lab_env_summary: None,
         }
     }
 }
@@ -247,6 +543,12 @@ pub struct LiveSampleEvent {
     pub spec_ppm: f64,
     pub tur: Option<f64>,
     pub meter_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_rh_pct: Option<f64>,
+    #[serde(default)]
+    pub env_pressure_hpa: Option<f64>,
 }
 
 /// Completed Pre/Post (or Verification-only) point record for the Results Matrix and PDF Certificate.
@@ -280,6 +582,12 @@ pub struct RangePointResult {
     pub spec_source: String,
     #[serde(default)]
     pub skipped_reason: Option<String>,
+    #[serde(default)]
+    pub env_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_rh_pct: Option<f64>,
+    #[serde(default)]
+    pub env_pressure_hpa: Option<f64>,
 }
 
 fn format_si_nominal(val: f64, unit: &str, ascii_units: bool) -> String {
@@ -456,7 +764,7 @@ impl RangePointResult {
             Some(u_ref) if u_ref.is_finite() && u_ref >= 0.0 => {
                 Some((u_ref * u_ref + u_a * u_a).sqrt())
             }
-            _ => (stats.readings.len() >= 2).then_some(u_a),
+            _ => (stats.effective_kept_count() >= 2).then_some(u_a),
         }
     }
 
@@ -593,6 +901,193 @@ impl Default for SimKnobs {
     }
 }
 
+/// Summary of an internal `CAL_CHK` (CalCheck) execution streamed back to the UI & PDF generator.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CalCheckSummary {
+    pub captured_at_utc: String,
+    pub model: String,
+    pub serial: String,
+    pub firmware: String,
+    pub cal_date: String,
+    pub zero_date: String,
+    pub cal_days: u32,
+    pub cal_temp_c: f64,
+    pub raw_report: String,
+    pub shifts: Vec<CalCheckShiftEntry>,
+    pub faults: Vec<(u16, String)>,
+    #[serde(default)]
+    pub history_csv_path: Option<PathBuf>,
+}
+
+impl From<CalCheckExecution> for CalCheckSummary {
+    fn from(exec: CalCheckExecution) -> Self {
+        Self {
+            captured_at_utc: exec.captured_at_utc,
+            model: exec.model,
+            serial: exec.serial,
+            firmware: exec.firmware,
+            cal_date: exec.cal_date,
+            zero_date: exec.zero_date,
+            cal_days: exec.cal_days,
+            cal_temp_c: exec.cal_temp_c,
+            raw_report: exec.raw_report,
+            shifts: exec.shifts,
+            faults: exec.faults,
+            history_csv_path: None,
+        }
+    }
+}
+
+/// Configuration for DAC / Amplifier INL Linearity & AC Flatness Sweeps (`-FS..+FS` or `10%..100%`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinearitySweepConfig {
+    pub function: String,
+    pub range_token: String,
+    pub full_scale_value: f64,
+    pub unit: String,
+    pub freq_hz: f64,
+    pub start_pct_fs: f64,
+    pub stop_pct_fs: f64,
+    pub step_count: usize,
+    pub randomized_order: bool,
+    pub range_lock: bool,
+    pub soak_secs: f64,
+    pub samples_per_step: usize,
+    pub reject_first_samples: usize,
+    pub nplc: f64,
+}
+
+impl Default for LinearitySweepConfig {
+    fn default() -> Self {
+        Self {
+            function: "DCV".to_string(),
+            range_token: "DC11V".to_string(),
+            full_scale_value: 10.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            start_pct_fs: -100.0,
+            stop_pct_fs: 100.0,
+            step_count: 21,
+            randomized_order: false,
+            range_lock: true,
+            soak_secs: 5.0,
+            samples_per_step: 16,
+            reject_first_samples: 4,
+            nplc: 10.0,
+        }
+    }
+}
+
+/// Completed measurement point from a Linearity / AC Flatness sweep.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinearityPointRecord {
+    pub step_index: usize,
+    pub sweep_order_index: usize,
+    pub completed_at: DateTime<Utc>,
+    pub function: String,
+    pub range_token: String,
+    pub pct_full_scale: f64,
+    pub nominal: f64,
+    pub unit: String,
+    pub freq_hz: f64,
+    pub measured_mean: f64,
+    pub measured_median: f64,
+    pub raw_error_ppm_fs: f64,
+    pub inl_residual_ppm_fs: f64,
+    pub stdev_ppm_fs: f64,
+    pub kept_samples: usize,
+    pub discarded_samples: usize,
+    #[serde(default)]
+    pub meter_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_rh_pct: Option<f64>,
+    #[serde(default)]
+    pub env_pressure_hpa: Option<f64>,
+}
+
+/// Computes ordinary least-squares straight-line INL residuals (`ppm of full_scale`) across DC sweep points
+/// (or relative deviation vs mean/1kHz reference on AC sweeps) and updates `inl_residual_ppm_fs` in place.
+pub fn compute_best_fit_inl_ppm_fs(points: &mut [LinearityPointRecord], full_scale: f64) {
+    let fs = full_scale.abs().max(1e-12);
+    if points.len() < 2 {
+        for p in points {
+            p.inl_residual_ppm_fs = 0.0;
+        }
+        return;
+    }
+    let n = points.len() as f64;
+    let x_mean = points.iter().map(|p| p.nominal).sum::<f64>() / n;
+    let y_mean = points.iter().map(|p| p.measured_mean).sum::<f64>() / n;
+    let sxx: f64 = points.iter().map(|p| (p.nominal - x_mean).powi(2)).sum();
+    if sxx > 1e-24 {
+        let sxy: f64 = points
+            .iter()
+            .map(|p| (p.nominal - x_mean) * (p.measured_mean - y_mean))
+            .sum();
+        let gain = sxy / sxx;
+        let offset = y_mean - gain * x_mean;
+        for p in points {
+            let fit = gain * p.nominal + offset;
+            p.inl_residual_ppm_fs = ((p.measured_mean - fit) / fs) * 1e6;
+        }
+    } else {
+        for p in points {
+            p.inl_residual_ppm_fs = ((p.measured_mean - y_mean) / fs) * 1e6;
+        }
+    }
+}
+
+/// Exports `LinearityPointRecord` sweep data to CSV (`,` delimiter) or xDevs-style DSV (`;` delimiter).
+pub fn export_linearity_records(
+    records: &[LinearityPointRecord],
+    path: &Path,
+    semicolon_dsv: bool,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let sep = if semicolon_dsv { ';' } else { ',' };
+    let mut w = BufWriter::new(std::fs::File::create(path)?);
+    writeln!(
+        w,
+        "step_index{sep}sweep_order_index{sep}completed_at_utc{sep}function{sep}range_token{sep}pct_full_scale{sep}nominal{sep}unit{sep}freq_hz{sep}measured_mean{sep}measured_median{sep}raw_error_ppm_fs{sep}inl_residual_ppm_fs{sep}stdev_ppm_fs{sep}kept_samples{sep}discarded_samples{sep}meter_temp_c{sep}env_temp_c{sep}env_rh_pct{sep}env_pressure_hpa"
+    )?;
+    for r in records {
+        writeln!(
+            w,
+            "{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{:.4}{sep}{:.9e}{sep}{}{sep}{:.3}{sep}{:.10e}{sep}{:.10e}{sep}{:+.4}{sep}{:+.4}{sep}{:.4}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}",
+            r.step_index,
+            r.sweep_order_index,
+            r.completed_at.to_rfc3339(),
+            r.function,
+            r.range_token,
+            r.pct_full_scale,
+            r.nominal,
+            r.unit,
+            r.freq_hz,
+            r.measured_mean,
+            r.measured_median,
+            r.raw_error_ppm_fs,
+            r.inl_residual_ppm_fs,
+            r.stdev_ppm_fs,
+            r.kept_samples,
+            r.discarded_samples,
+            r.meter_temp_c.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            r.env_temp_c.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            r.env_rh_pct.map(|v| format!("{v:.2}")).unwrap_or_default(),
+            r.env_pressure_hpa
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_default(),
+        )?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
 /// Commands sent from the `egui` UI thread (or headless integration tests) to the Engine worker.
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
@@ -704,11 +1199,22 @@ pub enum EngineCommand {
         config: Cal72MonitorConfig,
         start_immediately: bool,
     },
+    /// Execute internal `CAL_CHK` (`CalCheck`) on the calibrator in `STBY`, log shifts to
+    /// `<model>_<serial>_calcheck_history.csv`, and emit `EngineEvent::CalCheckCompleted`.
+    RunCalCheck { config: RunConfiguration },
+    /// Execute internal `*TST?` self-diagnostics on the calibrator in `STBY` and drain `FAULT?` + `EXPLAIN?`.
+    RunSelfTest { config: RunConfiguration },
+    /// Execute an automated DAC / Amplifier INL Linearity or AC Flatness sweep.
+    StartLinearitySweep {
+        config: RunConfiguration,
+        sweep: LinearitySweepConfig,
+    },
     /// Shut down the worker thread cleanly.
     Shutdown,
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     VisaResourcesDiscovered(Result<Vec<cal5700_transport::DiscoveredResource>, String>),
@@ -786,6 +1292,16 @@ pub enum EngineEvent {
         status_text: String,
         last_cycle_utc: Option<DateTime<Utc>>,
         next_due_utc: Option<DateTime<Utc>>,
+    },
+    CalCheckCompleted(CalCheckSummary),
+    SelfTestCompleted {
+        status_code: i32,
+        faults: Vec<(u16, String)>,
+    },
+    LinearityPointCompleted(LinearityPointRecord),
+    LinearitySweepCompleted {
+        records: Vec<LinearityPointRecord>,
+        aborted: bool,
     },
     Error {
         context: String,

@@ -144,15 +144,17 @@ impl PlotsPanel {
                 .measurement_uncert_ppm(active)
                 .unwrap_or(active.expanded_u_k2_ppm);
             let tot_u = r.total_uncertainty_ppm(active);
-            let rej_n = active.discarded_readings.len();
+            let kept_n = active.effective_kept_count();
+            let rej_n = active.effective_discarded_count();
             let n_note = if rej_n > 0 {
-                format!("kept {}, rej {rej_n}", active.readings.len())
+                format!("kept {kept_n}, rej {rej_n}")
             } else {
-                format!("n={}", active.readings.len())
+                format!("n={kept_n}")
             };
             ui.label(
                 RichText::new(format!(
-                    "DMM Unc: ±{u_meas:.2}  •  UUT Spec: ±{:.2}  •  Total Unc (RSS): ±{tot_u:.2} ppm ({n_note})",
+                    "Med: {:+.2}  •  DMM Unc: ±{u_meas:.2}  •  UUT Spec: ±{:.2}  •  Total Unc (RSS): ±{tot_u:.2} ppm ({n_note})",
+                    active.median_ppm,
                     r.spec_ppm,
                 ))
                 .monospace()

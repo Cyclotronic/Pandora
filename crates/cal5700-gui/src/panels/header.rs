@@ -137,7 +137,7 @@ impl HeaderPanel {
                                 ui.close_menu();
                             }
                         }
-                        AppFlavor::Cal57xx => {
+                        AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                             if ui
                                 .button(
                                     RichText::new("New Fresh Session (Clear Run Results)...")
@@ -298,8 +298,8 @@ impl HeaderPanel {
                 );
             }
 
-            if app.flavor == AppFlavor::Cal57xx {
-                // Direct visible "New Fresh Session..." button for 57xxCal
+            if app.flavor.is_calibrator_suite() {
+                // Direct visible "New Fresh Session..." button for 57xxCal and DatronCal
                 let fresh_btn = egui::Button::new(
                     RichText::new("New Fresh Session...")
                         .size(12.2)
@@ -319,9 +319,9 @@ impl HeaderPanel {
                 }
             }
 
-            // Self-contained Integrated Help button in BOTH 57xxCal and 3458aStudy
+            // Self-contained Integrated Help button in 57xxCal, DatronCal, and 3458aStudy
             let help_lbl = match app.flavor {
-                AppFlavor::Cal57xx => "Help & Wiring",
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => "Help & Wiring",
                 AppFlavor::Study3458a => "Help",
             };
             let help_btn = egui::Button::new(
@@ -638,13 +638,18 @@ impl HeaderPanel {
                             ui.set_min_height(card_h - 14.0);
                             if let Some(cs) = &app.calibrator_state {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
+                                    let cal_hdr_lbl = if cs.serial.starts_with("Datron") {
+                                        format!("{}  •  FW {}", cs.serial, cs.firmware)
+                                    } else {
+                                        format!(
                                             "{}  •  SN {}  ({})",
                                             model_display_str(cs.model),
                                             cs.serial,
                                             cs.firmware
-                                        ))
+                                        )
+                                    };
+                                    ui.label(
+                                        RichText::new(cal_hdr_lbl)
                                         .size(12.2)
                                         .strong()
                                         .color(Color32::from_rgb(203, 213, 225)),
@@ -742,9 +747,13 @@ impl HeaderPanel {
                                     }
                                 });
                             } else {
+                                let offline_title = match app.flavor {
+                                    AppFlavor::Datron4708 => "Datron / Wavetek 4708 / 4808 Calibrator",
+                                    _ => "Fluke 5700 / 5720 / 5730A Calibrator",
+                                };
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Fluke 5700 / 5720 / 5730A Calibrator")
+                                        RichText::new(offline_title)
                                             .size(12.2)
                                             .strong()
                                             .color(Color32::from_rgb(203, 213, 225)),

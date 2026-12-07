@@ -4,10 +4,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub mod datron4708;
 pub mod fluke5700;
 pub mod hp3458a;
 pub mod rom_tables;
+pub mod thp_sensor;
 pub mod units;
+
+pub use datron4708::DatronModel;
 
 /// HP 3458A offset-compensated ohms (`OCOMP`) policy for 4-wire resistance measurements.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

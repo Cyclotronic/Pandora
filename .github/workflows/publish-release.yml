@@ -82,12 +82,13 @@ jobs:
           cargo build --release --locked -p cal5700-gui --bins
           ./target/release/57xxCal${{ matrix.ext }} --smoke
           ./target/release/3458aStudy${{ matrix.ext }} --smoke
+          ./target/release/DatronCal${{ matrix.ext }} --smoke
 
       - name: Stage release assets and SHA-256 checksums
         shell: bash
         run: |
           mkdir -p bin_out
-          for bin in 57xxCal 3458aStudy; do
+          for bin in 57xxCal 3458aStudy DatronCal; do
             src="target/release/${bin}${{ matrix.ext }}"
             asset="${bin}-${{ matrix.platform_suffix }}"
             cp "$src" "bin_out/$asset"
@@ -152,11 +153,13 @@ jobs:
             ```powershell
             Get-FileHash 57xxCal-windows-amd64.exe -Algorithm SHA256
             Get-FileHash 3458aStudy-windows-amd64.exe -Algorithm SHA256
+            Get-FileHash DatronCal-windows-amd64.exe -Algorithm SHA256
             ```
 
             ```sh
             sha256sum -c 57xxCal-linux-amd64.sha256
             sha256sum -c 3458aStudy-linux-amd64.sha256
+            sha256sum -c DatronCal-linux-amd64.sha256
             ```
 
             Release binaries are unsigned, so Windows SmartScreen may warn on

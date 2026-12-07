@@ -1,15 +1,23 @@
-# 57xxCal and 3458aStudy (cal5700)
+# 57xxCal, DatronCal, and 3458aStudy (cal5700)
 
-MIT-licensed Rust desktop and headless web metrology suite providing two
+MIT-licensed Rust desktop and headless web metrology suite providing three
 standalone tools:
 
 - `57xxCal`: closed-loop range trimming, artifact transfer, multi-point
-  verification, `SHA-256` calibration EEPROM vault, vector PDF certificates, and
-  GPIB bus monitoring for Fluke 5700A, 5720A, and 5730A calibrators (plus 5725A)
-  against an HP, Agilent, or Keysight 3458A reference multimeter.
+  verification (`Service Manual` or `3458A 10%/50%/100%` aligned), `CAL_CHK`
+  long-term internal drift tracking, DAC linearity & AC flatness sweeps,
+  `SHA-256` calibration EEPROM vault, vector PDF certificates, and GPIB bus
+  monitoring for Fluke 5700A, 5720A, and 5730A calibrators (plus 5725A, 5790A,
+  and 752A) against an HP, Agilent, or Keysight 3458A (Std / Opt 002 / HFL).
+- `DatronCal`: non-SCPI IEEE-488 ("R2D2") Section 7 multi-range verification,
+  Section 8 range-by-range autocalibration (`W1`, `C0..C5`, `I`), `X0..X8`
+  calibration store vault, two-step high-voltage (`O1=`) sequencing, and DAC
+  linearity sweeps for Datron / Wavetek 4708 and 4808 Autocal Multifunction
+  Standards.
 - `3458aStudy`: continuous multi-unit HP, Agilent, and Keysight 3458A `CAL? 72`
-  and `U180` drift, temperature-coefficient, short-term noise, `NPLC` aperture
-  linearity, external log ingestion, and per-unit stability lab.
+  and `U180` stability, full `CAL? 1,1..253,1` constant snapshots, temperature
+  coefficient, short-term noise, `NPLC` aperture linearity, external log
+  ingestion, and `2x2` per-unit stability lab.
 
 Prebuilt Windows (`x86-64`) and Linux (`x86-64`) binaries with `.sha256`
 checksums are published on the
@@ -29,17 +37,19 @@ checksums are published on the
 > closed-loop `INCR` trims to `0.5%`, and guarantee `STBY` transmission after
 > timeouts.
 
-## The two tools and where they live
+## The three tools and where they live
 
-`crates/cal5700-gui` builds two self-contained single-file executables (with all
-help guides, vector diagrams, web UI assets, and service installers compiled in)
-so Fluke calibrator adjustment/verification and long-running 3458A stability
-studies stay separated in their own windows and configuration files:
+`crates/cal5700-gui` builds three self-contained single-file executables (with
+all help guides, vector diagrams, web UI assets, and service installers compiled
+in) so Fluke 57xx calibration, Datron 4708/4808 calibration, and long-running
+3458A stability studies stay separated in their own windows and configuration
+files:
 
 | Tool | Windows binary | Linux binary | Release asset names | State file | Default `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `57xxCal` | `target\release\57xxCal.exe` | `target/release/57xxCal` | `57xxCal-windows-amd64.exe`, `57xxCal-linux-amd64` | `57xxCal.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5720A, and 5730A calibration, range adjustment, verification, Cal Data Vault, PDF reports, GPIB monitor, and OS service |
-| `3458aStudy` | `target\release\3458aStudy.exe` | `target/release/3458aStudy` | `3458aStudy-windows-amd64.exe`, `3458aStudy-linux-amd64` | `3458aStudy.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, multi-constant stability, `2x2` xDevs Golden charts, LTZ1000 step rescaling, log import, and OS service |
+| `57xxCal` | `target\release\57xxCal.exe` | `target/release/57xxCal` | `57xxCal-windows-amd64.exe`, `57xxCal-linux-amd64` | `57xxCal.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5720A, and 5730A calibration, range adjustment, verification, `CAL_CHK` drift history, linearity sweeps, Cal Data Vault, PDF reports, and OS service |
+| `DatronCal` | `target\release\DatronCal.exe` | `target/release/DatronCal` | `DatronCal-windows-amd64.exe`, `DatronCal-linux-amd64` | `DatronCal.local.json` | `127.0.0.1:6380` (PIN `901`) | Datron / Wavetek 4708 and 4808 IEEE-488 verification (`RS1`/`RS2`/`RS3`), Section 8 autocalibration, `X0..X8` store vault, linearity sweeps, PDF reports, and OS service |
+| `3458aStudy` | `target\release\3458aStudy.exe` | `target/release/3458aStudy` | `3458aStudy-windows-amd64.exe`, `3458aStudy-linux-amd64` | `3458aStudy.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
 repository root). Because the Windows `.exe` binaries and Linux ELF binaries do
@@ -100,30 +110,47 @@ printable form at `/help` and documented in
   shunt (`<= 10 V` burden drop) and connect the shunt potential sense leads to
   `3458A INPUT HI/LO`.
 
-### 2. `3458aStudy`: Multi-unit HP, Agilent, and Keysight 3458A CAL? 72 and U180 stability lab
+### 2. `DatronCal`: Datron / Wavetek 4708 and 4808 IEEE-488 ("R2D2") calibration and verification
+
+![DatronCal IEEE-488 Workflow and Calibration Store Vault](docs/screenshots/datron_cal_dark.png)
+
+`DatronCal` drives Datron / Wavetek 4708 and 4808 Autocal Multifunction Standards
+using their native non-SCPI IEEE-488 ("R2D2") command language (`K0L0Q2=`,
+`V3=`/`V2=`/`X8=` identification without ever sending `*IDN?`, `STB` bit 7
+illegal-program checks, two-step `O1=` high-voltage sequencing above `110 V` DC /
+`75 V` AC, `SHA-256` `X0..X8` calibration store backups, Section 7 `RS1`/`RS2`/`RS3`
+verification with ascending current order and `V0=` cardinal resistance query,
+Section 8 range-by-range autocalibration (`W1`, `C0..C5`, `I`), and DAC linearity
+sweeps).
+
+### 3. `3458aStudy`: Multi-unit HP, Agilent, and Keysight 3458A CAL? 72 and U180 stability lab
 
 ![3458aStudy Multi-Unit Stacked Drift Monitor](docs/screenshots/cal72_monitor_dark.png)
 
 ![3458aStudy Per-Unit Deep Stability Analyzer](docs/screenshots/cal72_deep_analyzer_dark.png)
 
 The [desktop design language](DESIGN.md#desktop-design-language) describes the
-layout, plotting conventions, and visual review criteria shared by both tools.
+layout, plotting conventions, and visual review criteria shared across all three
+tools.
 
 ## Running on Windows and Linux
 
 ### Windows (PowerShell)
 
-Compiled Windows binaries (`target\release\57xxCal.exe` and
-`target\release\3458aStudy.exe`) statically link the C runtime (`+crt-static`)
-and require no installer or Visual C++ Redistributable:
+Compiled Windows binaries (`target\release\57xxCal.exe`,
+`target\release\DatronCal.exe`, and `target\release\3458aStudy.exe`) statically
+link the C runtime (`+crt-static`) and require no installer or Visual C++
+Redistributable:
 
 ```powershell
 # Launch desktop GUIs (Obsidian Dark default, local Web UI live on http://127.0.0.1:6380)
 .\target\release\57xxCal.exe
+.\target\release\DatronCal.exe
 .\target\release\3458aStudy.exe
 
 # Launch with the built-in Virtual Bench
 .\target\release\57xxCal.exe --sim
+.\target\release\DatronCal.exe --sim
 .\target\release\3458aStudy.exe --sim
 
 # Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
@@ -145,20 +172,24 @@ dynamically at runtime, so `--headless` mode runs on minimal Linux servers and
 Raspberry Pi SBCs with no GUI packages installed:
 
 ```sh
-chmod +x ./target/release/57xxCal ./target/release/3458aStudy
+chmod +x ./target/release/57xxCal ./target/release/DatronCal ./target/release/3458aStudy
 
 # Launch desktop GUIs (X11 or Wayland)
 ./target/release/57xxCal
+./target/release/DatronCal
 ./target/release/3458aStudy
 
 # Configure a non-default PIN, then run as a lightweight headless daemon (< 15 MB RSS, default port 6380)
 ./target/release/57xxCal --set-pin 7391
 ./target/release/57xxCal --headless --web 0.0.0.0:6380
+./target/release/DatronCal --set-pin 7391
+./target/release/DatronCal --headless --web 0.0.0.0:6380
 ./target/release/3458aStudy --set-pin 7391
 ./target/release/3458aStudy --headless --web 0.0.0.0:6380
 
 # Generate Linux systemd unit files or install & enable directly
 ./target/release/57xxCal --write-systemd ./57xxcal.service --web 0.0.0.0:6380
+./target/release/DatronCal --write-systemd ./datroncal.service --web 0.0.0.0:6380
 ./target/release/3458aStudy --write-systemd ./3458astudy.service --web 0.0.0.0:6380
 ./target/release/3458aStudy --install-service --web 0.0.0.0:6380
 ```
@@ -169,7 +200,7 @@ or `uucp` (Arch) group (`sudo usermod -aG dialout "$USER"`).
 
 ### Command-line options
 
-Both `57xxCal` and `3458aStudy` accept the same flags:
+All three binaries (`57xxCal`, `DatronCal`, and `3458aStudy`) accept the same flags:
 
 | Option | Behavior |
 | :--- | :--- |
@@ -280,20 +311,25 @@ saved state (`57xxCal.local.json` or `3458aStudy.local.json`, both gitignored):
   command write gate (`WriteGateMode`), and `.jsonl` bus journaling.
 - [`crates/cal5700-instruments/`](crates/cal5700-instruments/) implements typed
   drivers for the Fluke 5700/5720/5730A (`Fluke5700Driver` and RAII
-  `WizardSession`) and HP 3458A (`Hp3458ADriver` in native HPL syntax), along
-  with Series II fault-code, calibration-constant, and range-token tables.
+  `WizardSession`), Datron / Wavetek 4708 and 4808 (`Datron4708Driver` in native
+  R2D2 syntax), HP 3458A (`Hp3458ADriver` in native HPL syntax), and TCP port
+  `10001` lab THP environmental sensors (`ThpSensorClient`, `READ?3` / `READ?1`).
 - [`crates/cal5700-core/`](crates/cal5700-core/) runs the background calibration
-  and 3458A `CAL? 72` worker thread, Service Manual Chapter 3 range and
-  verification tables, 3458A Test Uncertainty Ratio (TUR) calculations, deep
-  windowed/iso-thermal stability analysis, salted `SHA-256` Web PIN verification,
-  `SHA-256` calibration backup/diff/restore (`vault`), and vector PDF/CSV/JSON
+  and 3458A `CAL? 72` worker thread, Fluke Chapter 3 and Datron Section 7/8 range
+  and verification tables, HP 3458A (`Std`, `Opt 002`, `HFL PN 1281487`, and
+  custom) and Fluke 5790A Test Uncertainty Ratio (TUR) calculations, `CAL_CHK`
+  drift tracking, DAC INL & AC flatness sweeps, deep windowed/iso-thermal
+  stability analysis, salted `SHA-256` Web PIN verification, `SHA-256`
+  calibration backup/diff/restore (`vault`), and ISO/IEC 17025 vector PDF/CSV/DSV/JSON
   exporters.
 - [`crates/cal5700-gui/`](crates/cal5700-gui/) provides the `eframe` / `egui`
   desktop console and the embedded zero-dependency HTTP/1.1 + JSON web server
-  for the `57xxCal` and `3458aStudy` binaries (`target/release/57xxCal` and
-  `target/release/3458aStudy`, or `.exe` on Windows).
+  for the `57xxCal`, `DatronCal`, and `3458aStudy` binaries
+  (`target/release/{57xxCal,DatronCal,3458aStudy}`, or `.exe` on Windows).
 
 See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
+[docs/commands/README.md](docs/commands/README.md) for the complete IEEE-488 /
+HPL / R2D2 / THP command references across all supported instruments,
 [CALIBRATION-PROCEDURES.md](CALIBRATION-PROCEDURES.md) for the ordered Chapter 3
 calibration sequence and protocol safeguards, and
 [docs/HP3458A-U180-CAL72-MONITORING.md](docs/HP3458A-U180-CAL72-MONITORING.md)
@@ -387,37 +423,32 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
+cargo run -p cal5700-gui --bin DatronCal --locked -- --smoke
 cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
 cargo build --release --locked -p cal5700-gui --bins
 ```
 
-Cargo writes the compiled release executables to `target/release/57xxCal` and
-`target/release/3458aStudy` (`target\release\57xxCal.exe` and
-`target\release\3458aStudy.exe` on Windows).
+Cargo writes the compiled release executables to `target/release/57xxCal`,
+`target/release/DatronCal`, and `target/release/3458aStudy` (`.exe` on Windows).
 
 ## Verification status
 
-Version 0.4.0 passes 98 automated unit and integration tests covering positive
-allowlist write gates across all five `WriteGateMode` states, out-of-band
-mid-burst Emergency `STBY` cancellation, VXI-11 I/O timeout recovery, HP 3458A
-input-protection envelopes (`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC,
-`<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct current, `<= 10 V`
-external shunt burden), live in-gate 5-wire Pentahose and 6-wire Hexahose
-selection with passive `10 kΩ` `OHMF` 4-wire open-sense interlocks before
-`> 200 V` peak HV, HPL `FUNC?` / `TERM?` and Series II `OUT?` / `ISR?` /
-`CUR_POST?` verification, two-stage `CAL_RNG` trim verification before
-`CAL_RNG STORE`, 40-range closed-loop adjustment and 136-point (`DCV`, `ACV`,
-`OHM`, `DCI`, `ACI`) verification tables with frequency-banded `SETACV SYNC`
-uncertainties and ISO 17043 / ILAC G8 conformance verdicts, parallel
-multi-3458A `ACAL` broadcast (`>= 7 d` SN18A verdict window), Newey-West /
-AR(1) HAC confidence intervals, `LTZ1000` (`CAL? 2,1`) step rescaling, salted
-`SHA-256` Web PIN authentication (non-loopback default-PIN block, DNS-rebinding
-`Host`/`Origin` validation, rate limiting, and `gate_id` conflict guards),
-Windows Service and Linux `systemd` unit generation, `SHA-256` backup tamper
-detection and guarded `SETCCO` restore, vector PDF generation, and headless UI
-rendering across Dark and Light themes. Live bench runs require a compatible
-VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup in the
-Cal Data Vault before unlocking EEPROM adjustment on physical hardware.
+Version 0.5.0 passes 140+ automated unit and integration tests covering positive
+allowlist write gates across both SCPI/HPL and Datron R2D2 token parsers,
+out-of-band mid-burst Emergency `STBY` / `O0=` cancellation, VXI-11 15-second
+post-relay timeout recovery, HP 3458A input-protection envelopes (`<= 1000 V DC`,
+`<= 700 V RMS` and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC,
+`<= 1.05 A` direct current, `<= 10 V` external shunt burden), official Fluke
+`HP 3458A/HFL` (`PN 1281487`) and `Fluke 5790A` uncertainty tables, Datron 4708
+and 4808 two-step HV `O1=` sequencing and `X0..X8` store verification, TCP port
+`10001` `READ?3` / `READ?1` THP environmental logging, `CAL_CHK` drift history,
+`1,000,000`-sample $O(N)$ burst rejection, parallel multi-3458A `ACAL` broadcast
+with full `CAL? 1,1..253,1` `.dsv` constant snapshots, salted `SHA-256` Web PIN
+authentication, Windows Service and Linux `systemd` unit generation, ISO/IEC
+17025 As-Found / As-Returned vector PDF generation, and headless UI rendering
+across Dark and Light themes. Live bench runs require a compatible VISA runtime
+or Prologix/VXI-11 gateway; always verify a fresh backup in the Cal Data Vault
+before unlocking EEPROM/NVM adjustment on physical hardware.
 
 ## Project policies
 
@@ -429,6 +460,6 @@ Cal Data Vault before unlocking EEPROM adjustment on physical hardware.
 ## License and independence
 
 This project is licensed under the [MIT License](LICENSE). It is an independent
-project and is not affiliated with or endorsed by Fluke, Hewlett-Packard,
-Agilent, Keysight, National Instruments, or Prologix. Product names are used
-only to identify compatible hardware.
+project and is not affiliated with or endorsed by Fluke, Datron, Wavetek,
+Hewlett-Packard, Agilent, Keysight, National Instruments, or Prologix. Product
+names are used only to identify compatible hardware.

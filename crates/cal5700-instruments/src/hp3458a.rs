@@ -1135,6 +1135,206 @@ impl Hp3458ADriver {
         }
         Ok(image)
     }
+
+    /// Reads all 253 HP 3458A calibration constants (`CAL? 1,1` .. `CAL? 253,1`) after preparing
+    /// deterministic HPL query framing (`END ALWAYS`, `TARM HOLD`, `OFORMAT ASCII`, `QFORMAT NORM`).
+    /// Sleeps `2 ms` between queries on physical buses (`0 ms` in simulation). If a particular
+    /// index is unimplemented or times out on a given firmware revision, drains `ERRSTR?` and
+    /// continues cleanly so every supported constant in `1..=253` is captured.
+    pub fn dump_all_cal_constants_1_to_253(&mut self) -> Result<BTreeMap<u16, String>, MeterError> {
+        self.dump_all_cal_constants_1_to_253_cancellable(|| false)
+    }
+
+    pub fn dump_all_cal_constants_1_to_253_cancellable<S>(
+        &mut self,
+        mut should_abort: S,
+    ) -> Result<BTreeMap<u16, String>, MeterError>
+    where
+        S: FnMut() -> bool,
+    {
+        let t = self.io_timeout.max(Duration::from_secs(2));
+        self.prepare_for_queries_with_timeout(t)?;
+        let _ = self.session.write("INBUF OFF", t);
+        let is_sim = matches!(self.session.endpoint(), EndpointConfig::Simulated { .. });
+        let mut constants = BTreeMap::new();
+
+        for idx in 1u16..=253u16 {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+            let cmd = format!("CAL? {idx},1");
+            match self.session.query(&cmd, t) {
+                Ok(reply) => {
+                    let cleaned = reply
+                        .trim()
+                        .strip_prefix("CAL ")
+                        .unwrap_or(reply.trim())
+                        .trim()
+                        .to_string();
+                    if !cleaned.is_empty() {
+                        constants.insert(idx, cleaned);
+                    }
+                }
+                Err(_) => {
+                    let _ = self.session.clear();
+                    let _ = self.session.write("END ALWAYS", t);
+                    let _ = self.session.write("TARM HOLD", t);
+                    let _ = self.session.write("OFORMAT ASCII", t);
+                    let _ = self.session.write("QFORMAT NORM", t);
+                    let _ = self.drain_errors();
+                }
+            }
+            if !is_sim {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let _ = self.drain_errors();
+        Ok(constants)
+    }
+
+    /// Associated helper forwarding to [`save_all_cal_constants_dsv`] so callers holding only
+    /// `Hp3458ADriver` can persist both the per-ACAL snapshot `.dsv` and rolling history `.dsv`.
+    pub fn save_all_cal_constants_dsv(
+        dir: &std::path::Path,
+        slot_label: &str,
+        id_str: &str,
+        rev: &str,
+        temp_c: Option<f64>,
+        constants: &BTreeMap<u16, String>,
+    ) -> std::io::Result<std::path::PathBuf> {
+        save_all_cal_constants_dsv(dir, slot_label, id_str, rev, temp_c, constants)
+    }
+
+    /// Convenience wrapper that dumps `CAL? 1,1` .. `CAL? 253,1` and writes both the timestamped
+    /// snapshot `.dsv` and rolling `<slot>_cal_constants_history.dsv`.
+    pub fn dump_and_save_all_cal_constants_dsv<S>(
+        &mut self,
+        dir: &std::path::Path,
+        slot_label: &str,
+        id_str: &str,
+        rev: &str,
+        temp_c: Option<f64>,
+        should_abort: S,
+    ) -> Result<(std::path::PathBuf, usize), MeterError>
+    where
+        S: FnMut() -> bool,
+    {
+        let constants = self.dump_all_cal_constants_1_to_253_cancellable(should_abort)?;
+        let count = constants.len();
+        let snapshot_path =
+            save_all_cal_constants_dsv(dir, slot_label, id_str, rev, temp_c, &constants)
+                .map_err(|e| MeterError::Parse(format!("253-constant DSV I/O error: {e}")))?;
+        Ok((snapshot_path, count))
+    }
+}
+
+fn sanitize_slot_dsv_stem(slot_label: &str) -> String {
+    let mut out = String::with_capacity(slot_label.len());
+    let mut prev_underscore = false;
+    for c in slot_label.trim().chars() {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            out.push(c.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "hp3458a".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_dsv_field(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if matches!(c, ';' | '\r' | '\n') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Writes BOTH:
+/// 1. A per-ACAL semicolon-delimited snapshot `<sanitized_slot>_cal_constants_<YYYYMMDD_HHMMSS>.dsv`, and
+/// 2. Appends one timestamped row to `<sanitized_slot>_cal_constants_history.dsv` across columns
+///    `timestamp_utc;temp_c;cal_1;cal_2;...;cal_253` so users can track any of the 253 constants over time.
+pub fn save_all_cal_constants_dsv(
+    dir: &std::path::Path,
+    slot_label: &str,
+    id_str: &str,
+    rev: &str,
+    temp_c: Option<f64>,
+    constants: &BTreeMap<u16, String>,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+
+    std::fs::create_dir_all(dir)?;
+    let now = Utc::now();
+    let stem = sanitize_slot_dsv_stem(slot_label);
+    let ts_rfc = now.to_rfc3339();
+    let ts_file = now.format("%Y%m%d_%H%M%S");
+    let temp_str = temp_c
+        .filter(|v| v.is_finite())
+        .map(|v| format!("{v:.3}"))
+        .unwrap_or_default();
+
+    // 1. Write individual per-ACAL snapshot DSV
+    let snap_path = dir.join(format!("{stem}_cal_constants_{ts_file}.dsv"));
+    {
+        let mut f = std::fs::File::create(&snap_path)?;
+        writeln!(f, "# timestamp_utc;{}", sanitize_dsv_field(&ts_rfc))?;
+        writeln!(f, "# slot_label;{}", sanitize_dsv_field(slot_label))?;
+        writeln!(f, "# meter_id;{}", sanitize_dsv_field(id_str))?;
+        writeln!(f, "# firmware_rev;{}", sanitize_dsv_field(rev))?;
+        writeln!(f, "# temp_c;{temp_str}")?;
+        writeln!(f, "cal_index;hpl_query;value")?;
+        for idx in 1u16..=253u16 {
+            let val = constants
+                .get(&idx)
+                .map(|s| sanitize_dsv_field(s))
+                .unwrap_or_default();
+            writeln!(f, "{idx};CAL? {idx},1;{val}")?;
+        }
+        f.flush()?;
+        f.sync_data()?;
+    }
+
+    // 2. Append one row to rolling time-series `<sanitized_slot>_cal_constants_history.dsv`
+    let hist_path = dir.join(format!("{stem}_cal_constants_history.dsv"));
+    let write_header = !hist_path.exists() || std::fs::metadata(&hist_path)?.len() == 0;
+    {
+        let mut hf = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&hist_path)?;
+        if write_header {
+            let mut hdr = String::from("timestamp_utc;temp_c");
+            for idx in 1u16..=253u16 {
+                hdr.push_str(&format!(";cal_{idx}"));
+            }
+            writeln!(hf, "{hdr}")?;
+        }
+        let mut row = format!("{};{temp_str}", sanitize_dsv_field(&ts_rfc));
+        for idx in 1u16..=253u16 {
+            row.push(';');
+            if let Some(v) = constants.get(&idx) {
+                row.push_str(&sanitize_dsv_field(v));
+            }
+        }
+        writeln!(hf, "{row}")?;
+        hf.flush()?;
+        hf.sync_data()?;
+    }
+
+    Ok(snap_path)
 }
 
 #[cfg(test)]
@@ -1406,5 +1606,66 @@ mod tests {
             sent_dcv.iter().any(|c| c == "DELAY -1"),
             "Leaving OCOMP Ohms to DCV must restore DELAY -1: {sent_dcv:?}"
         );
+    }
+
+    #[test]
+    fn dump_all_253_cal_constants_and_save_snapshot_plus_history_dsv() {
+        let mut replies: Vec<String> = (1..=253)
+            .map(|idx| match idx {
+                1 => "39999.7232".to_string(),
+                2 => "7.18736439".to_string(),
+                72 => "0.997711420".to_string(),
+                176 => "35.24".to_string(),
+                _ => format!("{idx}.0"),
+            })
+            .collect();
+        // Final drain_errors() check after loop
+        replies.push("0,\"NO ERROR\"".to_string());
+
+        let (mock, cmds) = Mock3458Session::new(replies);
+        let mut dmm = Hp3458ADriver::new(Box::new(mock));
+        let dumped = dmm.dump_all_cal_constants_1_to_253().unwrap();
+        assert_eq!(dumped.len(), 253);
+        assert_eq!(dumped.get(&1).map(String::as_str), Some("39999.7232"));
+        assert_eq!(dumped.get(&2).map(String::as_str), Some("7.18736439"));
+        assert_eq!(dumped.get(&72).map(String::as_str), Some("0.997711420"));
+        assert_eq!(dumped.get(&253).map(String::as_str), Some("253.0"));
+
+        let sent = cmds.lock().unwrap().clone();
+        assert!(sent.iter().any(|c| c == "END ALWAYS"));
+        assert!(sent.iter().any(|c| c == "TARM HOLD"));
+        assert!(sent.iter().any(|c| c == "CAL? 1,1"));
+        assert!(sent.iter().any(|c| c == "CAL? 72,1"));
+        assert!(sent.iter().any(|c| c == "CAL? 253,1"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "cal5700_253_dsv_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(2)
+        ));
+        let snap_path = save_all_cal_constants_dsv(
+            &dir,
+            "3458A #1 (Primary)",
+            "HP3458A",
+            "9,2",
+            Some(35.25),
+            &dumped,
+        )
+        .unwrap();
+        assert!(snap_path.exists());
+        let snap_txt = std::fs::read_to_string(&snap_path).unwrap();
+        assert!(snap_txt.contains("72;CAL? 72,1;0.997711420"));
+        assert!(snap_txt.contains("253;CAL? 253,1;253.0"));
+
+        let hist_path = dir.join("3458a_1_primary_cal_constants_history.dsv");
+        assert!(hist_path.exists());
+        let hist_txt = std::fs::read_to_string(&hist_path).unwrap();
+        let lines: Vec<&str> = hist_txt.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("timestamp_utc;temp_c;cal_1;cal_2;"));
+        assert!(lines[0].ends_with(";cal_253"));
+        assert_eq!(lines[0].split(';').count(), 255);
+        assert_eq!(lines[1].split(';').count(), 255);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

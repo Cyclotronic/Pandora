@@ -64,6 +64,13 @@ impl EndpointConfig {
         }
     }
 
+    /// Default Datron 4708 / 4808 endpoint assuming Host VISA on `GPIB0` factory primary address 16.
+    pub fn default_datron_visa() -> Self {
+        Self::Visa {
+            resource: "GPIB0::16::INSTR".to_string(),
+        }
+    }
+
     /// Default HP 3458A endpoint assuming Host VISA on `GPIB0` factory primary address 22 (`ADDRESS 22`).
     pub fn default_meter_3458a_visa() -> Self {
         Self::Visa {

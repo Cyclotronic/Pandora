@@ -126,7 +126,7 @@ impl GpibMonitor {
                         query: app.console_query.clone(),
                     });
             }
-            AppFlavor::Cal57xx => {
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 app.sync_config_from_forms();
                 let _ = app
                     .channels
@@ -165,6 +165,17 @@ impl GpibMonitor {
                         ("CAL? 1,1", "CAL? 1,1"),
                         ("CALNUM?", "CALNUM?"),
                         ("ERRSTR?", "ERRSTR?"),
+                    ]
+                } else if app.flavor == AppFlavor::Datron4708 {
+                    &[
+                        ("V3= (FW ID)", "V3="),
+                        ("V2= (Status)", "V2="),
+                        ("V0= (Output)", "V0="),
+                        ("V1= (Freq)", "V1="),
+                        ("P1= (90d Spec)", "P1="),
+                        ("X8= (Stamp)", "X8="),
+                        ("X0= (Zero)", "X0="),
+                        ("X1= (Gain)", "X1="),
                     ]
                 } else {
                     &[
@@ -241,13 +252,18 @@ impl GpibMonitor {
                             app.drift_subview = DriftLabSubView::SetupAndSchedule;
                         }
                     }
-                    AppFlavor::Cal57xx => {
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                         let cal_bus = app.cal_ep_form.to_endpoint().bus_summary();
                         let mtr_bus = app.meter_ep_form.to_endpoint().bus_summary();
+                        let cal_name = if app.flavor == AppFlavor::Datron4708 {
+                            "Datron 4708/4808"
+                        } else {
+                            "Fluke 5700/5720A"
+                        };
                         let cur_lbl = if app.console_target_is_meter {
                             format!("HP 3458A  [{mtr_bus}]")
                         } else {
-                            format!("Fluke 5700/5720A  [{cal_bus}]")
+                            format!("{cal_name}  [{cal_bus}]")
                         };
                         egui::ComboBox::from_id_salt("gpib_q_tgt")
                             .selected_text(cur_lbl)
@@ -256,7 +272,7 @@ impl GpibMonitor {
                                 ui.selectable_value(
                                     &mut app.console_target_is_meter,
                                     false,
-                                    format!("Fluke 5700/5720A  —  {cal_bus}"),
+                                    format!("{cal_name}  —  {cal_bus}"),
                                 );
                                 ui.selectable_value(
                                     &mut app.console_target_is_meter,
@@ -445,7 +461,7 @@ impl GpibMonitor {
                             }
                         });
                 }
-                AppFlavor::Cal57xx => {
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     egui::ComboBox::from_id_salt("gpib_tgt_flt")
                         .selected_text(match app.gpib_target_filter {
                             1 => "Instrument: Calibrator",
@@ -528,12 +544,15 @@ impl GpibMonitor {
                         Some(want) => inst_lbl.to_ascii_lowercase().contains(want),
                         None => true,
                     },
-                    AppFlavor::Cal57xx => match app.gpib_target_filter {
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => match app.gpib_target_filter {
                         1 => {
                             let l = inst_lbl.to_ascii_lowercase();
                             l.contains("5700")
                                 || l.contains("5720")
                                 || l.contains("5730")
+                                || l.contains("4708")
+                                || l.contains("4808")
+                                || l.contains("datron")
                                 || l.contains("cal")
                         }
                         2 => {

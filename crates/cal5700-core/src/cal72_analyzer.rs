@@ -11,10 +11,10 @@
 
 use crate::cal72_monitor::{
     available_constants_in_samples, classify_u180_verdict_with_limit, constant_display_label,
-    constant_uses_40k_ref, constant_uses_ltz_ref, err_codes_have_a3_fault,
-    fit_bivariate_time_temp_full, fit_univariate_ols, fit_univariate_ols_with_ci95,
-    residual_autocorr_diagnostics, Cal72Sample, U180HealthVerdict, DEFAULT_DRIFT_LIMIT_PPM_PER_DAY,
-    SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
+    constant_kpi_stability_title, constant_uses_40k_ref, constant_uses_ltz_ref,
+    err_codes_have_a3_fault, fit_bivariate_time_temp_full, fit_univariate_ols,
+    fit_univariate_ols_with_ci95, residual_autocorr_diagnostics, Cal72Sample, U180HealthVerdict,
+    DEFAULT_DRIFT_LIMIT_PPM_PER_DAY, SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -196,6 +196,9 @@ pub struct IsoThermalReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NormalizedDriftComparison {
     pub reference_temp_c: f64,
+    /// Offset (`ppm`) between initial Day-0 baseline temperature and `23.0 °C` (`beta * (23.0 - T_0)`).
+    #[serde(default)]
+    pub temp_norm_23c_offset_ppm: f64,
     /// Unadjusted SN18A endpoint drift `(Delta_end - Delta_start) / dt_days`.
     pub raw_endpoint_ppm_per_day: Option<f64>,
     /// Unadjusted simple OLS drift `Delta(t)` ignoring temperature.
@@ -434,6 +437,17 @@ pub struct DeepSlotAnalysis {
     pub projections: DriftProjectionReport,
     pub stability: StabilityAndNoiseReport,
     pub expert_notes: Vec<String>,
+}
+
+impl DeepSlotAnalysis {
+    /// Returns the dynamic KPI Box #1 header (`"1. CAL? 72 10V Gain Stability"` or the active
+    /// `CAL? <n>` official name + `" Stability"`, avoiding generic `"Drift"` wording).
+    pub fn kpi_stability_title(&self) -> String {
+        format!(
+            "1. {} Stability",
+            constant_kpi_stability_title(&self.active_constant_key)
+        )
+    }
 }
 
 /// Computes the complete per-unit [`DeepSlotAnalysis`] for `samples` under `spec`.
@@ -740,18 +754,39 @@ pub fn analyze_slot_deep(
         iso_tol,
     );
 
-    // Build WindowedPoint vector with iso-matched flags, OLS fitted curve, 95% CI band, residual, and dT/dt
+    // Build WindowedPoint vector with iso-matched flags, OLS fitted curve, 95% CI band, residual, and dT/dt.
+    // Zero-reference `temp_normalized_ppm` to the active baseline (`s[0]` by default, or mean of first 3 ACALs
+    // when `baseline_first_3_acals` is enabled) so BOTH `raw_ppm` AND `temp_normalized_ppm` originate cleanly
+    // at `(0.000 d, 0.000 ppm)` at the initial ACAL baseline!
+    let baseline_temp_c = if spec.baseline_first_3_acals {
+        let take_t = sliced.len().min(3);
+        sliced[..take_t].iter().map(|(_, s)| s.temp_c).sum::<f64>() / (take_t as f64)
+    } else {
+        first_s.temp_c
+    };
+    let baseline_dj_ppm = if spec.baseline_first_3_acals {
+        let take_d = dejumped_ppms.len().min(3);
+        dejumped_ppms[..take_d].iter().sum::<f64>() / (take_d as f64)
+    } else {
+        dejumped_ppms.first().copied().unwrap_or(0.0)
+    };
+    let initial_norm_shift_ppm =
+        baseline_dj_ppm - beta_used_for_traces * (baseline_temp_c - ref_temp_c);
+    let temp_norm_23c_offset_ppm = beta_used_for_traces * (23.0 - baseline_temp_c);
+
     let n_win = sliced.len();
     let nf_win = (n_win.max(1)) as f64;
     let mut points = Vec::with_capacity(n_win);
     for (k, &(orig_idx, s)) in sliced.iter().enumerate() {
         let r_ppm = raw_ppms[k];
         let dj_ppm = dejumped_ppms[k];
-        let t_d = t_days_rel[k];
-        let norm_ppm = dj_ppm - beta_used_for_traces * (s.temp_c - ref_temp_c);
+        let t_d = t_days_rel[k].max(0.0);
+        let norm_ppm =
+            (dj_ppm - beta_used_for_traces * (s.temp_c - ref_temp_c)) - initial_norm_shift_ppm;
         let detrend_ppm = dj_ppm - alpha_used_for_traces * t_d;
         let is_matched = (s.temp_c - iso_report.target_temp_c).abs() <= iso_tol;
-        let fitted_norm_ppm = intercept_for_traces + alpha_used_for_traces * t_d;
+        let fitted_norm_ppm =
+            (intercept_for_traces - initial_norm_shift_ppm) + alpha_used_for_traces * t_d;
         let ols_residual_ppm = norm_ppm - fitted_norm_ppm;
 
         let ols_ci95_band_ppm = if let Some(ref b) = biv {
@@ -793,7 +828,7 @@ pub fn analyze_slot_deep(
         points.push(WindowedPoint {
             original_index: orig_idx,
             timestamp_utc: s.timestamp_utc,
-            hours: s.elapsed_hours - h_offset,
+            hours: (s.elapsed_hours - h_offset).max(0.0),
             temp_c: s.temp_c,
             cal72: const_vals[k],
             raw_ppm: r_ppm,
@@ -940,6 +975,7 @@ pub fn analyze_slot_deep(
 
     let drift = NormalizedDriftComparison {
         reference_temp_c: ref_temp_c,
+        temp_norm_23c_offset_ppm,
         raw_endpoint_ppm_per_day,
         raw_ols_ppm_per_day: simple_time.map(|(_, s, _, _, _, _, _, _, _)| s),
         endpoint_temp_mismatch_c,
@@ -2189,6 +2225,7 @@ fn empty_deep_analysis(
         points: Vec::new(),
         drift: NormalizedDriftComparison {
             reference_temp_c: ref_t,
+            temp_norm_23c_offset_ppm: 0.0,
             raw_endpoint_ppm_per_day: None,
             raw_ols_ppm_per_day: None,
             endpoint_temp_mismatch_c: None,
@@ -2660,5 +2697,55 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
             None,
         );
         assert_eq!(sub_7d, U180HealthVerdict::WarmingUpNominal);
+    }
+
+    #[test]
+    fn initial_acal_baseline_starts_at_exact_zero_ppm_for_both_raw_and_temp_normalized_traces() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap();
+        let c0 = 0.997_711_00_f64;
+        // Initial ACAL at 37.2 °C, while modal temperature across the run is 35.0 °C!
+        let temps = [37.2, 35.0, 35.1, 34.9, 35.0, 35.2, 35.0, 34.8];
+        let mut samples = Vec::new();
+        for (i, &tc) in temps.iter().enumerate() {
+            let h = (i as f64) * 6.0;
+            let ppm = -0.04 * (h / 24.0) - 0.35 * (tc - 37.2);
+            samples.push(Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::hours((i as i64) * 6),
+                elapsed_hours: h,
+                slot_id: "slot_zero".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c: tc,
+                temp_imputed: false,
+                cal72: c0 * (1.0 + ppm * 1e-6),
+                cal72_ppm: 0.0,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(1),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+                extra_constants: BTreeMap::from([("CAL78_R10k".to_string(), 1.003_345)]),
+            });
+        }
+        renormalize_samples(&mut samples);
+        let deep = analyze_slot_deep("slot_zero", &samples, &AnalysisWindowSpec::default());
+        assert_eq!(deep.kpi_stability_title(), "1. CAL? 72 10V Gain Stability");
+        assert!((deep.points[0].hours - 0.0).abs() < 1e-12);
+        assert!((deep.points[0].raw_ppm - 0.0).abs() < 1e-12);
+        assert!((deep.points[0].temp_normalized_ppm - 0.0).abs() < 1e-12);
+
+        let spec_78 = AnalysisWindowSpec {
+            constant_key: "CAL78_R10k".to_string(),
+            ..Default::default()
+        };
+        let deep_78 = analyze_slot_deep("slot_zero", &samples, &spec_78);
+        assert_eq!(
+            deep_78.kpi_stability_title(),
+            "1. CAL? 78 10kΩ 2W Gain Stability"
+        );
     }
 }

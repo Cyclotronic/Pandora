@@ -105,11 +105,13 @@ pub fn expected_asset_name(flavor: AppFlavor) -> Option<&'static str> {
         Some(match flavor {
             AppFlavor::Cal57xx => "57xxCal-windows-amd64.exe",
             AppFlavor::Study3458a => "3458aStudy-windows-amd64.exe",
+            AppFlavor::Datron4708 => "DatronCal-windows-amd64.exe",
         })
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some(match flavor {
             AppFlavor::Cal57xx => "57xxCal-linux-amd64",
             AppFlavor::Study3458a => "3458aStudy-linux-amd64",
+            AppFlavor::Datron4708 => "DatronCal-linux-amd64",
         })
     } else {
         None

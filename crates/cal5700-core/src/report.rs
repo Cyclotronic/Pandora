@@ -5,7 +5,9 @@
 //! measurement uncertainty $U(k=2)$ (combining DMM/reference spec and Type A repeatability),
 //! UUT specification (ppm), and TUR.
 
-use crate::protocol::{RangePointResult, RunConfiguration};
+use crate::protocol::{
+    CalCheckHistoryRow, CalCheckSummary, LabEnvSummary, RangePointResult, RunConfiguration,
+};
 use crate::{SampleBurstStats, SpecGrade};
 use chrono::Utc;
 use printpdf::path::{PaintMode, WindingOrder};
@@ -54,6 +56,8 @@ impl CertificateStage {
 struct JsonBundle {
     generated_at_utc: chrono::DateTime<chrono::Utc>,
     config: RunConfiguration,
+    #[serde(default)]
+    lab_env_summary: Option<LabEnvSummary>,
     total_points: usize,
     results: Vec<RangePointResult>,
 }
@@ -72,9 +76,15 @@ pub fn export_results_json(
     if !safe_config.artifact_3458a.security_code.is_empty() {
         safe_config.artifact_3458a.security_code = "<redacted>".to_string();
     }
+    let lab_env_summary = safe_config
+        .lab_env_summary
+        .clone()
+        .or_else(|| LabEnvSummary::from_results(results));
+    safe_config.lab_env_summary = lab_env_summary.clone();
     let bundle = JsonBundle {
         generated_at_utc: Utc::now(),
         config: safe_config,
+        lab_env_summary,
         total_points: results.len(),
         results: results.to_vec(),
     };
@@ -104,7 +114,7 @@ pub fn export_results_csv(
     let mut w = BufWriter::new(File::create(csv_path)?);
     writeln!(
         w,
-        "index,completed_at_utc,phase,function,test_point,uut_output,unit,freq_hz,as_found_std_reading,as_found_rel_dev_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,notes"
+        "index,completed_at_utc,phase,function,test_point,uut_output,unit,freq_hz,as_found_std_reading,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,notes"
     )?;
 
     for r in results {
@@ -154,7 +164,7 @@ pub fn export_results_csv(
 
         writeln!(
             w,
-            "{},{},{:?},{},{},{},{},{},{},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{},{:?},{},{},{},{},{}",
+            "{},{},{:?},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{:?},{},{},{},{},{},{},{},{},{}",
             r.index + 1,
             r.completed_at.to_rfc3339(),
             r.phase,
@@ -165,6 +175,7 @@ pub fn export_results_csv(
             r.freq_hz,
             pre.mean,
             pre.mean_ppm,
+            pre.median_ppm,
             pre_u_meas,
             r.spec_ppm,
             pre_tot_u,
@@ -179,11 +190,16 @@ pub fn export_results_csv(
             post_tot_u,
             post_pct,
             post_grade,
-            r.stage_verdict(pre),
+            r.stage_verdict(pre).short_label(),
             esc_csv(&r.spec_source),
             esc_csv(&r.skipped_reason.clone().unwrap_or_default()),
-            pre.readings.len(),
-            pre.discarded_readings.len(),
+            pre.effective_kept_count(),
+            pre.effective_discarded_count(),
+            r.env_temp_c.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            r.env_rh_pct.map(|v| format!("{v:.2}")).unwrap_or_default(),
+            r.env_pressure_hpa
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_default(),
             esc_csv(&r.notes),
         )?;
     }
@@ -520,7 +536,28 @@ pub fn generate_stage_pdf_report(
         "OVERALL: INDETERMINATE"
     };
 
-    let ref_tier_lbl = config.effective_meter_ref_tier().cert_label();
+    let ref_tier_lbl = match config.custom_ref_uncert_ppm {
+        Some(u) => format!("Custom Ref ±{u:.2} ppm"),
+        None => config.effective_meter_ref_tier().cert_label().to_string(),
+    };
+    let eff_lab_env = config
+        .lab_env_summary
+        .clone()
+        .or_else(|| LabEnvSummary::from_results(results));
+    let env_header_str = if let Some(ref env) = eff_lab_env.filter(|e| e.sample_count > 0) {
+        let half_span = 0.5 * (env.max_temp_c - env.min_temp_c).abs();
+        format!(
+            "Lab Env: Temp: {:+.2} ± {:.2} °C [{:.2}..{:.2}], RH: {:.1} %, Barometric: {:.1} hPa",
+            env.mean_temp_c,
+            half_span,
+            env.min_temp_c,
+            env.max_temp_c,
+            env.mean_rh_pct,
+            env.mean_pressure_hpa
+        )
+    } else {
+        format!("Ambient: {:.2} °C (operator)", config.ambient_temp_c)
+    };
 
     let draw_footer = |layer: &PdfLayerReference, p_num: usize| {
         draw_line_seg(layer, 10.0, 12.0, 287.0, 12.0, rgb(0.75, 0.78, 0.82), 0.5);
@@ -586,17 +623,16 @@ pub fn generate_stage_pdf_report(
             .max(1);
         l.use_text(
             format!(
-                "Operation Mode: {} ({})  |  Harness: {}  |  Ambient: {:.2} C  |  NPLC: {}  |  Samples/Pt: {} (Reject first {}, Keep {})",
+                "Mode: {} ({}) | Harness: {} | {env_header_str} | NPLC: {:.3} | Samples: {} (Rej {}, Keep {})",
                 config.operation_mode.title(),
                 stage.short_label(),
                 config.cable_harness.label(),
-                config.ambient_temp_c,
                 config.nplc,
                 config.readings_per_point,
                 config.discard_first_readings,
                 kept_cfg,
             ),
-            7.5,
+            7.2,
             Mm(13.0),
             Mm(176.8),
             &font,
@@ -1099,7 +1135,12 @@ pub fn generate_stage_pdf_report(
             l.use_text(
                 format!(
                     "DMM Unc: +/-{:.2} ppm | UUT Spec: +/-{:.2} ppm | Total Unc (RSS): +/-{:.2} ppm | TUR: {} | Kept: {} (Rej: {})",
-                    u_meas, r.spec_ppm, tot_u, tur_str, n_kept, n_disc,
+                    u_meas,
+                    r.spec_ppm,
+                    tot_u,
+                    tur_str,
+                    stats.effective_kept_count(),
+                    stats.effective_discarded_count(),
                 ),
                 6.0,
                 Mm(bx + 2.5),
@@ -1117,6 +1158,421 @@ pub fn generate_stage_pdf_report(
         .map_err(|e| ReportError::Pdf(e.to_string()))?;
     writer.flush()?;
     Ok(())
+}
+
+/// Generates a Landscape A4 vector PDF report for a Fluke 5700A/5720A/5730A internal `CAL_CHK`
+/// (`CalCheck`) execution, including constant/range shift table & bar chart, calibration dates
+/// (`CAL_DATE? CAL`, `CAL_DATE? ZERO`), internal `CAL_TEMP? CAL`, historical drift trends across
+/// `<model>_<serial>_calcheck_history.csv` runs, and optional attached verification results.
+pub fn write_calcheck_pdf_report(
+    summary: &CalCheckSummary,
+    history: &[CalCheckHistoryRow],
+    attached_results: Option<&[RangePointResult]>,
+    output_path: &Path,
+) -> std::io::Result<PathBuf> {
+    if let Some(p) = output_path.parent() {
+        if !p.as_os_str().is_empty() && !p.exists() {
+            std::fs::create_dir_all(p)?;
+        }
+    }
+
+    let generated_ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let rows_per_page = 22usize;
+    let shift_pages = if summary.shifts.is_empty() {
+        1
+    } else {
+        summary.shifts.len().div_ceil(rows_per_page)
+    };
+    let hist_pages = usize::from(!history.is_empty());
+    let ver_rows = attached_results.unwrap_or(&[]);
+    let ver_pages = if ver_rows.is_empty() {
+        0
+    } else {
+        ver_rows.len().div_ceil(rows_per_page)
+    };
+    let total_pages = shift_pages + hist_pages + ver_pages;
+
+    let title = "57XXCAL — INTERNAL CALCHECK & CONSTANT DRIFT REPORT";
+    let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
+    let font = doc
+        .add_builtin_font(BuiltinFont::Helvetica)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let font_bold = doc
+        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let font_mono = doc
+        .add_builtin_font(BuiltinFont::Courier)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    let draw_footer = |layer: &PdfLayerReference, p_num: usize| {
+        draw_line_seg(layer, 10.0, 12.0, 287.0, 12.0, rgb(0.75, 0.78, 0.82), 0.5);
+        layer.set_fill_color(rgb(0.35, 0.38, 0.42));
+        layer.use_text(
+            format!(
+                "Generated by 57xxCal | CalCheck Drift Report | {generated_ts} | Page {p_num} of {total_pages}"
+            ),
+            7.5,
+            Mm(10.0),
+            Mm(7.5),
+            &font,
+        );
+    };
+
+    let mut cur_page = page1;
+    let mut cur_layer = layer1;
+    let status_ok = summary.faults.is_empty();
+
+    // 1. CalCheck Shifts & Metadata Pages
+    for sp in 0..shift_pages {
+        if sp > 0 {
+            let (np, nl) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+            cur_page = np;
+            cur_layer = nl;
+        }
+        let l = doc.get_page(cur_page).get_layer(cur_layer);
+
+        draw_filled_rect(&l, 10.0, 188.0, 277.0, 14.0, rgb(0.08, 0.12, 0.18));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(title, 11.8, Mm(14.0), Mm(193.5), &font_bold);
+
+        let (badge_col, badge_txt) = if status_ok {
+            (rgb(0.13, 0.72, 0.36), "CAL_CHK: NO FAULTS".to_string())
+        } else {
+            (
+                rgb(0.86, 0.18, 0.18),
+                format!("FAULTS: {}", summary.faults.len()),
+            )
+        };
+        draw_filled_rect(&l, 232.0, 190.5, 51.0, 9.0, badge_col);
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(badge_txt, 8.2, Mm(235.0), Mm(193.8), &font_bold);
+
+        draw_filled_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.95, 0.96, 0.98));
+        draw_stroked_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.78, 0.81, 0.86), 0.5);
+        l.set_fill_color(rgb(0.10, 0.12, 0.16));
+        l.use_text(
+            format!(
+                "UUT Calibrator: {}  SN {}  (FW {})    |    Captured: {}",
+                summary.model, summary.serial, summary.firmware, summary.captured_at_utc
+            ),
+            8.3,
+            Mm(13.0),
+            Mm(181.5),
+            &font_bold,
+        );
+        let cal_temp_txt = if summary.cal_temp_c.is_finite() {
+            format!("{:.2} °C", summary.cal_temp_c)
+        } else {
+            "N/A".to_string()
+        };
+        l.use_text(
+            format!(
+                "CAL_DATE? CAL: {}   |   CAL_DATE? ZERO: {}   |   CAL_DAYS? CAL: {} days   |   Internal CAL_TEMP? CAL: {}",
+                summary.cal_date, summary.zero_date, summary.cal_days, cal_temp_txt
+            ),
+            7.6,
+            Mm(13.0),
+            Mm(176.8),
+            &font,
+        );
+        let max_abs_shift = summary
+            .shifts
+            .iter()
+            .map(|s| s.shift_ppm_or_val.abs())
+            .fold(0.0_f64, f64::max);
+        l.use_text(
+            format!(
+                "Parsed Shift Entries: {}   |   Peak |Shift|: {:.3}   |   Historical Records Loaded: {}   |   Queued Faults: {}",
+                summary.shifts.len(),
+                max_abs_shift,
+                history.len(),
+                summary.faults.len()
+            ),
+            7.4,
+            Mm(13.0),
+            Mm(172.2),
+            &font_bold,
+        );
+
+        draw_filled_rect(&l, 10.0, 162.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(
+            format!(
+                "{:<4} {:<26} {:>16}    {}",
+                "#", "Constant / Range", "Shift (ppm / %)", "Raw Instrument Line"
+            ),
+            7.2,
+            Mm(12.0),
+            Mm(164.0),
+            &font_mono,
+        );
+
+        if summary.shifts.is_empty() {
+            l.set_fill_color(rgb(0.20, 0.24, 0.30));
+            let mut y = 154.0f32;
+            for line in summary.raw_report.lines().take(18) {
+                let mut txt = line.trim().to_string();
+                if txt.len() > 115 {
+                    txt.truncate(115);
+                }
+                l.use_text(txt, 7.2, Mm(14.0), Mm(y), &font_mono);
+                y -= 5.6;
+            }
+            if summary.raw_report.trim().is_empty() {
+                l.use_text(
+                    "CAL_CHK completed cleanly; instrument returned no non-zero check shift lines.",
+                    8.5,
+                    Mm(14.0),
+                    Mm(152.0),
+                    &font,
+                );
+            }
+        } else {
+            let start = sp * rows_per_page;
+            let end = (start + rows_per_page).min(summary.shifts.len());
+            for (r_off, entry) in summary.shifts[start..end].iter().enumerate() {
+                let row_y = 155.8 - (r_off as f32 * 6.2);
+                if r_off % 2 == 1 {
+                    draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.0, rgb(0.96, 0.97, 0.99));
+                }
+                let mut name = entry.constant_or_range.clone();
+                if name.len() > 26 {
+                    name.truncate(26);
+                }
+                let mut raw = entry.raw_line.clone();
+                if raw.len() > 62 {
+                    raw.truncate(62);
+                }
+                l.set_fill_color(rgb(0.08, 0.10, 0.14));
+                l.use_text(
+                    format!(
+                        "{:<4} {:<26} {:>+16.4}    {}",
+                        start + r_off + 1,
+                        name,
+                        entry.shift_ppm_or_val,
+                        raw
+                    ),
+                    7.0,
+                    Mm(12.0),
+                    Mm(row_y + 0.4),
+                    &font_mono,
+                );
+            }
+        }
+
+        if sp == shift_pages - 1 && !summary.faults.is_empty() {
+            let fy = 22.0f32;
+            draw_filled_rect(&l, 10.0, fy, 277.0, 14.0, rgb(0.99, 0.93, 0.93));
+            draw_stroked_rect(&l, 10.0, fy, 277.0, 14.0, rgb(0.86, 0.18, 0.18), 0.6);
+            l.set_fill_color(rgb(0.70, 0.10, 0.10));
+            let joined: String = summary
+                .faults
+                .iter()
+                .take(4)
+                .map(|(c, ex)| format!("[{c}] {ex}"))
+                .collect::<Vec<_>>()
+                .join("  |  ");
+            l.use_text(
+                format!("Drained Fault Queue: {joined}"),
+                7.2,
+                Mm(13.0),
+                Mm(fy + 5.5),
+                &font_bold,
+            );
+        }
+
+        draw_footer(&l, sp + 1);
+    }
+
+    // 2. Historical CalCheck Drift Trend Page
+    if !history.is_empty() {
+        let (hp, hl) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let p_num = shift_pages + 1;
+        let l = doc.get_page(hp).get_layer(hl);
+
+        draw_filled_rect(&l, 10.0, 190.0, 277.0, 11.0, rgb(0.08, 0.12, 0.18));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(
+            format!(
+                "CALCHECK HISTORICAL DRIFT TRENDS — {} SN {} ({} RECORDS)",
+                summary.model,
+                summary.serial,
+                history.len()
+            ),
+            10.2,
+            Mm(14.0),
+            Mm(193.8),
+            &font_bold,
+        );
+
+        let x_left = 26.0f32;
+        let x_right = 283.0f32;
+        let y_bot = 34.0f32;
+        let y_top = 180.0f32;
+        let pw = x_right - x_left;
+        let ph = y_top - y_bot;
+        draw_filled_rect(&l, x_left, y_bot, pw, ph, rgb(0.985, 0.99, 1.0));
+        draw_stroked_rect(&l, x_left, y_bot, pw, ph, rgb(0.45, 0.50, 0.58), 0.7);
+
+        let mut max_y = 2.0_f64;
+        for h in history {
+            if h.shift_ppm_or_val.is_finite() {
+                max_y = max_y.max(h.shift_ppm_or_val.abs() * 1.18);
+            }
+        }
+        let y_zero = y_bot + ph * 0.5;
+        let map_y = |v: f64| -> f32 {
+            let c = (v / max_y).clamp(-1.0, 1.0) as f32;
+            y_zero + c * (ph * 0.5)
+        };
+        draw_line_seg(
+            &l,
+            x_left,
+            y_zero,
+            x_right,
+            y_zero,
+            rgb(0.25, 0.30, 0.36),
+            0.7,
+        );
+        for (val, yp) in [(max_y, y_top - 2.0), (0.0, y_zero - 1.0), (-max_y, y_bot)] {
+            l.set_fill_color(rgb(0.25, 0.28, 0.32));
+            l.use_text(format!("{val:+.2}"), 6.8, Mm(11.0), Mm(yp), &font_mono);
+        }
+
+        // Group history by unique timestamp and constant_or_range
+        let mut timestamps: Vec<String> = Vec::new();
+        for h in history {
+            if !timestamps.contains(&h.captured_at_utc) {
+                timestamps.push(h.captured_at_utc.clone());
+            }
+        }
+        let mut series_map: std::collections::BTreeMap<String, Vec<(usize, f64)>> =
+            std::collections::BTreeMap::new();
+        for h in history {
+            if let Some(ti) = timestamps.iter().position(|t| t == &h.captured_at_utc) {
+                series_map
+                    .entry(h.constant_or_range.clone())
+                    .or_default()
+                    .push((ti, h.shift_ppm_or_val));
+            }
+        }
+        let palette = [
+            rgb(0.16, 0.50, 0.86),
+            rgb(0.13, 0.70, 0.38),
+            rgb(0.90, 0.52, 0.08),
+            rgb(0.75, 0.22, 0.78),
+            rgb(0.86, 0.22, 0.22),
+            rgb(0.08, 0.65, 0.72),
+        ];
+        let n_ts = timestamps.len().max(1);
+        let map_x = |ti: usize| -> f32 {
+            if n_ts <= 1 {
+                x_left + pw * 0.5
+            } else {
+                x_left + 8.0 + (ti as f32 / (n_ts - 1) as f32) * (pw - 16.0)
+            }
+        };
+
+        for (s_idx, (_name, pts)) in series_map.iter().take(12).enumerate() {
+            let col = palette[s_idx % palette.len()].clone();
+            for win in pts.windows(2) {
+                draw_line_seg(
+                    &l,
+                    map_x(win[0].0),
+                    map_y(win[0].1),
+                    map_x(win[1].0),
+                    map_y(win[1].1),
+                    col.clone(),
+                    0.85,
+                );
+            }
+            for &(ti, v) in pts {
+                draw_diamond(&l, map_x(ti), map_y(v), 1.1, col.clone());
+            }
+        }
+
+        draw_footer(&l, p_num);
+    }
+
+    // 3. Optional Attached Verification Results Pages
+    for vp in 0..ver_pages {
+        let (ap, al) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let p_num = shift_pages + hist_pages + vp + 1;
+        let l = doc.get_page(ap).get_layer(al);
+
+        draw_filled_rect(&l, 10.0, 190.0, 277.0, 11.0, rgb(0.08, 0.12, 0.18));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(
+            "ATTACHED EXTERNAL VERIFICATION RESULTS SUMMARY",
+            10.2,
+            Mm(14.0),
+            Mm(193.8),
+            &font_bold,
+        );
+
+        draw_filled_rect(&l, 10.0, 181.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(
+            format!(
+                "{:<4} {:<12} {:<16} {:>18} {:>18} {:>10} {:>10} {:>8}",
+                "#",
+                "Function",
+                "Test Point",
+                "UUT Output",
+                "Std Reading",
+                "Rel.Dev",
+                "UUT Spec",
+                "Verdict"
+            ),
+            7.0,
+            Mm(12.0),
+            Mm(183.0),
+            &font_mono,
+        );
+
+        let start = vp * rows_per_page;
+        let end = (start + rows_per_page).min(ver_rows.len());
+        for (r_off, r) in ver_rows[start..end].iter().enumerate() {
+            let row_y = 174.5 - (r_off as f32 * 6.4);
+            if r_off % 2 == 1 {
+                draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.0, rgb(0.96, 0.97, 0.99));
+            }
+            let st = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
+            let (mut uut_s, mut std_s) = r.format_uut_and_standard(st, true);
+            uut_s.truncate(18);
+            std_s.truncate(18);
+            let mut tp = r.clean_test_point(true);
+            tp.truncate(16);
+            let verdict = r.stage_verdict(st);
+            l.set_fill_color(rgb(0.08, 0.10, 0.14));
+            l.use_text(
+                format!(
+                    "{:<4} {:<12} {:<16} {:>18} {:>18} {:>+10.2} {:>10.2} {:>8}",
+                    r.index + 1,
+                    r.human_function_name(),
+                    tp,
+                    uut_s,
+                    std_s,
+                    st.mean_ppm,
+                    r.spec_ppm,
+                    verdict.short_label()
+                ),
+                6.9,
+                Mm(12.0),
+                Mm(row_y + 0.4),
+                &font_mono,
+            );
+        }
+
+        draw_footer(&l, p_num);
+    }
+
+    let file = File::create(output_path)?;
+    let mut writer = BufWriter::new(file);
+    doc.save(&mut writer)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    writer.flush()?;
+    Ok(output_path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -1173,6 +1629,9 @@ mod tests {
             notes: "Note with, comma and \"quotes\"".to_string(),
             spec_source: "UNCERT?".to_string(),
             skipped_reason: None,
+            env_temp_c: Some(23.12),
+            env_rh_pct: Some(44.5),
+            env_pressure_hpa: Some(1013.2),
         }
     }
 
@@ -1353,6 +1812,78 @@ mod tests {
             1,
             "As-Found only run must NOT emit an empty As-Returned PDF"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn calcheck_pdf_report_with_history_and_attached_results() {
+        use cal5700_instruments::fluke5700::CalCheckShiftEntry;
+        let summary = CalCheckSummary {
+            captured_at_utc: "2026-12-07T07:50:00Z".to_string(),
+            model: "Fluke5720A".to_string(),
+            serial: "7800202".to_string(),
+            firmware: "1.4".to_string(),
+            cal_date: "15 MAY 25".to_string(),
+            zero_date: "06 DEC 26".to_string(),
+            cal_days: 205,
+            cal_temp_c: 23.18,
+            raw_report: "DC11V, +0.35\nOHM10K, -0.22".to_string(),
+            shifts: vec![
+                CalCheckShiftEntry {
+                    constant_or_range: "DC11V".to_string(),
+                    shift_ppm_or_val: 0.35,
+                    raw_line: "DC11V, +0.35".to_string(),
+                },
+                CalCheckShiftEntry {
+                    constant_or_range: "OHM10K".to_string(),
+                    shift_ppm_or_val: -0.22,
+                    raw_line: "OHM10K, -0.22".to_string(),
+                },
+            ],
+            faults: Vec::new(),
+            history_csv_path: None,
+        };
+        let history = vec![
+            CalCheckHistoryRow {
+                captured_at_utc: "2026-11-01T00:00:00Z".to_string(),
+                model: "Fluke5720A".to_string(),
+                serial: "7800202".to_string(),
+                firmware: "1.4".to_string(),
+                cal_date: "15 MAY 25".to_string(),
+                zero_date: "01 NOV 26".to_string(),
+                cal_days: 170,
+                cal_temp_c: 23.05,
+                constant_or_range: "DC11V".to_string(),
+                shift_ppm_or_val: 0.18,
+                fault_count: 0,
+            },
+            CalCheckHistoryRow {
+                captured_at_utc: "2026-12-07T07:50:00Z".to_string(),
+                model: "Fluke5720A".to_string(),
+                serial: "7800202".to_string(),
+                firmware: "1.4".to_string(),
+                cal_date: "15 MAY 25".to_string(),
+                zero_date: "06 DEC 26".to_string(),
+                cal_days: 205,
+                cal_temp_c: 23.18,
+                constant_or_range: "DC11V".to_string(),
+                shift_ppm_or_val: 0.35,
+                fault_count: 0,
+            },
+        ];
+        let attached = vec![make_result(0)];
+        let dir = std::env::temp_dir().join("cal5700_calcheck_pdf_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let out_pdf = write_calcheck_pdf_report(
+            &summary,
+            &history,
+            Some(&attached),
+            &dir.join("calcheck_report.pdf"),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&out_pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(String::from_utf8_lossy(&bytes).contains("%%EOF"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

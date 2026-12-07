@@ -44,19 +44,22 @@ pub enum Meter3458ARefTier {
     Standard,
     /// Option 002 high-stability A9 reference (`4 ppm/year`, `03458-66519`).
     Opt002,
-    /// HFL ultra-selected A9 reference (`2 ppm/year`, `03458-66529`).
-    /// Custom user-selected calibration tier, not a factory catalog option.
+    /// Official Fluke `HP 3458A/HFL` Special Laboratory DMM (Fluke PN `1281487`, `3 ppm/year` 10 V DCV
+    /// and tightened `7.5 ppm/year` 4-wire Ohms specifications).
     Hfl,
+    /// Custom selected LTZ1000 A9 reference (`2 ppm/year`, `03458-66529`) + HFL 4W Ohms.
+    HflCustom2Ppm,
 }
 
 impl Meter3458ARefTier {
-    pub const ALL: [Self; 3] = [Self::Standard, Self::Opt002, Self::Hfl];
+    pub const ALL: [Self; 4] = [Self::Standard, Self::Opt002, Self::Hfl, Self::HflCustom2Ppm];
 
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Standard => "Std (8 ppm/yr)",
             Self::Opt002 => "Opt 002 (4 ppm/yr)",
-            Self::Hfl => "Custom HFL Selected (2 ppm/yr)",
+            Self::Hfl => "HFL Spec (PN 1281487)",
+            Self::HflCustom2Ppm => "Custom 2 ppm/yr",
         }
     }
 
@@ -64,12 +67,50 @@ impl Meter3458ARefTier {
         match self {
             Self::Standard => "Standard (8 ppm/yr)",
             Self::Opt002 => "Opt 002 (4 ppm/yr)",
-            Self::Hfl => "Custom HFL Selected (2 ppm/yr)",
+            Self::Hfl => "HP 3458A/HFL (PN 1281487)",
+            Self::HflCustom2Ppm => "Custom Selected LTZ1000 (2 ppm/yr)",
         }
     }
 
     pub const fn label(self) -> &'static str {
         self.cert_label()
+    }
+}
+
+/// Verification test-point protocol selection (`Service Manual` vs `3458A 10%/50%/100% Aligned` vs `Custom Editable`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationPointProfile {
+    /// Exact Fluke 5700A/5720A Service Manual Chapter 3 verification tables (`OHM_3_16`, `DCV_3_18`, `DCI_3_20`, `ACV_3_23`, `ACI_VERIFY`).
+    #[default]
+    ServiceManual,
+    /// HP 3458A `10% / 50% / 100% / 110%` range-aligned verification table (`±0.019 V..±1000 V`, ascending `100 µA..1 A`, etc.).
+    Dmm3458AAligned,
+    /// User-editable custom test point table (`RunConfiguration::custom_points`).
+    CustomTable,
+}
+
+impl VerificationPointProfile {
+    pub const ALL: [Self; 3] = [
+        Self::ServiceManual,
+        Self::Dmm3458AAligned,
+        Self::CustomTable,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ServiceManual => "Fluke Service Manual Tables",
+            Self::Dmm3458AAligned => "HP 3458A Aligned (10% / 50% / 100% / 110%)",
+            Self::CustomTable => "Custom Editable Test Point Table",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::ServiceManual => "Service Manual",
+            Self::Dmm3458AAligned => "3458A 10%/50%/100%",
+            Self::CustomTable => "Custom Points",
+        }
     }
 }
 
@@ -1064,8 +1105,18 @@ const fn dci_row(
     }
 }
 
-/// Service Manual Rev. 2 Table 3-20: "Direct Current Accuracy Test Record (5720A)" (10 points, page 3-56).
+/// Service Manual Rev. 2 Table 3-20: "Direct Current Accuracy Test Record (5720A)" (10 points, page 3-56),
+/// ordered strictly in **ascending magnitude** (`200 µA -> 2 mA -> 20 mA -> 200 mA -> 2 A`) for bench safety
+/// so current verification never energizes `0.2 A` (`DC220MA`) or `2 A` before low-current ranges pass.
 pub static DCI_3_20: &[ManualVerificationRow] = &[
+    dci_row(200e-6, "DC220UA", 49.0, Some(77.0), Some(DCI_200UA_NOTE)),
+    dci_row(-200e-6, "DC220UA", 49.0, Some(77.0), Some(DCI_200UA_NOTE)),
+    dci_row(0.002, "DC2_2MA", 39.0, None, None),
+    dci_row(-0.002, "DC2_2MA", 39.0, None, None),
+    dci_row(0.02, "DC22MA", 38.0, None, None),
+    dci_row(-0.02, "DC22MA", 38.0, None, None),
+    dci_row(0.2, "DC220MA", 57.0, None, None),
+    dci_row(-0.2, "DC220MA", 57.0, None, None),
     dci_row(
         2.0,
         "DC2_2A",
@@ -1080,15 +1131,10 @@ pub static DCI_3_20: &[ManualVerificationRow] = &[
         None,
         Some("shunt 0.1 Ohm (0.2 V DMM); exceeds 3458A 1.05 A direct input"),
     ),
-    dci_row(0.2, "DC220MA", 57.0, None, None),
-    dci_row(-0.2, "DC220MA", 57.0, None, None),
-    dci_row(0.02, "DC22MA", 38.0, None, None),
-    dci_row(-0.02, "DC22MA", 38.0, None, None),
-    dci_row(0.002, "DC2_2MA", 39.0, None, None),
-    dci_row(-0.002, "DC2_2MA", 39.0, None, None),
-    dci_row(200e-6, "DC220UA", 49.0, Some(77.0), Some(DCI_200UA_NOTE)),
-    dci_row(-200e-6, "DC220UA", 49.0, Some(77.0), Some(DCI_200UA_NOTE)),
 ];
+
+/// Alias for ascending-magnitude DC current verification table (`200 µA -> 2 mA -> 20 mA -> 200 mA -> 2 A`).
+pub static DCI_VERIFY: &[ManualVerificationRow] = DCI_3_20;
 
 const ACV_N1: &str = "(1) bottom of the 22 V range";
 const ACV_N2: &str = "(2) watch the output 10 min: stable within +/-7.5 ppm";
@@ -1407,11 +1453,83 @@ struct MeterRangeSpec {
     y1: (f64, f64),
     y2: (f64, f64),
     opt002_rdg: Option<(f64, f64, f64)>, // (90d, 1y, 2y) reading ppm overrides
-    hfl_rdg: Option<(f64, f64, f64)>,    // (90d, 1y, 2y) HFL (2 ppm/yr) reading ppm overrides
+    /// Custom selected `2 ppm/yr` LTZ1000 reading ppm overrides `(90d, 1y, 2y)`.
+    hfl_rdg: Option<(f64, f64, f64)>,
+}
+
+/// Official Fluke `HP 3458A/HFL` (PN `1281487`, Sept 1999) DCV & 4W Ohms accuracy tables `(rdg_ppm, rge_ppm)`.
+fn hfl_1281487_terms(
+    canonical_func: &str,
+    range: f64,
+    interval: CalInterval,
+) -> Option<(f64, f64)> {
+    if canonical_func == "DCV" {
+        let (h24, d90, y1, y2) = if (range - 0.1).abs() < 1e-9 {
+            ((2.5, 3.0), (3.0, 3.0), (4.0, 3.0), (10.0, 3.0))
+        } else if (range - 1.0).abs() < 1e-9 {
+            ((1.5, 0.3), (2.6, 0.3), (3.0, 0.3), (10.0, 0.3))
+        } else if (range - 10.0).abs() < 1e-6 {
+            ((0.5, 0.05), (2.1, 0.05), (3.0, 0.05), (10.0, 0.05))
+        } else if (range - 100.0).abs() < 1e-6 {
+            ((2.5, 0.3), (4.0, 0.3), (5.0, 0.3), (10.0, 0.3))
+        } else if (range - 1000.0).abs() < 1e-3 {
+            ((2.5, 0.1), (4.0, 0.1), (5.0, 0.1), (10.0, 0.1))
+        } else {
+            return None;
+        };
+        Some(match interval {
+            CalInterval::Hours24 => h24,
+            CalInterval::Days90 => d90,
+            CalInterval::Year1 => y1,
+            CalInterval::Years2 => y2,
+        })
+    } else if canonical_func == "OHM" {
+        let (h24, d90, y1, y2) = if (range - 10.0).abs() < 1e-6 {
+            ((5.0, 3.0), (8.0, 5.0), (10.0, 5.0), (20.0, 10.0))
+        } else if (range - 100.0).abs() < 1e-6 {
+            ((3.0, 3.0), (7.0, 5.0), (8.0, 5.0), (20.0, 10.0))
+        } else if (range - 1e3).abs() < 1e-3
+            || (range - 1e4).abs() < 1e-2
+            || (range - 1e5).abs() < 1e-1
+        {
+            ((2.0, 0.2), (6.0, 0.5), (7.5, 0.5), (15.0, 1.0))
+        } else if (range - 1e6).abs() < 1.0 {
+            ((10.0, 1.0), (12.0, 2.0), (15.0, 2.0), (20.0, 4.0))
+        } else if (range - 1e7).abs() < 10.0 {
+            ((50.0, 5.0), (50.0, 10.0), (50.0, 10.0), (75.0, 10.0))
+        } else if (range - 1e8).abs() < 100.0 {
+            ((500.0, 10.0), (500.0, 10.0), (500.0, 10.0), (1000.0, 10.0))
+        } else {
+            return None;
+        };
+        Some(match interval {
+            CalInterval::Hours24 => h24,
+            CalInterval::Days90 => d90,
+            CalInterval::Year1 => y1,
+            CalInterval::Years2 => y2,
+        })
+    } else {
+        None
+    }
 }
 
 impl MeterRangeSpec {
-    fn terms(&self, interval: CalInterval, tier: Meter3458ARefTier) -> (f64, f64) {
+    fn terms(
+        &self,
+        canonical_func: &str,
+        interval: CalInterval,
+        tier: Meter3458ARefTier,
+    ) -> (f64, f64) {
+        if tier == Meter3458ARefTier::Hfl {
+            if let Some(pair) = hfl_1281487_terms(canonical_func, self.range, interval) {
+                return pair;
+            }
+        }
+        if tier == Meter3458ARefTier::HflCustom2Ppm && canonical_func == "OHM" {
+            if let Some(pair) = hfl_1281487_terms("OHM", self.range, interval) {
+                return pair;
+            }
+        }
         let (mut rdg, rge) = match interval {
             CalInterval::Hours24 => self.h24,
             CalInterval::Days90 => self.d90,
@@ -1419,9 +1537,9 @@ impl MeterRangeSpec {
             CalInterval::Years2 => self.y2,
         };
         let tier_override = match tier {
-            Meter3458ARefTier::Standard => None,
+            Meter3458ARefTier::Standard | Meter3458ARefTier::Hfl => None,
             Meter3458ARefTier::Opt002 => self.opt002_rdg,
-            Meter3458ARefTier::Hfl => self.hfl_rdg.or(self.opt002_rdg),
+            Meter3458ARefTier::HflCustom2Ppm => self.hfl_rdg.or(self.opt002_rdg),
         };
         if let Some((d90, y1, y2)) = tier_override {
             match interval {
@@ -2593,12 +2711,14 @@ pub fn meter_3458a_uncertainty_for_tier(
     if v_abs > spec.range * spec.full_scale_mult * (1.0 + 1e-12) {
         return None;
     }
-    let eff_tier = if canonical_func == "DCV" {
+    let is_2w_ohm = func_code.trim().eq_ignore_ascii_case("RES2W")
+        || func_code.trim().eq_ignore_ascii_case("OHM2W");
+    let eff_tier = if canonical_func == "DCV" || (canonical_func == "OHM" && !is_2w_ohm) {
         tier
     } else {
         Meter3458ARefTier::Standard
     };
-    let (rdg_ppm, rge_ppm) = spec.terms(interval, eff_tier);
+    let (rdg_ppm, rge_ppm) = spec.terms(canonical_func, interval, eff_tier);
 
     let extra_ppm =
         if canonical_func == "DCV" && (spec.range - 1000.0).abs() < 1e-6 && v_abs > 100.0 {
@@ -2631,6 +2751,784 @@ pub fn compute_tur(uut_spec_ppm: f64, ref_uncert_ppm: f64) -> Option<f64> {
         return None;
     }
     Some(uut_spec_ppm / ref_uncert_ppm)
+}
+
+// ============================================================================
+// Fluke 5790A Automated AC Measurement Standard Absolute Uncertainty Lookup
+// ============================================================================
+
+#[derive(Clone, Copy)]
+struct Fluke5790ABandSpec {
+    ppm_90d: f64,
+    ppm_1y: f64,
+    ppm_2y: f64,
+    uv_90d: f64,
+    uv_1y: f64,
+    uv_2y: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Fluke5790ARangeTable {
+    upper_v: f64,
+    max_freq_hz: f64,
+    /// Ordered bands: `[10..20Hz, 20..40Hz, 40Hz..20kHz, 20..50kHz, 50..100kHz, 100..300kHz, 300..500kHz, 500kHz..1MHz]`.
+    bands: [Fluke5790ABandSpec; 8],
+}
+
+const fn b5790_mv(
+    p90: f64,
+    p1y: f64,
+    p2y: f64,
+    u90: f64,
+    u1y: f64,
+    u2y: f64,
+) -> Fluke5790ABandSpec {
+    Fluke5790ABandSpec {
+        ppm_90d: p90,
+        ppm_1y: p1y,
+        ppm_2y: p2y,
+        uv_90d: u90,
+        uv_1y: u1y,
+        uv_2y: u2y,
+    }
+}
+
+const fn b5790_v(p90: f64, p1y: f64, p2y: f64) -> Fluke5790ABandSpec {
+    b5790_mv(p90, p1y, p2y, 0.0, 0.0, 0.0)
+}
+
+const NA_5790: Fluke5790ABandSpec = b5790_v(f64::NAN, f64::NAN, f64::NAN);
+
+static FLUKE_5790A_TABLE: &[Fluke5790ARangeTable] = &[
+    Fluke5790ARangeTable {
+        upper_v: 0.0022,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_mv(1700.0, 1700.0, 1700.0, 1.3, 1.3, 1.3),
+            b5790_mv(740.0, 740.0, 740.0, 1.3, 1.3, 1.3),
+            b5790_mv(420.0, 420.0, 420.0, 1.3, 1.3, 1.3),
+            b5790_mv(810.0, 810.0, 820.0, 2.0, 2.0, 2.0),
+            b5790_mv(1200.0, 1200.0, 1200.0, 2.5, 2.5, 2.5),
+            b5790_mv(2300.0, 2300.0, 2300.0, 4.0, 4.0, 4.0),
+            b5790_mv(2400.0, 2400.0, 2600.0, 6.0, 8.0, 8.0),
+            b5790_mv(3200.0, 3500.0, 5000.0, 6.0, 8.0, 8.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 0.007,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_mv(850.0, 850.0, 850.0, 1.3, 1.3, 1.3),
+            b5790_mv(370.0, 370.0, 370.0, 1.3, 1.3, 1.3),
+            b5790_mv(210.0, 210.0, 210.0, 1.3, 1.3, 1.3),
+            b5790_mv(400.0, 400.0, 410.0, 2.0, 2.0, 2.0),
+            b5790_mv(600.0, 600.0, 610.0, 2.5, 2.5, 2.5),
+            b5790_mv(1200.0, 1200.0, 1200.0, 4.0, 4.0, 4.0),
+            b5790_mv(1300.0, 1300.0, 1400.0, 6.0, 8.0, 8.0),
+            b5790_mv(2000.0, 2300.0, 3600.0, 6.0, 8.0, 8.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 0.022,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_mv(290.0, 290.0, 290.0, 1.3, 1.3, 1.3),
+            b5790_mv(180.0, 190.0, 190.0, 1.3, 1.3, 1.3),
+            b5790_mv(110.0, 110.0, 110.0, 1.3, 1.3, 1.3),
+            b5790_mv(210.0, 210.0, 210.0, 2.0, 2.0, 2.0),
+            b5790_mv(310.0, 310.0, 310.0, 2.5, 2.5, 2.5),
+            b5790_mv(810.0, 810.0, 820.0, 4.0, 4.0, 4.0),
+            b5790_mv(860.0, 890.0, 1000.0, 6.0, 8.0, 8.0),
+            b5790_mv(1400.0, 1700.0, 2600.0, 6.0, 8.0, 8.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 0.070,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_mv(240.0, 240.0, 240.0, 1.5, 1.5, 1.5),
+            b5790_mv(120.0, 120.0, 130.0, 1.5, 1.5, 1.5),
+            b5790_mv(64.0, 65.0, 69.0, 1.5, 1.5, 1.5),
+            b5790_mv(120.0, 130.0, 130.0, 2.0, 2.0, 2.0),
+            b5790_mv(260.0, 260.0, 260.0, 2.5, 2.5, 2.5),
+            b5790_mv(510.0, 510.0, 530.0, 4.0, 4.0, 4.0),
+            b5790_mv(660.0, 670.0, 680.0, 6.0, 8.0, 8.0),
+            b5790_mv(1100.0, 1100.0, 1300.0, 6.0, 8.0, 8.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 0.220,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_mv(210.0, 210.0, 210.0, 1.5, 1.5, 1.5),
+            b5790_mv(84.0, 85.0, 87.0, 1.5, 1.5, 1.5),
+            b5790_mv(37.0, 38.0, 43.0, 1.5, 1.5, 1.5),
+            b5790_mv(69.0, 69.0, 73.0, 2.0, 2.0, 2.0),
+            b5790_mv(160.0, 160.0, 160.0, 2.5, 2.5, 2.5),
+            b5790_mv(240.0, 250.0, 280.0, 4.0, 4.0, 4.0),
+            b5790_mv(360.0, 380.0, 400.0, 6.0, 8.0, 8.0),
+            b5790_mv(940.0, 1000.0, 1200.0, 6.0, 8.0, 8.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 0.700,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_mv(210.0, 210.0, 210.0, 1.5, 1.5, 1.5),
+            b5790_mv(75.0, 76.0, 78.0, 1.5, 1.5, 1.5),
+            b5790_mv(31.0, 33.0, 38.0, 1.5, 1.5, 1.5),
+            b5790_mv(50.0, 51.0, 56.0, 2.0, 2.0, 2.0),
+            b5790_mv(79.0, 79.0, 84.0, 2.5, 2.5, 2.5),
+            b5790_mv(160.0, 180.0, 210.0, 4.0, 4.0, 4.0),
+            b5790_mv(300.0, 300.0, 340.0, 6.0, 8.0, 8.0),
+            b5790_mv(900.0, 960.0, 1200.0, 6.0, 8.0, 8.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 2.2,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(65.0, 66.0, 69.0),
+            b5790_v(22.0, 24.0, 29.0),
+            b5790_v(45.0, 46.0, 52.0),
+            b5790_v(70.0, 71.0, 76.0),
+            b5790_v(150.0, 160.0, 200.0),
+            b5790_v(250.0, 260.0, 310.0),
+            b5790_v(840.0, 900.0, 1200.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 7.0,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(66.0, 67.0, 70.0),
+            b5790_v(22.0, 24.0, 29.0),
+            b5790_v(46.0, 48.0, 53.0),
+            b5790_v(80.0, 81.0, 88.0),
+            b5790_v(180.0, 190.0, 220.0),
+            b5790_v(380.0, 400.0, 470.0),
+            b5790_v(1100.0, 1200.0, 1500.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 22.0,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(66.0, 67.0, 70.0),
+            b5790_v(25.0, 27.0, 31.0),
+            b5790_v(46.0, 48.0, 53.0),
+            b5790_v(80.0, 81.0, 85.0),
+            b5790_v(180.0, 190.0, 220.0),
+            b5790_v(380.0, 400.0, 470.0),
+            b5790_v(1100.0, 1200.0, 1500.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 70.0,
+        max_freq_hz: 1_000_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(67.0, 68.0, 72.0),
+            b5790_v(30.0, 32.0, 39.0),
+            b5790_v(56.0, 57.0, 63.0),
+            b5790_v(91.0, 94.0, 110.0),
+            b5790_v(190.0, 200.0, 220.0),
+            b5790_v(400.0, 410.0, 510.0),
+            b5790_v(1100.0, 1200.0, 1500.0),
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 220.0,
+        max_freq_hz: 500_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(67.0, 68.0, 72.0),
+            b5790_v(29.0, 31.0, 38.0),
+            b5790_v(67.0, 69.0, 77.0),
+            b5790_v(96.0, 98.0, 110.0),
+            b5790_v(210.0, 210.0, 260.0),
+            b5790_v(440.0, 500.0, 700.0),
+            NA_5790,
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 700.0,
+        max_freq_hz: 100_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(96.0, 99.0, 110.0),
+            b5790_v(39.0, 41.0, 47.0),
+            b5790_v(120.0, 130.0, 150.0),
+            b5790_v(400.0, 500.0, 850.0),
+            NA_5790,
+            NA_5790,
+            NA_5790,
+        ],
+    },
+    Fluke5790ARangeTable {
+        upper_v: 1050.0,
+        max_freq_hz: 100_000.0,
+        bands: [
+            b5790_v(200.0, 200.0, 200.0),
+            b5790_v(96.0, 99.0, 110.0),
+            b5790_v(37.0, 38.0, 44.0),
+            b5790_v(120.0, 130.0, 150.0),
+            b5790_v(400.0, 500.0, 850.0),
+            NA_5790,
+            NA_5790,
+            NA_5790,
+        ],
+    },
+];
+
+/// Checked Fluke 5790A Measurement Mode Absolute Uncertainty (`±5 °C` of calibration temperature)
+/// in **ppm of reading** across `2.2 mV..1000 V` (`700 µV..1050 V`) and `9.5 Hz..1 MHz`.
+pub fn fluke_5790a_acv_uncert_ppm_checked(
+    voltage_rms: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+) -> Option<f64> {
+    let v = voltage_rms.abs();
+    if !v.is_finite() || !freq_hz.is_finite() || v < 600e-6 || v > 1050.0 || freq_hz < 9.5 {
+        return None;
+    }
+    let rng = FLUKE_5790A_TABLE
+        .iter()
+        .find(|r| v <= r.upper_v * (1.0 + 1e-9))?;
+    if freq_hz > rng.max_freq_hz * (1.0 + 1e-9) {
+        return None;
+    }
+    // Footnotes [1] and [2]: 9.5 Hz to < 10 Hz
+    if freq_hz < 10.0 {
+        let floor_uv = if rng.upper_v <= 0.700 { 1.5 } else { 0.0 };
+        return Some(1000.0 + floor_uv / v);
+    }
+    let band_idx = if freq_hz < 20.0 {
+        0
+    } else if freq_hz < 40.0 {
+        1
+    } else if freq_hz <= 20_000.0 {
+        2
+    } else if freq_hz <= 50_000.0 {
+        3
+    } else if freq_hz <= 100_000.0 {
+        4
+    } else if freq_hz <= 300_000.0 {
+        5
+    } else if freq_hz <= 500_000.0 {
+        6
+    } else {
+        7
+    };
+    let b = &rng.bands[band_idx];
+    let (ppm, uv) = match interval {
+        CalInterval::Hours24 | CalInterval::Days90 => (b.ppm_90d, b.uv_90d),
+        CalInterval::Year1 => (b.ppm_1y, b.uv_1y),
+        CalInterval::Years2 => (b.ppm_2y, b.uv_2y),
+    };
+    if !ppm.is_finite() {
+        return None;
+    }
+    // Note: uv is in microvolts (1e-6 V), so (uv * 1e-6 / v) * 1e6 == uv / v!
+    Some(ppm + uv / v)
+}
+
+/// Computes Fluke 5790A Measurement Mode Absolute Uncertainty in **ppm of reading**
+/// across `2.2 mV..1000 V` (`10 Hz..1 MHz`) per official Fluke 5790A specifications.
+/// Falls back to `f64::NAN` only if `voltage_rms` or `freq_hz` lies outside the 5790A operating envelope.
+pub fn fluke_5790a_acv_uncert_ppm(voltage_rms: f64, freq_hz: f64, interval: CalInterval) -> f64 {
+    fluke_5790a_acv_uncert_ppm_checked(voltage_rms, freq_hz, interval).unwrap_or(f64::NAN)
+}
+
+// ============================================================================
+// HP 3458A 10% / 50% / 100% / 110% Aligned Verification Point Protocol
+// ============================================================================
+
+/// Single verification point in the HP 3458A range-aligned (`10% / 50% / 100% / 110%`) protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AlignedVerifyPoint {
+    pub function: &'static str,
+    pub range_token: &'static str,
+    pub nominal: f64,
+    pub unit: &'static str,
+    pub freq_hz: f64,
+    pub range_lock_from: Option<f64>,
+    pub meter_fixed_range: Option<f64>,
+    pub spec_90d_ppm: f64,
+    pub spec_1y_ppm: f64,
+    pub settle_secs: f64,
+    pub requires_hv_unlock: bool,
+    pub note: &'static str,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn aligned_pt(
+    function: &'static str,
+    range_token: &'static str,
+    nominal: f64,
+    unit: &'static str,
+    freq_hz: f64,
+    spec_90d_ppm: f64,
+    spec_1y_ppm: f64,
+    settle_secs: f64,
+    note: &'static str,
+) -> AlignedVerifyPoint {
+    let requires_hv_unlock =
+        (unit.len() == 1 && unit.as_bytes()[0] == b'V') && (nominal > 100.0 || nominal < -100.0);
+    AlignedVerifyPoint {
+        function,
+        range_token,
+        nominal,
+        unit,
+        freq_hz,
+        range_lock_from: None,
+        meter_fixed_range: None,
+        spec_90d_ppm,
+        spec_1y_ppm,
+        settle_secs,
+        requires_hv_unlock,
+        note,
+    }
+}
+
+/// Generates TiN's `10% / 50% / 100% / 110%` HP 3458A-range-aligned verification protocol
+/// across `DCV`, `ACV`, `OHM`, `DCI`, and `ACI`, with strictly ascending magnitude on all current
+/// and high-voltage sequences.
+pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
+    let mut pts = Vec::with_capacity(140);
+
+    // 1. DCV: ±0.019V, ±0.05V, ±0.1V, ±0.11V, ±0.19V, ±0.5V, ±1V, ±1.1V, ±1.9V,
+    //         ±5V, ±10V, ±11V, ±19V, ±50V, ±100V, ±110V, ±190V, ±500V, ±1000V
+    for &(val, tok, s90, s1y, settle, note) in &[
+        (0.019, "DC220MV", 28.5, 30.5, 10.0, "19% 3458A 100mV"),
+        (-0.019, "DC220MV", 28.5, 30.5, 10.0, "-19% 3458A 100mV"),
+        (0.05, "DC220MV", 15.5, 17.5, 8.0, "50% 3458A 100mV"),
+        (-0.05, "DC220MV", 15.5, 17.5, 8.0, "-50% 3458A 100mV"),
+        (0.1, "DC220MV", 11.5, 13.5, 6.0, "100% 3458A 100mV"),
+        (-0.1, "DC220MV", 11.5, 13.5, 6.0, "-100% 3458A 100mV"),
+        (0.11, "DC220MV", 11.1, 13.1, 6.0, "110% 3458A 100mV"),
+        (-0.11, "DC220MV", 11.1, 13.1, 6.0, "-110% 3458A 100mV"),
+        (0.19, "DC220MV", 9.6, 11.6, 6.0, "86% 5720A 220mV"),
+        (-0.19, "DC220MV", 9.6, 11.6, 6.0, "-86% 5720A 220mV"),
+        (0.5, "DC2_2V", 6.4, 7.9, 5.0, "50% 3458A 1V"),
+        (-0.5, "DC2_2V", 6.4, 7.9, 5.0, "-50% 3458A 1V"),
+        (1.0, "DC2_2V", 4.8, 6.2, 5.0, "100% 3458A 1V"),
+        (-1.0, "DC2_2V", 4.8, 6.2, 5.0, "-100% 3458A 1V"),
+        (1.1, "DC2_2V", 4.6, 6.0, 5.0, "110% 3458A 1V"),
+        (-1.1, "DC2_2V", 4.6, 6.0, 5.0, "-110% 3458A 1V"),
+        (1.9, "DC2_2V", 4.2, 5.6, 5.0, "86% 5720A 2.2V"),
+        (-1.9, "DC2_2V", 4.2, 5.6, 5.0, "-86% 5720A 2.2V"),
+        (5.0, "DC11V", 3.5, 4.5, 5.0, "50% 3458A 10V"),
+        (-5.0, "DC11V", 3.5, 4.5, 5.0, "-50% 3458A 10V"),
+        (10.0, "DC11V", 3.3, 4.3, 5.0, "100% 3458A 10V"),
+        (-10.0, "DC11V", 3.3, 4.3, 5.0, "-100% 3458A 10V"),
+        (11.0, "DC22V", 3.5, 4.5, 5.0, "110% 3458A 10V (DC22V)"),
+        (-11.0, "DC22V", 3.5, 4.5, 5.0, "-110% 3458A 10V (DC22V)"),
+        (19.0, "DC22V", 3.3, 4.3, 5.0, "86% 5720A 22V"),
+        (-19.0, "DC22V", 3.3, 4.3, 5.0, "-86% 5720A 22V"),
+        (50.0, "DC220V", 5.2, 6.7, 15.0, "50% 3458A 100V"),
+        (-50.0, "DC220V", 5.2, 6.7, 15.0, "-50% 3458A 100V"),
+        (100.0, "DC220V", 4.5, 6.0, 15.0, "100% 3458A 100V"),
+        (-100.0, "DC220V", 4.5, 6.0, 15.0, "-100% 3458A 100V"),
+        (110.0, "DC220V", 4.4, 5.9, 20.0, "110% 3458A 100V"),
+        (-110.0, "DC220V", 4.4, 5.9, 20.0, "-110% 3458A 100V"),
+        (190.0, "DC220V", 4.2, 5.7, 20.0, "86% 5720A 220V"),
+        (-190.0, "DC220V", 4.2, 5.7, 20.0, "-86% 5720A 220V"),
+        (500.0, "DC1100V", 7.3, 8.8, 20.0, "50% 3458A 1000V"),
+        (-500.0, "DC1100V", 7.3, 8.8, 20.0, "-50% 3458A 1000V"),
+        (1000.0, "DC1100V", 6.5, 8.0, 25.0, "100% 3458A 1000V"),
+        (-1000.0, "DC1100V", 6.5, 8.0, 25.0, "-100% 3458A 1000V"),
+    ] {
+        pts.push(aligned_pt(
+            "DCV", tok, val, "V", 0.0, s90, s1y, settle, note,
+        ));
+    }
+
+    // 2. OHM: All 17 57xx synthesized standards (10% / 19% / 100% of 3458A ranges)
+    for r in OHM_3_16 {
+        let s90 = r.effective_spec_90d_ppm();
+        let settle = lookup_range_adjust_point(r.range_token)
+            .map(|p| p.settle_secs)
+            .unwrap_or(10.0);
+        pts.push(aligned_pt(
+            "OHM",
+            r.range_token,
+            r.nominal,
+            "OHM",
+            0.0,
+            s90,
+            s90 * 1.25,
+            settle,
+            "3458A OHMF/OHM aligned",
+        ));
+    }
+
+    // 3. ACV: 3458A 10mV..700V range-aligned points
+    for &(val, freq, tok, s90, settle, note) in &[
+        (0.002, 1_000.0, "AC2_2MV", 2590.0, 10.0, "20% 3458A 10mV"),
+        (0.010, 1_000.0, "AC22MV", 540.0, 10.0, "100% 3458A 10mV"),
+        (0.019, 1_000.0, "AC22MV", 350.0, 10.0, "86% 5720A 22mV"),
+        (0.050, 1_000.0, "AC220MV", 200.0, 6.0, "50% 3458A 100mV"),
+        (
+            0.100,
+            40.0,
+            "AC220MV",
+            160.0,
+            8.0,
+            "100% 3458A 100mV @ 40Hz",
+        ),
+        (
+            0.100,
+            1_000.0,
+            "AC220MV",
+            160.0,
+            6.0,
+            "100% 3458A 100mV @ 1kHz",
+        ),
+        (
+            0.100,
+            20_000.0,
+            "AC220MV",
+            160.0,
+            6.0,
+            "100% 3458A 100mV @ 20kHz",
+        ),
+        (
+            0.100,
+            50_000.0,
+            "AC220MV",
+            320.0,
+            6.0,
+            "100% 3458A 100mV @ 50kHz",
+        ),
+        (0.190, 1_000.0, "AC220MV", 132.0, 6.0, "86% 5720A 220mV"),
+        (0.500, 1_000.0, "AC2_2V", 65.0, 5.0, "50% 3458A 1V"),
+        (1.000, 40.0, "AC2_2V", 56.0, 8.0, "100% 3458A 1V @ 40Hz"),
+        (1.000, 1_000.0, "AC2_2V", 56.0, 5.0, "100% 3458A 1V @ 1kHz"),
+        (
+            1.000,
+            20_000.0,
+            "AC2_2V",
+            56.0,
+            5.0,
+            "100% 3458A 1V @ 20kHz",
+        ),
+        (
+            1.000,
+            50_000.0,
+            "AC2_2V",
+            98.0,
+            5.0,
+            "100% 3458A 1V @ 50kHz",
+        ),
+        (
+            1.000,
+            100_000.0,
+            "AC2_2V",
+            160.0,
+            5.0,
+            "100% 3458A 1V @ 100kHz",
+        ),
+        (1.900, 1_000.0, "AC2_2V", 52.0, 5.0, "86% 5720A 2.2V"),
+        (5.000, 1_000.0, "AC22V", 62.0, 5.0, "50% 3458A 10V"),
+        (10.00, 40.0, "AC22V", 56.0, 8.0, "100% 3458A 10V @ 40Hz"),
+        (10.00, 1_000.0, "AC22V", 56.0, 5.0, "100% 3458A 10V @ 1kHz"),
+        (
+            10.00,
+            20_000.0,
+            "AC22V",
+            56.0,
+            5.0,
+            "100% 3458A 10V @ 20kHz",
+        ),
+        (
+            10.00,
+            50_000.0,
+            "AC22V",
+            98.0,
+            5.0,
+            "100% 3458A 10V @ 50kHz",
+        ),
+        (
+            10.00,
+            100_000.0,
+            "AC22V",
+            140.0,
+            5.0,
+            "100% 3458A 10V @ 100kHz",
+        ),
+        (19.00, 1_000.0, "AC22V", 52.0, 5.0, "86% 5720A 22V"),
+        (50.00, 1_000.0, "AC220V", 76.0, 15.0, "50% 3458A 100V"),
+        (100.0, 40.0, "AC220V", 68.0, 15.0, "100% 3458A 100V @ 40Hz"),
+        (
+            100.0,
+            1_000.0,
+            "AC220V",
+            68.0,
+            15.0,
+            "100% 3458A 100V @ 1kHz",
+        ),
+        (
+            100.0,
+            20_000.0,
+            "AC220V",
+            68.0,
+            15.0,
+            "100% 3458A 100V @ 20kHz",
+        ),
+        (
+            100.0,
+            50_000.0,
+            "AC220V",
+            110.0,
+            15.0,
+            "100% 3458A 100V @ 50kHz",
+        ),
+        (190.0, 1_000.0, "AC220V", 64.0, 20.0, "86% 5720A 220V"),
+        (350.0, 1_000.0, "AC1100V", 95.0, 20.0, "50% 3458A 700V ACV"),
+        (
+            700.0,
+            40.0,
+            "AC1100V",
+            85.0,
+            20.0,
+            "100% 3458A 700V ACV @ 40Hz",
+        ),
+        (
+            700.0,
+            1_000.0,
+            "AC1100V",
+            82.0,
+            20.0,
+            "100% 3458A 700V ACV @ 1kHz",
+        ),
+        (
+            700.0,
+            20_000.0,
+            "AC1100V",
+            140.0,
+            20.0,
+            "100% 3458A 700V ACV @ 20kHz",
+        ),
+    ] {
+        pts.push(aligned_pt(
+            "ACV",
+            tok,
+            val,
+            "V",
+            freq,
+            s90,
+            s90 * 1.15,
+            settle,
+            note,
+        ));
+    }
+
+    // 4. DCI: Strictly ascending |nominal| from 100 µA -> 1.0 A (-> 2.0 A shunt)
+    for &(val, tok, s90, settle, note) in &[
+        (100e-6, "DC220UA", 95.0, 15.0, "100% 3458A 100µA"),
+        (-100e-6, "DC220UA", 95.0, 15.0, "-100% 3458A 100µA"),
+        (190e-6, "DC220UA", 78.0, 15.0, "86% 5720A 220µA"),
+        (-190e-6, "DC220UA", 78.0, 15.0, "-86% 5720A 220µA"),
+        (0.5e-3, "DC2_2MA", 49.0, 10.0, "50% 3458A 1mA"),
+        (-0.5e-3, "DC2_2MA", 49.0, 10.0, "-50% 3458A 1mA"),
+        (1.0e-3, "DC2_2MA", 42.0, 10.0, "100% 3458A 1mA"),
+        (-1.0e-3, "DC2_2MA", 42.0, 10.0, "-100% 3458A 1mA"),
+        (1.9e-3, "DC2_2MA", 39.0, 10.0, "86% 5720A 2.2mA"),
+        (-1.9e-3, "DC2_2MA", 39.0, 10.0, "-86% 5720A 2.2mA"),
+        (5.0e-3, "DC22MA", 43.0, 5.0, "50% 3458A 10mA"),
+        (-5.0e-3, "DC22MA", 43.0, 5.0, "-50% 3458A 10mA"),
+        (10.0e-3, "DC22MA", 39.0, 5.0, "100% 3458A 10mA"),
+        (-10.0e-3, "DC22MA", 39.0, 5.0, "-100% 3458A 10mA"),
+        (19.0e-3, "DC22MA", 38.0, 5.0, "86% 5720A 22mA"),
+        (-19.0e-3, "DC22MA", 38.0, 5.0, "-86% 5720A 22mA"),
+        (50.0e-3, "DC220MA", 68.0, 5.0, "50% 3458A 100mA"),
+        (-50.0e-3, "DC220MA", 68.0, 5.0, "-50% 3458A 100mA"),
+        (100.0e-3, "DC220MA", 61.0, 5.0, "100% 3458A 100mA"),
+        (-100.0e-3, "DC220MA", 61.0, 5.0, "-100% 3458A 100mA"),
+        (190.0e-3, "DC220MA", 57.0, 5.0, "86% 5720A 220mA"),
+        (-190.0e-3, "DC220MA", 57.0, 5.0, "-86% 5720A 220mA"),
+        (0.5, "DC2_2A", 125.0, 10.0, "50% 3458A 1A"),
+        (-0.5, "DC2_2A", 125.0, 10.0, "-50% 3458A 1A"),
+        (1.0, "DC2_2A", 118.0, 15.0, "100% 3458A 1A direct ceiling"),
+        (-1.0, "DC2_2A", 118.0, 15.0, "-100% 3458A 1A direct ceiling"),
+        (2.0, "DC2_2A", 118.0, 15.0, "2A external shunt"),
+        (-2.0, "DC2_2A", 118.0, 15.0, "-2A external shunt"),
+    ] {
+        pts.push(aligned_pt(
+            "DCI",
+            tok,
+            val,
+            "A",
+            0.0,
+            s90,
+            s90 * 1.2,
+            settle,
+            note,
+        ));
+    }
+
+    // 5. ACI: Strictly ascending |nominal| from 100 µA -> 1.0 A (-> 2.0 A shunt)
+    for &(val, freq, tok, s90, settle, note) in &[
+        (
+            100e-6,
+            40.0,
+            "AC220UA",
+            240.0,
+            15.0,
+            "100% 3458A 100µA @ 40Hz",
+        ),
+        (
+            100e-6,
+            1_000.0,
+            "AC220UA",
+            240.0,
+            15.0,
+            "100% 3458A 100µA @ 1kHz",
+        ),
+        (
+            190e-6,
+            1_000.0,
+            "AC220UA",
+            170.0,
+            15.0,
+            "86% 5720A 220µA @ 1kHz",
+        ),
+        (
+            1.0e-3,
+            40.0,
+            "AC2_2MA",
+            170.0,
+            10.0,
+            "100% 3458A 1mA @ 40Hz",
+        ),
+        (
+            1.0e-3,
+            1_000.0,
+            "AC2_2MA",
+            170.0,
+            10.0,
+            "100% 3458A 1mA @ 1kHz",
+        ),
+        (
+            1.0e-3,
+            5_000.0,
+            "AC2_2MA",
+            320.0,
+            10.0,
+            "100% 3458A 1mA @ 5kHz",
+        ),
+        (
+            1.9e-3,
+            1_000.0,
+            "AC2_2MA",
+            138.0,
+            10.0,
+            "86% 5720A 2.2mA @ 1kHz",
+        ),
+        (
+            10.0e-3,
+            40.0,
+            "AC22MA",
+            170.0,
+            5.0,
+            "100% 3458A 10mA @ 40Hz",
+        ),
+        (
+            10.0e-3,
+            1_000.0,
+            "AC22MA",
+            170.0,
+            5.0,
+            "100% 3458A 10mA @ 1kHz",
+        ),
+        (
+            10.0e-3,
+            5_000.0,
+            "AC22MA",
+            290.0,
+            5.0,
+            "100% 3458A 10mA @ 5kHz",
+        ),
+        (
+            19.0e-3,
+            1_000.0,
+            "AC22MA",
+            138.0,
+            5.0,
+            "86% 5720A 22mA @ 1kHz",
+        ),
+        (
+            100.0e-3,
+            40.0,
+            "AC220MA",
+            165.0,
+            5.0,
+            "100% 3458A 100mA @ 40Hz",
+        ),
+        (
+            100.0e-3,
+            1_000.0,
+            "AC220MA",
+            165.0,
+            5.0,
+            "100% 3458A 100mA @ 1kHz",
+        ),
+        (
+            100.0e-3,
+            5_000.0,
+            "AC220MA",
+            275.0,
+            5.0,
+            "100% 3458A 100mA @ 5kHz",
+        ),
+        (
+            190.0e-3,
+            1_000.0,
+            "AC220MA",
+            134.0,
+            5.0,
+            "86% 5720A 220mA @ 1kHz",
+        ),
+        (0.5, 1_000.0, "AC2_2A", 355.0, 10.0, "50% 3458A 1A @ 1kHz"),
+        (1.0, 40.0, "AC2_2A", 320.0, 12.0, "100% 3458A 1A @ 40Hz"),
+        (1.0, 1_000.0, "AC2_2A", 320.0, 12.0, "100% 3458A 1A @ 1kHz"),
+        (1.0, 5_000.0, "AC2_2A", 560.0, 12.0, "100% 3458A 1A @ 5kHz"),
+        (
+            2.0,
+            1_000.0,
+            "AC2_2A",
+            300.0,
+            15.0,
+            "2A external shunt @ 1kHz",
+        ),
+    ] {
+        pts.push(aligned_pt(
+            "ACI",
+            tok,
+            val,
+            "A",
+            freq,
+            s90,
+            s90 * 1.15,
+            settle,
+            note,
+        ));
+    }
+
+    pts
+}
+
+/// Filters `dmm_3458a_aligned_verify_points()` to a specific function (`"DCV"`, `"ACV"`, `"OHM"`, `"DCI"`, `"ACI"`).
+pub fn dmm_3458a_aligned_verify_points_for_function(function: &str) -> Vec<AlignedVerifyPoint> {
+    let f = function.trim();
+    dmm_3458a_aligned_verify_points()
+        .into_iter()
+        .filter(|p| p.function.eq_ignore_ascii_case(f))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2829,5 +3727,118 @@ mod tests {
             meter_3458a_uncertainty_ppm("OHM2W", 10.0, CalInterval::Year1, false, None).unwrap();
         assert!(u_ohm2 > 25_000.0);
         assert_eq!(ACI_VERIFY.len(), 32);
+    }
+
+    #[test]
+    fn current_tables_are_strictly_non_decreasing_in_magnitude() {
+        assert!(!DCI_VERIFY.is_empty());
+        assert!((DCI_VERIFY[0].nominal.abs() - 200e-6).abs() < 1e-12);
+        for pair in DCI_VERIFY.windows(2) {
+            assert!(
+                pair[0].nominal.abs() <= pair[1].nominal.abs() + 1e-15,
+                "DCI_VERIFY violated ascending magnitude: {} -> {}",
+                pair[0].nominal,
+                pair[1].nominal
+            );
+        }
+        for pair in ACI_VERIFY.windows(2) {
+            assert!(
+                pair[0].nominal.abs() <= pair[1].nominal.abs() + 1e-15,
+                "ACI_VERIFY violated ascending magnitude: {} -> {}",
+                pair[0].nominal,
+                pair[1].nominal
+            );
+        }
+        for fn_code in ["DCI", "ACI"] {
+            let aligned = dmm_3458a_aligned_verify_points_for_function(fn_code);
+            assert!(!aligned.is_empty());
+            assert!((aligned[0].nominal.abs() - 100e-6).abs() < 1e-12);
+            for pair in aligned.windows(2) {
+                assert!(
+                    pair[0].nominal.abs() <= pair[1].nominal.abs() + 1e-15,
+                    "Aligned {fn_code} violated ascending magnitude: {} -> {}",
+                    pair[0].nominal,
+                    pair[1].nominal
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hfl_pn_1281487_and_fluke_5790a_official_tables_match() {
+        // Official PN 1281487 HP 3458A/HFL 10 V DCV: 90d = 2.1 + 0.05 = 2.15 ppm, 1y = 3.0 + 0.05 = 3.05 ppm
+        let hfl_10v_90d = meter_3458a_uncertainty_for_tier(
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Days90,
+            Meter3458ARefTier::Hfl,
+            None,
+        )
+        .unwrap();
+        assert!((hfl_10v_90d - 2.15).abs() < 1e-9);
+        let hfl_10v_1y = meter_3458a_uncertainty_for_tier(
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Hfl,
+            None,
+        )
+        .unwrap();
+        assert!((hfl_10v_1y - 3.05).abs() < 1e-9);
+
+        // Custom 2 ppm/yr: 10 V 1y = 2.0 + 0.05 = 2.05 ppm
+        let custom2_10v_1y = meter_3458a_uncertainty_for_tier(
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::HflCustom2Ppm,
+            None,
+        )
+        .unwrap();
+        assert!((custom2_10v_1y - 2.05).abs() < 1e-9);
+
+        // Official PN 1281487 4W Ohms 10 kOhm: 90d = 6 + 0.5 = 6.5 ppm, 1y = 7.5 + 0.5 = 8.0 ppm
+        let hfl_10k_90d = meter_3458a_uncertainty_for_tier(
+            "OHMF",
+            10e3,
+            0.0,
+            CalInterval::Days90,
+            Meter3458ARefTier::Hfl,
+            None,
+        )
+        .unwrap();
+        assert!((hfl_10k_90d - 6.5).abs() < 1e-9);
+        let hfl_10k_1y = meter_3458a_uncertainty_for_tier(
+            "OHMF",
+            10e3,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Hfl,
+            None,
+        )
+        .unwrap();
+        assert!((hfl_10k_1y - 8.0).abs() < 1e-9);
+
+        // Cross-check Fluke 5790A 1-Year lookup against all 67 rows of Fluke 5720A SM Table 3-23!
+        for r in ACV_3_23 {
+            let calc = fluke_5790a_acv_uncert_ppm(r.nominal, r.freq_hz, CalInterval::Year1);
+            assert!(
+                calc.is_finite(),
+                "5790A returned NaN at {} V @ {} Hz",
+                r.nominal,
+                r.freq_hz
+            );
+            if let Some(printed) = r.ref_spec_ppm {
+                assert!(
+                    (calc - printed).abs() <= 1.0,
+                    "5790A mismatch at {} V @ {} Hz: calc={calc} vs printed={printed}",
+                    r.nominal,
+                    r.freq_hz
+                );
+            }
+        }
     }
 }
