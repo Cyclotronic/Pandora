@@ -2,16 +2,46 @@
 /target/
 /dist/
 /*.exe
+/57xxCal
+/DatronCal
+/3458aStudy
+/*-linux-amd64
+/*-windows-amd64.exe
+/*.sha256
 
-# Local runtime outputs, bus journals, calibration backups, and PDF reports
-/runs/
-/backups/
-/reports/
-/cal72_logs/
-/temp/
+# Local runtime directories (at repo root or any launch subdirectory)
+runs/
+backups/
+reports/
+cal72_logs/
+diagnostics/
+sessions/
+logs/
+temp/
+UNC/
+
+# Local runtime logs, GPIB recordings, dumps, calibration backups, and reports
+*.log
+*.log.*
+*.jsonl
+*.jsonl.prev
+*.diag.json
+*.cal5700.json
 *.cal5700.local.toml
 *.local.json
 *.config.json
+*.presets.json
+*.dsv
+*.bak.csv
+cal72_*.csv
+slot_*_cal72*.csv
+*_cal_dump*
+*_calcheck_history.csv
+*_linearity*.csv
+cal5700_certificate_*.pdf
+*_report_*.pdf
+*_linearity_*.pdf
+*-Wiring-and-Procedure-Help.html
 
 # Local editor, OS, and assistant state
 .DS_Store

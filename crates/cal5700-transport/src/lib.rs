@@ -23,13 +23,31 @@ use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
 
+/// Strips Windows verbatim path prefixes (`\\?\UNC\server\share\...` -> `\\server\share\...`
+/// and `\\?\C:\...` -> `C:\...`) without turning UNC paths into relative `UNC\...` segments.
+pub fn clean_windows_verbatim_path(path: &std::path::Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(unc_rest) = s
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| s.strip_prefix(r"\\?\unc\"))
+    {
+        return PathBuf::from(format!(r"\\{unc_rest}"));
+    }
+    if let Some(drive_rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(drive_rest);
+    }
+    path.to_path_buf()
+}
+
 /// Returns the parent directory of the current executable when it exists and is writable,
 /// falling back to the current directory or temp dir.
 pub fn exe_base_dir() -> PathBuf {
-    let cur_exe = std::env::current_exe().unwrap_or_default();
+    let cur_exe = clean_windows_verbatim_path(&std::env::current_exe().unwrap_or_default());
     let s = cur_exe.to_string_lossy().replace('\\', "/");
     if s.contains("target/debug/deps") {
-        return std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        return clean_windows_verbatim_path(
+            &std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()),
+        );
     }
     if let Some(parent) = cur_exe.parent() {
         let p_str = parent.to_string_lossy().to_lowercase().replace('\\', "/");
@@ -40,46 +58,38 @@ pub fn exe_base_dir() -> PathBuf {
             return parent.to_path_buf();
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
+    clean_windows_verbatim_path(&std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()))
 }
 
 /// Resolves a path relative to `exe_base_dir()` or returns the absolute path.
+/// Intentionally avoids `std::fs::canonicalize` so mapped Windows network drives (`H:\...`)
+/// stay drive-letter paths rather than expanding to `\\?\UNC\<server>\<share>\...`.
 pub fn resolve_app_path(rel_or_abs: &std::path::Path) -> PathBuf {
-    if rel_or_abs.is_absolute() {
-        if let Some(parent) = rel_or_abs.parent() {
+    let cleaned_input = clean_windows_verbatim_path(rel_or_abs);
+    if cleaned_input.is_absolute() {
+        if let Some(parent) = cleaned_input.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = std::fs::create_dir_all(parent);
             }
         }
-        return rel_or_abs.to_path_buf();
+        return cleaned_input;
     }
     let base = exe_base_dir();
-    let joined = base.join(rel_or_abs);
-    if let Some(parent) = joined.parent() {
+    let joined = base.join(&cleaned_input);
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let _ = normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if let Some(parent) = normalized.parent() {
         if !parent.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if parent.exists() {
-            if let Ok(canon) = std::fs::canonicalize(parent) {
-                // Windows canonicalization returns UNC paths like \\?\C:\...
-                // To clean it up, we can just use the canonicalized parent + filename
-                // Actually, let's keep it simple to avoid breaking Windows paths
-                let s = canon.to_string_lossy();
-                let clean_parent = if let Some(stripped) = s.strip_prefix(r"\\?\") {
-                    PathBuf::from(stripped)
-                } else {
-                    canon
-                };
-                return clean_parent.join(joined.file_name().unwrap_or_default());
-            }
-        }
-    }
-    let mut normalized = PathBuf::new();
-    for comp in joined.components() {
-        if comp.as_os_str() == "." {
-            continue;
-        }
-        normalized.push(comp);
     }
     normalized
 }
@@ -380,5 +390,25 @@ pub trait GpibSession: Send {
     /// Issues IEEE-488 Go-To-Local (`GTL`) so the physical front panel unlocks from `REM`.
     fn go_local(&mut self) -> Result<(), TransportError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::clean_windows_verbatim_path;
+    use std::path::Path;
+
+    #[test]
+    fn clean_verbatim_preserves_unc_root_and_drive_letters() {
+        assert_eq!(
+            clean_windows_verbatim_path(Path::new(r"\\?\C:\cal5700\reports\test.log")),
+            Path::new(r"C:\cal5700\reports\test.log")
+        );
+        assert_eq!(
+            clean_windows_verbatim_path(Path::new(
+                r"\\?\UNC\fileserver\share\cal5700\diagnostics\bundle.log"
+            )),
+            Path::new(r"\\fileserver\share\cal5700\diagnostics\bundle.log")
+        );
     }
 }
