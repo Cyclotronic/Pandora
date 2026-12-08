@@ -1966,6 +1966,22 @@ impl Cal5700App {
                 .arg(format!("/select,\"{}\"", path.display()))
                 .spawn();
         }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let target = path.parent().unwrap_or(path);
+            let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+        }
+        #[cfg(not(any(target_os = "windows", unix)))]
+        {
+            let _ = path;
+        }
     }
 
     pub fn push_log(&mut self, level: LogLevel, msg: String) {
