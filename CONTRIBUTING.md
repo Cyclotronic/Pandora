@@ -17,9 +17,11 @@ cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
 cargo build --release --locked -p cal5700-gui --bins
 ```
 
-Do not commit build output, credentials, private network details, local paths,
-or serial-numbered equipment records. Preserve third-party license notices when
-dependencies change.
+Do not commit build output, runtime logs or data dumps, credentials, private
+network details (use RFC 5737 `192.0.2.0/24` documentation addresses for
+examples), local paths, real equipment serial numbers, or private issue
+tracking system names or hostnames (refer only to a generic "issue tracking
+system"). Preserve third-party license notices when dependencies change.
 
 The transport write gate (`WriteGateMode`), high-voltage interlock (`> 100 V`),
 mandatory pre-calibration backup, and standby-on-drop guards are part of the

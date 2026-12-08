@@ -1,7 +1,8 @@
 # Privacy
 
-`cal5700` (`57xxCal` and `3458aStudy`) contains no telemetry, analytics, crash
-uploader, background update daemon, or maintainer-operated network endpoint.
+`cal5700` (`57xxCal`, `DatronCal`, and `3458aStudy`) contains no telemetry,
+analytics, crash uploader, background update daemon, or maintainer-operated
+network endpoint.
 
 Network and serial traffic occurs only when the operator connects to a
 configured instrument endpoint (system VISA, Prologix Ethernet/USB, or VXI-11

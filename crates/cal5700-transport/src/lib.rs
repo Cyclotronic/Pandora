@@ -210,7 +210,7 @@ impl EndpointConfig {
     }
 
     /// Human-readable one-line summary for operator status and timeout diagnostics,
-    /// e.g. `"VXI-11 192.168.1.12 (gpib0, PAD 11)"`.
+    /// e.g. `"VXI-11 192.0.2.10 (gpib0, PAD 22)"`.
     pub fn bus_summary(&self) -> String {
         match self {
             Self::Visa { resource } => format!("VISA {}", resource.trim()),

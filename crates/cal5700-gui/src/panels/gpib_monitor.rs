@@ -444,7 +444,7 @@ impl GpibMonitor {
                             ui.label("VXI-11 Host:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.console_custom_ep.vxi11_host)
-                                    .hint_text("192.168.1.12")
+                                    .hint_text("192.0.2.10")
                                     .desired_width(120.0),
                             );
                             ui.label("GPIB Bus:");

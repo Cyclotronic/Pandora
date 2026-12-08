@@ -2284,7 +2284,7 @@ mod tests {
         let written = generate_pdf_reports_for_session(
             &[r],
             &RunConfiguration::default(),
-            "FLUKE 5720A SN 7800202",
+            "FLUKE 5720A SN 0000100",
             "HP3458A",
             &dir.join("cal5700_as_found_only.pdf"),
         )
@@ -2303,7 +2303,7 @@ mod tests {
         let summary = CalCheckSummary {
             captured_at_utc: "2026-12-07T07:50:00Z".to_string(),
             model: "Fluke5720A".to_string(),
-            serial: "7800202".to_string(),
+            serial: "0000100".to_string(),
             firmware: "1.4".to_string(),
             cal_date: "15 MAY 25".to_string(),
             zero_date: "06 DEC 26".to_string(),
@@ -2329,7 +2329,7 @@ mod tests {
             CalCheckHistoryRow {
                 captured_at_utc: "2026-11-01T00:00:00Z".to_string(),
                 model: "Fluke5720A".to_string(),
-                serial: "7800202".to_string(),
+                serial: "0000100".to_string(),
                 firmware: "1.4".to_string(),
                 cal_date: "15 MAY 25".to_string(),
                 zero_date: "01 NOV 26".to_string(),
@@ -2342,7 +2342,7 @@ mod tests {
             CalCheckHistoryRow {
                 captured_at_utc: "2026-12-07T07:50:00Z".to_string(),
                 model: "Fluke5720A".to_string(),
-                serial: "7800202".to_string(),
+                serial: "0000100".to_string(),
                 firmware: "1.4".to_string(),
                 cal_date: "15 MAY 25".to_string(),
                 zero_date: "06 DEC 26".to_string(),
@@ -2406,7 +2406,7 @@ mod tests {
         let out_pdf = write_linearity_pdf_report(
             &sweep,
             &records,
-            "Fluke 5720A SN 7800202",
+            "Fluke 5720A SN 0000100",
             "HP 3458A Opt 002",
             &dir.join("linearity_report.pdf"),
         )

@@ -226,7 +226,7 @@ impl ServicePanel {
             } else {
                 app.detected_lan_ip
                     .clone()
-                    .unwrap_or_else(|| "192.168.1.100".to_string())
+                    .unwrap_or_else(|| "192.0.2.100".to_string())
             };
             let mut addr_changed = false;
 
@@ -263,7 +263,7 @@ impl ServicePanel {
                     && ui
                         .add(
                             egui::TextEdit::singleline(&mut custom_ip)
-                                .hint_text("192.168.1.50")
+                                .hint_text("192.0.2.50")
                                 .desired_width(135.0),
                         )
                         .changed()

@@ -1966,7 +1966,7 @@ mod tests {
             "0",                       // FAULT? after EXTGUARD ON
             "0",                       // FAULT? after CUR_POST BOOST
             "0",                       // ISR? inside standby() for execute_cal_check
-            "FLUKE,5720A,7800202,1.4", // *IDN?
+            "FLUKE,5720A,0000100,1.4", // *IDN?
             "0",                       // ISR? inside snapshot_metadata()
             "0,V,0",                   // OUT?
             "DC11V",                   // RANGE?
@@ -1995,7 +1995,7 @@ mod tests {
             .unwrap();
 
         let exec = drv.execute_cal_check().unwrap();
-        assert_eq!(exec.serial, "7800202");
+        assert_eq!(exec.serial, "0000100");
         assert_eq!(exec.cal_days, 198);
         assert!((exec.cal_temp_c - 23.15).abs() < 1e-6);
         assert_eq!(exec.shifts.len(), 4);

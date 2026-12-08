@@ -1,5 +1,5 @@
 //! Self-contained diagnostic bundle writer (`<exe_dir>/diagnostics/<app>_*.diag.json` + `.log`)
-//! and concise Redmine / IRC diagnostic summary formatter.
+//! and concise issue tracking system diagnostic summary formatter.
 
 use crate::protocol::model_display_str;
 use cal5700_instruments::{CalibratorLiveState, Fluke5790ALiveState, Meter3458ALiveState};

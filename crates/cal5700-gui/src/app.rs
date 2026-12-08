@@ -2293,20 +2293,20 @@ impl Cal5700App {
         self.restore_path = "reports/0000100_20261203T120000Z.cal5700.json".into();
 
         let ep_cal = EndpointConfig::PrologixEthernet {
-            host: "192.168.1.50".into(),
+            host: "192.0.2.50".into(),
             port: 1234,
             pad: 4,
             sad: None,
         };
         let ep_vxi_11 = EndpointConfig::Vxi11Lan {
-            host: "192.168.1.12".into(),
+            host: "192.0.2.10".into(),
             interface: "gpib0".into(),
-            pad: 11,
+            pad: 22,
         };
         let ep_vxi_18 = EndpointConfig::Vxi11Lan {
-            host: "192.168.1.12".into(),
+            host: "192.0.2.10".into(),
             interface: "gpib0".into(),
-            pad: 18,
+            pad: 23,
         };
         let tgt_cal = ep_cal.format_bus_target("Fluke 5720A", false);
         let tgt_m1 = ep_vxi_11.format_bus_target("3458A #1 (Opt 002 Golden)", true);
@@ -3606,7 +3606,7 @@ impl Cal5700App {
                                         if let Some(ref bundle) = self.last_debug_bundle {
                                             if ui
                                                 .button(
-                                                    RichText::new("Copy Summary for Redmine/IRC")
+                                                    RichText::new("Copy Summary for Issue Tracker")
                                                         .size(12.0),
                                                 )
                                                 .clicked()
