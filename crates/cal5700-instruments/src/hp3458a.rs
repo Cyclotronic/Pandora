@@ -79,11 +79,50 @@ pub struct Hp3458ADriver {
 }
 
 impl Hp3458ADriver {
+    pub fn mark_state_unknown(&mut self, err: impl Into<String>) {
+        self.live_state.state_certainty =
+            crate::HardwareStateCertainty::Unknown { reason: err.into() };
+        self.live_state.latest_reading = None;
+    }
+
+    pub fn reset_safe_after_fault(&mut self) -> Result<(), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(3));
+        let _ = self.session.write(
+            "INBUF OFF; END ALWAYS; TARM HOLD; TRIG HOLD; OCOMP OFF; DELAY -1; DCV 1000",
+            t,
+        );
+        for _ in 0..32 {
+            let Ok(msg) = self.session.query("ERRSTR?", t) else {
+                break;
+            };
+            let cleaned = msg.trim().strip_prefix("ERRSTR ").unwrap_or(msg.trim());
+            if cleaned.starts_with("0,") || cleaned == "0" {
+                break;
+            }
+        }
+        self.ocomp_active_now = false;
+        self.live_state.active_function = "DCV".to_string();
+        self.live_state.meter_range = 1000.0;
+        self.live_state.ocomp_on = false;
+        self.live_state.delay_secs = None;
+        self.live_state.latest_reading = None;
+        self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
+        self.live_state.updated_at = Utc::now();
+        Ok(())
+    }
     pub fn new(session: Box<dyn GpibSession>) -> Self {
         Self {
             session,
             live_state: Meter3458ALiveState {
                 updated_at: Utc::now(),
+                acv_mode: "SETACV SYNC".to_string(),
+                lfilter_on: false,
+                acband_hz: None,
+                ocomp_on: false,
+                delay_secs: None,
+                state_certainty: crate::HardwareStateCertainty::Unknown {
+                    reason: "Init".to_string(),
+                },
                 id_string: String::new(),
                 active_function: "DCV".to_string(),
                 meter_range: 10.0,
@@ -99,7 +138,7 @@ impl Hp3458ADriver {
             },
             bus_prepared: false,
             io_timeout: Duration::from_secs(10),
-            ocomp_mode: MeterOcompMode::OnUpTo100k,
+            ocomp_mode: MeterOcompMode::On,
             ocomp_delay_secs: 0.2,
             ocomp_active_now: false,
         }
@@ -294,6 +333,7 @@ impl Hp3458ADriver {
         self.session.write(&format!("NPLC {nplc}"), t)?;
         self.session.write("NDIG 9", t)?;
         self.bus_prepared = true;
+        self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
         self.live_state.nplc = nplc;
         self.live_state.active_function = "DCV".to_string();
         self.live_state.meter_range = 10.0;
@@ -841,7 +881,7 @@ impl Hp3458ADriver {
                 "ACI"
             }
             CalFunction::Resistance2W | CalFunction::Resistance4W => {
-                if abs_r >= 1e8 || matches!(func, CalFunction::Resistance2W) {
+                if abs_r >= 1e7 || matches!(func, CalFunction::Resistance2W) {
                     self.session.write(&format!("OHM {abs_r}"), t)?;
                     self.session.write("OCOMP OFF", t)?;
                     if self.ocomp_active_now {
@@ -851,11 +891,7 @@ impl Hp3458ADriver {
                     "OHM"
                 } else {
                     self.session.write(&format!("OHMF {abs_r}"), t)?;
-                    let use_ocomp = match self.ocomp_mode {
-                        MeterOcompMode::OnUpTo100k => abs_r <= 1.2e5,
-                        MeterOcompMode::OnUpTo10k => abs_r <= 1.2e4,
-                        MeterOcompMode::Off => false,
-                    };
+                    let use_ocomp = matches!(self.ocomp_mode, MeterOcompMode::On) && abs_r <= 1.2e6;
                     if use_ocomp {
                         self.session.write("OCOMP ON", t)?;
                         let d = self.ocomp_delay_secs.clamp(0.0, 10.0);
@@ -880,8 +916,30 @@ impl Hp3458ADriver {
             return Err(MeterError::Errors(errs));
         }
         let verified_range = self.verify_func_and_range(expected_mode, abs_r, t)?;
+        self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
         self.live_state.active_function = expected_mode.to_string();
         self.live_state.meter_range = verified_range;
+        self.live_state.ocomp_on = self.ocomp_active_now;
+        self.live_state.delay_secs = if self.ocomp_active_now {
+            Some(self.ocomp_delay_secs)
+        } else {
+            None
+        };
+        if matches!(
+            func,
+            CalFunction::AcVolts | CalFunction::WidebandAc | CalFunction::AcCurrent
+        ) {
+            self.live_state.acv_mode = "SETACV SYNC".to_string();
+            self.live_state.lfilter_on = f_hz <= 50_000.0;
+            let (lo, hi) = if (f_hz - 1000.0).abs() < 1.0 {
+                (900.0, 1100.0)
+            } else {
+                let lo = (f_hz * 0.8).max(1.0).floor();
+                let hi = (f_hz * 1.2).max(lo + 2.0).ceil();
+                (lo, hi)
+            };
+            self.live_state.acband_hz = Some((lo, hi));
+        }
         self.live_state.updated_at = Utc::now();
         Ok(())
     }
@@ -1205,8 +1263,8 @@ impl Hp3458ADriver {
         save_all_cal_constants_dsv(dir, slot_label, id_str, rev, temp_c, constants)
     }
 
-    /// Convenience wrapper that dumps `CAL? 1,1` .. `CAL? 253,1` and writes both the timestamped
-    /// snapshot `.dsv` and rolling `<slot>_cal_constants_history.dsv`.
+    /// Convenience wrapper that dumps `CAL? 1,1` .. `CAL? 253,1`, writes both the timestamped
+    /// snapshot `.dsv` and rolling `<slot>_cal_constants_history.dsv`, and returns `(snapshot_path, constants)`.
     pub fn dump_and_save_all_cal_constants_dsv<S>(
         &mut self,
         dir: &std::path::Path,
@@ -1215,20 +1273,19 @@ impl Hp3458ADriver {
         rev: &str,
         temp_c: Option<f64>,
         should_abort: S,
-    ) -> Result<(std::path::PathBuf, usize), MeterError>
+    ) -> Result<(std::path::PathBuf, BTreeMap<u16, String>), MeterError>
     where
         S: FnMut() -> bool,
     {
         let constants = self.dump_all_cal_constants_1_to_253_cancellable(should_abort)?;
-        let count = constants.len();
         let snapshot_path =
             save_all_cal_constants_dsv(dir, slot_label, id_str, rev, temp_c, &constants)
                 .map_err(|e| MeterError::Parse(format!("253-constant DSV I/O error: {e}")))?;
-        Ok((snapshot_path, count))
+        Ok((snapshot_path, constants))
     }
 }
 
-fn sanitize_slot_dsv_stem(slot_label: &str) -> String {
+pub fn sanitize_slot_dsv_stem(slot_label: &str) -> String {
     let mut out = String::with_capacity(slot_label.len());
     let mut prev_underscore = false;
     for c in slot_label.trim().chars() {
@@ -1555,26 +1612,26 @@ mod tests {
     }
 
     #[test]
-    fn ocomp_policy_applies_ocomp_and_delay_through_100k_and_restores_delay_outside() {
+    fn ocomp_policy_applies_on_and_off_cleanly_and_restores_delay_outside() {
         let (mock, cmds) = Mock3458Session::new(vec![
             "0,\"NO ERROR\"".into(),
-            "OHMF,100000".into(), // 19 kOhm -> 100 kOhm range
+            "OHMF,100000".into(), // 19 kOhm -> 100 kOhm range (OCOMP ON)
             "0,\"NO ERROR\"".into(),
-            "OHMF,1000000".into(), // 1 MOhm -> OCOMP OFF, DELAY -1
+            "OHM,10000000".into(), // 10 MOhm -> 2W OHM, OCOMP OFF, DELAY -1
             "0,\"NO ERROR\"".into(),
             "OHMF,100000".into(), // 100 kOhm -> OCOMP ON, DELAY 0.2
             "0,\"NO ERROR\"".into(),
             "1,10".into(), // 10 V DC directly from 100 kOhm -> restores DELAY -1
         ]);
         let mut dmm = Hp3458ADriver::new(Box::new(mock));
-        dmm.set_ocomp_policy(MeterOcompMode::OnUpTo100k, 0.2);
+        dmm.set_ocomp_policy(MeterOcompMode::On, 0.2);
 
         dmm.configure_measurement_with_freq(CalFunction::Resistance4W, 19_000.0, None)
             .unwrap();
         let sent_19k = cmds.lock().unwrap().clone();
         assert!(
             sent_19k.iter().any(|c| c == "OCOMP ON"),
-            "19 kOhm on 100 kOhm range must assert OCOMP ON: {sent_19k:?}"
+            "19 kOhm with OCOMP ON must assert OCOMP ON: {sent_19k:?}"
         );
         assert!(
             sent_19k.iter().any(|c| c.starts_with("DELAY 0.2")),
@@ -1582,13 +1639,13 @@ mod tests {
         );
 
         cmds.lock().unwrap().clear();
-        dmm.configure_measurement_with_freq(CalFunction::Resistance4W, 1_000_000.0, None)
+        dmm.configure_measurement_with_freq(CalFunction::Resistance4W, 10_000_000.0, None)
             .unwrap();
-        let sent_1m = cmds.lock().unwrap().clone();
-        assert!(sent_1m.iter().any(|c| c == "OCOMP OFF"));
+        let sent_10m = cmds.lock().unwrap().clone();
+        assert!(sent_10m.iter().any(|c| c == "OCOMP OFF"));
         assert!(
-            sent_1m.iter().any(|c| c == "DELAY -1"),
-            "1 MOhm (>100k) must restore DELAY -1: {sent_1m:?}"
+            sent_10m.iter().any(|c| c == "DELAY -1"),
+            "10 MOhm (2W high-ohm) must restore DELAY -1: {sent_10m:?}"
         );
 
         cmds.lock().unwrap().clear();

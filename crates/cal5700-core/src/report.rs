@@ -6,7 +6,8 @@
 //! UUT specification (ppm), and TUR.
 
 use crate::protocol::{
-    CalCheckHistoryRow, CalCheckSummary, LabEnvSummary, RangePointResult, RunConfiguration,
+    CalCheckHistoryRow, CalCheckSummary, LabEnvSummary, LinearityPointRecord, LinearitySweepConfig,
+    RangePointResult, RunConfiguration,
 };
 use crate::{SampleBurstStats, SpecGrade};
 use chrono::Utc;
@@ -67,7 +68,8 @@ pub fn export_results_json(
     config: &RunConfiguration,
     json_path: &Path,
 ) -> Result<(), ReportError> {
-    if let Some(p) = json_path.parent() {
+    let actual_json_path = cal5700_transport::resolve_app_path(json_path);
+    if let Some(p) = actual_json_path.parent() {
         if !p.as_os_str().is_empty() && !p.exists() {
             std::fs::create_dir_all(p)?;
         }
@@ -88,7 +90,7 @@ pub fn export_results_json(
         total_points: results.len(),
         results: results.to_vec(),
     };
-    let file = File::create(json_path)?;
+    let file = File::create(&actual_json_path)?;
     let writer = BufWriter::new(file);
     serde_json::to_writer_pretty(writer, &bundle)?;
     Ok(())
@@ -106,12 +108,13 @@ pub fn export_results_csv(
     results: &[RangePointResult],
     csv_path: &Path,
 ) -> Result<(), ReportError> {
-    if let Some(p) = csv_path.parent() {
+    let actual_csv_path = cal5700_transport::resolve_app_path(csv_path);
+    if let Some(p) = actual_csv_path.parent() {
         if !p.as_os_str().is_empty() && !p.exists() {
             std::fs::create_dir_all(p)?;
         }
     }
-    let mut w = BufWriter::new(File::create(csv_path)?);
+    let mut w = BufWriter::new(File::create(&actual_csv_path)?);
     writeln!(
         w,
         "index,completed_at_utc,phase,function,test_point,uut_output,unit,freq_hz,as_found_std_reading,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,notes"
@@ -353,18 +356,19 @@ pub fn generate_pdf_reports_for_session(
     meter_id: &str,
     primary_output_path: &Path,
 ) -> Result<Vec<PathBuf>, ReportError> {
+    let actual_primary_output_path = cal5700_transport::resolve_app_path(primary_output_path);
     generate_stage_pdf_report(
         results,
         config,
         calibrator_id,
         meter_id,
         CertificateStage::AsFound,
-        primary_output_path,
+        &actual_primary_output_path,
     )?;
-    let mut written = vec![primary_output_path.to_path_buf()];
+    let mut written = vec![actual_primary_output_path.clone()];
 
     if results.iter().any(|r| r.post_stats.is_some()) {
-        let stem = primary_output_path
+        let stem = actual_primary_output_path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("cal5700_certificate");
@@ -373,7 +377,7 @@ pub fn generate_pdf_reports_for_session(
         } else {
             format!("{stem}_as_returned.pdf")
         };
-        let as_ret_path = primary_output_path
+        let as_ret_path = actual_primary_output_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(as_ret_name);
@@ -398,13 +402,14 @@ pub fn generate_pdf_report(
     meter_id: &str,
     output_path: &Path,
 ) -> Result<(), ReportError> {
+    let actual_output_path = cal5700_transport::resolve_app_path(output_path);
     generate_stage_pdf_report(
         results,
         config,
         calibrator_id,
         meter_id,
         CertificateStage::AsFound,
-        output_path,
+        &actual_output_path,
     )
 }
 
@@ -1575,6 +1580,483 @@ pub fn write_calcheck_pdf_report(
     Ok(output_path.to_path_buf())
 }
 
+/// Generates a Landscape A4 PDF Linearity / AC Flatness Sweep Report (`output_path`) featuring:
+/// - Page 1: Full-page light-theme vector INL / Flatness chart with physical `-FS..+FS` X-axis,
+///   dense reference grid, `±1σ` repeatability error bars with end-caps, and multi-meter traces.
+/// - Pages 2..N: Complete recorded step-by-step measurement & THP environment data table.
+pub fn write_linearity_pdf_report(
+    sweep: &LinearitySweepConfig,
+    records: &[LinearityPointRecord],
+    calibrator_id: &str,
+    primary_meter_id: &str,
+    output_path: &Path,
+) -> std::io::Result<PathBuf> {
+    let actual_path = cal5700_transport::resolve_app_path(output_path);
+    if let Some(parent) = actual_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let generated_ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let rows_per_page = 24usize;
+    let table_pages = records.len().max(1).div_ceil(rows_per_page);
+    let total_pages = 1 + table_pages;
+
+    let title = if sweep.function == "ACV" || sweep.function == "ACI" {
+        "DUT AC FLATNESS & TRANSFER LINEARITY SWEEP REPORT"
+    } else {
+        "DUT DAC LINEARITY (BEST-FIT INL) SWEEP REPORT"
+    };
+
+    let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
+    let font = doc
+        .add_builtin_font(BuiltinFont::Helvetica)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let font_bold = doc
+        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let font_mono = doc
+        .add_builtin_font(BuiltinFont::Courier)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    let draw_footer = |layer: &PdfLayerReference, p_num: usize| {
+        draw_line_seg(layer, 10.0, 11.5, 287.0, 11.5, rgb(0.75, 0.78, 0.82), 0.5);
+        layer.set_fill_color(rgb(0.35, 0.38, 0.42));
+        layer.use_text(
+            format!(
+                "Linearity & Flatness Metrology Report | {} {} (FS = {} {}) | {} | Page {} of {}",
+                sweep.function,
+                sweep.range_token,
+                sweep.full_scale_value,
+                sweep.unit,
+                generated_ts,
+                p_num,
+                total_pages
+            ),
+            7.4,
+            Mm(10.0),
+            Mm(7.2),
+            &font,
+        );
+    };
+
+    // Page 1: Dedicated Full-Page Light-Theme Vector INL / Flatness Chart
+    {
+        let l = doc.get_page(page1).get_layer(layer1);
+        draw_filled_rect(&l, 0.0, 0.0, 297.0, 210.0, rgb(1.0, 1.0, 1.0));
+        draw_filled_rect(&l, 10.0, 189.0, 277.0, 12.5, rgb(0.08, 0.12, 0.18));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(title, 11.2, Mm(14.0), Mm(193.8), &font_bold);
+
+        draw_filled_rect(&l, 10.0, 173.5, 277.0, 13.5, rgb(0.95, 0.97, 0.99));
+        draw_stroked_rect(&l, 10.0, 173.5, 277.0, 13.5, rgb(0.78, 0.82, 0.88), 0.5);
+
+        let peak_inl = records
+            .iter()
+            .map(|r| r.inl_residual_ppm_fs.abs())
+            .fold(0.0_f64, f64::max);
+        let (min_inl, max_inl) = if records.is_empty() {
+            (0.0, 0.0)
+        } else {
+            (
+                records
+                    .iter()
+                    .map(|r| r.inl_residual_ppm_fs)
+                    .fold(f64::INFINITY, f64::min),
+                records
+                    .iter()
+                    .map(|r| r.inl_residual_ppm_fs)
+                    .fold(f64::NEG_INFINITY, f64::max),
+            )
+        };
+        let pp_inl = (max_inl - min_inl).max(0.0);
+        let mean_sigma = if records.is_empty() {
+            0.0
+        } else {
+            records.iter().map(|r| r.stdev_ppm_fs).sum::<f64>() / (records.len() as f64)
+        };
+        let env_txt = records
+            .iter()
+            .find_map(|r| {
+                r.env_temp_c.map(|t| {
+                    let rh = r
+                        .env_rh_pct
+                        .map(|h| format!(", {h:.1}% RH"))
+                        .unwrap_or_default();
+                    let p = r
+                        .env_pressure_hpa
+                        .map(|pr| format!(", {pr:.1} hPa"))
+                        .unwrap_or_default();
+                    format!("{t:.2} C{rh}{p}")
+                })
+            })
+            .or_else(|| {
+                records
+                    .iter()
+                    .find_map(|r| r.meter_temp_c.map(|mt| format!("DMM TEMP {mt:.2} C")))
+            })
+            .unwrap_or_else(|| "Unmonitored".to_string());
+
+        l.set_fill_color(rgb(0.10, 0.13, 0.18));
+        l.use_text(
+            format!(
+                "Source / UUT: {}   |   Primary Ref DMM: {} (+{} Aux)   |   Env: {}",
+                calibrator_id,
+                primary_meter_id,
+                records.first().map(|r| r.aux_readings.len()).unwrap_or(0),
+                env_txt
+            ),
+            7.6,
+            Mm(13.0),
+            Mm(182.0),
+            &font_bold,
+        );
+        l.use_text(
+            format!(
+                "Function: {} ({})   |   Span: {:.1}%..{:.1}% FS ({} pts, {})   |   NPLC: {:.2}   |   Soak: {:.1}s   |   Kept/Discard: {}/{}   |   Peak |INL|: {:.3} ppm FS   |   p-p INL: {:.3} ppm FS   |   Mean 1-sigma: {:.3} ppm FS",
+                sweep.function,
+                sweep.range_token,
+                sweep.start_pct_fs,
+                sweep.stop_pct_fs,
+                records.len(),
+                if sweep.randomized_order { "Randomized" } else { "Sequential" },
+                sweep.nplc,
+                sweep.soak_secs,
+                sweep.samples_per_step.saturating_sub(sweep.reject_first_samples),
+                sweep.reject_first_samples,
+                peak_inl,
+                pp_inl,
+                mean_sigma
+            ),
+            7.1,
+            Mm(13.0),
+            Mm(176.4),
+            &font,
+        );
+
+        let x_left = 28.0_f32;
+        let x_right = 284.0_f32;
+        let y_bot = 27.0_f32;
+        let y_top = 164.0_f32;
+        let pw = x_right - x_left;
+        let ph = y_top - y_bot;
+
+        draw_filled_rect(&l, x_left, y_bot, pw, ph, rgb(0.995, 0.997, 1.0));
+
+        let fs = sweep.full_scale_value.abs().max(1e-9);
+        let mut x_min = (sweep.start_pct_fs.min(sweep.stop_pct_fs) / 100.0) * fs;
+        let mut x_max = (sweep.start_pct_fs.max(sweep.stop_pct_fs) / 100.0) * fs;
+        for r in records {
+            x_min = x_min.min(r.nominal);
+            x_max = x_max.max(r.nominal);
+        }
+        if (x_max - x_min).abs() < 1e-12 {
+            x_min -= 1.0;
+            x_max += 1.0;
+        }
+        let x_pad = (x_max - x_min) * 0.03;
+        let x_lo = x_min - x_pad;
+        let x_hi = x_max + x_pad;
+
+        let mut y_lo_data = -0.10_f64;
+        let mut y_hi_data = 0.10_f64;
+        for r in records {
+            let y = r.inl_residual_ppm_fs;
+            let sig = r.stdev_ppm_fs.abs();
+            y_lo_data = y_lo_data.min(y - sig);
+            y_hi_data = y_hi_data.max(y + sig);
+            for aux in &r.aux_readings {
+                let ay = aux.inl_residual_ppm_fs;
+                let asig = aux.stdev_ppm_fs.abs();
+                y_lo_data = y_lo_data.min(ay - asig);
+                y_hi_data = y_hi_data.max(ay + asig);
+            }
+        }
+        let y_half = y_lo_data.abs().max(y_hi_data.abs()).max(0.05) * 1.18;
+        let y_lo = -y_half;
+        let y_hi = y_half;
+
+        let map_x = |xv: f64| -> f32 {
+            x_left + (((xv - x_lo) / (x_hi - x_lo)).clamp(0.0, 1.0) as f32) * pw
+        };
+        let map_y = |yv: f64| -> f32 {
+            y_bot + (((yv - y_lo) / (y_hi - y_lo)).clamp(0.0, 1.0) as f32) * ph
+        };
+
+        let n_x_ticks = 10usize;
+        for ti in 0..=n_x_ticks {
+            let frac = ti as f64 / (n_x_ticks as f64);
+            let xv = x_min + frac * (x_max - x_min);
+            let xp = map_x(xv);
+            draw_line_seg(&l, xp, y_bot, xp, y_top, rgb(0.88, 0.90, 0.94), 0.4);
+            draw_line_seg(&l, xp, y_bot - 1.3, xp, y_bot, rgb(0.35, 0.40, 0.48), 0.6);
+            l.set_fill_color(rgb(0.20, 0.24, 0.30));
+            let lbl = if fs >= 1.0 {
+                format!("{xv:+.2}")
+            } else {
+                format!("{xv:+.4}")
+            };
+            l.use_text(lbl, 6.8, Mm(xp - 4.2), Mm(y_bot - 4.5), &font_mono);
+        }
+
+        let n_y_ticks = 8usize;
+        for yi in 0..=n_y_ticks {
+            let frac = yi as f64 / (n_y_ticks as f64);
+            let yv = y_lo + frac * (y_hi - y_lo);
+            let yp = map_y(yv);
+            let is_zero = yv.abs() < (y_hi - y_lo) * 0.01;
+            if is_zero {
+                draw_dashed_hline(
+                    &l,
+                    x_left,
+                    x_right,
+                    yp,
+                    2.2,
+                    1.4,
+                    rgb(0.28, 0.34, 0.42),
+                    0.75,
+                );
+            } else {
+                draw_line_seg(&l, x_left, yp, x_right, yp, rgb(0.88, 0.90, 0.94), 0.4);
+            }
+            draw_line_seg(&l, x_left - 1.3, yp, x_left, yp, rgb(0.35, 0.40, 0.48), 0.6);
+            l.set_fill_color(rgb(0.20, 0.24, 0.30));
+            l.use_text(format!("{yv:+.3}"), 6.8, Mm(11.5), Mm(yp - 0.8), &font_mono);
+        }
+
+        draw_stroked_rect(&l, x_left, y_bot, pw, ph, rgb(0.32, 0.37, 0.45), 0.75);
+
+        l.set_fill_color(rgb(0.12, 0.16, 0.22));
+        l.use_text(
+            format!("Nominal Setpoint ({})", sweep.unit),
+            8.2,
+            Mm(x_left + pw * 0.42),
+            Mm(16.2),
+            &font_bold,
+        );
+        l.use_text(
+            "Best-Fit INL Residual +/- 1-sigma (ppm of FS)",
+            8.0,
+            Mm(x_left),
+            Mm(y_top + 2.6),
+            &font_bold,
+        );
+
+        let trace_colors = [
+            rgb(0.06, 0.45, 0.82),
+            rgb(0.08, 0.62, 0.34),
+            rgb(0.84, 0.44, 0.04),
+            rgb(0.58, 0.20, 0.74),
+            rgb(0.80, 0.16, 0.24),
+            rgb(0.06, 0.56, 0.62),
+            rgb(0.45, 0.52, 0.10),
+            rgb(0.35, 0.38, 0.46),
+        ];
+
+        let mut sorted: Vec<&LinearityPointRecord> = records.iter().collect();
+        sorted.sort_by(|a, b| a.nominal.total_cmp(&b.nominal));
+
+        if !sorted.is_empty() {
+            let p_col = trace_colors[0].clone();
+            let err_col = rgb(0.32, 0.56, 0.84);
+            let cap_mm = 1.15_f32;
+            for r in &sorted {
+                let xp = map_x(r.nominal);
+                let y_mid = r.inl_residual_ppm_fs;
+                let sig = r.stdev_ppm_fs.abs();
+                if sig > 0.0 {
+                    let y_lo_p = map_y(y_mid - sig);
+                    let y_hi_p = map_y(y_mid + sig);
+                    draw_line_seg(&l, xp, y_lo_p, xp, y_hi_p, err_col.clone(), 0.65);
+                    draw_line_seg(
+                        &l,
+                        xp - cap_mm,
+                        y_lo_p,
+                        xp + cap_mm,
+                        y_lo_p,
+                        err_col.clone(),
+                        0.65,
+                    );
+                    draw_line_seg(
+                        &l,
+                        xp - cap_mm,
+                        y_hi_p,
+                        xp + cap_mm,
+                        y_hi_p,
+                        err_col.clone(),
+                        0.65,
+                    );
+                }
+            }
+            for win in sorted.windows(2) {
+                draw_line_seg(
+                    &l,
+                    map_x(win[0].nominal),
+                    map_y(win[0].inl_residual_ppm_fs),
+                    map_x(win[1].nominal),
+                    map_y(win[1].inl_residual_ppm_fs),
+                    p_col.clone(),
+                    1.1,
+                );
+            }
+            for r in &sorted {
+                draw_diamond(
+                    &l,
+                    map_x(r.nominal),
+                    map_y(r.inl_residual_ppm_fs),
+                    1.25,
+                    p_col.clone(),
+                );
+            }
+        }
+
+        let aux_cnt = sorted.first().map(|r| r.aux_readings.len()).unwrap_or(0);
+        let mut legend_entries: Vec<(String, Color)> = vec![(
+            format!("Primary ({primary_meter_id})"),
+            trace_colors[0].clone(),
+        )];
+        for ai in 0..aux_cnt {
+            let col = trace_colors[(ai + 1) % trace_colors.len()].clone();
+            let mut aux_pts: Vec<(f64, f64, f64)> = Vec::new();
+            let mut aux_lbl = format!("Aux #{}", ai + 1);
+            for r in &sorted {
+                if let Some(ar) = r.aux_readings.get(ai) {
+                    aux_lbl = ar.label.clone();
+                    aux_pts.push((r.nominal, ar.inl_residual_ppm_fs, ar.stdev_ppm_fs.abs()));
+                }
+            }
+            for &(xv, yv, sig) in &aux_pts {
+                if sig > 0.0 {
+                    let xp = map_x(xv);
+                    let y0 = map_y(yv - sig);
+                    let y1 = map_y(yv + sig);
+                    draw_line_seg(&l, xp, y0, xp, y1, col.clone(), 0.5);
+                }
+            }
+            for win in aux_pts.windows(2) {
+                draw_line_seg(
+                    &l,
+                    map_x(win[0].0),
+                    map_y(win[0].1),
+                    map_x(win[1].0),
+                    map_y(win[1].1),
+                    col.clone(),
+                    0.95,
+                );
+            }
+            for &(xv, yv, _) in &aux_pts {
+                draw_diamond(&l, map_x(xv), map_y(yv), 1.05, col.clone());
+            }
+            legend_entries.push((aux_lbl, col));
+        }
+
+        let mut lx = 122.0_f32;
+        for (lbl, col) in legend_entries.iter().take(5) {
+            draw_line_seg(&l, lx, y_top + 3.6, lx + 5.0, y_top + 3.6, col.clone(), 1.3);
+            draw_diamond(&l, lx + 2.5, y_top + 3.6, 1.0, col.clone());
+            l.set_fill_color(rgb(0.14, 0.18, 0.24));
+            let mut short = lbl.clone();
+            if short.len() > 22 {
+                short.truncate(22);
+            }
+            l.use_text(short, 6.9, Mm(lx + 6.2), Mm(y_top + 2.6), &font);
+            lx += 33.0;
+        }
+
+        draw_footer(&l, 1);
+    }
+
+    // Pages 2..N: Complete Recorded Linearity Sweep Data Table
+    for tp in 0..table_pages {
+        let (pg, ly) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let l = doc.get_page(pg).get_layer(ly);
+        draw_filled_rect(&l, 0.0, 0.0, 297.0, 210.0, rgb(1.0, 1.0, 1.0));
+        draw_filled_rect(&l, 10.0, 190.0, 277.0, 11.0, rgb(0.08, 0.12, 0.18));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(
+            format!(
+                "RECORDED LINEARITY SWEEP DATA — {} {} ({} STEPS)",
+                sweep.function,
+                sweep.range_token,
+                records.len()
+            ),
+            10.2,
+            Mm(14.0),
+            Mm(193.8),
+            &font_bold,
+        );
+
+        draw_filled_rect(&l, 10.0, 181.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
+        l.set_fill_color(rgb(1.0, 1.0, 1.0));
+        l.use_text(
+            format!(
+                "{:<4} {:<4} {:>8} {:>16} {:>18} {:>11} {:>11} {:>10} {:>8} {:>20}",
+                "Step",
+                "Ord",
+                "% FS",
+                "Nominal",
+                "Measured Mean",
+                "Raw ppmFS",
+                "INL ppmFS",
+                "1-sig ppm",
+                "Kept",
+                "DMM / Lab THP"
+            ),
+            6.9,
+            Mm(12.0),
+            Mm(183.0),
+            &font_mono,
+        );
+
+        let start = tp * rows_per_page;
+        let end = (start + rows_per_page).min(records.len());
+        for (r_off, r) in records[start..end].iter().enumerate() {
+            let row_y = 174.5 - (r_off as f32 * 6.4);
+            if r_off % 2 == 1 {
+                draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.0, rgb(0.96, 0.97, 0.99));
+            }
+            let thp = match (r.env_temp_c, r.env_rh_pct, r.meter_temp_c) {
+                (Some(et), Some(rh), _) => format!("{et:.2}C {rh:.1}%RH"),
+                (Some(et), None, _) => format!("Lab {et:.2}C"),
+                (None, _, Some(mt)) => format!("DMM {mt:.2}C"),
+                _ => "-".to_string(),
+            };
+            l.set_fill_color(rgb(0.08, 0.10, 0.14));
+            l.use_text(
+                format!(
+                    "{:<4} {:<4} {:>+7.1}% {:>+14.7} {:<1} {:>+16.8} {:<1} {:>+11.3} {:>+11.3} {:>10.3} {:>8} {:>20}",
+                    r.step_index + 1,
+                    r.sweep_order_index + 1,
+                    r.pct_full_scale,
+                    r.nominal,
+                    r.unit,
+                    r.measured_mean,
+                    r.unit,
+                    r.raw_error_ppm_fs,
+                    r.inl_residual_ppm_fs,
+                    r.stdev_ppm_fs,
+                    r.kept_samples,
+                    thp
+                ),
+                6.7,
+                Mm(12.0),
+                Mm(row_y + 0.4),
+                &font_mono,
+            );
+        }
+
+        draw_footer(&l, tp + 2);
+    }
+
+    let file = File::create(&actual_path)?;
+    let mut writer = BufWriter::new(file);
+    doc.save(&mut writer)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    writer.flush()?;
+    Ok(actual_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1879,6 +2361,54 @@ mod tests {
             &history,
             Some(&attached),
             &dir.join("calcheck_report.pdf"),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&out_pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(String::from_utf8_lossy(&bytes).contains("%%EOF"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linearity_pdf_report_renders_vector_chart_and_table() {
+        let sweep = LinearitySweepConfig::default();
+        let mut records = Vec::new();
+        for i in 0..=10 {
+            let pct = -100.0 + (i as f64) * 20.0;
+            let nom = (pct / 100.0) * 10.0;
+            let inl = 0.08 * (nom / 10.0 * std::f64::consts::PI).sin();
+            records.push(LinearityPointRecord {
+                step_index: i,
+                sweep_order_index: i,
+                completed_at: Utc::now(),
+                function: "DCV".to_string(),
+                range_token: "DC11V".to_string(),
+                pct_full_scale: pct,
+                nominal: nom,
+                unit: "V".to_string(),
+                freq_hz: 0.0,
+                measured_mean: nom + inl * 1e-5,
+                measured_median: nom + inl * 1e-5,
+                raw_error_ppm_fs: inl,
+                inl_residual_ppm_fs: inl,
+                stdev_ppm_fs: 0.025,
+                kept_samples: 12,
+                discarded_samples: 4,
+                meter_temp_c: Some(36.4),
+                env_temp_c: Some(23.15),
+                env_rh_pct: Some(44.2),
+                env_pressure_hpa: Some(1012.8),
+                aux_readings: Vec::new(),
+            });
+        }
+        let dir = std::env::temp_dir().join("cal5700_linearity_pdf_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let out_pdf = write_linearity_pdf_report(
+            &sweep,
+            &records,
+            "Fluke 5720A SN 7800202",
+            "HP 3458A Opt 002",
+            &dir.join("linearity_report.pdf"),
         )
         .unwrap();
         let bytes = std::fs::read(&out_pdf).unwrap();

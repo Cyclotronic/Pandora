@@ -119,9 +119,10 @@ impl Cal72SlotConfig {
     }
 
     pub fn resolved_csv_path(&self, log_dir: &Path) -> PathBuf {
+        let actual_log_dir = cal5700_transport::resolve_app_path(log_dir);
         if let Some(ref p) = self.csv_override {
             if !p.as_os_str().is_empty() {
-                return p.clone();
+                return cal5700_transport::resolve_app_path(p);
             }
         }
         let clean: String = self
@@ -136,7 +137,7 @@ impl Cal72SlotConfig {
             })
             .collect();
         let stem = if clean.is_empty() { "meter" } else { &clean };
-        log_dir.join(format!("{stem}_cal72.csv"))
+        actual_log_dir.join(format!("{stem}_cal72.csv"))
     }
 }
 
@@ -233,7 +234,7 @@ impl Cal72MonitorConfig {
             acal_dcv_wait_secs: default_acal_dcv_wait_secs(),
             acal_all_wait_secs: default_acal_all_wait_secs(),
             drift_limit_ppm_per_day: default_drift_limit_ppm_per_day(),
-            save_all_253_constants: Self::save_all_253_default(),
+            save_all_253_constants: true,
         }
     }
 
@@ -273,13 +274,14 @@ pub struct Cal72SessionCheckpoint {
 
 impl Cal72SessionCheckpoint {
     pub fn state_file_path(log_dir: &Path) -> PathBuf {
-        log_dir.join("cal72_monitor_checkpoint.json")
+        cal5700_transport::resolve_app_path(log_dir).join("cal72_monitor_checkpoint.json")
     }
 
     pub fn save(&self, log_dir: &Path) -> Result<PathBuf, Cal72Error> {
-        fs::create_dir_all(log_dir)?;
+        let actual_log_dir = cal5700_transport::resolve_app_path(log_dir);
+        fs::create_dir_all(&actual_log_dir)?;
         let path = Self::state_file_path(log_dir);
-        let tmp = log_dir.join("cal72_monitor_checkpoint.json.tmp");
+        let tmp = actual_log_dir.join("cal72_monitor_checkpoint.json.tmp");
         let payload = serde_json::to_string_pretty(self)?;
         {
             let mut f = File::create(&tmp)?;
@@ -400,29 +402,94 @@ impl Cal72Sample {
         )
     }
 
-    /// Looks up a monitored 3458A calibration constant by canonical key (`"CAL72"`, `"CAL73"`,
-    /// `"CAL2"`, `"CAL1"`, `"CAL78_R10k"`, `"CAL71_DCV1V"`, etc.).
+    /// Looks up a monitored 3458A calibration constant by canonical or numeric key (`"CAL72"`, `"CAL73"`,
+    /// `"CAL2"`, `"CAL1"`, `"CAL78_R10k"`, `"CAL78"`, `"CAL3"`..`"CAL253"`, etc.).
     pub fn constant_value(&self, key: &str) -> Option<f64> {
-        match key {
-            "" | "CAL72" => Some(self.cal72).filter(|v| v.is_finite()),
-            "CAL73" => self
-                .cal73
-                .or_else(|| self.extra_constants.get("CAL73").copied())
-                .filter(|v| v.is_finite()),
-            "CAL1" | "CAL_40K" => self
-                .cal_40k_ohm
-                .or_else(|| self.extra_constants.get("CAL1").copied())
-                .filter(|v| v.is_finite()),
-            "CAL2" | "CAL_7V" => self
-                .cal_7v_ref
-                .or_else(|| self.extra_constants.get("CAL2").copied())
-                .filter(|v| v.is_finite()),
-            other => self
-                .extra_constants
-                .get(other)
-                .copied()
-                .filter(|v| v.is_finite()),
+        let trimmed = key.trim();
+        match trimmed {
+            "" | "CAL72" => return Some(self.cal72).filter(|v| v.is_finite()),
+            "CAL73" => {
+                return self
+                    .cal73
+                    .or_else(|| self.extra_constants.get("CAL73").copied())
+                    .filter(|v| v.is_finite());
+            }
+            "CAL1" | "CAL_40K" => {
+                return self
+                    .cal_40k_ohm
+                    .or_else(|| self.extra_constants.get("CAL1").copied())
+                    .filter(|v| v.is_finite());
+            }
+            "CAL2" | "CAL_7V" => {
+                return self
+                    .cal_7v_ref
+                    .or_else(|| self.extra_constants.get("CAL2").copied())
+                    .filter(|v| v.is_finite());
+            }
+            _ => {}
         }
+        if let Some(v) = self
+            .extra_constants
+            .get(trimmed)
+            .copied()
+            .filter(|v| v.is_finite())
+        {
+            return Some(v);
+        }
+        if let Some(idx) = parse_cal_key_number(trimmed) {
+            match idx {
+                1 => {
+                    return self
+                        .cal_40k_ohm
+                        .or_else(|| self.extra_constants.get("CAL1").copied())
+                        .filter(|v| v.is_finite());
+                }
+                2 => {
+                    return self
+                        .cal_7v_ref
+                        .or_else(|| self.extra_constants.get("CAL2").copied())
+                        .filter(|v| v.is_finite());
+                }
+                72 => return Some(self.cal72).filter(|v| v.is_finite()),
+                73 => {
+                    return self
+                        .cal73
+                        .or_else(|| self.extra_constants.get("CAL73").copied())
+                        .filter(|v| v.is_finite());
+                }
+                _ => {
+                    let canon = canonical_constant_key_for_index(idx);
+                    if let Some(v) = self
+                        .extra_constants
+                        .get(&canon)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                    {
+                        return Some(v);
+                    }
+                    let num_key = format!("CAL{idx}");
+                    if let Some(v) = self
+                        .extra_constants
+                        .get(&num_key)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                    {
+                        return Some(v);
+                    }
+                    if idx == 59 {
+                        if let Some(v) = self
+                            .extra_constants
+                            .get("CAL59_EXT_TEMP")
+                            .copied()
+                            .filter(|v| v.is_finite())
+                        {
+                            return Some(v);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn has_a3_hardware_fault(&self) -> bool {
@@ -430,52 +497,355 @@ impl Cal72Sample {
     }
 }
 
-/// Official HP 3458A calibration constant name lookup (`03458-90014` / `03458-90017`) for `CAL? 1..=253`.
+/// Canonical constant key used across UI selectors and CSV columns for HP 3458A constant `idx` (`1..=253`).
+pub fn canonical_constant_key_for_index(idx: u16) -> String {
+    match idx {
+        1 => "CAL1".to_string(),
+        2 => "CAL2".to_string(),
+        59 => "CAL59_CAL10V_TEMP".to_string(),
+        70 => "CAL70_DCV100mV".to_string(),
+        71 => "CAL71_DCV1V".to_string(),
+        72 => "CAL72".to_string(),
+        73 => "CAL73".to_string(),
+        78 => "CAL78_R10k".to_string(),
+        79 => "CAL79_R100k".to_string(),
+        86 => "CAL86_R1kO".to_string(),
+        87 => "CAL87_R10kO".to_string(),
+        97 => "CAL97_DCI1mA".to_string(),
+        176 => "CAL176_ACAL_TEMP".to_string(),
+        other => format!("CAL{other}"),
+    }
+}
+
+/// Returns true if `key` refers to a known HP 3458A calibration constant (`1..=253` or named alias).
+pub fn is_known_constant_key(key: &str) -> bool {
+    matches!(key.trim(), "" | "CAL_40K" | "CAL_7V") || parse_cal_key_number(key).is_some()
+}
+
+/// Calibration / autocalibration routine that updates constant `idx` (`1..=253`) per HP 3458A
+/// Calibration Manual (`03458-90017`, Chapter 5 `CAL?`, pp. 65-71).
+pub fn hp3458a_constant_source_group(idx: u16) -> &'static str {
+    match idx {
+        1 => "Ext CAL 10E3",
+        2 => "Ext CAL 10V",
+        3..=48 | 61 => "Ext CAL 0",
+        58..=60 => "Ext CAL Temp",
+        70..=74 | 107..=122 => "ACAL DCV",
+        49..=57 | 62..=69 | 75..=106 | 123..=174 => "ACAL OHMS",
+        175..=177 => "Last ACAL Temp",
+        178..=244 => "ACAL AC",
+        245..=253 => "SCAL (Service)",
+        _ => "U132 CalRAM",
+    }
+}
+
+/// Official HP 3458A calibration constant name lookup (`03458-90017`, Chapter 5 `CAL?`, pp. 65-71)
+/// covering every single constant `1..=253`.
 pub fn hp3458a_constant_official_name(idx: u16) -> Option<&'static str> {
+    const OHM_ZERO_FRONT: [&str; 9] = [
+        "OHM Zero Front 10Ω",
+        "OHM Zero Front 100Ω",
+        "OHM Zero Front 1kΩ",
+        "OHM Zero Front 10kΩ",
+        "OHM Zero Front 100kΩ",
+        "OHM Zero Front 1MΩ",
+        "OHM Zero Front 10MΩ",
+        "OHM Zero Front 100MΩ",
+        "OHM Zero Front 1GΩ",
+    ];
+    const OHM_ZERO_REAR: [&str; 9] = [
+        "OHM Zero Rear 10Ω",
+        "OHM Zero Rear 100Ω",
+        "OHM Zero Rear 1kΩ",
+        "OHM Zero Rear 10kΩ",
+        "OHM Zero Rear 100kΩ",
+        "OHM Zero Rear 1MΩ",
+        "OHM Zero Rear 10MΩ",
+        "OHM Zero Rear 100MΩ",
+        "OHM Zero Rear 1GΩ",
+    ];
+    const OHMF_ZERO_FRONT: [&str; 9] = [
+        "OHMF Zero Front 10Ω",
+        "OHMF Zero Front 100Ω",
+        "OHMF Zero Front 1kΩ",
+        "OHMF Zero Front 10kΩ",
+        "OHMF Zero Front 100kΩ",
+        "OHMF Zero Front 1MΩ",
+        "OHMF Zero Front 10MΩ",
+        "OHMF Zero Front 100MΩ",
+        "OHMF Zero Front 1GΩ",
+    ];
+    const OHMF_ZERO_REAR: [&str; 9] = [
+        "OHMF Zero Rear 10Ω",
+        "OHMF Zero Rear 100Ω",
+        "OHMF Zero Rear 1kΩ",
+        "OHMF Zero Rear 10kΩ",
+        "OHMF Zero Rear 100kΩ",
+        "OHMF Zero Rear 1MΩ",
+        "OHMF Zero Rear 10MΩ",
+        "OHMF Zero Rear 100MΩ",
+        "OHMF Zero Rear 1GΩ",
+    ];
+    const OFFSET_OHM: [&str; 9] = [
+        "Offset OHM 10Ω",
+        "Offset OHM 100Ω",
+        "Offset OHM 1kΩ",
+        "Offset OHM 10kΩ",
+        "Offset OHM 100kΩ",
+        "Offset OHM 1MΩ",
+        "Offset OHM 10MΩ",
+        "Offset OHM 100MΩ",
+        "Offset OHM 1GΩ",
+    ];
+    const DCI_ZERO_REAR: [&str; 8] = [
+        "DCI Zero Rear 100nA",
+        "DCI Zero Rear 1µA",
+        "DCI Zero Rear 10µA",
+        "DCI Zero Rear 100µA",
+        "DCI Zero Rear 1mA",
+        "DCI Zero Rear 10mA",
+        "DCI Zero Rear 100mA",
+        "DCI Zero Rear 1A",
+    ];
+    const OHM_2W_GAIN: [&str; 9] = [
+        "10Ω 2W Gain",
+        "100Ω 2W Gain",
+        "1kΩ 2W Gain",
+        "10kΩ 2W Gain",
+        "100kΩ 2W Gain",
+        "1MΩ 2W Gain",
+        "10MΩ 2W Gain",
+        "100MΩ 2W Gain",
+        "1GΩ 2W Gain",
+    ];
+    const OHM_OCOMP_GAIN: [&str; 9] = [
+        "10Ω OCOMP Gain",
+        "100Ω OCOMP Gain",
+        "1kΩ OCOMP Gain",
+        "10kΩ OCOMP Gain",
+        "100kΩ OCOMP Gain",
+        "1MΩ OCOMP Gain",
+        "10MΩ OCOMP Gain",
+        "100MΩ OCOMP Gain",
+        "1GΩ OCOMP Gain",
+    ];
+    const DCI_GAIN: [&str; 8] = [
+        "100nA DCI Gain",
+        "1µA DCI Gain",
+        "10µA DCI Gain",
+        "100µA DCI Gain",
+        "1mA DCI Gain",
+        "10mA DCI Gain",
+        "100mA DCI Gain",
+        "1A DCI Gain",
+    ];
+    const ULOAD_OHM: [&str; 9] = [
+        "Underload OHM 10Ω",
+        "Underload OHM 100Ω",
+        "Underload OHM 1kΩ",
+        "Underload OHM 10kΩ",
+        "Underload OHM 100kΩ",
+        "Underload OHM 1MΩ",
+        "Underload OHM 10MΩ",
+        "Underload OHM 100MΩ",
+        "Underload OHM 1GΩ",
+    ];
+    const OLOAD_OHM: [&str; 9] = [
+        "Overload OHM 10Ω",
+        "Overload OHM 100Ω",
+        "Overload OHM 1kΩ",
+        "Overload OHM 10kΩ",
+        "Overload OHM 100kΩ",
+        "Overload OHM 1MΩ",
+        "Overload OHM 10MΩ",
+        "Overload OHM 100MΩ",
+        "Overload OHM 1GΩ",
+    ];
+    const ULOAD_OCOMP: [&str; 9] = [
+        "Underload OHM OCOMP 10Ω",
+        "Underload OHM OCOMP 100Ω",
+        "Underload OHM OCOMP 1kΩ",
+        "Underload OHM OCOMP 10kΩ",
+        "Underload OHM OCOMP 100kΩ",
+        "Underload OHM OCOMP 1MΩ",
+        "Underload OHM OCOMP 10MΩ",
+        "Underload OHM OCOMP 100MΩ",
+        "Underload OHM OCOMP 1GΩ",
+    ];
+    const OLOAD_OCOMP: [&str; 9] = [
+        "Overload OHM OCOMP 10Ω",
+        "Overload OHM OCOMP 100Ω",
+        "Overload OHM OCOMP 1kΩ",
+        "Overload OHM OCOMP 10kΩ",
+        "Overload OHM OCOMP 100kΩ",
+        "Overload OHM OCOMP 1MΩ",
+        "Overload OHM OCOMP 10MΩ",
+        "Overload OHM OCOMP 100MΩ",
+        "Overload OHM OCOMP 1GΩ",
+    ];
+    const ULOAD_DCI: [&str; 8] = [
+        "Underload DCI 100nA",
+        "Underload DCI 1µA",
+        "Underload DCI 10µA",
+        "Underload DCI 100µA",
+        "Underload DCI 1mA",
+        "Underload DCI 10mA",
+        "Underload DCI 100mA",
+        "Underload DCI 1A",
+    ];
+    const OLOAD_DCI: [&str; 8] = [
+        "Overload DCI 100nA",
+        "Overload DCI 1µA",
+        "Overload DCI 10µA",
+        "Overload DCI 100µA",
+        "Overload DCI 1mA",
+        "Overload DCI 10mA",
+        "Overload DCI 100mA",
+        "Overload DCI 1A",
+    ];
     match idx {
         1 => Some("40kΩ Internal Ref"),
         2 => Some("7V LTZ1000 Ref"),
+        3 => Some("DCV Zero Front 100mV"),
+        4 => Some("DCV Zero Rear 100mV"),
+        5 => Some("DCV Zero Front 1V"),
+        6 => Some("DCV Zero Rear 1V"),
+        7 => Some("DCV Zero Front 10V"),
+        8 => Some("DCV Zero Rear 10V"),
+        9 => Some("DCV Zero Front 100V"),
+        10 => Some("DCV Zero Rear 100V"),
+        11 => Some("DCV Zero Front 1kV"),
+        12 => Some("DCV Zero Rear 1kV"),
+        13..=21 => Some(OHM_ZERO_FRONT[(idx - 13) as usize]),
+        22..=30 => Some(OHM_ZERO_REAR[(idx - 22) as usize]),
+        31..=39 => Some(OHMF_ZERO_FRONT[(idx - 31) as usize]),
+        40..=48 => Some(OHMF_ZERO_REAR[(idx - 40) as usize]),
+        49..=57 => Some(OFFSET_OHM[(idx - 49) as usize]),
+        58 => Some("Ext CAL 0 Temp"),
         59 => Some("Ext 10V Cal Temp"),
         60 => Some("Ext 10kΩ Cal Temp"),
-        64 => Some("DCV Zero 100mV Front"),
-        65 => Some("DCV Zero 1V Front"),
-        66 => Some("DCV Zero 10V Front"),
-        67 => Some("DCV Zero 100V Front"),
-        68 => Some("DCV Zero 1000V Front"),
+        61 => Some("VOS DAC (Bootstrap Zero)"),
+        62..=69 => Some(DCI_ZERO_REAR[(idx - 62) as usize]),
         70 => Some("100mV DCV Gain"),
         71 => Some("1V DCV Gain"),
         72 => Some("10V Gain"),
         73 => Some("100V DCV Gain"),
         74 => Some("1000V DCV Gain"),
-        75 => Some("10Ω 2W Gain"),
-        76 => Some("100Ω 2W Gain"),
-        77 => Some("1kΩ 2W Gain"),
-        78 => Some("10kΩ 2W Gain"),
-        79 => Some("100kΩ 2W Gain"),
-        80 => Some("1MΩ 2W Gain"),
-        81 => Some("10MΩ 2W Gain"),
-        82 => Some("100MΩ 2W Gain"),
-        83 => Some("1GΩ 2W Gain"),
-        84 => Some("10Ω OCOMP Gain"),
-        85 => Some("100Ω OCOMP Gain"),
-        86 => Some("1kΩ OCOMP Gain"),
-        87 => Some("10kΩ OCOMP Gain"),
-        88 => Some("100kΩ OCOMP Gain"),
-        94 => Some("100nA DCI Gain"),
-        95 => Some("1µA DCI Gain"),
-        96 => Some("10µA DCI Gain"),
-        97 => Some("1mA DCI Gain"),
-        98 => Some("10mA DCI Gain"),
-        99 => Some("100mA DCI Gain"),
-        100 => Some("1A DCI Gain"),
-        175 => Some("ACAL Ohms Temp"),
-        176 => Some("ACAL DCV Temp"),
-        177 => Some("ACAL AC Temp"),
+        75..=83 => Some(OHM_2W_GAIN[(idx - 75) as usize]),
+        84..=92 => Some(OHM_OCOMP_GAIN[(idx - 84) as usize]),
+        93..=100 => Some(DCI_GAIN[(idx - 93) as usize]),
+        101 => Some("Precharge DAC"),
+        102 => Some("MC DAC (Charge Coupling)"),
+        103 => Some("High Speed Gain"),
+        104 => Some("IL (Ohms Source Leakage)"),
+        105 => Some("IL2 (Input Leakage >=1MΩ)"),
+        106 => Some("RIN (10MΩ Atten RP7)"),
+        107 => Some("Low Aperture"),
+        108 => Some("High Aperture"),
+        109 => Some("High Aperture Slope 0.01 PLC"),
+        110 => Some("High Aperture Slope 0.1 PLC"),
+        111 => Some("High Aperture Null 0.01 PLC"),
+        112 => Some("High Aperture Null 0.1 PLC"),
+        113 => Some("Underload DCV 100mV"),
+        114 => Some("Underload DCV 1V"),
+        115 => Some("Underload DCV 10V"),
+        116 => Some("Underload DCV 100V"),
+        117 => Some("Underload DCV 1000V"),
+        118 => Some("Overload DCV 100mV"),
+        119 => Some("Overload DCV 1V"),
+        120 => Some("Overload DCV 10V"),
+        121 => Some("Overload DCV 100V"),
+        122 => Some("Overload DCV 1000V"),
+        123..=131 => Some(ULOAD_OHM[(idx - 123) as usize]),
+        132..=140 => Some(OLOAD_OHM[(idx - 132) as usize]),
+        141..=149 => Some(ULOAD_OCOMP[(idx - 141) as usize]),
+        150..=158 => Some(OLOAD_OCOMP[(idx - 150) as usize]),
+        159..=166 => Some(ULOAD_DCI[(idx - 159) as usize]),
+        167..=174 => Some(OLOAD_DCI[(idx - 167) as usize]),
+        175 => Some("ACAL DCV Temp"),
+        176 => Some("ACAL Ohms Temp"),
+        177 => Some("ACAL ACV Temp"),
+        178 => Some("AC Offset DAC 10mV"),
+        179 => Some("AC Offset DAC 100mV"),
+        180 => Some("AC Offset DAC 1V"),
+        181 => Some("AC Offset DAC 10V"),
+        182 => Some("AC Offset DAC 100V"),
+        183 => Some("AC Offset DAC 1kV"),
+        184 => Some("ACDC Offset DAC 10mV"),
+        185 => Some("ACDC Offset DAC 100mV"),
+        186 => Some("ACDC Offset DAC 1V"),
+        187 => Some("ACDC Offset DAC 10V"),
+        188 => Some("ACDC Offset DAC 100V"),
+        189 => Some("ACDC Offset DAC 1kV"),
+        190 => Some("ACDCI Offset DAC 100µA"),
+        191 => Some("ACDCI Offset DAC 1mA"),
+        192 => Some("ACDCI Offset DAC 10mA"),
+        193 => Some("ACDCI Offset DAC 100mA"),
+        194 => Some("ACDCI Offset DAC 1A"),
+        195 => Some("Flatness DAC 10mV"),
+        196 => Some("Flatness DAC 100mV"),
+        197 => Some("Flatness DAC 1V"),
+        198 => Some("Flatness DAC 10V"),
+        199 => Some("Flatness DAC 100V"),
+        200 => Some("Flatness DAC 1kV"),
+        201 => Some("Level DAC DC 1.2V"),
+        202 => Some("Level DAC DC 12V"),
+        203 => Some("Level DAC AC 1.2V"),
+        204 => Some("Level DAC AC 12V"),
+        205 => Some("DCV Trigger Offset 100mV"),
+        206 => Some("DCV Trigger Offset 1V"),
+        207 => Some("DCV Trigger Offset 10V"),
+        208 => Some("DCV Trigger Offset 100V"),
+        209 => Some("DCV Trigger Offset 1000V"),
+        210 => Some("ACDCV Sync Offset 10mV"),
+        211 => Some("ACDCV Sync Offset 100mV"),
+        212 => Some("ACDCV Sync Offset 1V"),
+        213 => Some("ACDCV Sync Offset 10V"),
+        214 => Some("ACDCV Sync Offset 100V"),
+        215 => Some("ACDCV Sync Offset 1kV"),
+        216 => Some("ACV Sync Offset 10mV"),
+        217 => Some("ACV Sync Offset 100mV"),
+        218 => Some("ACV Sync Offset 1V"),
+        219 => Some("ACV Sync Offset 10V"),
+        220 => Some("ACV Sync Offset 100V"),
+        221 => Some("ACV Sync Offset 1kV"),
+        222 => Some("ACV Sync Gain 10mV"),
+        223 => Some("ACV Sync Gain 100mV"),
+        224 => Some("ACV Sync Gain 1V"),
+        225 => Some("ACV Sync Gain 10V"),
+        226 => Some("ACV Sync Gain 100V"),
+        227 => Some("ACV Sync Gain 1kV"),
+        228 => Some("AB Ratio"),
+        229 => Some("Gain Ratio"),
+        230 => Some("ACV Analog Gain 10mV"),
+        231 => Some("ACV Analog Gain 100mV"),
+        232 => Some("ACV Analog Gain 1V"),
+        233 => Some("ACV Analog Gain 10V"),
+        234 => Some("ACV Analog Gain 100V"),
+        235 => Some("ACV Analog Gain 1kV"),
+        236 => Some("ACV Analog Offset 10mV"),
+        237 => Some("ACV Analog Offset 100mV"),
+        238 => Some("ACV Analog Offset 1V"),
+        239 => Some("ACV Analog Offset 10V"),
+        240 => Some("ACV Analog Offset 100V"),
+        241 => Some("ACV Analog Offset 1kV"),
+        242 => Some("RMS/DC Ratio"),
+        243 => Some("Sample/DC Ratio"),
+        244 => Some("ACI Gain"),
+        245 => Some("Freq Gain"),
+        246 => Some("Attenuator HF DAC"),
+        247 => Some("Amp HF DAC 10mV"),
+        248 => Some("Amp HF DAC 100mV"),
+        249 => Some("Amp HF DAC 1V"),
+        250 => Some("Amp HF DAC 10V"),
+        251 => Some("Amp HF DAC 100V"),
+        252 => Some("Amp HF DAC 1kV"),
+        253 => Some("Interpolator"),
         _ => None,
     }
 }
 
-fn parse_cal_key_number(key: &str) -> Option<u16> {
+pub fn parse_cal_key_number(key: &str) -> Option<u16> {
     let digits: String = key
         .trim()
         .strip_prefix("CAL")
@@ -586,66 +956,200 @@ pub fn constant_short_title(key: &str) -> String {
 /// True when `ACAL` computes this constant directly against the A9 7 V LTZ1000 reference (`CAL? 2,1`),
 /// so external 10 V calibration updates to `CAL? 2,1` introduce a 1:1 scale step `((vref_i - vref_0) / vref_0) * 1e6`.
 pub fn constant_uses_ltz_ref(key: &str) -> bool {
-    matches!(
+    if matches!(
         key,
         "" | "CAL72" | "CAL73" | "CAL71_DCV1V" | "CAL70_DCV100mV" | "CAL97_DCI1mA"
-    )
+    ) {
+        return true;
+    }
+    matches!(parse_cal_key_number(key), Some(70..=74 | 93..=100))
 }
 
 /// True when `ACAL` computes this constant against the internal 40 kOhm reference (`CAL? 1,1`).
 pub fn constant_uses_40k_ref(key: &str) -> bool {
-    matches!(
+    if matches!(
         key,
         "CAL78_R10k" | "CAL79_R100k" | "CAL86_R1kO" | "CAL87_R10kO"
-    )
+    ) {
+        return true;
+    }
+    matches!(parse_cal_key_number(key), Some(75..=92))
 }
 
-/// Lists all constants present (`>= 2` valid samples) in `samples` in canonical metrology order:
-/// `(canonical_key, display_label, sample_count)`.
+/// Lists all 253 HP 3458A calibration constants (`CAL? 1,1 .. CAL? 253,1`) in canonical metrology order:
+/// primary headline constants first, followed by every remaining index in `1..=253` in ascending numeric
+/// order (`(canonical_key, display_label, sample_count)`), plus any custom non-indexed keys in `samples`.
 pub fn available_constants_in_samples(samples: &[Cal72Sample]) -> Vec<(String, String, usize)> {
-    let preferred = [
-        "CAL72",
-        "CAL73",
-        "CAL71_DCV1V",
-        "CAL70_DCV100mV",
-        "CAL78_R10k",
-        "CAL79_R100k",
-        "CAL86_R1kO",
-        "CAL87_R10kO",
-        "CAL97_DCI1mA",
-        "CAL2",
-        "CAL1",
-    ];
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for &k in &preferred {
+    let preferred_indices: [u16; 11] = [72, 73, 71, 70, 78, 79, 86, 87, 97, 2, 1];
+    let mut out = Vec::with_capacity(253);
+    let mut seen_idx = [false; 254];
+    let mut seen_keys = std::collections::BTreeSet::new();
+
+    for &idx in &preferred_indices {
+        seen_idx[idx as usize] = true;
+        let k = canonical_constant_key_for_index(idx);
         let cnt = samples
             .iter()
-            .filter(|s| s.constant_value(k).is_some())
+            .filter(|s| s.constant_value(&k).is_some())
             .count();
-        if k == "CAL72" || cnt >= 1 {
-            seen.insert(k.to_string());
-            out.push((k.to_string(), constant_display_label(k), cnt));
-        }
+        seen_keys.insert(k.clone());
+        seen_keys.insert(format!("CAL{idx}"));
+        out.push((k.clone(), constant_display_label(&k), cnt));
     }
-    let mut dynamic_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for idx in 1..=253u16 {
+        if seen_idx[idx as usize] {
+            continue;
+        }
+        seen_idx[idx as usize] = true;
+        let k = canonical_constant_key_for_index(idx);
+        let cnt = samples
+            .iter()
+            .filter(|s| s.constant_value(&k).is_some())
+            .count();
+        seen_keys.insert(k.clone());
+        seen_keys.insert(format!("CAL{idx}"));
+        if idx == 59 {
+            seen_keys.insert("CAL59_EXT_TEMP".to_string());
+        }
+        out.push((k.clone(), constant_display_label(&k), cnt));
+    }
+
+    let mut custom_counts: BTreeMap<String, usize> = BTreeMap::new();
     for s in samples {
         for (k, v) in &s.extra_constants {
-            if v.is_finite()
-                && !seen.contains(k)
-                && !matches!(k.as_str(), "CAL176_ACAL_TEMP" | "CAL59_CAL10V_TEMP")
-            {
-                *dynamic_counts.entry(k.clone()).or_insert(0) += 1;
+            if v.is_finite() && !seen_keys.contains(k) && parse_cal_key_number(k).is_none() {
+                *custom_counts.entry(k.clone()).or_insert(0) += 1;
             }
         }
     }
-    for (k, cnt) in dynamic_counts {
+    for (k, cnt) in custom_counts {
         if cnt >= 1 {
             let lbl = constant_display_label(&k);
             out.push((k, lbl, cnt));
         }
     }
     out
+}
+
+/// Merges a companion `<stem>_cal_constants_history.dsv` file (`timestamp_utc;temp_c;cal_1;...;cal_253`)
+/// in `log_dir` into `samples` so all 253 constants are available even if `<slot>.csv` was written
+/// before full 253-constant persistence or imported separately.
+pub fn merge_slot_253_constants_dsv(samples: &mut [Cal72Sample], log_dir: &Path, slot_label: &str) {
+    if samples.is_empty() || !log_dir.exists() {
+        return;
+    }
+    let sanitize = |raw: &str| -> String {
+        let mut s: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        while s.contains("__") {
+            s = s.replace("__", "_");
+        }
+        let trimmed = s.trim_matches('_');
+        if trimmed.is_empty() {
+            "hp3458a".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    let stem_lbl = sanitize(slot_label);
+    let stem_id = sanitize(&samples[0].slot_id);
+    let mut candidate_path = log_dir.join(format!("{stem_lbl}_cal_constants_history.dsv"));
+    if !candidate_path.exists() {
+        let p_id = log_dir.join(format!("{stem_id}_cal_constants_history.dsv"));
+        if p_id.exists() {
+            candidate_path = p_id;
+        } else {
+            return;
+        }
+    }
+
+    let Ok(raw) = fs::read_to_string(&candidate_path) else {
+        return;
+    };
+    let mut lines = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let Some(hdr_line) = lines.next() else {
+        return;
+    };
+    let hdr_cols: Vec<&str> = hdr_line.split(';').map(str::trim).collect();
+    if hdr_cols.len() < 10 || !hdr_cols[0].eq_ignore_ascii_case("timestamp_utc") {
+        return;
+    }
+
+    let mut col_idx_map: Vec<(usize, u16)> = Vec::new();
+    for (ci, col_name) in hdr_cols.iter().enumerate().skip(2) {
+        if let Some(idx) = parse_cal_key_number(col_name) {
+            col_idx_map.push((ci, idx));
+        }
+    }
+    if col_idx_map.is_empty() {
+        return;
+    }
+
+    let mut dsv_rows: Vec<(DateTime<Utc>, BTreeMap<u16, f64>)> = Vec::new();
+    for row_line in lines {
+        let cols: Vec<&str> = row_line.split(';').map(str::trim).collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let Ok(ts) = DateTime::parse_from_rfc3339(cols[0]).map(|dt| dt.with_timezone(&Utc)) else {
+            continue;
+        };
+        let mut vals = BTreeMap::new();
+        for &(ci, cal_idx) in &col_idx_map {
+            if let Some(cell) = cols.get(ci) {
+                if let Ok(v) = cell.parse::<f64>() {
+                    if v.is_finite() {
+                        vals.insert(cal_idx, v);
+                    }
+                }
+            }
+        }
+        if !vals.is_empty() {
+            dsv_rows.push((ts, vals));
+        }
+    }
+    if dsv_rows.is_empty() {
+        return;
+    }
+
+    for s in samples.iter_mut() {
+        // Match nearest DSV snapshot at or before `s.timestamp_utc + 120s` (or closest overall within 600s).
+        let best = dsv_rows
+            .iter()
+            .filter(|(ts, _)| *ts <= s.timestamp_utc + chrono::Duration::seconds(120))
+            .min_by_key(|(ts, _)| (s.timestamp_utc - *ts).num_seconds().abs())
+            .or_else(|| {
+                dsv_rows
+                    .iter()
+                    .min_by_key(|(ts, _)| (s.timestamp_utc - *ts).num_seconds().abs())
+                    .filter(|(ts, _)| (s.timestamp_utc - *ts).num_seconds().abs() <= 600)
+            });
+        if let Some((_, vals)) = best {
+            for (&cal_idx, &v) in vals {
+                match cal_idx {
+                    1 if s.cal_40k_ohm.is_none() => s.cal_40k_ohm = Some(v),
+                    2 if s.cal_7v_ref.is_none() => s.cal_7v_ref = Some(v),
+                    73 if s.cal73.is_none() => s.cal73 = Some(v),
+                    _ => {}
+                }
+                let canon = canonical_constant_key_for_index(cal_idx);
+                s.extra_constants.entry(canon).or_insert(v);
+            }
+        }
+    }
 }
 
 /// Tokenized check for HP 3458A A3 ADC / `CAL? 72` hardware fault codes (`114`, `204`, `205`, `209`),
@@ -1227,15 +1731,17 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
     let mut cur_cal73: Option<f64> = None;
     let mut cur_calnum: Option<u32> = None;
     let mut cur_errs: Vec<String> = Vec::new();
+    let mut cur_extra: BTreeMap<String, f64> = BTreeMap::new();
     let mut samples: Vec<Cal72Sample> = Vec::new();
     let mut saw_tx_rx_markers = false;
 
-    // Also track key-value constant dump (`CAL? N` -> value) if file is a `DUMP CAL VALUES` output
+    // Also track key-value constant dump (`CAL? N` -> value) if file is a `DUMP CAL VALUES` or `.dsv` snapshot
     let mut dump_cal72: Option<f64> = None;
     let mut dump_cal73: Option<f64> = None;
     let mut dump_40k: Option<f64> = None;
     let mut dump_7v: Option<f64> = None;
     let mut dump_temp: Option<f64> = None;
+    let mut dump_extra: BTreeMap<String, f64> = BTreeMap::new();
     let mut dump_constant_hits = 0usize;
 
     let parse_first_float = |s: &str| -> Option<f64> {
@@ -1325,20 +1831,28 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                             cur_temp_c = Some(tc);
                         }
                     }
-                } else if last_tx_cmd.starts_with("CAL? 1") {
+                } else if last_tx_cmd.starts_with("CAL? 1,") || last_tx_cmd == "CAL? 1" {
                     if let Some(v) = parse_first_float(reply) {
                         if (35_000.0..=45_000.0).contains(&v) {
                             cur_40k = Some(v);
+                            cur_extra.insert("CAL1".to_string(), v);
                         }
                     }
-                } else if last_tx_cmd.starts_with("CAL? 2") {
+                } else if last_tx_cmd.starts_with("CAL? 2,") || last_tx_cmd == "CAL? 2" {
                     if let Some(v) = parse_first_float(reply) {
                         if (6.5..=7.8).contains(&v) {
                             cur_7v = Some(v);
+                            cur_extra.insert("CAL2".to_string(), v);
                         }
                     }
-                } else if last_tx_cmd.starts_with("CAL? 73") {
-                    cur_cal73 = parse_first_float(reply);
+                } else if last_tx_cmd.starts_with("CAL? 73,")
+                    || last_tx_cmd == "CAL? 73"
+                    || last_tx_cmd.starts_with("CAL? 73 ")
+                {
+                    if let Some(v) = parse_first_float(reply) {
+                        cur_cal73 = Some(v);
+                        cur_extra.insert("CAL73".to_string(), v);
+                    }
                 } else if last_tx_cmd.starts_with("CALNUM?") {
                     cur_calnum = parse_first_float(reply).map(|v| v.round() as u32);
                 } else if last_tx_cmd.starts_with("ERRSTR?") {
@@ -1349,9 +1863,13 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                             }
                         }
                     }
-                } else if last_tx_cmd == "CAL? 72" || last_tx_cmd.starts_with("CAL? 72 ") {
+                } else if last_tx_cmd == "CAL? 72"
+                    || last_tx_cmd.starts_with("CAL? 72 ")
+                    || last_tx_cmd.starts_with("CAL? 72,")
+                {
                     if let Some(c72) = parse_first_float(reply) {
                         if (0.85..=1.15).contains(&c72) {
+                            cur_extra.insert("CAL72".to_string(), c72);
                             let ts = ts_for_line.unwrap_or_else(Utc::now);
                             samples.push(Cal72Sample {
                                 timestamp_utc: ts,
@@ -1372,8 +1890,21 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                 allan_dev_ppm: None,
                                 nplc1_vs_100_ppm: None,
                                 err_codes: std::mem::take(&mut cur_errs).join("|"),
-                                extra_constants: BTreeMap::new(),
+                                extra_constants: cur_extra.clone(),
                             });
+                        }
+                    }
+                } else if let Some(idx) = parse_cal_key_number(&last_tx_cmd) {
+                    if let Some(v) = parse_first_float(reply) {
+                        cur_extra.insert(canonical_constant_key_for_index(idx), v);
+                        if let Some(last_s) = samples.last_mut() {
+                            if ts_for_line.map_or(true, |ts| {
+                                (ts - last_s.timestamp_utc).num_seconds().abs() <= 180
+                            }) {
+                                last_s
+                                    .extra_constants
+                                    .insert(canonical_constant_key_for_index(idx), v);
+                            }
                         }
                     }
                 }
@@ -1422,10 +1953,33 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
             }
         }
 
-        // Also check `DUMP CAL VALUES` key-value lines (`CAL? 72, 0.982330316` or `72 : 0.982330316`)
+        // Also check `DUMP CAL VALUES` key-value lines (`CAL? 72, 0.982330316` or `72 : 0.982330316`
+        // or `72;CAL? 72,1;0.997711420` snapshot `.dsv` files!)
         let low = line.to_ascii_lowercase();
-        if !saw_tx_rx_markers {
-            if let Some((lhs, rhs)) = line.split_once([':', '=', ',', ';', '\t']) {
+        if !saw_tx_rx_markers && !low.starts_with("cal_index;") {
+            // Check 3-column snapshot `.dsv` row `idx;CAL? idx,1;val` first
+            let semi_parts: Vec<&str> = line.split(';').map(str::trim).collect();
+            if semi_parts.len() >= 3
+                && semi_parts[0]
+                    .parse::<u16>()
+                    .is_ok_and(|idx| (1..=253).contains(&idx))
+            {
+                let idx = semi_parts[0].parse::<u16>().unwrap_or(0);
+                if let Some(v) = parse_first_float(semi_parts[2]) {
+                    dump_extra.insert(canonical_constant_key_for_index(idx), v);
+                    dump_constant_hits += 1;
+                    match idx {
+                        1 if (35_000.0..=45_000.0).contains(&v) => dump_40k = Some(v),
+                        2 if (6.5..=7.8).contains(&v) => dump_7v = Some(v),
+                        72 if (0.85..=1.15).contains(&v) => dump_cal72 = Some(v),
+                        73 if (0.85..=1.15).contains(&v) => dump_cal73 = Some(v),
+                        175 | 176 | 59 if (15.0..=65.0).contains(&v) && dump_temp.is_none() => {
+                            dump_temp = Some(v);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if let Some((lhs, rhs)) = line.split_once([':', '=', ',', ';', '\t']) {
                 let k = lhs
                     .trim()
                     .to_ascii_lowercase()
@@ -1433,31 +1987,29 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                     .trim()
                     .to_string();
                 if let Some(v) = parse_first_float(rhs) {
-                    match k.as_str() {
-                        "72" | "cal 72" | "cal_72" if (0.85..=1.15).contains(&v) => {
-                            dump_cal72 = Some(v);
-                            dump_constant_hits += 1;
+                    let parsed_idx = k
+                        .trim_start_matches("cal")
+                        .trim_start_matches('_')
+                        .trim()
+                        .split(',')
+                        .next()
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                        .filter(|i| (1..=253).contains(i));
+                    if let Some(idx) = parsed_idx {
+                        dump_extra.insert(canonical_constant_key_for_index(idx), v);
+                        dump_constant_hits += 1;
+                        match idx {
+                            1 if (35_000.0..=45_000.0).contains(&v) => dump_40k = Some(v),
+                            2 if (6.5..=7.8).contains(&v) => dump_7v = Some(v),
+                            72 if (0.85..=1.15).contains(&v) => dump_cal72 = Some(v),
+                            73 if (0.85..=1.15).contains(&v) => dump_cal73 = Some(v),
+                            175 | 176 | 59 if (15.0..=65.0).contains(&v) && dump_temp.is_none() => {
+                                dump_temp = Some(v);
+                            }
+                            _ => {}
                         }
-                        "73" | "cal 73" if (0.85..=1.15).contains(&v) => {
-                            dump_cal73 = Some(v);
-                            dump_constant_hits += 1;
-                        }
-                        "1" | "1,1" if (35_000.0..=45_000.0).contains(&v) => {
-                            dump_40k = Some(v);
-                            dump_constant_hits += 1;
-                        }
-                        "2" | "2,1" if (6.5..=7.8).contains(&v) => {
-                            dump_7v = Some(v);
-                            dump_constant_hits += 1;
-                        }
-                        "176" | "59" if (15.0..=65.0).contains(&v) && dump_temp.is_none() => {
-                            dump_temp = Some(v);
-                            dump_constant_hits += 1;
-                        }
-                        _ if low.starts_with("temp") && (15.0..=65.0).contains(&v) => {
-                            dump_temp = Some(v);
-                        }
-                        _ => {}
+                    } else if low.starts_with("temp") && (15.0..=65.0).contains(&v) {
+                        dump_temp = Some(v);
                     }
                 }
             }
@@ -1495,7 +2047,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                 allan_dev_ppm: None,
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
-                extra_constants: BTreeMap::new(),
+                extra_constants: dump_extra,
             }]);
         }
     }
@@ -1748,7 +2300,8 @@ pub fn ingest_external_log_str_with_format(
             || raw.contains("  TX  ")
             || raw.contains("\tTX\t")
             || raw.contains("10V gain received")
-            || raw.contains("DUMP CAL");
+            || raw.contains("DUMP CAL")
+            || raw.contains("cal_index;hpl_query;value");
         if looks_like_diag {
             if let Some(parsed) = try_parse_tin_3458a_diag_log_or_dump(raw, slot_id) {
                 return Ok(parsed);
@@ -3814,5 +4367,49 @@ CAL? 176 = 39.56
         let ana = analyze_slot_with_limit("golden", &ltz_samples, DEFAULT_DRIFT_LIMIT_PPM_PER_DAY);
         assert!((ana.temp_decoupled_ppm_per_day.unwrap() - 0.010).abs() < 0.005);
         assert_eq!(ana.verdict, U180HealthVerdict::ReferenceGrade);
+    }
+
+    #[test]
+    fn all_253_constants_are_named_selectable_and_aliased() {
+        let mut extra = BTreeMap::new();
+        for idx in 1..=253u16 {
+            assert!(
+                hp3458a_constant_official_name(idx).is_some(),
+                "Missing official name for CAL? {idx}"
+            );
+            extra.insert(format!("CAL{idx}"), idx as f64);
+        }
+        let s = Cal72Sample {
+            timestamp_utc: Utc::now(),
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "ACAL_ALL".into(),
+            temp_c: 35.0,
+            temp_imputed: false,
+            cal72: 0.999_800,
+            cal72_ppm: 0.0,
+            cal73: Some(1.000_100),
+            cal_40k_ohm: Some(40_000.0),
+            cal_7v_ref: Some(7.150),
+            calnum: Some(42),
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: extra,
+        };
+        let avail = available_constants_in_samples(std::slice::from_ref(&s));
+        assert_eq!(avail.len(), 253);
+        for (canon_key, _lbl, cnt) in &avail {
+            assert_eq!(*cnt, 1, "Expected sample count 1 for {canon_key}");
+            assert!(
+                s.constant_value(canon_key).is_some(),
+                "Failed lookup for {canon_key}"
+            );
+        }
+        assert_eq!(s.constant_value("CAL253"), Some(253.0));
+        assert_eq!(s.constant_value("CAL78_R10k"), Some(78.0));
     }
 }

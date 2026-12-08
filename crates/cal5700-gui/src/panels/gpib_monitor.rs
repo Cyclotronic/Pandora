@@ -1,11 +1,11 @@
-//! Live GPIB Bus Monitor, Activity/Fault Log & Safe Read-Only Query Console.
+//! Live GPIB Bus Monitor, Activity/Fault Log & Interactive GPIB Command/Query Console.
 //! Displays explicit `Instrument`, `Gateway / Host`, `GPIB / Bus`, and `PAD` columns for every
-//! IEEE-488 frame, and provides direct target/gateway/PAD selection in both `3458aStudy` and `57xxCal`.
+//! IEEE-488 frame, and provides direct `Write`, `Read`, and `Query` execution across all apps.
 
-use crate::app::{Cal5700App, DriftLabSubView};
+use crate::app::{Cal5700App, DriftLabSubView, EndpointFormState};
 use crate::theme::{card_frame, draw_pill, Palette};
 use crate::AppFlavor;
-use cal5700_core::{EngineCommand, LogLevel};
+use cal5700_core::{EngineCommand, LogLevel, ManualBusOp};
 use cal5700_transport::{BusDirection, EndpointConfig};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -26,15 +26,7 @@ fn format_elapsed_us(us: u64) -> String {
 impl GpibMonitor {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.heading("GPIB Bus Monitor & Diagnostic Console");
-                ui.label(
-                    RichText::new(
-                        "Inspect every IEEE-488 command/response frame with explicit gateway, bus, and PAD addressing, or send read-only queries.",
-                    )
-                    .color(pal.text_secondary),
-                );
-            });
+            ui.heading("GPIB Bus Monitor & Diagnostic Console");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_log_btn = egui::Button::new(
                     RichText::new("Save Debug Log (.log)")
@@ -53,8 +45,13 @@ impl GpibMonitor {
                 }
                 ui.selectable_value(
                     &mut app.monitor_subtab,
-                    1,
+                    2,
                     format!("Activity & Fault Log ({})", app.activity_log.len()),
+                );
+                ui.selectable_value(
+                    &mut app.monitor_subtab,
+                    1,
+                    "GPIB Bus Scanner".to_string(),
                 );
                 ui.selectable_value(
                     &mut app.monitor_subtab,
@@ -63,12 +60,39 @@ impl GpibMonitor {
                 );
             });
         });
+        ui.label(
+            RichText::new(
+                "Inspect every IEEE-488 command/response frame with explicit gateway, bus, and PAD addressing, or issue manual GPIB Write, Read, and Query operations.",
+            )
+            .size(12.2)
+            .color(pal.text_secondary),
+        );
 
         if let Some(ref saved_path) = app.last_saved_debug_log {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 draw_pill(ui, "LOG SAVED", Color32::WHITE, pal.good);
-                ui.monospace(saved_path.display().to_string());
+                let full_p = saved_path.display().to_string();
+                ui.monospace(&full_p);
+                if ui.small_button("Copy Path").clicked() {
+                    ui.ctx().copy_text(full_p.clone());
+                }
+                if ui.small_button("Open Folder").clicked() {
+                    if let Some(dir) = saved_path.parent() {
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = std::process::Command::new("open").arg(dir).spawn();
+                        }
+                    }
+                }
             });
         }
 
@@ -90,6 +114,8 @@ impl GpibMonitor {
 
                 if app.monitor_subtab == 0 {
                     Self::show_bus_trace(app, ui, pal);
+                } else if app.monitor_subtab == 1 {
+                    Self::show_bus_scanner(app, ui, pal);
                 } else {
                     Self::show_activity_log(app, ui, pal);
                 }
@@ -112,30 +138,48 @@ impl GpibMonitor {
         }
     }
 
-    fn dispatch_console_query(app: &mut Cal5700App) {
+    fn dispatch_console_op(app: &mut Cal5700App, op: ManualBusOp) {
         match app.flavor {
             AppFlavor::Study3458a => {
                 let (endpoint, label) = Self::resolve_study_console_target(app);
-                let _ = app
-                    .channels
-                    .cmd_tx
-                    .send(EngineCommand::ManualEndpointQuery {
-                        endpoint,
-                        label,
-                        is_3458a: true,
-                        query: app.console_query.clone(),
-                    });
+                let _ = app.channels.cmd_tx.send(EngineCommand::ManualBusCommand {
+                    endpoint,
+                    label,
+                    is_3458a: true,
+                    op,
+                    payload: app.console_query.clone(),
+                    allow_hv_above_100v: false,
+                });
             }
             AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 app.sync_config_from_forms();
-                let _ = app
-                    .channels
-                    .cmd_tx
-                    .send(EngineCommand::ManualReadOnlyQuery {
-                        config: app.config.clone(),
-                        target_is_meter: app.console_target_is_meter,
-                        query: app.console_query.clone(),
-                    });
+                let (endpoint, label, is_3458a) = if app.console_target_is_meter {
+                    (
+                        app.config.meter_endpoint.clone(),
+                        "HP 3458A".to_string(),
+                        true,
+                    )
+                } else if app.flavor == AppFlavor::Datron4708 {
+                    (
+                        app.config.calibrator_endpoint.clone(),
+                        "Datron 4708/4808".to_string(),
+                        false,
+                    )
+                } else {
+                    (
+                        app.config.calibrator_endpoint.clone(),
+                        "Fluke 5700/5720A".to_string(),
+                        false,
+                    )
+                };
+                let _ = app.channels.cmd_tx.send(EngineCommand::ManualBusCommand {
+                    endpoint,
+                    label,
+                    is_3458a,
+                    op,
+                    payload: app.console_query.clone(),
+                    allow_hv_above_100v: app.config.allow_hv_above_100v,
+                });
             }
         }
     }
@@ -144,53 +188,48 @@ impl GpibMonitor {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Safe Read-Only Query Console").strong());
-                draw_pill(
-                    ui,
-                    "WriteGateMode::ReadOnly Enforced",
-                    pal.good,
-                    pal.accent_soft_bg,
-                );
+                ui.label(RichText::new("GPIB Command & Query Console").strong());
 
                 ui.label(RichText::new("Quick Presets:").size(12.3).color(pal.text_muted));
                 let is_3458a_mode =
                     app.flavor == AppFlavor::Study3458a || app.console_target_is_meter;
-                let presets: &[(&str, &str)] = if is_3458a_mode {
+                let presets: &[(&str, &str, ManualBusOp)] = if is_3458a_mode {
                     &[
-                        ("ID?", "ID?"),
-                        ("REV?", "REV?"),
-                        ("TEMP?", "TEMP?"),
-                        ("CAL? 72", "CAL? 72"),
-                        ("CAL? 2,1", "CAL? 2,1"),
-                        ("CAL? 1,1", "CAL? 1,1"),
-                        ("CALNUM?", "CALNUM?"),
-                        ("ERRSTR?", "ERRSTR?"),
+                        ("ID?", "ID?", ManualBusOp::Query),
+                        ("REV?", "REV?", ManualBusOp::Query),
+                        ("TEMP?", "TEMP?", ManualBusOp::Query),
+                        ("CAL? 72", "CAL? 72", ManualBusOp::Query),
+                        ("CAL? 2,1", "CAL? 2,1", ManualBusOp::Query),
+                        ("CAL? 1,1", "CAL? 1,1", ManualBusOp::Query),
+                        ("CALNUM?", "CALNUM?", ManualBusOp::Query),
+                        ("ERRSTR?", "ERRSTR?", ManualBusOp::Query),
                     ]
                 } else if app.flavor == AppFlavor::Datron4708 {
                     &[
-                        ("V3= (FW ID)", "V3="),
-                        ("V2= (Status)", "V2="),
-                        ("V0= (Output)", "V0="),
-                        ("V1= (Freq)", "V1="),
-                        ("P1= (90d Spec)", "P1="),
-                        ("X8= (Stamp)", "X8="),
-                        ("X0= (Zero)", "X0="),
-                        ("X1= (Gain)", "X1="),
+                        ("V3= (FW ID)", "V3=", ManualBusOp::Query),
+                        ("V2= (Status)", "V2=", ManualBusOp::Query),
+                        ("V0= (Output)", "V0=", ManualBusOp::Query),
+                        ("V1= (Freq)", "V1=", ManualBusOp::Query),
+                        ("P1= (90d Spec)", "P1=", ManualBusOp::Query),
+                        ("X8= (Stamp)", "X8=", ManualBusOp::Query),
+                        ("O0= (Stby)", "O0=", ManualBusOp::Write),
+                        ("Q2= (Term)", "Q2=", ManualBusOp::Write),
                     ]
                 } else {
                     &[
-                        ("*IDN?", "*IDN?"),
-                        ("ISR?", "ISR?"),
-                        ("OUT?", "OUT?"),
-                        ("RANGE?", "RANGE?"),
-                        ("UNCERT?", "UNCERT?"),
-                        ("FAULT?", "FAULT?"),
+                        ("*IDN?", "*IDN?", ManualBusOp::Query),
+                        ("ISR?", "ISR?", ManualBusOp::Query),
+                        ("OUT?", "OUT?", ManualBusOp::Query),
+                        ("RANGE?", "RANGE?", ManualBusOp::Query),
+                        ("UNCERT?", "UNCERT?", ManualBusOp::Query),
+                        ("FAULT?", "FAULT?", ManualBusOp::Query),
+                        ("STBY", "STBY", ManualBusOp::Write),
                     ]
                 };
-                for &(lbl, cmd) in presets {
+                for &(lbl, cmd, op) in presets {
                     if ui.small_button(lbl).clicked() {
                         app.console_query = cmd.to_string();
-                        Self::dispatch_console_query(app);
+                        Self::dispatch_console_op(app, op);
                     }
                 }
             });
@@ -285,35 +324,54 @@ impl GpibMonitor {
 
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut app.console_query)
-                        .hint_text("Enter read-only query, e.g. ID?, TEMP?, CAL? 72")
-                        .desired_width(215.0),
+                        .hint_text("Enter GPIB command or query, e.g. ID?, V3=, O0=, OUT 10 V")
+                        .desired_width(220.0),
                 );
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .button(RichText::new("Write").strong())
+                    .on_hover_text("Send command without reading a response (e.g. O0=, STBY, TARM HOLD)")
+                    .clicked()
+                {
+                    Self::dispatch_console_op(app, ManualBusOp::Write);
+                }
+                if ui
+                    .button(RichText::new("Read").strong())
+                    .on_hover_text("Read pending reply bytes to EOI from the selected instrument")
+                    .clicked()
+                {
+                    Self::dispatch_console_op(app, ManualBusOp::Read);
+                }
                 let send_btn =
                     egui::Button::new(RichText::new("Send Query").strong().color(Color32::WHITE))
                         .fill(pal.accent);
-                if ui.add(send_btn).clicked() || enter {
-                    Self::dispatch_console_query(app);
+                if ui
+                    .add(send_btn)
+                    .on_hover_text("Write command and read reply to EOI")
+                    .clicked()
+                    || enter
+                {
+                    Self::dispatch_console_op(app, ManualBusOp::Query);
                 }
 
                 match &app.console_last_reply {
                     Some(Ok(r)) => {
                         ui.label(
-                            RichText::new(format!("Reply:  {r}"))
+                            RichText::new(format!("Result:  {r}"))
                                 .monospace()
                                 .strong()
                                 .color(pal.good),
                         );
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(format!("Blocked / Error: {e}")).color(pal.bad));
+                        ui.label(RichText::new(format!("Error: {e}")).color(pal.bad));
                     }
                     None => {
                         ui.label(
                             RichText::new(
-                                "State-changing commands (ACAL, CAL, OPER, OUT, CAL_STORE) are blocked here.",
+                                "Manual Write, Read, and Query frames are logged in Live GPIB Bus Trace (NVRAM overwrite commands stay protected).",
                             )
-                            .size(11.8)
+                            .size(12.0)
                             .color(pal.text_muted),
                         );
                     }
@@ -426,6 +484,87 @@ impl GpibMonitor {
             ui.checkbox(&mut app.gpib_paused, "Pause Capture");
             if ui.button("Clear Trace").clicked() {
                 app.bus_events.clear();
+            }
+
+            ui.separator();
+            if ui
+                .button("Save Debug Capture Bundle (.diag.json + .log)")
+                .clicked()
+            {
+                let _ = app.capture_full_debug_bundle();
+            }
+
+            ui.separator();
+            let recording = cal5700_transport::BusMonitor::active_session_recording();
+            if let Some((_path, frames, _start_t)) = recording {
+                if ui
+                    .button(
+                        RichText::new(format!(
+                            "● Stop Session Recording (.jsonl) - {frames} frames"
+                        ))
+                        .color(Color32::WHITE),
+                    )
+                    .clicked()
+                {
+                    if let Some((p, _)) = cal5700_transport::BusMonitor::stop_session_recording() {
+                        app.replay_file_path_text = p.display().to_string();
+                        app.push_log(
+                            LogLevel::Success,
+                            format!("Session recording saved to {}", p.display()),
+                        );
+                    }
+                }
+            } else if ui.button("● Start Session Recording (.jsonl)").clicked() {
+                let ts_slug = chrono::Utc::now().format("%Y%m%d_%H%M%SZ");
+                let file_name = format!("{}_session_{}.jsonl", app.flavor.bin_name(), ts_slug);
+                let p = cal5700_transport::resolve_app_path(std::path::Path::new("diagnostics"))
+                    .join(file_name);
+                cal5700_transport::BusMonitor::start_session_recording(p.clone());
+                app.push_log(
+                    LogLevel::Info,
+                    format!("Started session recording to {}", p.display()),
+                );
+            }
+
+            ui.separator();
+            ui.label("Replay (.jsonl / .diag.json):");
+            if app.replay_file_path_text.trim().is_empty() {
+                app.replay_file_path_text =
+                    cal5700_transport::resolve_app_path(std::path::Path::new(&format!(
+                        "diagnostics/{}_flight_latest.jsonl",
+                        app.flavor.bin_name()
+                    )))
+                    .display()
+                    .to_string();
+            }
+            ui.add(egui::TextEdit::singleline(&mut app.replay_file_path_text).desired_width(210.0));
+            if ui.button("Load Replay").clicked() {
+                let path = cal5700_transport::resolve_app_path(std::path::Path::new(
+                    app.replay_file_path_text.trim(),
+                ));
+                match cal5700_transport::BusMonitor::load_recorded_events(&path) {
+                    Ok(events) => {
+                        app.gpib_paused = true;
+                        app.bus_events.clear();
+                        for ev in events.into_iter().rev() {
+                            app.bus_events.push_back(ev);
+                        }
+                        app.push_log(
+                            LogLevel::Success,
+                            format!(
+                                "Loaded {} frames from {}",
+                                app.bus_events.len(),
+                                path.display()
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        app.push_log(LogLevel::Error, format!("Failed to load recording: {e}"));
+                    }
+                }
+            }
+            if app.gpib_paused && ui.button("Resume Live").clicked() {
+                app.gpib_paused = false;
             }
 
             ui.separator();
@@ -658,6 +797,268 @@ impl GpibMonitor {
                             format!("{clean}   [EOI]")
                         } else {
                             clean
+                        });
+                    });
+                });
+            });
+    }
+
+    fn show_bus_scanner(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Preselected GPIB Gateway / Interface:").strong());
+            let b_names = [
+                "VISA",
+                "Prologix TCP",
+                "Prologix USB",
+                "VXI-11 LAN",
+                "Simulated",
+            ];
+            let cur_b = app.gpib_scan_template_form.backend_idx.min(4);
+            egui::ComboBox::from_id_salt("gpib_scan_bk")
+                .selected_text(b_names[cur_b])
+                .width(125.0)
+                .show_ui(ui, |ui| {
+                    for (bi, b_lbl) in b_names.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut app.gpib_scan_template_form.backend_idx,
+                            bi,
+                            *b_lbl,
+                        );
+                    }
+                });
+            match app.gpib_scan_template_form.backend_idx {
+                0 => {
+                    ui.label("VISA Template:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.gpib_scan_template_form.visa_resource)
+                            .hint_text("GPIB0::22::INSTR or TCPIP0::host::gpib0,22::INSTR")
+                            .desired_width(240.0),
+                    );
+                }
+                1 => {
+                    ui.label("Host:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.gpib_scan_template_form.prologix_host)
+                            .desired_width(130.0),
+                    );
+                    ui.label("Port:");
+                    ui.add(
+                        egui::DragValue::new(&mut app.gpib_scan_template_form.prologix_port)
+                            .range(1..=65535),
+                    );
+                }
+                2 => {
+                    ui.label("Serial Port:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.gpib_scan_template_form.usb_port_name)
+                            .desired_width(105.0),
+                    );
+                }
+                3 => {
+                    ui.label("VXI-11 Host:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.gpib_scan_template_form.vxi11_host)
+                            .hint_text("e.g. vxi11-gateway.local")
+                            .desired_width(145.0),
+                    );
+                    ui.label("Bus:");
+                    ui.add(
+                        egui::TextEdit::singleline(
+                            &mut app.gpib_scan_template_form.vxi11_interface,
+                        )
+                        .hint_text("gpib0")
+                        .desired_width(68.0),
+                    );
+                }
+                _ => {
+                    ui.label("Simulated Bus (PADs 2, 6, 22, 23)");
+                }
+            }
+            if ui
+                .small_button("Copy Active Gateway")
+                .on_hover_text(
+                    "Copies the gateway/interface settings from your primary configured instrument",
+                )
+                .clicked()
+            {
+                app.gpib_scan_template_form = if app.flavor == AppFlavor::Study3458a {
+                    app.cal72_slots
+                        .first()
+                        .map(|s| s.ep_form.clone())
+                        .unwrap_or_else(|| app.meter_ep_form.clone())
+                } else {
+                    app.meter_ep_form.clone()
+                };
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("PAD Range: 1 ..");
+            ui.add(egui::DragValue::new(&mut app.gpib_scan_max_pad).range(1..=30));
+            ui.checkbox(
+                &mut app.gpib_scan_probe_idn,
+                "Interrogate non-3458A devices with *IDN? if ID? does not return HP3458A",
+            );
+
+            if app.gpib_scan_running {
+                let (cur, max) = app.gpib_scan_progress;
+                ui.add(
+                    egui::ProgressBar::new(if max > 0 {
+                        cur as f32 / max as f32
+                    } else {
+                        0.0
+                    })
+                    .desired_width(180.0)
+                    .text(format!("Scanning PAD {cur}/{max}")),
+                );
+            } else {
+                let scan_btn = egui::Button::new(
+                    RichText::new("Scan GPIB Bus (END ALWAYS; ID?)")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent);
+                if ui.add(scan_btn).clicked() {
+                    let max_pad = app.gpib_scan_max_pad.clamp(1, 30);
+                    let _ = app.channels.cmd_tx.send(EngineCommand::ScanGpibBus {
+                        template_endpoint: app.gpib_scan_template_form.to_endpoint(),
+                        start_pad: 1,
+                        end_pad: max_pad,
+                        probe_idn: app.gpib_scan_probe_idn,
+                        timeout_ms: 750,
+                    });
+                    app.gpib_scan_hits.clear();
+                    app.gpib_scan_running = true;
+                    app.gpib_scan_progress = (1, max_pad);
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .column(Column::initial(52.0))
+            .column(Column::initial(155.0))
+            .column(Column::initial(220.0))
+            .column(Column::initial(110.0))
+            .column(Column::initial(80.0))
+            .column(Column::initial(80.0))
+            .column(Column::remainder())
+            .header(24.0, |mut h| {
+                for col in [
+                    "PAD",
+                    "Detected Type",
+                    "ID? / *IDN? Reply",
+                    "REV / FW",
+                    "TEMP?",
+                    "Latency",
+                    "Quick Assign",
+                ] {
+                    h.col(|ui| {
+                        ui.label(RichText::new(col).strong().color(pal.text_secondary));
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(28.0, app.gpib_scan_hits.len(), |mut row| {
+                    let hit = app.gpib_scan_hits[row.index()].clone();
+                    let is_3458a =
+                        matches!(hit.kind, cal5700_instruments::GpibScannedKind::Hp3458A);
+                    row.col(|ui| {
+                        ui.label(
+                            RichText::new(format!("PAD {}", hit.pad))
+                                .monospace()
+                                .strong()
+                                .color(pal.accent_fg()),
+                        );
+                    });
+                    row.col(|ui| {
+                        if is_3458a {
+                            draw_pill(ui, "HP 3458A DETECTED", Color32::WHITE, pal.good);
+                        } else {
+                            ui.label(format!("{:?}", hit.kind));
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.monospace(&hit.id_string);
+                    });
+                    row.col(|ui| {
+                        ui.monospace(&hit.firmware_or_rev);
+                    });
+                    row.col(|ui| {
+                        if let Some(t) = hit.temp_c {
+                            ui.monospace(format!("{t:.1} °C"));
+                        } else {
+                            ui.label("—");
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.monospace(format!("{} ms", hit.response_ms));
+                    });
+                    row.col(|ui| {
+                        ui.horizontal(|ui| {
+                            if app.flavor == AppFlavor::Study3458a {
+                                let btn = egui::Button::new(
+                                    RichText::new("+ Add to 2. Meters & Schedule")
+                                        .strong()
+                                        .color(if is_3458a {
+                                            Color32::WHITE
+                                        } else {
+                                            pal.text_primary
+                                        }),
+                                );
+                                let btn = if is_3458a { btn.fill(pal.good) } else { btn };
+                                if ui.add(btn).clicked() {
+                                    let lbl = format!("3458A PAD {}", hit.pad);
+                                    if let Some(slot) =
+                                        app.cal72_slots.iter_mut().find(|s| !s.enabled)
+                                    {
+                                        slot.ep_form =
+                                            EndpointFormState::from_endpoint(&hit.endpoint);
+                                        slot.label = lbl;
+                                        slot.enabled = true;
+                                    } else {
+                                        let slot_id = format!("pad_{}", hit.pad);
+                                        let s = crate::app::Cal72SlotUiState {
+                                            slot_id: slot_id.clone(),
+                                            label: lbl,
+                                            enabled: true,
+                                            visible_on_plot: true,
+                                            ep_form: EndpointFormState::from_endpoint(
+                                                &hit.endpoint,
+                                            ),
+                                            csv_path: None,
+                                            samples: Vec::new(),
+                                            analysis: cal5700_core::analyze_slot_with_limit(
+                                                &slot_id,
+                                                &[],
+                                                0.055,
+                                            ),
+                                            confirm_reset_armed: false,
+                                        };
+                                        app.cal72_slots.push(s);
+                                    }
+                                    app.persist_local_state();
+                                }
+                            } else {
+                                if ui.small_button("Set UUT").clicked() {
+                                    app.cal_ep_form =
+                                        EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.persist_local_state();
+                                }
+                                if ui.small_button("Set 3458A").clicked() {
+                                    app.meter_ep_form =
+                                        EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.persist_local_state();
+                                }
+                                if ui.small_button("Set 5790A").clicked() {
+                                    app.meter_5790a_form =
+                                        EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.persist_local_state();
+                                }
+                            }
                         });
                     });
                 });

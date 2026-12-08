@@ -3,7 +3,7 @@
 //! `Artifact Adjustment for 57xx`, `Full range-adjustment for 57xx`, `Artifact adjustment for 3458A`),
 //! explicit GPIB I/O timeout controls, 1-click diagnostic `.log` export, and inline live burst plot.
 
-use crate::app::{Cal5700App, ProcedurePreset, WorkspaceTab};
+use crate::app::{Cal5700App, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{
     default_editable_points_for_profile,
@@ -161,12 +161,18 @@ impl SequencerPanel {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Operation mode:").size(14.5).strong());
                         let mut chosen = app.config.operation_mode;
+                        let can_adjust = app.config.adjustments_unlocked || app.calibration_completed_in_session;
                         egui::ComboBox::from_id_salt("seq_operation_mode_combo")
                             .selected_text(RichText::new(Self::mode_title_for(chosen, is_datron)).strong())
                             .width(290.0)
                             .show_ui(ui, |ui| {
                                 for m in OperationMode::ALL {
-                                    ui.selectable_value(&mut chosen, m, Self::mode_title_for(m, is_datron));
+                                    if !can_adjust && m.writes_nvm() {
+                                        ui.add_enabled(false, egui::SelectableLabel::new(chosen == m, Self::mode_title_for(m, is_datron)))
+                                          .on_disabled_hover_text("Unlock Adjustments in the Safety section below first");
+                                    } else {
+                                        ui.selectable_value(&mut chosen, m, Self::mode_title_for(m, is_datron));
+                                    }
                                 }
                             });
                         if chosen != app.config.operation_mode {
@@ -192,16 +198,19 @@ impl SequencerPanel {
 
                     ui.add_space(8.0);
                     ui.columns(5, |cols| {
+                        let can_adjust = app.config.adjustments_unlocked || app.calibration_completed_in_session;
                         for (idx, mode) in OperationMode::ALL.into_iter().enumerate() {
-                            if Self::show_mode_card(
-                                &mut cols[idx],
-                                pal,
-                                app.config.operation_mode == mode,
-                                mode,
-                                is_datron,
-                            ) {
-                                app.apply_operation_mode(mode);
-                            }
+                            cols[idx].add_enabled_ui(can_adjust || !mode.writes_nvm(), |ui| {
+                                if Self::show_mode_card(
+                                    ui,
+                                    pal,
+                                    app.config.operation_mode == mode,
+                                    mode,
+                                    is_datron,
+                                ) {
+                                    app.apply_operation_mode(mode);
+                                }
+                            });
                         }
                     });
 
@@ -351,87 +360,9 @@ impl SequencerPanel {
 
                 ui.add_space(10.0);
 
-                // 3. Included Procedure Steps & Saved Workflows
+                // 3. Saved Workflows
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Procedure Steps:").strong());
-                        let mut toggled = false;
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_preflight,
-                                if is_datron {
-                                    "1. Preflight & X0..X8 Store Backup"
-                                } else {
-                                    "1. Preflight & Constant Backup"
-                                },
-                            )
-                            .changed();
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_zero,
-                                if is_datron {
-                                    "2. Zero & Precal (C3)"
-                                } else {
-                                    "2. 57xx Zero (CAL_ZERO)"
-                                },
-                            )
-                            .changed();
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_ext_artifact,
-                                if is_datron {
-                                    "3. Master Ref (C2)"
-                                } else {
-                                    "3. 57xx Artifacts (10V/10k/1Ω)"
-                                },
-                            )
-                            .changed();
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_wideband,
-                                if is_datron {
-                                    "4. Opt 70 Wideband / Opt 60"
-                                } else {
-                                    "4. Wideband / 5725A"
-                                },
-                            )
-                            .changed();
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_range_adj,
-                                if is_datron {
-                                    "5. Section 8 Autocal (C0..C5)"
-                                } else {
-                                    "5. 57xx Range Adjustment"
-                                },
-                            )
-                            .changed();
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_verification,
-                                if is_datron {
-                                    "6. Section 7 Verification (RS1/RS2/RS3)"
-                                } else {
-                                    "6. Verification Points"
-                                },
-                            )
-                            .changed();
-                        toggled |= ui
-                            .checkbox(
-                                &mut app.phase_meter_3458a_artifact,
-                                "7. 3458A Artifact Adjustment",
-                            )
-                            .changed();
-                        if toggled {
-                            app.active_preset = ProcedurePreset::Custom;
-                            app.custom_phases_override = true;
-                        }
-                    });
-
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Saved Procedures:").strong());
                         if !app.profiles_store.workflow_presets.is_empty() {
@@ -601,12 +532,26 @@ impl SequencerPanel {
                             ui.add_space(6.0);
 
                             ui.horizontal_wrapped(|ui| {
-                                ui.label("Calibrator Family:");
+                                ui.label(if is_datron {
+                                    "Datron Model:"
+                                } else {
+                                    "Calibrator Family:"
+                                });
                                 egui::ComboBox::from_id_salt("seq_calibrator_family")
                                     .selected_text(app.config.calibrator_family.label())
                                     .width(220.0)
                                     .show_ui(ui, |ui| {
                                         for fam in CalibratorFamily::ALL {
+                                            if app.flavor == crate::AppFlavor::Datron4708
+                                                && fam.is_fluke()
+                                            {
+                                                continue;
+                                            }
+                                            if app.flavor == crate::AppFlavor::Cal57xx
+                                                && fam.is_datron()
+                                            {
+                                                continue;
+                                            }
                                             ui.selectable_value(
                                                 &mut app.config.calibrator_family,
                                                 fam,
@@ -617,46 +562,110 @@ impl SequencerPanel {
                             });
                             ui.add_space(4.0);
 
-                            ui.checkbox(
-                                &mut app.fn_dcv,
-                                "DC Voltage (DCV)  —  220 mV to 1100 V ranges",
-                            );
-                            ui.checkbox(
-                                &mut app.fn_acv,
-                                "AC Voltage (ACV)  —  2.2 mV to 1100 V (10 Hz – 1 MHz)",
-                            );
-                            ui.checkbox(
-                                &mut app.fn_ohm,
-                                "4-Wire Resistance (OHM)  —  Short to 100 MΩ",
-                            );
-                            ui.checkbox(
-                                &mut app.fn_dci,
-                                "DC Current (DCI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
-                            );
-                            ui.checkbox(
-                                &mut app.fn_aci,
-                                "AC Current (ACI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
-                            );
+                            if is_datron {
+                                ui.checkbox(
+                                    &mut app.fn_dcv,
+                                    "DC Voltage (DCV)  —  100 mV to 1000 V (R4..R8)",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_acv,
+                                    "AC Voltage (ACV)  —  10 mV to 1000 V (10 Hz – 1 MHz)",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_ohm,
+                                    "Cardinal Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ (R2..R9)",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_dci,
+                                    "DC Current (DCI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_aci,
+                                    "AC Current (ACI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
+                                );
+                            } else {
+                                ui.checkbox(
+                                    &mut app.fn_dcv,
+                                    "DC Voltage (DCV)  —  220 mV to 1100 V ranges",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_acv,
+                                    "AC Voltage (ACV)  —  2.2 mV to 1100 V (10 Hz – 1 MHz)",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_ohm,
+                                    "4-Wire Resistance (OHM)  —  Short to 100 MΩ",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_dci,
+                                    "DC Current (DCI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_aci,
+                                    "AC Current (ACI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
+                                );
+                            }
+
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            let c_acv = ui
+                                .checkbox(
+                                    &mut app.config.use_5790a_for_acv,
+                                    if is_datron {
+                                        "Alternate AC Voltage (ACV) — 10 mV to 1000 V (10 Hz - 1 MHz) using Fluke 5790A"
+                                    } else {
+                                        "Alternate AC Voltage (ACV) — 2.2 mV to 1100 V (10 Hz - 1 MHz) using Fluke 5790A"
+                                    },
+                                )
+                                .on_hover_text(
+                                    "3458A is not used for ACV when enabled; all ACV points measure on Fluke 5790A.",
+                                );
+                            let c_aci = ui
+                                .checkbox(
+                                    &mut app.config.use_5790a_for_aci,
+                                    if is_datron {
+                                        "Alternate AC Current (ACI) — 100 µA to 1 A (10 A Opt 60) using Fluke 5790A + A40B"
+                                    } else {
+                                        "Alternate AC Current (ACI) — 220 µA to 2.2 A (11 A) using Fluke 5790A + A40B"
+                                    },
+                                )
+                                .on_hover_text(
+                                    "3458A is not used for ACI when enabled; all ACI points measure across A40B shunt on Fluke 5790A.",
+                                );
+                            if (c_acv.changed() || c_aci.changed())
+                                && (app.config.use_5790a_for_acv || app.config.use_5790a_for_aci)
+                            {
+                                app.meter_5790a_enabled = true;
+                            }
 
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
-                                ui.label("Current Output Post:");
-                                for post in CurrentPostChoice::ALL {
-                                    ui.selectable_value(
-                                        &mut app.config.current_post,
-                                        post,
-                                        post.short_label(),
-                                    )
-                                    .on_hover_text(post.label());
+                                if !is_datron {
+                                    ui.label("Current Output Post:");
+                                    for post in CurrentPostChoice::ALL {
+                                        ui.selectable_value(
+                                            &mut app.config.current_post,
+                                            post,
+                                            post.short_label(),
+                                        )
+                                        .on_hover_text(post.label());
+                                    }
+                                    ui.separator();
                                 }
-                                ui.separator();
                                 ui.checkbox(
                                     &mut app.config.ext_guard_enabled,
-                                    "External Guard (EXTGUARD ON)",
+                                    if is_datron {
+                                        "Remote Guard (G1=)"
+                                    } else {
+                                        "External Guard (EXTGUARD ON)"
+                                    },
                                 )
-                                .on_hover_text(
-                                    "Fluke Service Manual shielded DCV / 4W Ohms / 5790A ACV leave 57xx EXTGUARD OFF; check only when driving external guard via V-GUARD",
-                                );
+                                .on_hover_text(if is_datron {
+                                    "Enable Datron remote guard (`G1=`) only when driving an external guard shield"
+                                } else {
+                                    "Fluke Service Manual shielded DCV / 4W Ohms / 5790A ACV leave 57xx EXTGUARD OFF; check only when driving external guard via V-GUARD"
+                                });
                             });
 
                             if app.phase_range_adj {
@@ -665,7 +674,11 @@ impl SequencerPanel {
                                 ui.add_space(4.0);
                                 ui.checkbox(
                                     &mut app.config.perform_adjustment,
-                                    "Store adjusted range constants to EEPROM (CAL_RNG STORE)",
+                                    if is_datron {
+                                        "Execute Datron Section 8 Autocalibration (W1= / C0=)"
+                                    } else {
+                                        "Store adjusted range constants to EEPROM (CAL_RNG STORE)"
+                                    },
                                 );
                             }
 
@@ -780,6 +793,35 @@ impl SequencerPanel {
                                         .strong()
                                         .color(hv_col),
                                     );
+
+                                    ui.add_space(4.0);
+                                    ui.checkbox(
+                                        &mut app.config.dont_stop_on_faults,
+                                        RichText::new("Don't stop with faults or errors (Diagnostics mode)")
+                                        .color(pal.text_secondary),
+                                    );
+
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Adjustment Unlock:");
+                                        ui.add_enabled(!app.config.adjustments_unlocked, egui::TextEdit::singleline(&mut app.adj_password_input).hint_text("Password: I_am_expert_PPM").desired_width(170.0).password(true));
+                                        if ui
+                                            .add_enabled(
+                                                !app.config.adjustments_unlocked,
+                                                egui::Button::new("Unlock Adjustments"),
+                                            )
+                                            .clicked()
+                                            && app.adj_password_input
+                                                == cal5700_core::ADJUSTMENT_UNLOCK_PASSWORD
+                                        {
+                                            app.config.adjustments_unlocked = true;
+                                        }
+                                        if app.config.adjustments_unlocked || app.calibration_completed_in_session {
+                                            draw_pill(ui, "ADJUSTMENTS UNLOCKED", Color32::WHITE, pal.hv_danger);
+                                        } else {
+                                            draw_pill(ui, "MEASURE-ONLY LOCKED", Color32::WHITE, pal.weak);
+                                        }
+                                    });
                                 });
                         }
                     });
@@ -843,14 +885,12 @@ impl SequencerPanel {
                                     .on_hover_text(
                                         "Discard initial settling samples (up to 999,999; bursts > 4096 compute exact GUM stats over all kept samples and decimate plotted points to 4096)",
                                     );
-                                    let kept = app
-                                        .config
-                                        .readings_per_point
-                                        .saturating_sub(app.config.discard_first_readings)
-                                        .max(1);
+                                    let ap_ms = app.config.nplc * 1000.0 / 60.0;
+                                    let rate = if ap_ms > 0.0 { 1000.0 / ap_ms } else { 0.0 };
+                                    let nmrr = if app.config.nplc >= 1.0 { ">= 60 dB" } else { "0 dB" };
                                     ui.label(
-                                        RichText::new(format!("(keep {kept})"))
-                                            .size(11.5)
+                                        RichText::new(format!("Aperture: {:.2} ms (@60 Hz) • Rate: {:.2} Sa/s • NMRR: {}", ap_ms, rate, nmrr))
+                                            .size(12.0)
                                             .color(pal.text_muted),
                                     );
                                 });
@@ -858,22 +898,13 @@ impl SequencerPanel {
 
                                 ui.label("3458A Ohms OCOMP:");
                                 ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("seq_3458a_ocomp")
-                                        .selected_text(app.config.meter_ocomp_mode.label())
-                                        .width(155.0)
-                                        .show_ui(ui, |ui| {
-                                            for m in [
-                                                MeterOcompMode::OnUpTo100k,
-                                                MeterOcompMode::OnUpTo10k,
-                                                MeterOcompMode::Off,
-                                            ] {
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_ocomp_mode,
-                                                    m,
-                                                    m.label(),
-                                                );
-                                            }
-                                        });
+                                    for m in MeterOcompMode::ALL {
+                                        ui.selectable_value(
+                                            &mut app.config.meter_ocomp_mode,
+                                            m,
+                                            m.label(),
+                                        );
+                                    }
                                     ui.add_enabled(
                                         app.config.meter_ocomp_mode != MeterOcompMode::Off,
                                         egui::DragValue::new(
@@ -884,9 +915,6 @@ impl SequencerPanel {
                                         .fixed_decimals(2)
                                         .prefix("DELAY ")
                                         .suffix(" s"),
-                                    )
-                                    .on_hover_text(
-                                        "HP 3458A settling delay per OCOMP current-switched phase (default DELAY 0.20 s; restored to DELAY -1 outside OCOMP)",
                                     );
                                 });
                                 ui.end_row();
@@ -898,13 +926,19 @@ impl SequencerPanel {
                                             .range(3..=120)
                                             .suffix(" s"),
                                     )
-                                    .on_hover_text(
-                                        "Minimum per-command read timeout (post-relay switch steps automatically allow >= 15 s for 5720A *WAI over VXI-11)",
-                                    );
+                                    .on_hover_text(if is_datron {
+                                        "Minimum per-command read timeout across VXI-11 / GPIB"
+                                    } else {
+                                        "Minimum per-command read timeout (post-relay switch steps automatically allow >= 15 s for 5720A *WAI over VXI-11)"
+                                    });
                                     ui.label(
-                                        RichText::new("(>= 15 s on relay switch)")
-                                            .size(11.5)
-                                            .color(pal.text_muted),
+                                        RichText::new(if is_datron {
+                                            "(unchained single-token R2D2 writes)"
+                                        } else {
+                                            "(>= 15 s on relay switch)"
+                                        })
+                                        .size(12.0)
+                                        .color(pal.text_muted),
                                     );
                                 });
                                 ui.end_row();
@@ -948,19 +982,27 @@ impl SequencerPanel {
                                         });
                                     egui::ComboBox::from_id_salt("seq_3458a_tier")
                                         .selected_text(app.config.meter_ref_tier.short_label())
-                                        .width(155.0)
+                                        .width(185.0)
                                         .show_ui(ui, |ui| {
-                                            for tier in Meter3458ARefTier::ALL {
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_ref_tier,
-                                                    tier,
-                                                    tier.label(),
-                                                );
-                                            }
+                                            ui.selectable_value(
+                                                &mut app.config.meter_ref_tier,
+                                                Meter3458ARefTier::Opt002,
+                                                "3458A Opt 002 (4 ppm/yr)",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.meter_ref_tier,
+                                                Meter3458ARefTier::Standard,
+                                                "3458A Standard (8 ppm/yr)",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.meter_ref_tier,
+                                                Meter3458ARefTier::Hfl,
+                                                "3458A HFL (2 ppm/yr)",
+                                            );
                                         })
                                         .response
                                         .on_hover_text(
-                                            "HP / Agilent / Keysight 3458A stability tier: Standard (8 ppm/yr), Opt 002 (4 ppm/yr), Official Fluke HP 3458A/HFL (PN 1281487), or Custom 2 ppm/yr selected LTZ1000",
+                                            "HP / Agilent / Keysight 3458A stability tier: Standard (8 ppm/yr), Opt 002 (4 ppm/yr), or HFL (2 ppm/yr)",
                                         );
                                     app.config.meter_has_opt002 =
                                         app.config.meter_ref_tier != Meter3458ARefTier::Standard;
@@ -988,7 +1030,7 @@ impl SequencerPanel {
                                     } else {
                                         ui.label(
                                             RichText::new("Auto from 3458A / 5790A table")
-                                                .size(11.8)
+                                                .size(12.0)
                                                 .color(pal.text_muted),
                                         );
                                     }
@@ -1019,13 +1061,26 @@ impl SequencerPanel {
                                         .selected_text(app.config.cable_harness.label())
                                         .width(225.0)
                                         .show_ui(ui, |ui| {
-                                            for mode in CableHarnessMode::ALL {
                                                 ui.selectable_value(
                                                     &mut app.config.cable_harness,
-                                                    mode,
-                                                    mode.label(),
+                                                    CableHarnessMode::Pentahose5Wire,
+                                                    "5-Wire Combined Harness",
                                                 );
-                                            }
+                                                ui.selectable_value(
+                                                    &mut app.config.cable_harness,
+                                                    CableHarnessMode::Hexahose6WireGuard,
+                                                    "6-Wire Shielded Harness",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut app.config.cable_harness,
+                                                    CableHarnessMode::IndividualLeads,
+                                                    "Individual Leads",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut app.config.cable_harness,
+                                                    CableHarnessMode::ShieldedServiceManual,
+                                                    "Shielded Service Manual",
+                                                );
                                         });
                                     if ui
                                         .button("Wiring...")
@@ -1096,7 +1151,7 @@ impl SequencerPanel {
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new("Calibrator pre-run commands (one per line, sent in STBY):")
-                                    .size(11.8)
+                                    .size(12.0)
                                     .color(pal.text_secondary),
                             );
                             ui.add(
@@ -1104,12 +1159,16 @@ impl SequencerPanel {
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY)
                                     .code_editor()
-                                    .hint_text("e.g. PHASE 0; EXTSENSE OFF"),
+                                .hint_text(if is_datron {
+                                    "e.g. K0=\nL0=\nQ2=\nO0="
+                                } else {
+                                    "e.g. PHASE 0; EXTSENSE OFF"
+                                }),
                             );
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new("Reference Meter (3458A) pre-run commands:")
-                                    .size(11.8)
+                                    .size(12.0)
                                     .color(pal.text_secondary),
                             );
                             ui.add(
@@ -1165,10 +1224,126 @@ impl SequencerPanel {
                     });
                 });
 
-                // 4b. Collapsible Test Point Protocol Table (Service Manual vs 3458A 10%/50%/100% vs Custom Editable)
+                // 4b. Collapsible Test Point Protocol Table
                 ui.add_space(10.0);
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    if is_datron {
+                        let d_model = match app.config.calibrator_family {
+                            CalibratorFamily::Datron4708 => {
+                                cal5700_instruments::datron4708::DatronModel::Datron4708
+                            }
+                            _ => cal5700_instruments::datron4708::DatronModel::Datron4808,
+                        };
+                        let d_intv = match app.config.ref_spec_interval {
+                            CalInterval::Hours24 => {
+                                cal5700_core::datron_specs::DatronSpecInterval::Hours24
+                            }
+                            CalInterval::Days90 => {
+                                cal5700_core::datron_specs::DatronSpecInterval::Days90
+                            }
+                            CalInterval::Year1 | CalInterval::Years2 => {
+                                cal5700_core::datron_specs::DatronSpecInterval::Year1
+                            }
+                        };
+                        let opts = d_model.default_options();
+                        let dat_pts = cal5700_core::datron_specs::generate_datron_verification_table(
+                            d_model,
+                            d_intv,
+                            &opts,
+                            cal5700_instruments::datron4708::DatronResistanceRangeBase::R2ToR9,
+                            app.config.allow_hv_above_100v,
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} Section 7 Verification Tables ({} points • ≤ 1 A 3458A direct)",
+                                    d_model.display_name(),
+                                    dat_pts.len()
+                                ))
+                                .size(14.5)
+                                .strong(),
+                            );
+                        });
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!(
+                                "Inspect {} Section 7 Verification Point Schedule",
+                                d_model.display_name()
+                            ))
+                            .size(13.2)
+                            .strong(),
+                        )
+                        .id_salt("seq_datron_point_schedule")
+                        .show(ui, |ui| {
+                            TableBuilder::new(ui)
+                                .striped(true)
+                                .resizable(true)
+                                .max_scroll_height(220.0)
+                                .column(Column::initial(40.0))
+                                .column(Column::initial(64.0))
+                                .column(Column::initial(120.0))
+                                .column(Column::initial(125.0))
+                                .column(Column::initial(56.0))
+                                .column(Column::initial(92.0))
+                                .column(Column::initial(100.0))
+                                .column(Column::remainder())
+                                .header(22.0, |mut h| {
+                                    for col_lbl in [
+                                        "#",
+                                        "Func",
+                                        "Datron Range",
+                                        "Nominal",
+                                        "Unit",
+                                        "Freq (Hz)",
+                                        "Spec (ppm)",
+                                        "Lead Group",
+                                    ] {
+                                        h.col(|ui| {
+                                            ui.label(RichText::new(col_lbl).strong());
+                                        });
+                                    }
+                                })
+                                .body(|body| {
+                                    body.rows(21.0, dat_pts.len(), |mut row| {
+                                        let i = row.index();
+                                        let pt = &dat_pts[i];
+                                        row.col(|ui| {
+                                            ui.label((i + 1).to_string());
+                                        });
+                                        row.col(|ui| {
+                                            ui.monospace(cal5700_core::protocol::function_code_str(
+                                                pt.cal_function,
+                                            ));
+                                        });
+                                        row.col(|ui| {
+                                            ui.monospace(&pt.range_label);
+                                        });
+                                        row.col(|ui| {
+                                            ui.monospace(format!("{:+.6}", pt.nominal_value));
+                                        });
+                                        row.col(|ui| {
+                                            ui.monospace(pt.unit);
+                                        });
+                                        row.col(|ui| {
+                                            ui.monospace(format!(
+                                                "{:.1}",
+                                                pt.frequency_hz.unwrap_or(0.0)
+                                            ));
+                                        });
+                                        row.col(|ui| {
+                                            ui.monospace(format!(
+                                                "±{:.1}",
+                                                pt.spec.total_ppm.unwrap_or(0.0)
+                                            ));
+                                        });
+                                        row.col(|ui| {
+                                            ui.label(pt.lead_setup.code());
+                                        });
+                                    });
+                                });
+                        });
+                        return;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Test Point Protocol:").size(14.5).strong());
                         let prev_prof = app.config.point_profile;
@@ -1220,6 +1395,9 @@ impl SequencerPanel {
                                         unit: "V".to_string(),
                                         freq_hz: 0.0,
                                         custom_ref_uncert_ppm: None,
+                                        dmm_range_override: None,
+                                        samples_override: None,
+                                        reject_override: None,
                                     });
                                 }
                                 if ui.button("Enable All").clicked() {
@@ -1240,6 +1418,75 @@ impl SequencerPanel {
                         ui.add_space(4.0);
 
                         if app.config.point_profile == VerificationPointProfile::CustomTable {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Protocol CSV:");
+                                if app.protocol_csv_path_text.trim().is_empty() {
+                                    app.protocol_csv_path_text = cal5700_transport::resolve_app_path(
+                                        std::path::Path::new(&app.output_dir_text),
+                                    )
+                                    .join("protocol_custom.csv")
+                                    .display()
+                                    .to_string();
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut app.protocol_csv_path_text)
+                                        .desired_width(280.0),
+                                );
+                                if ui.button("Export Protocol (.csv)").clicked() {
+                                    let path = cal5700_transport::resolve_app_path(
+                                        std::path::Path::new(app.protocol_csv_path_text.trim()),
+                                    );
+                                    if let Some(parent) = path.parent() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                    match cal5700_core::protocol::export_editable_points_csv(
+                                        &app.config.custom_points,
+                                        &path,
+                                    ) {
+                                        Ok(p) => {
+                                            app.protocol_csv_path_text = p.display().to_string();
+                                            app.push_log(
+                                                LogLevel::Success,
+                                                format!("Exported protocol CSV -> {}", p.display()),
+                                            );
+                                        }
+                                        Err(e) => {
+                                            app.push_log(
+                                                LogLevel::Error,
+                                                format!("Export failed: {e}"),
+                                            );
+                                        }
+                                    }
+                                }
+                                if ui.button("Import Protocol (.csv)").clicked() {
+                                    let path = cal5700_transport::resolve_app_path(
+                                        std::path::Path::new(app.protocol_csv_path_text.trim()),
+                                    );
+                                    match cal5700_core::protocol::import_editable_points_csv(&path) {
+                                        Ok(pts) => {
+                                            app.config.custom_points = pts;
+                                            app.protocol_csv_path_text = path.display().to_string();
+                                            app.push_log(
+                                                LogLevel::Success,
+                                                format!("Imported protocol CSV <- {}", path.display()),
+                                            );
+                                        }
+                                        Err(e) => {
+                                            app.push_log(
+                                                LogLevel::Error,
+                                                format!("Import failed: {e}"),
+                                            );
+                                        }
+                                    }
+                                }
+                                if ui.button("Open Folder").clicked() {
+                                    let path = cal5700_transport::resolve_app_path(
+                                        std::path::Path::new(app.protocol_csv_path_text.trim()),
+                                    );
+                                    Cal5700App::open_path_in_os_file_manager(&path);
+                                }
+                            });
+                            ui.add_space(4.0);
                             let mut remove_idx: Option<usize> = None;
                             let n_rows = app.config.custom_points.len();
                             TableBuilder::new(ui)
@@ -1253,6 +1500,9 @@ impl SequencerPanel {
                                 .column(Column::initial(64.0))
                                 .column(Column::initial(104.0))
                                 .column(Column::initial(126.0))
+                                .column(Column::initial(80.0))
+                                .column(Column::initial(80.0))
+                                .column(Column::initial(80.0))
                                 .column(Column::remainder())
                                 .header(22.0, |mut h| {
                                     for col_lbl in [
@@ -1263,6 +1513,9 @@ impl SequencerPanel {
                                         "Unit",
                                         "Freq (Hz)",
                                         "Ref Unc (ppm)",
+                                        "DMM Range",
+                                        "Samples",
+                                        "Reject",
                                         "Action",
                                     ] {
                                         h.col(|ui| {
@@ -1336,6 +1589,45 @@ impl SequencerPanel {
                                                     );
                                                 } else {
                                                     ui.weak("Auto");
+                                                }
+                                            });
+                                        });
+                                        row.col(|ui| {
+                                            let mut has_dmm = pt.dmm_range_override.is_some();
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut has_dmm, "").changed() {
+                                                    pt.dmm_range_override = if has_dmm { Some(pt.value) } else { None };
+                                                }
+                                                if let Some(ref mut r) = pt.dmm_range_override {
+                                                    ui.add(egui::DragValue::new(r));
+                                                } else {
+                                                    ui.weak("default");
+                                                }
+                                            });
+                                        });
+                                        row.col(|ui| {
+                                            let mut has_s = pt.samples_override.is_some();
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut has_s, "").changed() {
+                                                    pt.samples_override = if has_s { Some(app.config.readings_per_point) } else { None };
+                                                }
+                                                if let Some(ref mut s) = pt.samples_override {
+                                                    ui.add(egui::DragValue::new(s));
+                                                } else {
+                                                    ui.weak("default");
+                                                }
+                                            });
+                                        });
+                                        row.col(|ui| {
+                                            let mut has_r = pt.reject_override.is_some();
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut has_r, "").changed() {
+                                                    pt.reject_override = if has_r { Some(app.config.discard_first_readings) } else { None };
+                                                }
+                                                if let Some(ref mut r) = pt.reject_override {
+                                                    ui.add(egui::DragValue::new(r));
+                                                } else {
+                                                    ui.weak("default");
                                                 }
                                             });
                                         });

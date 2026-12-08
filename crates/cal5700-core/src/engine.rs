@@ -10,8 +10,8 @@ use crate::{
     protocol::{
         compute_best_fit_inl_ppm_fs, export_linearity_records, CalCheckSummary, CalibratorFamily,
         EngineChannels, EngineCommand, EngineEvent, EnvSensorConfig, GateDecision, LabEnvSummary,
-        LinearityPointRecord, LinearitySweepConfig, LiveSampleEvent, LogLevel, OperatorGate,
-        RangePointResult, RunConfiguration, SampleStage,
+        LinearityPointRecord, LinearitySweepConfig, LiveSampleEvent, LogLevel, ManualBusOp,
+        OperatorGate, RangePointResult, RunConfiguration, SampleStage,
     },
     report, vault, CableHarnessMode, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
 };
@@ -316,7 +316,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                         Duration::from_secs(2),
                                     ) {
                                         Ok(mut sess) => {
-                                            if fam == CalibratorFamily::Fluke57xx {
+                                            if fam.is_fluke() {
                                                 let mut drv = Fluke5700Driver::new(sess)
                                                     .with_io_timeout(Duration::from_secs(2));
                                                 if let Err(e) = drv.standby() {
@@ -414,6 +414,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         next_gate_id: 0,
         last_calibrator_ep: None,
         last_config: RunConfiguration::default(),
+        calibration_completed_once: false,
     };
 
     thread::Builder::new()
@@ -466,6 +467,7 @@ struct EngineWorker {
     next_gate_id: u64,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
+    calibration_completed_once: bool,
 }
 
 struct Cal72MonitorWorker {
@@ -683,7 +685,7 @@ impl EngineWorker {
                     tmo,
                 ) {
                     Ok(mut sess) => {
-                        if config.calibrator_family == CalibratorFamily::Fluke57xx {
+                        if config.calibrator_family.is_fluke() {
                             let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
                             match fluke.identify() {
                                 Ok(st) => {
@@ -722,22 +724,45 @@ impl EngineWorker {
                                         id.firmware_v3,
                                         id.cal_message_x8.trim()
                                     ));
+                                    let res_base =
+                                        datron.cached_resistance_base().unwrap_or_default();
+                                    let cal_fn = id
+                                        .status_v2
+                                        .function
+                                        .to_cal_function(id.status_v2.remote_sense);
+                                    let spec_intv = match config.ref_spec_interval {
+                                        manual_specs::CalInterval::Hours24 => {
+                                            crate::datron_specs::DatronSpecInterval::Hours24
+                                        }
+                                        manual_specs::CalInterval::Days90 => {
+                                            crate::datron_specs::DatronSpecInterval::Days90
+                                        }
+                                        _ => crate::datron_specs::DatronSpecInterval::Year1,
+                                    };
+                                    let live_unc = crate::datron_specs::lookup_datron_spec(
+                                        id.model, spec_intv, cal_fn, v0_pair.0, None,
+                                    )
+                                    .and_then(|s| s.total_ppm);
                                     let synth = CalibratorLiveState {
+                                        state_certainty:
+                                            cal5700_instruments::HardwareStateCertainty::Verified,
+                                        live_uncert_ppm: live_unc,
+                                        cur_post: "FRONT".to_string(),
                                         updated_at: Utc::now(),
                                         model: CalibratorModel::Fluke5720A,
                                         serial: id.model.display_name().to_string(),
                                         firmware: id.firmware_v3.clone(),
                                         operate: id.status_v2.operate,
                                         high_voltage_active: id.stb.high_voltage_active,
-                                        function: Some(
-                                            id.status_v2
-                                                .function
-                                                .to_cal_function(id.status_v2.remote_sense),
-                                        ),
+                                        function: Some(cal_fn),
                                         output_value: v0_pair.0,
                                         output_unit: v0_pair.1,
                                         frequency_hz: 0.0,
-                                        active_range: format!("R{}", id.status_v2.range_code),
+                                        active_range: id.status_v2.function.format_range_human(
+                                            id.status_v2.range_code,
+                                            id.status_v2.autorange,
+                                            res_base,
+                                        ),
                                         range_locked: !id.status_v2.autorange,
                                         ext_sense: id.status_v2.remote_sense,
                                         ext_guard: id.status_v2.remote_guard,
@@ -804,8 +829,55 @@ impl EngineWorker {
                     ),
                 }
 
-                if let (Some(f), Some(m)) = (fluke_desc, meter_desc) {
-                    self.log(LogLevel::Success, format!("Connected: {f} + {m}"));
+                let mut m5790_desc = None;
+                if let Some(ref ep5790) = config.meter_5790a_endpoint {
+                    let tgt5790 = ep5790.format_bus_target("Fluke 5790A", true);
+                    match self.hub.open_session_with_timeout(
+                        &tgt5790,
+                        ep5790.clone(),
+                        WriteGateMode::ReadOnly,
+                        tmo,
+                    ) {
+                        Ok(sess) => {
+                            let mut m5790 = cal5700_instruments::Fluke5790ADriver::new(sess)
+                                .with_io_timeout(tmo);
+                            match m5790.identify() {
+                                Ok(st) => {
+                                    m5790_desc = Some(format!(
+                                        "Fluke {} SN {} (FW {}/{})",
+                                        st.model, st.serial, st.main_fw, st.inguard_fw
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st));
+                                }
+                                Err(e) => self.emit_error(
+                                    &format!("Fluke 5790A identify ({})", ep5790.bus_summary()),
+                                    e.to_string(),
+                                ),
+                            }
+                        }
+                        Err(e) => self.emit_error(
+                            &format!("Fluke 5790A connect ({})", ep5790.bus_summary()),
+                            e.to_string(),
+                        ),
+                    }
+                }
+
+                let mut parts = Vec::new();
+                if let Some(f) = fluke_desc {
+                    parts.push(f);
+                }
+                if let Some(m) = meter_desc {
+                    parts.push(m);
+                }
+                if let Some(m5) = m5790_desc {
+                    parts.push(m5);
+                }
+                if !parts.is_empty() {
+                    let joined = parts.join(" + ");
+                    self.emit_phase(None, &format!("Connected — {joined}"), 0.0, false);
+                    self.log(LogLevel::Success, format!("Connected: {joined}"));
+                } else {
+                    self.emit_phase(None, "Connection Failed (State Unknown)", 0.0, false);
                 }
             }
             EngineCommand::DisconnectBench { config } => {
@@ -822,7 +894,7 @@ impl EngineWorker {
                     },
                     tmo,
                 ) {
-                    if config.calibrator_family == CalibratorFamily::Fluke57xx {
+                    if config.calibrator_family.is_fluke() {
                         let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
                         let _ = fluke.restore_safe_idle_state();
                         let _ = fluke.disconnect_local();
@@ -841,8 +913,26 @@ impl EngineWorker {
                     let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                     let _ = meter.disconnect_local();
                 }
+                if let Some(ref ep5790) = config.meter_5790a_endpoint {
+                    let tgt5790 = ep5790.format_bus_target("Fluke 5790A", true);
+                    if let Ok(sess) = self.hub.open_session_with_timeout(
+                        &tgt5790,
+                        ep5790.clone(),
+                        WriteGateMode::ReadOnly,
+                        tmo,
+                    ) {
+                        let mut m5790 =
+                            cal5700_instruments::Fluke5790ADriver::new(sess).with_io_timeout(tmo);
+                        let _ = m5790.disconnect_local();
+                    }
+                }
                 self.hub.close_pooled_connections();
+                let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                    target: "all".to_string(),
+                    reason: "Released to LOCAL control (GTL) — state unpolled".to_string(),
+                });
                 let _ = self.ev_tx.send(EngineEvent::BenchDisconnected);
+                self.emit_phase(None, "Disconnected (Local)", 0.0, false);
                 self.log(
                     LogLevel::Info,
                     "Disconnected bench instruments (STBY, TARM AUTO, IEEE-488 GTL local control restored)"
@@ -856,6 +946,8 @@ impl EngineWorker {
             } => {
                 let label = if target_is_meter {
                     "HP 3458A"
+                } else if config.calibrator_family.is_datron() {
+                    config.calibrator_family.short_label()
                 } else {
                     "Fluke 5700/5720A"
                 };
@@ -864,7 +956,14 @@ impl EngineWorker {
                 } else {
                     config.calibrator_endpoint.clone()
                 };
-                self.execute_manual_endpoint_query(ep, label.to_string(), target_is_meter, query);
+                self.execute_manual_bus_command(
+                    ep,
+                    label.to_string(),
+                    target_is_meter,
+                    ManualBusOp::Query,
+                    query,
+                    config.allow_hv_above_100v,
+                );
             }
             EngineCommand::ManualEndpointQuery {
                 endpoint,
@@ -872,7 +971,32 @@ impl EngineWorker {
                 is_3458a,
                 query,
             } => {
-                self.execute_manual_endpoint_query(endpoint, label, is_3458a, query);
+                let allow_hv = self.last_config.allow_hv_above_100v;
+                self.execute_manual_bus_command(
+                    endpoint,
+                    label,
+                    is_3458a,
+                    ManualBusOp::Query,
+                    query,
+                    allow_hv,
+                );
+            }
+            EngineCommand::ManualBusCommand {
+                endpoint,
+                label,
+                is_3458a,
+                op,
+                payload,
+                allow_hv_above_100v,
+            } => {
+                self.execute_manual_bus_command(
+                    endpoint,
+                    label,
+                    is_3458a,
+                    op,
+                    payload,
+                    allow_hv_above_100v,
+                );
             }
             EngineCommand::CaptureCalibratorBackup { config } => {
                 self.last_config = config.clone();
@@ -880,7 +1004,7 @@ impl EngineWorker {
                 let cal_tgt = config
                     .calibrator_endpoint
                     .format_bus_target(config.calibrator_family.short_label(), false);
-                if config.calibrator_family != CalibratorFamily::Fluke57xx {
+                if config.calibrator_family.is_datron() {
                     self.emit_phase(
                         None,
                         "Capturing Datron X0..X8 calibration store backup...",
@@ -1252,6 +1376,19 @@ impl EngineWorker {
                 });
             }
             EngineCommand::StartCampaign { config, phases } => {
+                if config.operation_mode.writes_nvm()
+                    && !config.adjustments_unlocked
+                    && !self.calibration_completed_once
+                {
+                    let reason = "Adjustment modes are locked until an As-Found Calibration completes once or 'Unlock Adjustments' password is entered".to_string();
+                    self.emit_error("Adjustment lock", reason.clone());
+                    let _ = self.ev_tx.send(EngineEvent::CampaignAborted {
+                        reason: reason.clone(),
+                        auto_bundle_path: None,
+                    });
+                    self.emit_phase(None, &format!("ABORTED due to {reason}"), 0.0, false);
+                    return;
+                }
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 if let Ok(mut g) = self.active_calibrator_ep.lock() {
                     *g = Some((config.calibrator_endpoint.clone(), config.calibrator_family));
@@ -1264,21 +1401,58 @@ impl EngineWorker {
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = None;
                 }
-                let (aborted, summary) = match res {
-                    Ok(msg) => (false, msg),
+                let (aborted, summary, abort_reason) = match res {
+                    Ok(msg) => {
+                        if !self.last_config.operation_mode.writes_nvm() {
+                            self.calibration_completed_once = true;
+                        }
+                        (false, msg, None)
+                    }
                     Err(CampaignAbort::EmergencyStop) => (
                         true,
                         "Emergency STANDBY (STBY) executed — campaign halted safely".to_string(),
+                        Some("Emergency Stop".to_string()),
                     ),
                     Err(CampaignAbort::GateAborted) => (
                         true,
                         "Campaign aborted by operator at confirmation gate (STBY)".to_string(),
+                        Some("Gate Aborted".to_string()),
                     ),
                     Err(CampaignAbort::Error(e)) => {
                         self.emit_error("Campaign error", e.clone());
-                        (true, format!("Campaign stopped on error: {e}"))
+                        (true, format!("Campaign stopped on error: {e}"), Some(e))
                     }
                 };
+
+                let mut bundle_path = None;
+                if aborted {
+                    let recent_bus = self.hub.monitor.recent_events(5_000);
+                    if let Ok(bundle) = crate::diagnostics::write_debug_capture_bundle(
+                        self.last_config.calibrator_family.short_label(),
+                        env!("CARGO_PKG_VERSION"),
+                        "v0.5.1",
+                        std::env::consts::OS,
+                        None,
+                        None,
+                        None,
+                        abort_reason.as_deref(),
+                        &recent_bus,
+                    ) {
+                        bundle_path = Some(bundle.json_path);
+                    }
+                    let reason_str = abort_reason.clone().unwrap_or_default();
+                    let _ = self.ev_tx.send(EngineEvent::PhaseStatus {
+                        phase: None,
+                        step_title: format!("ABORTED due to {reason_str}"),
+                        progress_0_to_1: 1.0,
+                        running: false,
+                    });
+                    let _ = self.ev_tx.send(EngineEvent::CampaignAborted {
+                        reason: reason_str,
+                        auto_bundle_path: bundle_path.clone(),
+                    });
+                }
+
                 self.log(
                     if aborted {
                         LogLevel::Warn
@@ -1290,7 +1464,9 @@ impl EngineWorker {
                 let _ = self
                     .ev_tx
                     .send(EngineEvent::CampaignFinished { aborted, summary });
-                self.emit_phase(None, "Idle", 1.0, false);
+                if !aborted {
+                    self.emit_phase(None, "Idle", 1.0, false);
+                }
             }
             EngineCommand::RunCalCheck { config } => {
                 self.last_config = config.clone();
@@ -1419,7 +1595,7 @@ impl EngineWorker {
                         self.hub
                             .open_session(&tgt, ep.clone(), WriteGateMode::ReadOnly)
                     {
-                        if fam == CalibratorFamily::Fluke57xx {
+                        if fam.is_fluke() {
                             let mut drv =
                                 Fluke5700Driver::new(sess).with_io_timeout(Duration::from_secs(2));
                             if let Err(e) = drv.standby() {
@@ -1443,6 +1619,207 @@ impl EngineWorker {
                     }
                 }
                 self.log(LogLevel::Warn, "Emergency STANDBY executed".into());
+            }
+            EngineCommand::ScanGpibBus {
+                template_endpoint,
+                start_pad,
+                end_pad,
+                probe_idn,
+                timeout_ms,
+            } => {
+                self.emergency_stop.store(false, Ordering::SeqCst);
+                let cancel = self.emergency_stop.clone();
+                let ev_tx = self.ev_tx.clone();
+                let on_prog = move |cur, end, hit: Option<&cal5700_instruments::GpibScanHit>| {
+                    let _ = ev_tx.send(EngineEvent::GpibScanProgress {
+                        current_pad: cur,
+                        end_pad: end,
+                        latest_hit: hit.cloned(),
+                    });
+                };
+                let hits = cal5700_instruments::scan_gpib_bus(
+                    &self.hub,
+                    &template_endpoint,
+                    start_pad,
+                    end_pad,
+                    probe_idn,
+                    std::time::Duration::from_millis(timeout_ms.max(150)),
+                    &cancel,
+                    on_prog,
+                );
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "GPIB Bus Scan completed on {} (PAD {start_pad}..={end_pad}): {} device(s) detected",
+                        template_endpoint.bus_summary(),
+                        hits.len()
+                    ),
+                );
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::GpibScanCompleted { hits, error: None });
+            }
+            EngineCommand::PrecheckBench { config } => {
+                let tmo = config.io_timeout();
+                let mut ok = true;
+                let mut lines = Vec::new();
+
+                let cal_tgt = config
+                    .calibrator_endpoint
+                    .format_bus_target(config.calibrator_family.short_label(), false);
+                let t0 = Instant::now();
+                match self.hub.open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                    tmo,
+                ) {
+                    Ok(mut sess) => {
+                        if config.calibrator_family.is_fluke() {
+                            let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                            match fluke.identify() {
+                                Ok(st) => lines.push(format!(
+                                    "[OK] Calibrator {} SN {} (FW {}) on {} — {:.1} ms",
+                                    crate::protocol::model_display_str(st.model),
+                                    st.serial,
+                                    st.firmware,
+                                    config.calibrator_endpoint.bus_summary(),
+                                    t0.elapsed().as_secs_f64() * 1000.0
+                                )),
+                                Err(e) => {
+                                    ok = false;
+                                    lines.push(format!(
+                                        "[FAIL] Calibrator on {}: {e}",
+                                        config.calibrator_endpoint.bus_summary()
+                                    ));
+                                }
+                            }
+                        } else {
+                            let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
+                            match datron.identify() {
+                                Ok(id) => lines.push(format!(
+                                    "[OK] {} (FW {}) on {} — {:.1} ms",
+                                    id.model.display_name(),
+                                    id.firmware_v3,
+                                    config.calibrator_endpoint.bus_summary(),
+                                    t0.elapsed().as_secs_f64() * 1000.0
+                                )),
+                                Err(e) => {
+                                    ok = false;
+                                    lines.push(format!(
+                                        "[FAIL] Datron on {}: {e}",
+                                        config.calibrator_endpoint.bus_summary()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ok = false;
+                        lines.push(format!(
+                            "[FAIL] Calibrator gateway {}: {e}",
+                            config.calibrator_endpoint.bus_summary()
+                        ));
+                    }
+                }
+
+                let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+                let t1 = Instant::now();
+                match self.hub.open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                    tmo,
+                ) {
+                    Ok(sess) => {
+                        let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                        match meter.identify_with_timeout(tmo) {
+                            Ok((id, rev)) => {
+                                let temp = meter.query_temp_c().ok();
+                                let front = meter.query_terminals_front().unwrap_or(true);
+                                lines.push(format!(
+                                    "[OK] {} (REV {rev}, TEMP={:.1}°C, TERM={}) on {} — {:.1} ms",
+                                    id,
+                                    temp.unwrap_or(0.0),
+                                    if front { "FRONT" } else { "REAR!" },
+                                    config.meter_endpoint.bus_summary(),
+                                    t1.elapsed().as_secs_f64() * 1000.0
+                                ));
+                                if !front {
+                                    ok = false;
+                                    lines.push(
+                                        "[WARN] HP 3458A Front/Rear switch is set to REAR!".into(),
+                                    );
+                                }
+                                meter.release_to_free_run();
+                            }
+                            Err(e) => {
+                                ok = false;
+                                lines.push(format!(
+                                    "[FAIL] HP 3458A on {}: {e}",
+                                    config.meter_endpoint.bus_summary()
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ok = false;
+                        lines.push(format!(
+                            "[FAIL] HP 3458A gateway {}: {e}",
+                            config.meter_endpoint.bus_summary()
+                        ));
+                    }
+                }
+
+                if let Some(ref ep5790) = config.meter_5790a_endpoint {
+                    let tgt5790 = ep5790.format_bus_target("Fluke 5790A", true);
+                    let t2 = Instant::now();
+                    match self.hub.open_session_with_timeout(
+                        &tgt5790,
+                        ep5790.clone(),
+                        WriteGateMode::ReadOnly,
+                        tmo,
+                    ) {
+                        Ok(sess) => {
+                            let mut m5790 = cal5700_instruments::Fluke5790ADriver::new(sess)
+                                .with_io_timeout(tmo);
+                            match m5790.identify() {
+                                Ok(st) => lines.push(format!(
+                                    "[OK] Fluke {} SN {} (FW {}/{}, WBND={}) on {} — {:.1} ms",
+                                    st.model,
+                                    st.serial,
+                                    st.main_fw,
+                                    st.inguard_fw,
+                                    st.has_wbnd,
+                                    ep5790.bus_summary(),
+                                    t2.elapsed().as_secs_f64() * 1000.0
+                                )),
+                                Err(e) => {
+                                    ok = false;
+                                    lines.push(format!(
+                                        "[FAIL] Fluke 5790A on {}: {e}",
+                                        ep5790.bus_summary()
+                                    ));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            ok = false;
+                            lines.push(format!(
+                                "[FAIL] Fluke 5790A gateway {}: {e}",
+                                ep5790.bus_summary()
+                            ));
+                        }
+                    }
+                }
+
+                for l in &lines {
+                    self.log(if ok { LogLevel::Info } else { LogLevel::Warn }, l.clone());
+                }
+                let _ = self.ev_tx.send(EngineEvent::PrecheckCompleted {
+                    ok,
+                    summary_lines: lines,
+                });
             }
             _ => {}
         }
@@ -1488,11 +1865,13 @@ impl EngineWorker {
             return res;
         }
 
-        if config.calibrator_family != CalibratorFamily::Fluke57xx {
+        if config.calibrator_family.is_datron() {
             return self.run_datron_campaign(&config, &phases, is_both_sim);
         }
 
-        let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration;
+        let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration
+            || config.use_5790a_for_acv
+            || config.use_5790a_for_aci;
         let needs_unlock = phases.iter().any(|p| {
             matches!(
                 p,
@@ -1534,37 +1913,120 @@ impl EngineWorker {
         .with_io_timeout(tmo);
         fluke.set_extended_standards_mode(is_extended);
 
-        let mut meter = Hp3458ADriver::new(
-            self.hub
+        let mut meter_5790a = if config.use_5790a_for_acv || config.use_5790a_for_aci {
+            let ep5790 = config.meter_5790a_endpoint.clone().ok_or_else(|| {
+                let _ = fluke.reset_safe_after_fault();
+                CampaignAbort::Error(
+                    "Fluke 5790A ACV/ACI protocol is enabled, but no 5790A endpoint is configured in '1. Bench Connection'"
+                        .to_string(),
+                )
+            })?;
+            let tgt5790 = ep5790.format_bus_target("Fluke 5790A", true);
+            let sess5790 = self
+                .hub
                 .open_session_with_timeout(
-                    &dmm_tgt,
-                    config.meter_endpoint.clone(),
+                    &tgt5790,
+                    ep5790.clone(),
                     WriteGateMode::VerificationOutput {
                         allow_hv_above_100v: config.allow_hv_above_100v,
                     },
                     tmo,
                 )
                 .map_err(|e| {
+                    let _ = fluke.reset_safe_after_fault();
                     CampaignAbort::Error(format!(
-                        "HP 3458A connect failed on {}: {e}",
-                        config.meter_endpoint.bus_summary()
+                        "Fluke 5790A connect failed on {}: {e}",
+                        ep5790.bus_summary()
                     ))
-                })?,
-        )
-        .with_io_timeout(tmo);
-        meter.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
+                })?;
+            let mut drv5790 =
+                cal5700_instruments::Fluke5790ADriver::new(sess5790).with_io_timeout(tmo);
+            let st5790 = drv5790.identify().map_err(|e| {
+                let _ = fluke.reset_safe_after_fault();
+                CampaignAbort::Error(format!(
+                    "Fluke 5790A identify failed on {}: {e}",
+                    ep5790.bus_summary()
+                ))
+            })?;
+            let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5790));
+            Some(drv5790)
+        } else {
+            None
+        };
 
-        let result = self.execute_phases(&mut fluke, &mut meter, &config, &phases, is_both_sim);
+        let needs_3458a = phases
+            .iter()
+            .any(|p| *p != CalibrationPhase::PerformanceVerification)
+            || config.enabled_functions.iter().any(|f| {
+                let fu = f.trim().to_ascii_uppercase();
+                match fu.as_str() {
+                    "ACV" => !config.use_5790a_for_acv,
+                    "ACI" => !config.use_5790a_for_aci,
+                    _ => true,
+                }
+            });
 
-        // Unconditional safety guarantee: always return calibrator to STBY + safe idle state and restore 3458A live front-panel run.
-        if let Err(e) = fluke.restore_safe_idle_state() {
+        let mut meter = if needs_3458a {
+            let mut m = Hp3458ADriver::new(
+                self.hub
+                    .open_session_with_timeout(
+                        &dmm_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: config.allow_hv_above_100v,
+                        },
+                        tmo,
+                    )
+                    .map_err(|e| {
+                        let _ = fluke.reset_safe_after_fault();
+                        if let Some(ref mut d5) = meter_5790a {
+                            let _ = d5.reset_safe_after_fault();
+                        }
+                        CampaignAbort::Error(format!(
+                            "HP 3458A connect failed on {}: {e}",
+                            config.meter_endpoint.bus_summary()
+                        ))
+                    })?,
+            )
+            .with_io_timeout(tmo);
+            m.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
+            Some(m)
+        } else {
+            None
+        };
+
+        let result = self.execute_phases(
+            &mut fluke,
+            &mut meter,
+            &mut meter_5790a,
+            &config,
+            &phases,
+            is_both_sim,
+        );
+
+        // Unconditional safety & post-fault reset guarantee: if campaign aborted or faulted,
+        // reset ALL connected instruments to clean safe state (Journal #4675).
+        if result.is_err() {
+            let _ = fluke.reset_safe_after_fault();
+            if let Some(ref mut m) = meter {
+                let _ = m.reset_safe_after_fault();
+            }
+            if let Some(ref mut m5) = meter_5790a {
+                let _ = m5.reset_safe_after_fault();
+            }
+        } else if let Err(e) = fluke.restore_safe_idle_state() {
             let _ = fluke.standby();
             self.log(
                 LogLevel::Warn,
                 format!("Safe idle state restore warning at campaign end: {e}"),
             );
         }
-        meter.release_to_free_run();
+        if let Some(ref mut m) = meter {
+            m.release_to_free_run();
+        }
+        if let Some(ref mut m5) = meter_5790a {
+            let _ = m5.reset_safe_after_fault();
+        }
         if let Some(st) = fluke.live_state() {
             let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
         }
@@ -1575,7 +2037,8 @@ impl EngineWorker {
     fn execute_phases(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut Option<Hp3458ADriver>,
+        meter_5790a: &mut Option<cal5700_instruments::Fluke5790ADriver>,
         config: &RunConfiguration,
         phases: &[CalibrationPhase],
         is_both_sim: bool,
@@ -1595,28 +2058,27 @@ impl EngineWorker {
             let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
         }
 
-        meter
-            .identify()
-            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-        meter
-            .initialize_for_metrology(config.nplc)
-            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-        let is_front = meter
-            .query_terminals_front()
-            .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
-        if !is_front {
-            let _ = fluke.standby();
-            return Err(CampaignAbort::Error(
-                "HP 3458A Front/Rear terminal switch is set to REAR (TERM? = 2); switch to FRONT before energizing calibrator"
-                    .to_string(),
-            ));
+        if let Some(ref mut m) = meter {
+            m.identify()
+                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            m.initialize_for_metrology(config.nplc)
+                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            let is_front = m
+                .query_terminals_front()
+                .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
+            if !is_front {
+                let _ = fluke.standby();
+                return Err(CampaignAbort::Error(
+                    "HP 3458A Front/Rear terminal switch is set to REAR (TERM? = 2); switch to FRONT before energizing calibrator"
+                        .to_string(),
+                ));
+            }
+            m.query_temp_c()
+                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::MeterState(m.live_state().clone()));
         }
-        meter
-            .query_temp_c()
-            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-        let _ = self
-            .ev_tx
-            .send(EngineEvent::MeterState(meter.live_state().clone()));
 
         // Enforce hardware-level calibrator output limits (`LIMIT`) matching active HV posture.
         let v_lim = if config.allow_hv_above_100v {
@@ -1655,19 +2117,20 @@ impl EngineWorker {
                     CampaignAbort::Error(format!("Pre-run calibrator command `{line}` failed: {e}"))
                 })?;
         }
-        for line in config
-            .pre_run_meter_cmds
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        {
-            meter
-                .session_mut()
-                .write(line, config.io_timeout())
-                .map_err(|e| {
-                    let _ = fluke.standby();
-                    CampaignAbort::Error(format!("Pre-run 3458A command `{line}` failed: {e}"))
-                })?;
+        if let Some(ref mut m) = meter {
+            for line in config
+                .pre_run_meter_cmds
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            {
+                m.session_mut()
+                    .write(line, config.io_timeout())
+                    .map_err(|e| {
+                        let _ = fluke.standby();
+                        CampaignAbort::Error(format!("Pre-run 3458A command `{line}` failed: {e}"))
+                    })?;
+            }
         }
 
         self.active_wiring = None;
@@ -1691,54 +2154,57 @@ impl EngineWorker {
                         base_prog,
                         true,
                     );
-                    if meter.live_state().acal_recommended() {
-                        let cur = meter.live_state().internal_temp_c.unwrap_or(0.0);
-                        let last = meter.live_state().last_acal_temp_c;
-                        match self.await_operator_gate(
-                            fluke,
-                            OperatorGate::AcalRecommended {
-                                current_temp_c: cur,
-                                last_acal_temp_c: last,
-                            },
-                            auto_gate,
-                        )? {
-                            GateDecision::RunAcalThenProceed => {
-                                if self.require_wiring(
-                                    fluke,
-                                    meter,
-                                    WiringGroup::OpenTerminals,
-                                    is_both_sim,
-                                    auto_gate,
-                                )? == GateDecision::Proceed
-                                {
-                                    self.emit_phase(
-                                        Some(phase),
-                                        "Running HP 3458A ACAL ALL (~11 min on hardware)...",
-                                        base_prog + 0.05,
-                                        true,
-                                    );
-                                    let stop_ref = &self.emergency_stop;
-                                    meter
-                                        .run_acal_cancellable(AcalKind::All, || {
+                    if let Some(ref mut m) = meter {
+                        if m.live_state().acal_recommended() {
+                            let cur = m.live_state().internal_temp_c.unwrap_or(0.0);
+                            let last = m.live_state().last_acal_temp_c;
+                            match self.await_operator_gate(
+                                fluke,
+                                OperatorGate::AcalRecommended {
+                                    current_temp_c: cur,
+                                    last_acal_temp_c: last,
+                                },
+                                auto_gate,
+                            )? {
+                                GateDecision::RunAcalThenProceed => {
+                                    if self.require_wiring(
+                                        fluke,
+                                        Some(m),
+                                        WiringGroup::OpenTerminals,
+                                        is_both_sim,
+                                        auto_gate,
+                                    )? == GateDecision::Proceed
+                                    {
+                                        self.emit_phase(
+                                            Some(phase),
+                                            "Running HP 3458A ACAL ALL (~11 min on hardware)...",
+                                            base_prog + 0.05,
+                                            true,
+                                        );
+                                        let stop_ref = &self.emergency_stop;
+                                        m.run_acal_cancellable(AcalKind::All, || {
                                             stop_ref.load(Ordering::SeqCst)
                                         })
-                                        .map_err(|e| match e {
+                                        .map_err(|e| {
+                                            match e {
                                             cal5700_instruments::hp3458a::MeterError::Cancelled => {
                                                 CampaignAbort::EmergencyStop
                                             }
                                             other => CampaignAbort::Error(other.to_string()),
+                                        }
                                         })?;
-                                    let _ = self
-                                        .ev_tx
-                                        .send(EngineEvent::MeterState(meter.live_state().clone()));
+                                        let _ = self
+                                            .ev_tx
+                                            .send(EngineEvent::MeterState(m.live_state().clone()));
+                                    }
                                 }
+                                GateDecision::AbortToStandby => {
+                                    return Err(CampaignAbort::GateAborted);
+                                }
+                                GateDecision::Proceed
+                                | GateDecision::ProceedWithHarness(_)
+                                | GateDecision::SkipStep => {}
                             }
-                            GateDecision::AbortToStandby => {
-                                return Err(CampaignAbort::GateAborted);
-                            }
-                            GateDecision::Proceed
-                            | GateDecision::ProceedWithHarness(_)
-                            | GateDecision::SkipStep => {}
                         }
                     }
 
@@ -1772,7 +2238,7 @@ impl EngineWorker {
                     );
                     if self.require_wiring(
                         fluke,
-                        meter,
+                        meter.as_mut(),
                         WiringGroup::OpenTerminals,
                         is_both_sim,
                         auto_gate,
@@ -1804,7 +2270,7 @@ impl EngineWorker {
 
                     if self.require_wiring(
                         fluke,
-                        meter,
+                        meter.as_mut(),
                         WiringGroup::Artifact10V {
                             reversed_polarity: false,
                         },
@@ -1818,7 +2284,7 @@ impl EngineWorker {
                     }
                     if self.require_wiring(
                         fluke,
-                        meter,
+                        meter.as_mut(),
                         WiringGroup::Artifact10V {
                             reversed_polarity: true,
                         },
@@ -1832,7 +2298,7 @@ impl EngineWorker {
                     }
                     if self.require_wiring(
                         fluke,
-                        meter,
+                        meter.as_mut(),
                         WiringGroup::ArtifactResistance4W {
                             nominal_ohms: 10_000,
                         },
@@ -1846,7 +2312,7 @@ impl EngineWorker {
                     }
                     if self.require_wiring(
                         fluke,
-                        meter,
+                        meter.as_mut(),
                         WiringGroup::ArtifactResistance4W { nominal_ohms: 1 },
                         is_both_sim,
                         auto_gate,
@@ -1859,7 +2325,7 @@ impl EngineWorker {
 
                     if self.require_wiring(
                         fluke,
-                        meter,
+                        meter.as_mut(),
                         WiringGroup::OpenTerminals,
                         is_both_sim,
                         auto_gate,
@@ -1922,9 +2388,14 @@ impl EngineWorker {
                     );
                 }
                 CalibrationPhase::RangeAdjustment => {
+                    let m = meter.as_mut().ok_or_else(|| {
+                        CampaignAbort::Error(
+                            "HP 3458A reference meter is required for Range Adjustment".into(),
+                        )
+                    })?;
                     self.run_range_adjustment_points(
                         fluke,
-                        meter,
+                        m,
                         config,
                         is_both_sim,
                         auto_gate,
@@ -1935,6 +2406,7 @@ impl EngineWorker {
                     self.run_performance_verification_points(
                         fluke,
                         meter,
+                        meter_5790a,
                         config,
                         is_both_sim,
                         auto_gate,
@@ -1943,7 +2415,13 @@ impl EngineWorker {
                 }
                 CalibrationPhase::Meter3458AArtifactCal => {
                     let _ = fluke.standby();
-                    let _ = self.run_3458a_artifact_adjustment(meter, config, is_both_sim)?;
+                    let m = meter.as_mut().ok_or_else(|| {
+                        CampaignAbort::Error(
+                            "HP 3458A reference meter is required for 3458A Artifact Adjustment"
+                                .into(),
+                        )
+                    })?;
+                    let _ = self.run_3458a_artifact_adjustment(m, config, is_both_sim)?;
                 }
             }
         }
@@ -2050,7 +2528,7 @@ impl EngineWorker {
                 pt.cal_value.abs(),
                 active_shunt_ohms,
             );
-            if self.require_wiring(fluke, meter, req_group, is_both_sim, auto_gate)?
+            if self.require_wiring(fluke, Some(meter), req_group, is_both_sim, auto_gate)?
                 == GateDecision::SkipStep
             {
                 continue;
@@ -2435,10 +2913,12 @@ impl EngineWorker {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_performance_verification_points(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut Option<Hp3458ADriver>,
+        meter_5790a: &mut Option<cal5700_instruments::Fluke5790ADriver>,
         config: &RunConfiguration,
         is_both_sim: bool,
         auto_gate: bool,
@@ -2453,6 +2933,9 @@ impl EngineWorker {
             range_lock_from: Option<f64>,
             spec_fallback_ppm: f64,
             ref_override_ppm: Option<f64>,
+            dmm_range_override: Option<f64>,
+            samples_override: Option<usize>,
+            reject_override: Option<usize>,
             settle_secs: Option<f64>,
             note: Option<String>,
             errata_note: Option<String>,
@@ -2472,6 +2955,15 @@ impl EngineWorker {
                             _ => continue,
                         };
                     for r in tbl {
+                        let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                            config.calibrator_family,
+                            fc,
+                            r.nominal,
+                            r.freq_hz,
+                            config.ref_spec_interval,
+                        )
+                        .unwrap_or_else(|| r.effective_spec_90d_ppm())
+                        .max(1e-6);
                         dyn_rows.push(DynVerifyRow {
                             func_code: fc.to_string(),
                             unit_str: u.to_string(),
@@ -2479,8 +2971,11 @@ impl EngineWorker {
                             nominal: r.nominal,
                             freq_hz: r.freq_hz,
                             range_lock_from: r.range_lock_from,
-                            spec_fallback_ppm: r.effective_spec_90d_ppm().max(1e-6),
+                            spec_fallback_ppm: fallback,
                             ref_override_ppm: r.ref_spec_ppm,
+                            dmm_range_override: None,
+                            samples_override: None,
+                            reject_override: None,
                             settle_secs: None,
                             note: r.manual_note.map(str::to_string),
                             errata_note: r.manual_errata_note.map(str::to_string),
@@ -2507,6 +3002,9 @@ impl EngineWorker {
                             range_lock_from: ap.range_lock_from,
                             spec_fallback_ppm: spec_fb.max(1e-6),
                             ref_override_ppm: None,
+                            dmm_range_override: None,
+                            samples_override: None,
+                            reject_override: None,
                             settle_secs: Some(ap.settle_secs),
                             note: (!ap.note.is_empty()).then(|| ap.note.to_string()),
                             errata_note: None,
@@ -2527,6 +3025,14 @@ impl EngineWorker {
                     {
                         continue;
                     }
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                        config.calibrator_family,
+                        &fc,
+                        cp.value,
+                        cp.freq_hz,
+                        config.ref_spec_interval,
+                    )
+                    .unwrap_or(10.0);
                     dyn_rows.push(DynVerifyRow {
                         func_code: fc,
                         unit_str: cp.unit.trim().to_string(),
@@ -2534,8 +3040,11 @@ impl EngineWorker {
                         nominal: cp.value,
                         freq_hz: cp.freq_hz,
                         range_lock_from: None,
-                        spec_fallback_ppm: 10.0,
+                        spec_fallback_ppm: fallback,
                         ref_override_ppm: cp.custom_ref_uncert_ppm,
+                        dmm_range_override: cp.dmm_range_override,
+                        samples_override: cp.samples_override,
+                        reject_override: cp.reject_override,
                         settle_secs: None,
                         note: Some("Custom protocol row".to_string()),
                         errata_note: None,
@@ -2547,23 +3056,22 @@ impl EngineWorker {
         let total_rows = dyn_rows.len().max(1);
         let mut seen_rows = 0usize;
 
-        let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration;
-        if is_extended
-            && config.extended_standards.use_5790a_acv
-            && config
-                .enabled_functions
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case("ACV"))
-        {
-            self.log(
-                LogLevel::Info,
-                "Extended Calibration: using Fluke 5790A reference specifications for ACV uncertainty budget (measuring within 3458A 700 V RMS envelope unless external 5790A GPIB is attached)"
-                    .to_string(),
-            );
-        }
+        let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration
+            || config.use_5790a_for_acv
+            || config.use_5790a_for_aci;
         for row in dyn_rows {
             let func_code = row.func_code.as_str();
             let unit_str = row.unit_str.as_str();
+            let eff_samples = row
+                .samples_override
+                .unwrap_or(config.readings_per_point)
+                .max(1);
+            let eff_reject = row
+                .reject_override
+                .unwrap_or(config.discard_first_readings)
+                .min(eff_samples.saturating_sub(1));
+            let use_live_5790a = (func_code == "ACV" && config.use_5790a_for_acv)
+                || (func_code == "ACI" && config.use_5790a_for_aci);
             {
                 seen_rows += 1;
                 self.check_abort(fluke)?;
@@ -2642,6 +3150,316 @@ impl EngineWorker {
                     emit_skipped(self, point_counter, reason, None);
                     continue;
                 }
+
+                let handle_point_err = |this: &mut Self,
+                                        fluke_drv: &mut Fluke5700Driver,
+                                        pc: &mut usize,
+                                        err_msg: String|
+                 -> Result<(), CampaignAbort> {
+                    let _ = fluke_drv.standby();
+                    let _ = fluke_drv.drain_faults();
+                    if config.dont_stop_on_faults {
+                        this.log(
+                                LogLevel::Warn,
+                                format!(
+                                    "Point {point_label} faulted (`Don't stop with faults` active): {err_msg}"
+                                ),
+                            );
+                        let idx = *pc;
+                        *pc += 1;
+                        let _ = this
+                            .ev_tx
+                            .send(EngineEvent::PointCompleted(RangePointResult {
+                                index: idx,
+                                completed_at: Utc::now(),
+                                phase: CalibrationPhase::PerformanceVerification,
+                                function: func_code.to_string(),
+                                range_token: row.range_token.clone(),
+                                point_label: point_label.clone(),
+                                nominal_setpoint: Some(row.nominal),
+                                nominal: row.nominal,
+                                unit: unit_str.to_string(),
+                                freq_hz: row.freq_hz,
+                                spec_ppm: row.spec_fallback_ppm,
+                                ref_uncert_ppm: None,
+                                tur: None,
+                                pre_stats: SampleBurstStats::compute_with_discard(
+                                    row.nominal,
+                                    Vec::new(),
+                                    0,
+                                    None,
+                                ),
+                                post_stats: None,
+                                applied_adjustment: None,
+                                pre_grade: SpecGrade::Fail,
+                                post_grade: None,
+                                pct_of_spec_pre: 999.9,
+                                pct_of_spec_post: None,
+                                notes: format!("FAULT (continued): {err_msg}"),
+                                spec_source: "Fault diagnostic capture".to_string(),
+                                skipped_reason: None,
+                                env_temp_c: None,
+                                env_rh_pct: None,
+                                env_pressure_hpa: None,
+                            }));
+                        Ok(())
+                    } else {
+                        Err(CampaignAbort::Error(err_msg))
+                    }
+                };
+
+                // Dedicated Fluke 5790A ACV / ACI path (3458A is NOT used at all on these points!)
+                if use_live_5790a {
+                    let a40b_r = if func_code == "ACI" {
+                        Some(
+                            config
+                                .a40b_shunt_resistance_override_ohms
+                                .or(config.external_shunt_ohms)
+                                .unwrap_or_else(|| {
+                                    cal5700_instruments::fluke5790a::default_a40b_shunt_ohms_for_current(
+                                        row.nominal,
+                                    )
+                                }),
+                        )
+                    } else {
+                        None
+                    };
+                    fluke
+                        .standby()
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    let req_group = if let Some(rs) = a40b_r {
+                        WiringGroup::DmmCurrentLeads {
+                            external_shunt_ohms: Some(rs),
+                        }
+                    } else {
+                        WiringGroup::Extended5790AAcv {
+                            high_voltage_input: max_row_mag > 220.0,
+                        }
+                    };
+                    if self.require_wiring(fluke, None, req_group, is_both_sim, auto_gate)?
+                        == GateDecision::SkipStep
+                    {
+                        emit_skipped(
+                            self,
+                            point_counter,
+                            "Skipped by operator at wiring gate".to_string(),
+                            None,
+                        );
+                        continue;
+                    }
+                    if is_both_sim {
+                        self.hub.sim_bench.lock().external_shunt_ohms = a40b_r;
+                    }
+
+                    let cal_func = if func_code == "ACI" {
+                        CalFunction::AcCurrent
+                    } else {
+                        CalFunction::AcVolts
+                    };
+                    let cur_post_aux = func_code == "ACI" && row.nominal.abs() <= 2.2;
+                    let expected_5790_v = match a40b_r {
+                        Some(rs) => (row.nominal.abs() * rs).max(0.002),
+                        None => row.dmm_range_override.unwrap_or(max_row_mag),
+                    };
+                    let input_5790 = if a40b_r.is_some() && expected_5790_v <= 0.7 {
+                        cal5700_instruments::Fluke5790AInput::Shunt
+                    } else if max_row_mag > 220.0 {
+                        cal5700_instruments::Fluke5790AInput::Input2
+                    } else {
+                        cal5700_instruments::Fluke5790AInput::Input1
+                    };
+
+                    self.emit_phase(
+                        Some(CalibrationPhase::PerformanceVerification),
+                        &format!("5790A {func_code}: {point_label} [{seen_rows}/{total_rows}]"),
+                        seen_rows as f32 / (total_rows as f32),
+                        true,
+                    );
+
+                    let m5790 = meter_5790a.as_mut().ok_or_else(|| {
+                        CampaignAbort::Error("Fluke 5790A session is not open".into())
+                    })?;
+                    if let Err(e) = m5790.configure_ac_measurement(
+                        input_5790,
+                        expected_5790_v,
+                        row.freq_hz,
+                        true,
+                        true,
+                    ) {
+                        handle_point_err(self, fluke, point_counter, e.to_string())?;
+                        continue;
+                    }
+                    if let Some(ref st5) = m5790.live_state {
+                        let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
+                    }
+
+                    if let Err(e) = fluke
+                        .program_and_verify_output(
+                            cal_func,
+                            row.nominal,
+                            row.freq_hz,
+                            false,
+                            cur_post_aux,
+                            row.range_lock_from.is_some(),
+                        )
+                        .and_then(|_| fluke.operate())
+                    {
+                        handle_point_err(self, fluke, point_counter, e.to_string())?;
+                        continue;
+                    }
+                    if let Some(st) = fluke.live_state() {
+                        let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+                    }
+
+                    let ref_nominal = row.nominal.abs();
+                    let (spec_ppm, spec_source) = match fluke.query_live_uncert(ref_nominal) {
+                        Ok(u) => (u.ppm.max(1e-6), "UNCERT? live".to_string()),
+                        Err(_) => (row.spec_fallback_ppm, "Protocol table fallback".to_string()),
+                    };
+
+                    let eff_settle = if is_both_sim && config.sim_fast_settle {
+                        0.02
+                    } else {
+                        row.settle_secs.unwrap_or(6.0)
+                    };
+                    self.wait_with_countdown_and_abort(fluke, &row.range_token, eff_settle)?;
+                    self.refresh_env_reading(&config.env_sensor, is_both_sim);
+
+                    let total_reads = eff_samples + eff_reject;
+                    let mut readings = Vec::with_capacity(total_reads);
+                    let mut live_5790_u: Option<f64> = None;
+                    let mut burst_err: Option<String> = None;
+                    let t_start = Instant::now();
+                    for s_idx in 0..total_reads {
+                        self.check_abort(fluke)?;
+                        let m5790_ref = meter_5790a.as_mut().unwrap();
+                        match m5790_ref
+                            .measure_settled(config.io_timeout().max(Duration::from_secs(12)))
+                        {
+                            Ok(rdg) => {
+                                let scaled = match a40b_r {
+                                    Some(rs) => rdg.volts / rs,
+                                    None => rdg.volts,
+                                };
+                                if rdg.uncert_ppm.is_some() {
+                                    live_5790_u = rdg.uncert_ppm;
+                                }
+                                if let Some(ref st5) = m5790_ref.live_state {
+                                    let _ =
+                                        self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
+                                }
+                                let err_ppm =
+                                    ((scaled - ref_nominal) / ref_nominal.max(1e-12)) * 1e6;
+                                let (env_t, env_h, env_p) = match self.latest_env {
+                                    Some((t, h, p)) => (Some(t), Some(h), p),
+                                    None => (None, None, None),
+                                };
+                                let _ = self.ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
+                                    point_label: point_label.clone(),
+                                    function: func_code.to_string(),
+                                    stage: if s_idx < eff_reject {
+                                        SampleStage::Settling
+                                    } else {
+                                        SampleStage::Pre
+                                    },
+                                    sample_index: s_idx + 1,
+                                    target_samples: total_reads,
+                                    elapsed_secs: t_start.elapsed().as_secs_f64(),
+                                    nominal: ref_nominal,
+                                    raw_reading: scaled,
+                                    error_ppm: err_ppm,
+                                    spec_ppm,
+                                    tur: None,
+                                    meter_temp_c: None,
+                                    env_temp_c: env_t,
+                                    env_rh_pct: env_h,
+                                    env_pressure_hpa: env_p,
+                                }));
+                                readings.push(scaled);
+                            }
+                            Err(e) => {
+                                burst_err = Some(e.to_string());
+                                break;
+                            }
+                        }
+                    }
+
+                    fluke
+                        .standby()
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    if let Some(st) = fluke.live_state() {
+                        let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+                    }
+                    if let Some(err_s) = burst_err {
+                        handle_point_err(self, fluke, point_counter, err_s)?;
+                        continue;
+                    }
+
+                    let ref_uncert_ppm = row
+                        .ref_override_ppm
+                        .or(config.custom_ref_uncert_ppm)
+                        .or(live_5790_u)
+                        .or_else(|| {
+                            manual_specs::fluke_5790a_acv_uncert_ppm_checked(
+                                expected_5790_v,
+                                row.freq_hz,
+                                config.ref_spec_interval,
+                            )
+                        });
+                    let pre_stats = SampleBurstStats::compute_with_discard(
+                        ref_nominal,
+                        readings,
+                        eff_reject,
+                        ref_uncert_ppm,
+                    );
+                    let tur = pre_stats
+                        .full_meas_uncert_ppm
+                        .and_then(|u| manual_specs::compute_tur(spec_ppm, u));
+                    let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
+                    let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+                    let notes = match a40b_r {
+                        Some(rs) => format!("Std: Fluke 5790A + A40B Shunt ({rs} Ω)"),
+                        None => format!("Std: Fluke 5790A ({})", input_5790.as_str()),
+                    };
+                    let (env_temp_c, env_rh_pct, env_pressure_hpa) = match self.latest_env {
+                        Some((t, h, p)) => (Some(t), Some(h), p),
+                        None => (None, None, None),
+                    };
+                    let idx = *point_counter;
+                    *point_counter += 1;
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::PointCompleted(RangePointResult {
+                            index: idx,
+                            completed_at: Utc::now(),
+                            phase: CalibrationPhase::PerformanceVerification,
+                            function: func_code.to_string(),
+                            range_token: row.range_token,
+                            point_label,
+                            nominal_setpoint: Some(row.nominal),
+                            nominal: ref_nominal,
+                            unit: unit_str.to_string(),
+                            freq_hz: row.freq_hz,
+                            spec_ppm,
+                            ref_uncert_ppm,
+                            tur,
+                            pre_stats,
+                            post_stats: None,
+                            applied_adjustment: None,
+                            pre_grade,
+                            post_grade: None,
+                            pct_of_spec_pre: pct_pre,
+                            pct_of_spec_post: None,
+                            notes,
+                            spec_source,
+                            skipped_reason: None,
+                            env_temp_c,
+                            env_rh_pct,
+                            env_pressure_hpa,
+                        }));
+                    continue;
+                }
+
                 let use_ext_752a = is_extended
                     && func_code == "DCV"
                     && max_row_mag >= 100.0
@@ -2718,7 +3536,7 @@ impl EngineWorker {
                         active_shunt_ohms,
                     )
                 };
-                if self.require_wiring(fluke, meter, req_group, is_both_sim, auto_gate)?
+                if self.require_wiring(fluke, meter.as_mut(), req_group, is_both_sim, auto_gate)?
                     == GateDecision::SkipStep
                 {
                     emit_skipped(
@@ -2730,6 +3548,10 @@ impl EngineWorker {
                     continue;
                 }
 
+                let dmm = meter.as_mut().ok_or_else(|| {
+                    CampaignAbort::Error("HP 3458A session is not open for DMM point".into())
+                })?;
+
                 if is_hv && !self.hv_continuity_verified_for_wiring {
                     let expected_div = if use_ext_752a && !is_both_sim {
                         if max_row_mag >= 500.0 {
@@ -2740,25 +3562,41 @@ impl EngineWorker {
                     } else {
                         1.0
                     };
-                    self.verify_low_voltage_hv_continuity(
+                    if let Err(e) = self.verify_low_voltage_hv_continuity(
                         fluke,
-                        meter,
+                        dmm,
                         expected_div,
                         is_both_sim && config.sim_fast_settle,
-                    )?;
+                    ) {
+                        match e {
+                            CampaignAbort::Error(msg) => {
+                                handle_point_err(self, fluke, point_counter, msg)?;
+                                continue;
+                            }
+                            other => return Err(other),
+                        }
+                    }
                     self.hv_continuity_verified_for_wiring = true;
                 }
                 let cur_post_aux =
                     row.nominal.abs() <= 2.2 && (func_code == "DCI" || func_code == "ACI");
                 if let Some(r_shunt) = active_shunt_ohms {
                     if !self.shunt_continuity_verified_for_wiring {
-                        self.verify_external_shunt_continuity(
+                        if let Err(e) = self.verify_external_shunt_continuity(
                             fluke,
-                            meter,
+                            dmm,
                             r_shunt,
                             cur_post_aux,
                             is_both_sim && config.sim_fast_settle,
-                        )?;
+                        ) {
+                            match e {
+                                CampaignAbort::Error(msg) => {
+                                    handle_point_err(self, fluke, point_counter, msg)?;
+                                    continue;
+                                }
+                                other => return Err(other),
+                            }
+                        }
                         self.shunt_continuity_verified_for_wiring = true;
                     }
                 }
@@ -2789,27 +3627,26 @@ impl EngineWorker {
                     true,
                 );
 
-                let fixed_meter_range = row.range_lock_from.and_then(|v| {
-                    manual_specs::meter_3458a_range_for_freq(func_code, v, row.freq_hz)
+                let fixed_meter_range = row.dmm_range_override.or_else(|| {
+                    row.range_lock_from.and_then(|v| {
+                        manual_specs::meter_3458a_range_for_freq(func_code, v, row.freq_hz)
+                    })
                 });
                 let row_freq = (row.freq_hz > 0.0).then_some(row.freq_hz);
-                let scale = if use_ext_752a {
+                let scale_res: Result<f64, String> = if use_ext_752a {
                     let div_ratio = if max_row_mag >= 500.0 { 100.0 } else { 10.0 };
                     if is_both_sim {
-                        // In SimBench, Sim3458A sees raw Sim5720A terminal voltage without an external 752A box.
-                        meter
-                            .configure_measurement_with_freq(
-                                CalFunction::DcVolts,
-                                row.nominal.abs().max(10.0),
-                                None,
-                            )
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        1.0
+                        dmm.configure_measurement_with_freq(
+                            CalFunction::DcVolts,
+                            row.nominal.abs().max(10.0),
+                            None,
+                        )
+                        .map(|_| 1.0)
+                        .map_err(|e| e.to_string())
                     } else {
-                        meter
-                            .configure_measurement_with_freq(CalFunction::DcVolts, 10.0, None)
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        div_ratio
+                        dmm.configure_measurement_with_freq(CalFunction::DcVolts, 10.0, None)
+                            .map(|_| div_ratio)
+                            .map_err(|e| e.to_string())
                     }
                 } else if let Some(r_shunt) = active_shunt_ohms {
                     let shunt_v_func = if func_code == "ACI" {
@@ -2817,77 +3654,74 @@ impl EngineWorker {
                     } else {
                         CalFunction::DcVolts
                     };
-                    meter
-                        .configure_measurement_with_freq(
-                            shunt_v_func,
-                            row.nominal.abs() * r_shunt,
-                            row_freq,
-                        )
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    1.0 / r_shunt
+                    dmm.configure_measurement_with_freq(
+                        shunt_v_func,
+                        row.nominal.abs() * r_shunt,
+                        row_freq,
+                    )
+                    .map(|_| 1.0 / r_shunt)
+                    .map_err(|e| e.to_string())
                 } else {
-                    meter
-                        .configure_measurement_with_freq(
-                            cal_func,
-                            fixed_meter_range.unwrap_or(row.nominal),
-                            row_freq,
-                        )
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    1.0
+                    dmm.configure_measurement_with_freq(
+                        cal_func,
+                        fixed_meter_range.unwrap_or(row.nominal),
+                        row_freq,
+                    )
+                    .map(|_| 1.0)
+                    .map_err(|e| e.to_string())
+                };
+                let scale = match scale_res {
+                    Ok(s) => s,
+                    Err(msg) => {
+                        handle_point_err(self, fluke, point_counter, msg)?;
+                        continue;
+                    }
                 };
 
-                let ref_nominal = if let Some(lock_val) = row.range_lock_from {
-                    let _ = fluke
-                        .program_and_verify_output(
-                            cal_func,
-                            lock_val,
-                            row.freq_hz,
-                            ext_sense,
-                            cur_post_aux,
-                            true,
-                        )
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    let step_cmd = format_out(row.nominal, unit_str, row.freq_hz);
-                    fluke
-                        .session_mut()
-                        .write(
-                            &format!("{step_cmd}; *WAI"),
-                            config.io_timeout().max(Duration::from_secs(15)),
-                        )
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    let faults = fluke
-                        .drain_faults()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if !faults.is_empty() {
-                        let _ = fluke.standby();
-                        return Err(CampaignAbort::Error(format!(
-                            "Faults stepping locked range: {faults:?}"
-                        )));
-                    }
-                    let meta = fluke
-                        .snapshot_metadata()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    let val_tol = (row.nominal.abs() * 1e-3).max(1e-9);
-                    if (meta.output_value - row.nominal).abs() > val_tol
-                        || (meta.frequency_hz - row.freq_hz).abs() > 0.5
-                    {
-                        let _ = fluke.standby();
-                        return Err(CampaignAbort::Error(format!(
-                            "Readback mismatch stepping locked range: expected {} {} @ {} Hz, got {} {:?} @ {} Hz",
-                            row.nominal,
-                            unit_str,
-                            row.freq_hz,
-                            meta.output_value,
-                            meta.output_unit,
-                            meta.frequency_hz
-                        )));
-                    }
-                    fluke
-                        .operate()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    row.nominal
+                let prog_res: Result<f64, String> = if let Some(lock_val) = row.range_lock_from {
+                    (|| -> Result<f64, String> {
+                        let _ = fluke
+                            .program_and_verify_output(
+                                cal_func,
+                                lock_val,
+                                row.freq_hz,
+                                ext_sense,
+                                cur_post_aux,
+                                true,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let step_cmd = format_out(row.nominal, unit_str, row.freq_hz);
+                        fluke
+                            .session_mut()
+                            .write(
+                                &format!("{step_cmd}; *WAI"),
+                                config.io_timeout().max(Duration::from_secs(15)),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let faults = fluke.drain_faults().map_err(|e| e.to_string())?;
+                        if !faults.is_empty() {
+                            return Err(format!("Faults stepping locked range: {faults:?}"));
+                        }
+                        let meta = fluke.snapshot_metadata().map_err(|e| e.to_string())?;
+                        let val_tol = (row.nominal.abs() * 1e-3).max(1e-9);
+                        if (meta.output_value - row.nominal).abs() > val_tol
+                            || (meta.frequency_hz - row.freq_hz).abs() > 0.5
+                        {
+                            return Err(format!(
+                                "Readback mismatch stepping locked range: expected {} {} @ {} Hz, got {} {:?} @ {} Hz",
+                                row.nominal,
+                                unit_str,
+                                row.freq_hz,
+                                meta.output_value,
+                                meta.output_unit,
+                                meta.frequency_hz
+                            ));
+                        }
+                        fluke.operate().map_err(|e| e.to_string())?;
+                        Ok(row.nominal)
+                    })()
                 } else {
-                    let st = fluke
+                    fluke
                         .program_and_verify_output(
                             cal_func,
                             row.nominal,
@@ -2896,14 +3730,21 @@ impl EngineWorker {
                             cur_post_aux,
                             false,
                         )
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    fluke
-                        .operate()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if func_code == "OHM" {
-                        st.output_value
-                    } else {
-                        row.nominal
+                        .and_then(|st| {
+                            fluke.operate()?;
+                            Ok(if func_code == "OHM" {
+                                st.output_value
+                            } else {
+                                row.nominal
+                            })
+                        })
+                        .map_err(|e| e.to_string())
+                };
+                let ref_nominal = match prog_res {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        handle_point_err(self, fluke, point_counter, msg)?;
+                        continue;
                     }
                 };
 
@@ -2987,11 +3828,12 @@ impl EngineWorker {
                 self.wait_with_countdown_and_abort(fluke, &row.range_token, eff_settle)?;
                 self.refresh_env_reading(&config.env_sensor, is_both_sim);
 
-                let readings = self.acquire_streaming_burst(
+                let dmm_ref = meter.as_mut().unwrap();
+                let readings = match self.acquire_streaming_burst(
                     fluke,
-                    meter,
-                    config.readings_per_point,
-                    config.discard_first_readings,
+                    dmm_ref,
+                    eff_samples,
+                    eff_reject,
                     config.nplc,
                     scale,
                     &point_label,
@@ -3000,7 +3842,14 @@ impl EngineWorker {
                     ref_nominal,
                     spec_ppm,
                     prelim_tur,
-                )?;
+                ) {
+                    Ok(r) => r,
+                    Err(CampaignAbort::Error(msg)) => {
+                        handle_point_err(self, fluke, point_counter, msg)?;
+                        continue;
+                    }
+                    Err(other) => return Err(other),
+                };
 
                 fluke
                     .standby()
@@ -3012,7 +3861,7 @@ impl EngineWorker {
                 let pre_stats = SampleBurstStats::compute_with_discard(
                     ref_nominal,
                     readings,
-                    config.discard_first_readings,
+                    eff_reject,
                     ref_uncert_ppm,
                 );
                 let tur = pre_stats
@@ -3760,7 +4609,7 @@ impl EngineWorker {
     fn require_wiring(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        mut meter: Option<&mut Hp3458ADriver>,
         group: WiringGroup,
         is_both_sim: bool,
         auto_confirm: bool,
@@ -3833,26 +4682,31 @@ impl EngineWorker {
                 WiringGroup::OpenTerminals
                     | WiringGroup::Artifact10V { .. }
                     | WiringGroup::ArtifactResistance4W { .. }
+                    | WiringGroup::Extended5790AAcv { .. }
             ) {
-                let is_front = meter.query_terminals_front().map_err(|e| {
-                    CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}"))
-                })?;
-                if !is_front {
-                    let _ = fluke.standby();
-                    return Err(CampaignAbort::Error(
-                        "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT before proceeding"
-                            .to_string(),
-                    ));
+                if let Some(m) = meter.as_deref_mut() {
+                    let is_front = m.query_terminals_front().map_err(|e| {
+                        CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}"))
+                    })?;
+                    if !is_front {
+                        let _ = fluke.standby();
+                        return Err(CampaignAbort::Error(
+                            "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT before proceeding"
+                                .to_string(),
+                        ));
+                    }
                 }
             }
 
             // Measured electrical open-sense proof BEFORE allowing `> 200 V pk` 2-wire HV energization!
             if eff_group == WiringGroup::DmmHighVoltage2WireLeads {
-                self.verify_hv_2w_sense_leads_open(
-                    fluke,
-                    meter,
-                    is_both_sim && self.last_config.sim_fast_settle,
-                )?;
+                if let Some(m) = meter {
+                    self.verify_hv_2w_sense_leads_open(
+                        fluke,
+                        m,
+                        is_both_sim && self.last_config.sim_fast_settle,
+                    )?;
+                }
             }
 
             self.active_wiring = Some(eff_group);
@@ -4078,21 +4932,26 @@ impl EngineWorker {
         Ok(())
     }
 
-    fn execute_manual_endpoint_query(
+    fn execute_manual_bus_command(
         &mut self,
         endpoint: EndpointConfig,
         label: String,
         is_3458a: bool,
-        query: String,
+        op: ManualBusOp,
+        payload: String,
+        allow_hv_above_100v: bool,
     ) {
         let bus_target = endpoint.format_bus_target(&label, is_3458a);
         let reply_label = format!("{} [{}]", label.trim(), endpoint.bus_summary());
-        if is_3458a && query.to_ascii_uppercase().contains("*IDN?") {
+        if is_3458a
+            && matches!(op, ManualBusOp::Write | ManualBusOp::Query)
+            && payload.to_ascii_uppercase().contains("*IDN?")
+        {
             let msg = "Refused `*IDN?` to HP 3458A (HPL instrument; use `ID?` instead)".to_string();
             self.log(LogLevel::Warn, msg.clone());
             let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
                 target: reply_label,
-                query,
+                query: payload,
                 reply: Err(msg),
             });
             return;
@@ -4101,46 +4960,68 @@ impl EngineWorker {
         let bus_lock = self.hub.bus_lock_for(&endpoint);
         let _bus_guard = bus_lock.lock();
         let io_timeout = Duration::from_secs(8);
-        let reply = match self.hub.open_session_with_timeout(
-            &bus_target,
-            endpoint,
-            WriteGateMode::ReadOnly,
-            io_timeout,
-        ) {
-            Ok(mut sess) => {
-                let q_trimmed = query.trim();
-                if is_3458a {
-                    let mut meter = Hp3458ADriver::new(sess);
-                    let res = if q_trimmed.eq_ignore_ascii_case("ID?") {
-                        meter
-                            .prepare_for_queries_with_timeout(io_timeout)
-                            .map_err(|e| e.to_string())
-                            .and_then(|()| meter.query_id_only().map_err(|e| e.to_string()))
-                    } else {
-                        meter
-                            .prepare_for_queries_with_timeout(io_timeout)
-                            .map_err(|e| e.to_string())
-                            .and_then(|()| {
-                                meter
-                                    .session_mut()
-                                    .query(q_trimmed, io_timeout)
+        let gate_mode = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v,
+        };
+        let display_cmd = match op {
+            ManualBusOp::Write => format!("WRITE: {}", payload.trim()),
+            ManualBusOp::Read => "READ (to EOI)".to_string(),
+            ManualBusOp::Query => payload.trim().to_string(),
+        };
+
+        let reply =
+            match self
+                .hub
+                .open_session_with_timeout(&bus_target, endpoint, gate_mode, io_timeout)
+            {
+                Ok(mut sess) => {
+                    let q_trimmed = payload.trim();
+                    match op {
+                        ManualBusOp::Write => sess
+                            .write(q_trimmed, io_timeout)
+                            .map(|()| format!("OK (wrote `{q_trimmed}`)"))
+                            .map_err(|e| e.to_string()),
+                        ManualBusOp::Read => sess
+                            .read_to_eoi(io_timeout)
+                            .map(|s| s.trim().to_string())
+                            .map_err(|e| e.to_string()),
+                        ManualBusOp::Query => {
+                            if is_3458a {
+                                let mut meter = Hp3458ADriver::new(sess);
+                                let res = if q_trimmed.eq_ignore_ascii_case("ID?") {
+                                    meter
+                                        .prepare_for_queries_with_timeout(io_timeout)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|()| {
+                                            meter.query_id_only().map_err(|e| e.to_string())
+                                        })
+                                } else {
+                                    meter
+                                        .prepare_for_queries_with_timeout(io_timeout)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|()| {
+                                            meter
+                                                .session_mut()
+                                                .query(q_trimmed, io_timeout)
+                                                .map(|s| s.trim().to_string())
+                                                .map_err(|e| e.to_string())
+                                        })
+                                };
+                                meter.release_to_free_run();
+                                res
+                            } else {
+                                sess.query(q_trimmed, io_timeout)
                                     .map(|s| s.trim().to_string())
                                     .map_err(|e| e.to_string())
-                            })
-                    };
-                    meter.release_to_free_run();
-                    res
-                } else {
-                    sess.query(q_trimmed, io_timeout)
-                        .map(|s| s.trim().to_string())
-                        .map_err(|e| e.to_string())
+                            }
+                        }
+                    }
                 }
-            }
-            Err(e) => Err(e.to_string()),
-        };
+                Err(e) => Err(e.to_string()),
+            };
         let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
             target: reply_label,
-            query,
+            query: display_cmd,
             reply,
         });
     }
@@ -4222,9 +5103,120 @@ impl EngineWorker {
             _ => CalFunction::DcVolts,
         };
         let freq_opt = (sweep.freq_hz > 0.0).then_some(sweep.freq_hz);
+        match sweep.pre_acal {
+            crate::protocol::LinearityPreAcal::Off => {}
+            crate::protocol::LinearityPreAcal::Dcv => {
+                self.emit_phase(None, "Primary 3458A: Running ACAL DCV...", 0.02, true);
+                let stop_ref = &self.emergency_stop;
+                meter
+                    .run_acal_cancellable(cal5700_instruments::hp3458a::AcalKind::DcVolts, || {
+                        stop_ref.load(Ordering::SeqCst)
+                    })
+                    .map_err(|e| (Vec::new(), format!("Primary 3458A ACAL DCV failed: {e}")))?;
+            }
+            crate::protocol::LinearityPreAcal::All => {
+                self.emit_phase(None, "Primary 3458A: Running ACAL ALL...", 0.02, true);
+                let stop_ref = &self.emergency_stop;
+                meter
+                    .run_acal_cancellable(cal5700_instruments::hp3458a::AcalKind::All, || {
+                        stop_ref.load(Ordering::SeqCst)
+                    })
+                    .map_err(|e| (Vec::new(), format!("Primary 3458A ACAL ALL failed: {e}")))?;
+            }
+        }
         meter
             .configure_measurement_with_freq(cal_func, fs, freq_opt)
             .map_err(|e| (Vec::new(), format!("HP 3458A range configure failed: {e}")))?;
+        let _ = meter.query_temp_c();
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::MeterState(meter.live_state().clone()));
+
+        // Open and configure up to 7 auxiliary 3458A meters for multi-meter INL comparison
+        let mut aux_drivers: Vec<(String, f64, Hp3458ADriver)> = Vec::new();
+        for aux_cfg in sweep.aux_meters.iter().filter(|a| a.enabled).take(7) {
+            let aux_tgt = aux_cfg.endpoint.format_bus_target(&aux_cfg.label, true);
+            let aux_sess = self
+                .hub
+                .open_session_with_timeout(
+                    &aux_tgt,
+                    aux_cfg.endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: config.allow_hv_above_100v,
+                    },
+                    tmo,
+                )
+                .map_err(|e| {
+                    (
+                        Vec::new(),
+                        format!("Aux meter `{}` connect failed: {e}", aux_cfg.label),
+                    )
+                })?;
+            let mut aux_dmm = Hp3458ADriver::new(aux_sess).with_io_timeout(tmo);
+            let aux_nplc = aux_cfg.nplc.clamp(0.01, 1000.0);
+            aux_dmm
+                .identify()
+                .and_then(|_| aux_dmm.initialize_for_metrology(aux_nplc))
+                .map_err(|e| {
+                    (
+                        Vec::new(),
+                        format!("Aux meter `{}` init failed: {e}", aux_cfg.label),
+                    )
+                })?;
+            match aux_cfg.pre_acal {
+                crate::protocol::LinearityPreAcal::Off => {}
+                crate::protocol::LinearityPreAcal::Dcv => {
+                    self.emit_phase(
+                        None,
+                        &format!("{}: Running ACAL DCV...", aux_cfg.label),
+                        0.04,
+                        true,
+                    );
+                    let stop_ref = &self.emergency_stop;
+                    aux_dmm
+                        .run_acal_cancellable(
+                            cal5700_instruments::hp3458a::AcalKind::DcVolts,
+                            || stop_ref.load(Ordering::SeqCst),
+                        )
+                        .map_err(|e| {
+                            (
+                                Vec::new(),
+                                format!("Aux meter `{}` ACAL DCV failed: {e}", aux_cfg.label),
+                            )
+                        })?;
+                }
+                crate::protocol::LinearityPreAcal::All => {
+                    self.emit_phase(
+                        None,
+                        &format!("{}: Running ACAL ALL...", aux_cfg.label),
+                        0.04,
+                        true,
+                    );
+                    let stop_ref = &self.emergency_stop;
+                    aux_dmm
+                        .run_acal_cancellable(cal5700_instruments::hp3458a::AcalKind::All, || {
+                            stop_ref.load(Ordering::SeqCst)
+                        })
+                        .map_err(|e| {
+                            (
+                                Vec::new(),
+                                format!("Aux meter `{}` ACAL ALL failed: {e}", aux_cfg.label),
+                            )
+                        })?;
+                }
+            }
+            let aux_rng = aux_cfg.range_override.unwrap_or(fs).abs().max(0.1);
+            aux_dmm
+                .configure_measurement_with_freq(cal_func, aux_rng, freq_opt)
+                .map_err(|e| {
+                    (
+                        Vec::new(),
+                        format!("Aux meter `{}` configure failed: {e}", aux_cfg.label),
+                    )
+                })?;
+            let _ = aux_dmm.query_temp_c();
+            aux_drivers.push((aux_cfg.label.clone(), aux_nplc, aux_dmm));
+        }
 
         let step_n = sweep.step_count.clamp(2, 2001);
         let mut step_indices: Vec<usize> = (0..step_n).collect();
@@ -4240,7 +5232,7 @@ impl EngineWorker {
         }
 
         let mut records: Vec<LinearityPointRecord> = Vec::with_capacity(step_n);
-        let is_datron = config.calibrator_family != CalibratorFamily::Fluke57xx;
+        let is_datron = config.calibrator_family.is_datron();
 
         if !is_datron {
             let mut fluke = Fluke5700Driver::new(cal_sess).with_io_timeout(tmo);
@@ -4310,7 +5302,13 @@ impl EngineWorker {
                 if let Err(e) = out_res {
                     let _ = fluke.standby();
                     meter.release_to_free_run();
+                    for (_, _, mut ad) in aux_drivers {
+                        ad.release_to_free_run();
+                    }
                     return Err((records, e));
+                }
+                if let Some(cs) = fluke.live_state() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(cs.clone()));
                 }
 
                 let eff_soak = if is_both_sim && config.sim_fast_settle {
@@ -4368,6 +5366,47 @@ impl EngineWorker {
                     Some((t, h, p)) => (Some(t), Some(h), p),
                     None => (None, None, None),
                 };
+                let _ = meter.query_temp_c();
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::MeterState(meter.live_state().clone()));
+
+                let mut aux_readings = Vec::with_capacity(aux_drivers.len());
+                let stop_ref_aux = &self.emergency_stop;
+                for (aux_lbl, aux_nplc, aux_dmm) in &mut aux_drivers {
+                    if let Ok(ards) = aux_dmm.read_burst_streaming_cancellable(
+                        sweep.samples_per_step.max(1),
+                        *aux_nplc,
+                        || stop_ref_aux.load(Ordering::SeqCst),
+                        |_, _, _| std::ops::ControlFlow::Continue(()),
+                    ) {
+                        let ast = SampleBurstStats::compute_with_discard(
+                            nominal,
+                            ards,
+                            sweep.reject_first_samples,
+                            None,
+                        );
+                        let a_err = ((ast.mean - nominal) / fs) * 1e6;
+                        let a_std = if ast.readings.len() >= 2 {
+                            let am = ast.mean;
+                            let avar = ast.readings.iter().map(|&x| (x - am).powi(2)).sum::<f64>()
+                                / ((ast.readings.len() - 1) as f64);
+                            (avar.sqrt() / fs) * 1e6
+                        } else {
+                            0.0
+                        };
+                        let _ = aux_dmm.query_temp_c();
+                        aux_readings.push(crate::protocol::LinearityMeterReading {
+                            label: aux_lbl.clone(),
+                            measured_mean: ast.mean,
+                            raw_error_ppm_fs: a_err,
+                            inl_residual_ppm_fs: a_err,
+                            stdev_ppm_fs: a_std,
+                            meter_temp_c: aux_dmm.live_state().internal_temp_c,
+                        });
+                    }
+                }
+
                 let rec = LinearityPointRecord {
                     step_index: step_idx,
                     sweep_order_index: order_idx,
@@ -4389,6 +5428,7 @@ impl EngineWorker {
                     env_temp_c: env_t,
                     env_rh_pct: env_h,
                     env_pressure_hpa: env_p,
+                    aux_readings,
                 };
                 let _ = self
                     .ev_tx
@@ -4396,14 +5436,20 @@ impl EngineWorker {
                 records.push(rec);
             }
             let _ = fluke.restore_safe_idle_state();
+            if let Some(cs) = fluke.live_state() {
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(cs.clone()));
+            }
         } else {
             let mut datron = Datron4708Driver::with_timeout(&mut *cal_sess, tmo);
-            let _ = datron.identify();
+            let dat_id = datron.identify().ok();
             let _ = datron.standby();
             for (order_idx, &step_idx) in step_indices.iter().enumerate() {
                 if self.check_abort_no_stby().is_err() {
                     let _ = datron.standby();
                     meter.release_to_free_run();
+                    for (_, _, mut ad) in aux_drivers {
+                        ad.release_to_free_run();
+                    }
                     return Err((records, "Aborted by operator".to_string()));
                 }
                 let frac = (step_idx as f64) / ((step_n - 1) as f64);
@@ -4412,18 +5458,64 @@ impl EngineWorker {
                 if (func_up == "ACV" || func_up == "ACI") && nominal <= 0.0 {
                     continue;
                 }
+                self.emit_phase(
+                    None,
+                    &format!(
+                        "Linearity {func_up}: {pct:+.2}% FS ({nominal:.6} {}) [{}/{}]",
+                        sweep.unit,
+                        order_idx + 1,
+                        step_n
+                    ),
+                    (order_idx as f32) / (step_n as f32),
+                    true,
+                );
                 let req = match func_up.as_str() {
                     "ACV" => DatronOutputRequest::acv(
-                        6,
+                        if fs > 110.0 {
+                            8
+                        } else if fs > 11.0 {
+                            7
+                        } else if fs > 1.1 {
+                            6
+                        } else if fs > 0.11 {
+                            5
+                        } else if fs > 0.011 {
+                            4
+                        } else {
+                            3
+                        },
                         nominal.abs(),
                         sweep.freq_hz.max(10.0),
-                        false,
+                        fs >= 1.0,
                         true,
                     ),
-                    "DCI" => DatronOutputRequest::dci(5, nominal, true),
-                    "ACI" => {
-                        DatronOutputRequest::aci(5, nominal.abs(), sweep.freq_hz.max(10.0), true)
-                    }
+                    "DCI" => DatronOutputRequest::dci(
+                        if fs > 0.11 {
+                            5
+                        } else if fs > 0.011 {
+                            4
+                        } else if fs > 0.0011 {
+                            3
+                        } else if fs > 0.00011 {
+                            2
+                        } else {
+                            1
+                        },
+                        nominal,
+                        true,
+                    ),
+                    "ACI" => DatronOutputRequest::aci(
+                        if fs > 0.11 {
+                            5
+                        } else if fs > 0.011 {
+                            4
+                        } else {
+                            3
+                        },
+                        nominal.abs(),
+                        sweep.freq_hz.max(10.0),
+                        true,
+                    ),
                     _ => DatronOutputRequest::dcv(
                         if fs > 110.0 {
                             8
@@ -4431,34 +5523,85 @@ impl EngineWorker {
                             7
                         } else if fs > 1.1 {
                             6
-                        } else {
+                        } else if fs > 0.11 {
                             5
+                        } else {
+                            4
                         },
                         nominal,
-                        false,
+                        fs >= 1.0,
                         true,
                     ),
                 };
-                if let Err(e) = datron.program_and_verify_output(&req) {
-                    let _ = datron.standby();
-                    meter.release_to_free_run();
-                    return Err((records, e.to_string()));
-                }
+                let verified = match datron.program_and_verify_output(&req) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = datron.standby();
+                        meter.release_to_free_run();
+                        for (_, _, mut ad) in aux_drivers {
+                            ad.release_to_free_run();
+                        }
+                        return Err((records, e.to_string()));
+                    }
+                };
+                let d_model = dat_id
+                    .as_ref()
+                    .map(|i| i.model)
+                    .unwrap_or(DatronModel::Datron4808);
+                let live_st = CalibratorLiveState {
+                    state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
+                    live_uncert_ppm: None,
+                    cur_post: "FRONT".to_string(),
+                    updated_at: Utc::now(),
+                    model: CalibratorModel::Fluke5720A,
+                    serial: d_model.display_name().to_string(),
+                    firmware: dat_id
+                        .as_ref()
+                        .map(|i| i.firmware_v3.clone())
+                        .unwrap_or_default(),
+                    operate: verified.status.operate,
+                    high_voltage_active: verified.stb.high_voltage_active,
+                    function: Some(cal_func),
+                    output_value: verified.readback_value,
+                    output_unit: sweep.unit.clone(),
+                    frequency_hz: sweep.freq_hz,
+                    active_range: verified.status.function.format_range_human(
+                        verified.status.range_code,
+                        verified.status.autorange,
+                        datron.cached_resistance_base().unwrap_or_default(),
+                    ),
+                    range_locked: !verified.status.autorange,
+                    ext_sense: verified.status.remote_sense,
+                    ext_guard: verified.status.remote_guard,
+                    boost_5725a: false,
+                    cal_switch_enabled: Some(verified.status.cal_enabled_w1),
+                    cal_temp_c: None,
+                    last_fault: None,
+                };
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(live_st));
+
                 if !(is_both_sim && config.sim_fast_settle) && sweep.soak_secs > 0.0 {
                     thread::sleep(Duration::from_secs_f64(sweep.soak_secs.min(30.0)));
                 }
                 self.refresh_env_reading(&config.env_sensor, is_both_sim);
                 let stop_ref = &self.emergency_stop;
+                let ev_tx_ref = &self.ev_tx;
                 let rds = match meter.read_burst_streaming_cancellable(
                     sweep.samples_per_step.max(1),
                     sweep.nplc,
                     || stop_ref.load(Ordering::SeqCst),
-                    |_, _, _| std::ops::ControlFlow::Continue(()),
+                    |_, _, st| {
+                        let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                        std::ops::ControlFlow::Continue(())
+                    },
                 ) {
                     Ok(v) => v,
                     Err(e) => {
                         let _ = datron.standby();
                         meter.release_to_free_run();
+                        for (_, _, mut ad) in aux_drivers {
+                            ad.release_to_free_run();
+                        }
                         return Err((records, e.to_string()));
                     }
                 };
@@ -4469,10 +5612,59 @@ impl EngineWorker {
                     None,
                 );
                 let raw_err_ppm_fs = ((st.mean - nominal) / fs) * 1e6;
+                let stdev_ppm_fs = if st.readings.len() >= 2 {
+                    let m = st.mean;
+                    let var = st.readings.iter().map(|&x| (x - m).powi(2)).sum::<f64>()
+                        / ((st.readings.len() - 1) as f64);
+                    (var.sqrt() / fs) * 1e6
+                } else {
+                    0.0
+                };
+                let _ = meter.query_temp_c();
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::MeterState(meter.live_state().clone()));
                 let (env_t, env_h, env_p) = match self.latest_env {
                     Some((t, h, p)) => (Some(t), Some(h), p),
                     None => (None, None, None),
                 };
+
+                let mut aux_readings = Vec::with_capacity(aux_drivers.len());
+                let stop_ref_aux = &self.emergency_stop;
+                for (aux_lbl, aux_nplc, aux_dmm) in &mut aux_drivers {
+                    if let Ok(ards) = aux_dmm.read_burst_streaming_cancellable(
+                        sweep.samples_per_step.max(1),
+                        *aux_nplc,
+                        || stop_ref_aux.load(Ordering::SeqCst),
+                        |_, _, _| std::ops::ControlFlow::Continue(()),
+                    ) {
+                        let ast = SampleBurstStats::compute_with_discard(
+                            nominal,
+                            ards,
+                            sweep.reject_first_samples,
+                            None,
+                        );
+                        let a_err = ((ast.mean - nominal) / fs) * 1e6;
+                        let a_std = if ast.readings.len() >= 2 {
+                            let am = ast.mean;
+                            let avar = ast.readings.iter().map(|&x| (x - am).powi(2)).sum::<f64>()
+                                / ((ast.readings.len() - 1) as f64);
+                            (avar.sqrt() / fs) * 1e6
+                        } else {
+                            0.0
+                        };
+                        let _ = aux_dmm.query_temp_c();
+                        aux_readings.push(crate::protocol::LinearityMeterReading {
+                            label: aux_lbl.clone(),
+                            measured_mean: ast.mean,
+                            raw_error_ppm_fs: a_err,
+                            inl_residual_ppm_fs: a_err,
+                            stdev_ppm_fs: a_std,
+                            meter_temp_c: aux_dmm.live_state().internal_temp_c,
+                        });
+                    }
+                }
+
                 let rec = LinearityPointRecord {
                     step_index: step_idx,
                     sweep_order_index: order_idx,
@@ -4487,13 +5679,14 @@ impl EngineWorker {
                     measured_median: st.median,
                     raw_error_ppm_fs: raw_err_ppm_fs,
                     inl_residual_ppm_fs: raw_err_ppm_fs,
-                    stdev_ppm_fs: st.stdev_ppm,
+                    stdev_ppm_fs,
                     kept_samples: st.effective_kept_count(),
                     discarded_samples: st.effective_discarded_count(),
                     meter_temp_c: meter.live_state().internal_temp_c,
                     env_temp_c: env_t,
                     env_rh_pct: env_h,
                     env_pressure_hpa: env_p,
+                    aux_readings,
                 };
                 let _ = self
                     .ev_tx
@@ -4504,6 +5697,9 @@ impl EngineWorker {
         }
 
         meter.release_to_free_run();
+        for (_, _, mut ad) in aux_drivers {
+            ad.release_to_free_run();
+        }
         records.sort_by_key(|r| r.step_index);
         compute_best_fit_inl_ppm_fs(&mut records, sweep.full_scale_value);
         let stamp = Utc::now().format("%Y%m%d_%H%M%S");
@@ -4884,6 +6080,9 @@ impl EngineWorker {
                     pt.nominal_value
                 };
                 let live_st = CalibratorLiveState {
+                    state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
+                    live_uncert_ppm: Some(spec_ppm),
+                    cur_post: "FRONT".to_string(),
                     updated_at: Utc::now(),
                     model: CalibratorModel::Fluke5720A,
                     serial: target_model.display_name().to_string(),
@@ -4894,7 +6093,11 @@ impl EngineWorker {
                     output_value: verified.readback_value,
                     output_unit: pt.unit.to_string(),
                     frequency_hz: freq_hz,
-                    active_range: format!("R{}", verified.status.range_code),
+                    active_range: verified.status.function.format_range_human(
+                        verified.status.range_code,
+                        verified.status.autorange,
+                        res_base,
+                    ),
                     range_locked: !verified.status.autorange,
                     ext_sense: verified.status.remote_sense,
                     ext_guard: verified.status.remote_guard,
@@ -5061,8 +6264,23 @@ impl EngineWorker {
         self.log(LogLevel::Error, format!("{context}: {message}"));
         let _ = self.ev_tx.send(EngineEvent::Error {
             context: context.to_string(),
-            message,
+            message: message.clone(),
         });
+
+        let l_msg = message.to_ascii_lowercase();
+        if l_msg.contains("timeout") || l_msg.contains("desync") || l_msg.contains("failed stby") {
+            let target = if context.contains("3458A") {
+                "meter_3458a"
+            } else if context.contains("5790A") {
+                "meter_5790a"
+            } else {
+                "calibrator"
+            };
+            let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                target: target.into(),
+                reason: message,
+            });
+        }
     }
 
     fn log(&self, level: LogLevel, message: String) {
@@ -5178,14 +6396,34 @@ impl Cal72MonitorWorker {
         self.log(LogLevel::Error, format!("{context}: {message}"));
         let _ = self.ev_tx.send(EngineEvent::Error {
             context: context.to_string(),
-            message,
+            message: message.clone(),
         });
+
+        let l_msg = message.to_ascii_lowercase();
+        if l_msg.contains("timeout") || l_msg.contains("desync") || l_msg.contains("failed stby") {
+            let target = if context.contains("3458A") {
+                "meter_3458a"
+            } else if context.contains("5790A") {
+                "meter_5790a"
+            } else {
+                "calibrator"
+            };
+            let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                target: target.into(),
+                reason: message,
+            });
+        }
     }
 
     fn reload_slot_histories(&mut self, config: &Cal72MonitorConfig) {
         for slot in &config.slots {
             let csv_path = slot.resolved_csv_path(&config.log_dir);
-            if let Ok(samples) = cal72_monitor::load_slot_csv(&csv_path, &slot.slot_id) {
+            if let Ok(mut samples) = cal72_monitor::load_slot_csv(&csv_path, &slot.slot_id) {
+                cal72_monitor::merge_slot_253_constants_dsv(
+                    &mut samples,
+                    &config.log_dir,
+                    &slot.label,
+                );
                 self.histories.insert(slot.slot_id.clone(), samples);
             }
         }
@@ -5248,8 +6486,13 @@ impl Cal72MonitorWorker {
         let mut slot_data = Vec::new();
         for slot in &effective_cfg.slots {
             let csv_path = slot.resolved_csv_path(&effective_cfg.log_dir);
-            let samples =
+            let mut samples =
                 cal72_monitor::load_slot_csv(&csv_path, &slot.slot_id).unwrap_or_default();
+            cal72_monitor::merge_slot_253_constants_dsv(
+                &mut samples,
+                &effective_cfg.log_dir,
+                &slot.label,
+            );
             let analysis = cal72_monitor::analyze_slot_with_limit(
                 &slot.slot_id,
                 &samples,
@@ -5296,9 +6539,17 @@ impl Cal72MonitorWorker {
 
     fn handle_start(&mut self, config: Cal72MonitorConfig, capture_immediately: bool) {
         self.stop_flag.store(false, Ordering::SeqCst);
-        self.reload_slot_histories(&config);
-        self.config = config;
+        self.config = config.clone();
         self.active = true;
+        let secs = self.config.effective_interval_secs() as i64;
+        self.next_due_utc = Some(if capture_immediately {
+            Utc::now()
+        } else {
+            Utc::now() + chrono::Duration::seconds(secs)
+        });
+        // Persist `monitoring_active = true` checkpoint immediately before loading large CSV/DSV histories.
+        self.save_checkpoint();
+        self.reload_slot_histories(&config);
 
         for slot in &self.config.slots {
             let csv_path = slot.resolved_csv_path(&self.config.log_dir);
@@ -5937,7 +7188,7 @@ impl Cal72MonitorWorker {
                     cal_40k_ohm,
                     cal_7v_ref,
                     calnum,
-                    extra_constants,
+                    mut extra_constants,
                     post_acal_errs,
                 ) = match dmm.read_post_acal_suite(io_timeout) {
                     Ok(suite) => suite,
@@ -5958,11 +7209,16 @@ impl Cal72MonitorWorker {
                     .histories
                     .get(&slot.slot_id)
                     .map_or(true, Vec::is_empty);
-                if self.config.save_all_253_constants
-                    && (poll_mode.runs_acal() || is_initial_baseline)
+                let is_sim_ep = matches!(
+                    slot.endpoint,
+                    cal5700_transport::EndpointConfig::Simulated { .. }
+                );
+                if (self.config.save_all_253_constants
+                    && (poll_mode.runs_acal() || is_initial_baseline))
+                    || is_sim_ep
                 {
                     let stop_ref = &self.stop_flag;
-                    if let Ok((snap_path, _hist_path)) = dmm.dump_and_save_all_cal_constants_dsv(
+                    if let Ok((snap_path, dumped_253)) = dmm.dump_and_save_all_cal_constants_dsv(
                         &log_dir,
                         &slot.label,
                         &id_str,
@@ -5970,14 +7226,30 @@ impl Cal72MonitorWorker {
                         Some(temp_c),
                         || stop_ref.load(Ordering::SeqCst),
                     ) {
-                        self.log(
-                            LogLevel::Info,
-                            format!(
-                                "Saved all 253 CAL? constants for {} -> {}",
-                                slot.label,
-                                snap_path.display()
-                            ),
-                        );
+                        for (idx, raw_val) in &dumped_253 {
+                            if let Ok(v) = raw_val.trim().parse::<f64>() {
+                                if v.is_finite() {
+                                    extra_constants.insert(format!("CAL{idx}"), v);
+                                }
+                            }
+                        }
+                        if poll_mode.runs_acal() || is_initial_baseline {
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "Saved all 253 CAL? constants for {} -> {}",
+                                    slot.label,
+                                    snap_path.display()
+                                ),
+                            );
+                        }
+                    }
+                } else if let Some(prev_last) =
+                    self.histories.get(&slot.slot_id).and_then(|h| h.last())
+                {
+                    // Carry forward previously dumped non-ACAL constants so all 253 remain selectable on non-ACAL temperature polls
+                    for (k, v) in &prev_last.extra_constants {
+                        extra_constants.entry(k.clone()).or_insert(*v);
                     }
                 }
 
@@ -6537,7 +7809,11 @@ mod tests {
                 capture_immediately: false,
             })
             .unwrap();
-        std::thread::sleep(Duration::from_millis(60));
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(10)) {
+            if let EngineEvent::Cal72Status { active: true, .. } = ev {
+                break;
+            }
+        }
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         std::thread::sleep(Duration::from_millis(60));
 

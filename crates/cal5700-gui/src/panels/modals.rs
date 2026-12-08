@@ -23,10 +23,10 @@ fn draw_binding_post(
     left_side: bool,
 ) {
     let active = ring_col != Color32::from_rgb(71, 85, 105);
-    painter.circle_filled(pos, 6.5, ring_col);
+    painter.circle_filled(pos, 6.8, ring_col);
     painter.circle_filled(
         pos,
-        2.8,
+        2.9,
         if active {
             Color32::from_rgb(241, 245, 249)
         } else {
@@ -35,14 +35,14 @@ fn draw_binding_post(
     );
     painter.circle_stroke(
         pos,
-        6.5,
+        6.8,
         Stroke::new(1.2_f32, Color32::from_rgb(15, 23, 42)),
     );
 
     let text_pos = if left_side {
-        Pos2::new(pos.x - 10.5, pos.y)
+        Pos2::new(pos.x - 11.0, pos.y)
     } else {
-        Pos2::new(pos.x + 10.5, pos.y)
+        Pos2::new(pos.x + 11.0, pos.y)
     };
     let align = if left_side {
         Align2::RIGHT_CENTER
@@ -53,11 +53,41 @@ fn draw_binding_post(
         text_pos,
         align,
         label,
-        FontId::monospace(11.0),
+        FontId::monospace(12.0),
         if active {
             Color32::from_rgb(241, 245, 249)
         } else {
-            Color32::from_rgb(130, 145, 166)
+            Color32::from_rgb(148, 163, 184)
+        },
+    );
+}
+
+fn draw_binding_post_below(painter: &egui::Painter, pos: Pos2, ring_col: Color32, label: &str) {
+    let active = ring_col != Color32::from_rgb(71, 85, 105);
+    painter.circle_filled(pos, 6.8, ring_col);
+    painter.circle_filled(
+        pos,
+        2.9,
+        if active {
+            Color32::from_rgb(241, 245, 249)
+        } else {
+            Color32::from_rgb(148, 163, 184)
+        },
+    );
+    painter.circle_stroke(
+        pos,
+        6.8,
+        Stroke::new(1.2_f32, Color32::from_rgb(15, 23, 42)),
+    );
+    painter.text(
+        Pos2::new(pos.x, pos.y + 15.0),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::monospace(12.0),
+        if active {
+            Color32::from_rgb(241, 245, 249)
+        } else {
+            Color32::from_rgb(148, 163, 184)
         },
     );
 }
@@ -93,42 +123,46 @@ fn draw_dmm_3458a_posts(
     guard_sw_open: bool,
     rear: bool,
 ) -> (Pos2, Pos2, Pos2, Pos2, Pos2, Pos2) {
-    let col_a_x = right_box.left() + 22.0;
-    let col_b_x = right_box.left() + 138.0;
-    let ry_a = |row: usize| right_box.top() + 50.0 + (row as f32) * 44.0;
-    let ry_b = |row: usize| right_box.top() + 68.0 + (row as f32) * 44.0;
+    // Authentic HP / Agilent / Keysight 3458A front-panel geometry (Users Guide Fig. 43, p. 319):
+    //   Left column (Ω Sense 4-Wire): [HI SENSE, LO SENSE, GUARD (500Vpk MAX)]
+    //   Right column (Input 2-Wire):  [INPUT HI, INPUT LO, AMPS (I 1A/250V)]
+    //   Right edge switches: Terminals (Front/Rear) & Guard (Open / To LO)
+    let col_sns_x = right_box.left() + 20.0;
+    let col_inp_x = right_box.left() + 148.0;
+    let ry_sns = |row: usize| right_box.top() + 74.0 + (row as f32) * 50.0;
+    let ry_inp = |row: usize| right_box.top() + 60.0 + (row as f32) * 50.0;
 
-    let r_hi = Pos2::new(col_a_x, ry_a(0));
-    let r_lo = Pos2::new(col_a_x, ry_a(1));
-    let r_grd = Pos2::new(col_a_x, ry_a(2));
-    let r_shi = Pos2::new(col_b_x, ry_b(0));
-    let r_slo = Pos2::new(col_b_x, ry_b(1));
-    let r_amps = Pos2::new(col_b_x, ry_b(2));
+    let r_shi = Pos2::new(col_sns_x, ry_sns(0));
+    let r_slo = Pos2::new(col_sns_x, ry_sns(1));
+    let r_grd = Pos2::new(col_sns_x, ry_sns(2));
+    let r_hi = Pos2::new(col_inp_x, ry_inp(0));
+    let r_lo = Pos2::new(col_inp_x, ry_inp(1));
+    let r_amps = Pos2::new(col_inp_x, ry_inp(2));
 
     painter.text(
-        Pos2::new(col_a_x - 4.0, right_box.top() + 31.0),
+        Pos2::new(col_sns_x - 4.0, right_box.top() + 36.0),
         Align2::LEFT_CENTER,
-        "INPUT (V/Ω)",
-        FontId::monospace(9.5),
+        "4W SENSE",
+        FontId::monospace(12.0),
         Color32::from_rgb(148, 163, 184),
     );
     painter.text(
-        Pos2::new(col_b_x - 4.0, right_box.top() + 31.0),
+        Pos2::new(col_inp_x - 4.0, right_box.top() + 36.0),
         Align2::LEFT_CENTER,
-        "Ω 4W SENSE / I",
-        FontId::monospace(9.5),
+        "2W INPUT",
+        FontId::monospace(12.0),
         Color32::from_rgb(148, 163, 184),
     );
 
-    draw_binding_post(painter, r_hi, c_hi, "INPUT HI", false);
-    draw_binding_post(painter, r_lo, c_lo, "INPUT LO", false);
-    draw_binding_post(painter, r_grd, c_grd, "GUARD", false);
     draw_binding_post(painter, r_shi, c_shi, "HI SENSE", false);
     draw_binding_post(painter, r_slo, c_slo, "LO SENSE", false);
+    draw_binding_post(painter, r_grd, c_grd, "GUARD", false);
+    draw_binding_post(painter, r_hi, c_hi, "INPUT HI", false);
+    draw_binding_post(painter, r_lo, c_lo, "INPUT LO", false);
     draw_binding_post(painter, r_amps, c_amps, "AMPS (1A)", false);
 
     let sw_rect = Rect::from_min_max(
-        Pos2::new(right_box.left() + 10.0, right_box.bottom() - 28.0),
+        Pos2::new(right_box.left() + 10.0, right_box.bottom() - 32.0),
         Pos2::new(right_box.right() - 10.0, right_box.bottom() - 8.0),
     );
     let (sw_bg, sw_fg, sw_txt) = if guard_sw_open {
@@ -136,16 +170,16 @@ fn draw_dmm_3458a_posts(
             Color32::from_rgb(19, 56, 46),
             Color32::from_rgb(110, 231, 183),
             format!(
-                "GUARD SW: OPEN (ext guard) • TERM: {}",
+                "GUARD: OPEN • TERM: {}",
                 if rear { "REAR" } else { "FRONT" }
             ),
         )
     } else {
         (
-            Color32::from_rgb(38, 49, 68),
+            Color32::from_rgb(36, 44, 56),
             Color32::from_rgb(203, 213, 225),
             format!(
-                "GUARD SW: TO LO (internal) • TERM: {}",
+                "GUARD: TO LO • TERM: {}",
                 if rear { "REAR" } else { "FRONT" }
             ),
         )
@@ -155,7 +189,7 @@ fn draw_dmm_3458a_posts(
         sw_rect.center(),
         Align2::CENTER_CENTER,
         sw_txt,
-        FontId::monospace(9.8),
+        FontId::monospace(12.0),
         sw_fg,
     );
 
@@ -163,13 +197,13 @@ fn draw_dmm_3458a_posts(
 }
 
 pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
-    let desired = egui::vec2(ui.available_width().max(640.0), 238.0);
+    let desired = egui::vec2(ui.available_width().max(760.0), 278.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
-    let bg = Color32::from_rgb(15, 23, 36);
-    let box_bg = Color32::from_rgb(27, 38, 56);
-    let box_border = Color32::from_rgb(71, 85, 105);
+    let bg = Color32::from_rgb(18, 20, 23);
+    let box_bg = Color32::from_rgb(26, 29, 35);
+    let box_border = Color32::from_rgb(46, 52, 64);
 
     painter.rect_filled(rect, CornerRadius::same(8), bg);
     painter.rect_stroke(
@@ -181,10 +215,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
 
     let left_box = Rect::from_min_max(
         Pos2::new(rect.left() + 12.0, rect.top() + 12.0),
-        Pos2::new(rect.left() + 246.0, rect.bottom() - 12.0),
+        Pos2::new(rect.left() + 278.0, rect.bottom() - 12.0),
     );
     let right_box = Rect::from_min_max(
-        Pos2::new(rect.right() - 246.0, rect.top() + 12.0),
+        Pos2::new(rect.right() - 286.0, rect.top() + 12.0),
         Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
     );
 
@@ -209,36 +243,37 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         StrokeKind::Inside,
     );
     painter.text(
-        Pos2::new(left_box.left() + 10.0, left_box.top() + 14.0),
+        Pos2::new(left_box.left() + 10.0, left_box.top() + 15.0),
         Align2::LEFT_CENTER,
         left_title,
-        FontId::proportional(12.5),
-        Color32::from_rgb(148, 163, 184),
+        FontId::proportional(13.0),
+        Color32::from_rgb(163, 174, 191),
     );
 
-    let col_hi = Color32::from_rgb(239, 68, 68); // Red HI
-    let col_lo = Color32::from_rgb(148, 163, 184); // Slate/Black LO
-    let col_shi = Color32::from_rgb(249, 115, 22); // Orange Sense HI
-    let col_slo = Color32::from_rgb(56, 189, 248); // Cyan-Blue Sense LO
-    let col_aux = Color32::from_rgb(250, 204, 21); // Amber MFC AUX -> 3458A I
+    let col_hi = Color32::from_rgb(248, 113, 113); // Crimson HI
+    let col_lo = Color32::from_rgb(148, 163, 184); // Slate LO
+    let col_shi = Color32::from_rgb(251, 191, 36); // Amber Sense HI
+    let col_slo = Color32::from_rgb(56, 189, 248); // Cyan Sense LO
+    let col_aux = Color32::from_rgb(251, 146, 60); // Orange-Red AUX (I)
     let col_grd = Color32::from_rgb(52, 211, 153); // Emerald V-GUARD / Shield
     let col_dim = Color32::from_rgb(71, 85, 105);
 
-    // Authentic Fluke 5700/5720/5730A 2-column x 3-row binding-post layout (+ separate chassis GND),
-    // staggered +18 px on Col B so all 6 horizontal wire lanes stay 100% clear of adjacent posts/labels:
-    //   Col A (OUTPUT): [OUTPUT HI, OUTPUT LO, V-GUARD] + [GND]
-    //   Col B (SENSE/AUX): [SENSE HI, SENSE LO, AUX I]
-    let mfc_col_a = left_box.left() + 86.0;
-    let mfc_col_b = left_box.right() - 20.0;
-    let ly_a = |row: usize| left_box.top() + 50.0 + (row as f32) * 44.0;
-    let ly_b = |row: usize| left_box.top() + 68.0 + (row as f32) * 44.0;
-    let l_out_hi = Pos2::new(mfc_col_a, ly_a(0));
-    let l_out_lo = Pos2::new(mfc_col_a, ly_a(1));
-    let l_guard = Pos2::new(mfc_col_a, ly_a(2));
-    let l_gnd = Pos2::new(mfc_col_a, left_box.bottom() - 18.0);
-    let l_sns_hi = Pos2::new(mfc_col_b, ly_b(0));
-    let l_sns_lo = Pos2::new(mfc_col_b, ly_b(1));
-    let l_aux_i = Pos2::new(mfc_col_b, ly_b(2));
+    // Authentic Fluke 5700A / 5720A / 5730A front output terminal geometry:
+    //   Row 1 (top):    OUTPUT HI (left)    | SENSE HI (right)
+    //   Row 2 (middle): OUTPUT LO (left)    | SENSE LO (right)
+    //   Row 3 (bottom): AUX (I) (left)      | V-GUARD (middle) | GND (right)
+    //   Row 4 (coax):   WIDEBAND Type-N (bottom center)
+    let mfc_col_a = left_box.left() + 92.0;
+    let mfc_col_b = left_box.right() - 22.0;
+    let l_out_hi = Pos2::new(mfc_col_a, left_box.top() + 60.0);
+    let l_out_lo = Pos2::new(mfc_col_a, left_box.top() + 110.0);
+    let l_sns_hi = Pos2::new(mfc_col_b, left_box.top() + 74.0);
+    let l_sns_lo = Pos2::new(mfc_col_b, left_box.top() + 124.0);
+    let row3_y = left_box.top() + 174.0;
+    let l_aux_i = Pos2::new(left_box.left() + 48.0, row3_y);
+    let l_guard = Pos2::new(left_box.left() + 140.0, row3_y);
+    let l_gnd = Pos2::new(left_box.right() - 36.0, row3_y);
+    let l_wbnd = Pos2::new(left_box.center().x, left_box.bottom() - 18.0);
 
     // Track which MFC posts are active in the current wiring group
     let mut act_out_hi = false;
@@ -344,11 +379,11 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         };
 
         painter.text(
-            Pos2::new(right_box.left() + 10.0, right_box.top() + 14.0),
+            Pos2::new(right_box.left() + 10.0, right_box.top() + 15.0),
             Align2::LEFT_CENTER,
             right_title,
-            FontId::proportional(12.5),
-            Color32::from_rgb(148, 163, 184),
+            FontId::proportional(13.0),
+            Color32::from_rgb(163, 174, 191),
         );
 
         match group {
@@ -357,9 +392,9 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 act_sns_hi = true;
                 act_sns_lo = true;
                 act_guard = true;
-                let r_hi = Pos2::new(rx, ry(0) + 6.0);
-                let r_lo = Pos2::new(rx, ry(1) + 12.0);
-                let r_grd = Pos2::new(rx, ry(3));
+                let r_hi = Pos2::new(rx, ry(0) + 12.0);
+                let r_lo = Pos2::new(rx, ry(1) + 22.0);
+                let r_grd = Pos2::new(rx, ry(3) + 16.0);
                 if !reversed_polarity {
                     draw_lead_curve(&painter, l_sns_hi, r_hi, col_shi);
                     draw_lead_curve(&painter, l_sns_lo, r_lo, col_slo);
@@ -375,7 +410,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(right_box.left() + 12.0, right_box.bottom() - 18.0),
                     Align2::LEFT_CENTER,
                     "Leave 57xx OUTPUT HI/LO OPEN!",
-                    FontId::monospace(10.2),
+                    FontId::monospace(12.0),
                     Color32::from_rgb(251, 191, 36),
                 );
             }
@@ -431,17 +466,17 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 let nc_pos = Pos2::new(shield_rect.right() + 3.0, shield_rect.bottom() - 4.0);
                 painter.circle_stroke(nc_pos, 3.6, Stroke::new(1.4_f32, col_grd));
                 painter.text(
-                    Pos2::new(shield_rect.center().x, shield_rect.bottom() + 12.0),
+                    Pos2::new(rect.center().x, rect.bottom() - 36.0),
                     Align2::CENTER_CENTER,
-                    "SHIELD TIED TO 57xx V-GUARD ONLY • NC (OPEN) AT 3458A",
-                    FontId::monospace(9.4),
+                    "SHIELD -> V-GUARD • NC AT 3458A",
+                    FontId::monospace(12.0),
                     col_grd,
                 );
                 painter.text(
-                    Pos2::new(shield_rect.center().x, shield_rect.bottom() + 25.0),
+                    Pos2::new(rect.center().x, rect.bottom() - 18.0),
                     Align2::CENTER_CENTER,
-                    "57xx: EXTSENSE OFF, EXTGUARD OFF",
-                    FontId::monospace(9.4),
+                    "EXTSENSE OFF • EXTGUARD OFF",
+                    FontId::monospace(12.0),
                     Color32::from_rgb(203, 213, 225),
                 );
                 let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
@@ -471,8 +506,8 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 22.0),
                     Align2::CENTER_CENTER,
-                    "UNPLUG 3458A SENSE HI & LO! (≤ 200 Vpk max)",
-                    FontId::monospace(10.5),
+                    "UNPLUG 4W SENSE! (≤ 200 Vpk)",
+                    FontId::monospace(12.0),
                     Color32::from_rgb(248, 113, 113),
                 );
             }
@@ -522,10 +557,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     col_grd,
                 );
                 painter.text(
-                    Pos2::new(rect.center().x, sh_sns.bottom() + 14.0),
+                    Pos2::new(rect.center().x, rect.bottom() - 20.0),
                     Align2::CENTER_CENTER,
-                    "2x SHIELDED PAIRS: BOTH SHIELDS -> 57xx V-GUARD • NC AT 3458A (EXTSENSE ON)",
-                    FontId::monospace(9.1),
+                    "2x SHIELDS -> V-GUARD • NC AT 3458A",
+                    FontId::monospace(12.0),
                     col_grd,
                 );
 
@@ -562,10 +597,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     StrokeKind::Inside,
                 );
                 painter.text(
-                    Pos2::new(sleeve.center().x, sleeve.bottom() + 12.0),
+                    Pos2::new(rect.center().x, rect.bottom() - 20.0),
                     Align2::CENTER_CENTER,
-                    "PTFE / COAX SHIELD • SENSE & AUX OPEN",
-                    FontId::monospace(9.8),
+                    "PTFE COAX • 4W SENSE OPEN",
+                    FontId::monospace(12.0),
                     col_grd,
                 );
                 let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
@@ -692,7 +727,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     shunt_rect.center(),
                     Align2::CENTER_CENTER,
                     format!("4T SHUNT\n{ohms} Ω"),
-                    FontId::monospace(10.8),
+                    FontId::monospace(12.0),
                     col_aux,
                 );
                 draw_dmm_3458a_posts(
@@ -762,11 +797,11 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     div_rect.center(),
                     Align2::CENTER_CENTER,
                     if ratio_100_to_1 {
-                        "752A DIV\n100:1 (10V)"
+                        "752A DIV\n100:1"
                     } else {
-                        "752A DIV\n10:1 (10V)"
+                        "752A DIV\n10:1"
                     },
-                    FontId::monospace(10.5),
+                    FontId::monospace(12.0),
                     col_shi,
                 );
                 draw_dmm_3458a_posts(
@@ -775,58 +810,91 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 );
             }
             WiringGroup::Extended5790AAcv { high_voltage_input } => {
-                // Fluke SM Fig. 3602: Short Coax HI/LO + separate 57xx GROUND -> 5790A GUARD
-                // (57xx: EXTSENSE OFF, EXTGUARD OFF; 5790A: EXT GUARD ON)
+                // Authentic Fluke 5790A AC Measurement Standard front panel:
+                //   INPUT 1 (Type-N coax, 2.2 mV..220 V), INPUT 2 HI/LO (binding posts, 2.2 mV..1000 V),
+                //   SHUNT HI (A40/A40B current shunt), GUARD (tied to 57xx GND with EXTGUARD ON).
                 act_out_hi = true;
                 act_out_lo = true;
                 act_gnd = true;
-                let r_hi = Pos2::new(rx, ry(0) + 6.0);
-                let r_lo = Pos2::new(rx, ry(1) + 12.0);
-                let r_grd = Pos2::new(rx, ry(3) + 6.0);
 
-                let coax_rect = Rect::from_min_max(
-                    Pos2::new(left_box.right() + 20.0, l_out_hi.y - 10.0),
-                    Pos2::new(right_box.left() - 20.0, l_out_lo.y + 12.0),
-                );
-                painter.rect_filled(
-                    coax_rect,
-                    CornerRadius::same(8),
-                    Color32::from_rgba_unmultiplied(56, 189, 248, 20),
-                );
-                painter.rect_stroke(
-                    coax_rect,
-                    CornerRadius::same(8),
-                    Stroke::new(1.1_f32, col_slo),
-                    StrokeKind::Inside,
-                );
-                painter.text(
-                    Pos2::new(coax_rect.center().x, coax_rect.bottom() + 11.0),
-                    Align2::CENTER_CENTER,
-                    "SHORT LOW-LOSS COAX (CENTER HI / SHIELD LO)",
-                    FontId::monospace(9.3),
-                    col_slo,
-                );
+                let p_inp1_hi = Pos2::new(rx, right_box.top() + 58.0);
+                let p_inp1_lo = Pos2::new(rx, right_box.top() + 92.0);
+                let p_inp2_hi = Pos2::new(rx, right_box.top() + 132.0);
+                let p_inp2_lo = Pos2::new(rx, right_box.top() + 166.0);
+                let p_shunt = Pos2::new(right_box.left() + 162.0, right_box.top() + 132.0);
+                let p_grd = Pos2::new(right_box.left() + 162.0, right_box.top() + 196.0);
 
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_gnd, r_grd, col_grd);
+                if !high_voltage_input {
+                    let coax_rect = Rect::from_min_max(
+                        Pos2::new(left_box.right() + 16.0, l_out_hi.y - 10.0),
+                        Pos2::new(right_box.left() - 16.0, l_out_lo.y + 10.0),
+                    );
+                    painter.rect_filled(
+                        coax_rect,
+                        CornerRadius::same(8),
+                        Color32::from_rgba_unmultiplied(56, 189, 248, 20),
+                    );
+                    painter.rect_stroke(
+                        coax_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.1_f32, col_slo),
+                        StrokeKind::Inside,
+                    );
+                    painter.text(
+                        Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                        Align2::CENTER_CENTER,
+                        "TYPE-N COAX + GND -> GUARD",
+                        FontId::monospace(12.0),
+                        col_slo,
+                    );
+                    draw_lead_curve(&painter, l_out_hi, p_inp1_hi, col_hi);
+                    draw_lead_curve(&painter, l_out_lo, p_inp1_lo, col_lo);
+                } else {
+                    painter.text(
+                        Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                        Align2::CENTER_CENTER,
+                        "INPUT 2 (>220V) + GND -> GUARD",
+                        FontId::monospace(12.0),
+                        col_shi,
+                    );
+                    draw_lead_curve(&painter, l_out_hi, p_inp2_hi, col_hi);
+                    draw_lead_curve(&painter, l_out_lo, p_inp2_lo, col_lo);
+                }
+                draw_lead_curve(&painter, l_gnd, p_grd, col_grd);
 
                 draw_binding_post(
                     &painter,
-                    r_hi,
-                    col_hi,
-                    if high_voltage_input {
-                        "HV INPUT HI"
-                    } else {
-                        "INPUT1 (Type-N HI)"
-                    },
+                    p_inp1_hi,
+                    if !high_voltage_input { col_hi } else { col_dim },
+                    "INPUT 1 HI (N)",
                     false,
                 );
-                draw_binding_post(&painter, r_lo, col_lo, "COAX SHIELD (LO)", false);
-                draw_binding_post(&painter, r_grd, col_grd, "GUARD (EXT GUARD ON)", false);
+                draw_binding_post(
+                    &painter,
+                    p_inp1_lo,
+                    if !high_voltage_input { col_lo } else { col_dim },
+                    "INPUT 1 SHELL",
+                    false,
+                );
+                draw_binding_post(
+                    &painter,
+                    p_inp2_hi,
+                    if high_voltage_input { col_hi } else { col_dim },
+                    "INPUT 2 HI",
+                    false,
+                );
+                draw_binding_post(
+                    &painter,
+                    p_inp2_lo,
+                    if high_voltage_input { col_lo } else { col_dim },
+                    "INPUT 2 LO",
+                    false,
+                );
+                draw_binding_post(&painter, p_shunt, col_dim, "SHUNT", false);
+                draw_binding_post(&painter, p_grd, col_grd, "GUARD", false);
 
                 let sw_rect = Rect::from_min_max(
-                    Pos2::new(right_box.left() + 10.0, right_box.bottom() - 28.0),
+                    Pos2::new(right_box.left() + 10.0, right_box.bottom() - 32.0),
                     Pos2::new(right_box.right() - 10.0, right_box.bottom() - 8.0),
                 );
                 painter.rect_filled(
@@ -837,8 +905,8 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 painter.text(
                     sw_rect.center(),
                     Align2::CENTER_CENTER,
-                    "57xx: EXTSENSE/GUARD OFF • 5790A: EXT GUARD ON",
-                    FontId::monospace(8.8),
+                    "5790A: EXT GUARD ON",
+                    FontId::monospace(12.0),
                     Color32::from_rgb(110, 231, 183),
                 );
             }
@@ -905,19 +973,19 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
 
         // Center top callout badge
         let badge_rect = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + 22.0),
-            egui::vec2(172.0, 21.0),
+            Pos2::new(rect.center().x, rect.top() + 24.0),
+            egui::vec2(198.0, 23.0),
         );
         painter.rect_filled(
             badge_rect,
             CornerRadius::same(4),
-            Color32::from_rgb(30, 58, 95),
+            Color32::from_rgb(24, 43, 66),
         );
         painter.text(
             badge_rect.center(),
             Align2::CENTER_CENTER,
             cable_badge,
-            FontId::proportional(10.8),
+            FontId::proportional(12.0),
             Color32::from_rgb(125, 211, 252),
         );
     }
@@ -934,30 +1002,30 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             WiringGroup::Meter3458AArtifact10V => {
                 draw_binding_post(&painter, l_out_hi, col_hi, "+10 V HI", true);
                 draw_binding_post(&painter, l_out_lo, col_lo, "10 V LO", true);
-                draw_binding_post(&painter, l_guard, col_grd, "GUARD", true);
+                draw_binding_post_below(&painter, l_guard, col_grd, "GUARD");
             }
             WiringGroup::Meter3458AArtifact10k => {
                 draw_binding_post(&painter, l_out_hi, col_hi, "I+ HI", true);
                 draw_binding_post(&painter, l_out_lo, col_lo, "I- LO", true);
                 draw_binding_post(&painter, l_sns_hi, col_shi, "V+ S-HI", true);
                 draw_binding_post(&painter, l_sns_lo, col_slo, "V- S-LO", true);
-                draw_binding_post(&painter, l_guard, col_grd, "CASE", true);
+                draw_binding_post_below(&painter, l_guard, col_grd, "CASE");
             }
             _ => {}
         }
     } else {
         painter.text(
-            Pos2::new(left_box.left() + 12.0, left_box.top() + 31.0),
+            Pos2::new(left_box.left() + 14.0, left_box.top() + 36.0),
             Align2::LEFT_CENTER,
-            "OUTPUT / GUARD",
-            FontId::monospace(9.5),
+            "OUTPUT",
+            FontId::monospace(12.0),
             Color32::from_rgb(148, 163, 184),
         );
         painter.text(
-            Pos2::new(mfc_col_b - 6.0, left_box.top() + 31.0),
+            Pos2::new(mfc_col_b - 6.0, left_box.top() + 36.0),
             Align2::RIGHT_CENTER,
-            "SENSE / AUX",
-            FontId::monospace(9.5),
+            "SENSE",
+            FontId::monospace(12.0),
             Color32::from_rgb(148, 163, 184),
         );
         draw_binding_post(
@@ -976,20 +1044,6 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         );
         draw_binding_post(
             &painter,
-            l_guard,
-            if act_guard { col_grd } else { col_dim },
-            "V-GUARD",
-            true,
-        );
-        draw_binding_post(
-            &painter,
-            l_gnd,
-            if act_gnd { col_grd } else { col_dim },
-            "GND",
-            true,
-        );
-        draw_binding_post(
-            &painter,
             l_sns_hi,
             if act_sns_hi { col_shi } else { col_dim },
             "SENSE HI",
@@ -1002,12 +1056,32 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             "SENSE LO",
             true,
         );
-        draw_binding_post(
+        draw_binding_post_below(
             &painter,
             l_aux_i,
             if act_aux { col_aux } else { col_dim },
             "AUX (I)",
-            true,
+        );
+        draw_binding_post_below(
+            &painter,
+            l_guard,
+            if act_guard { col_grd } else { col_dim },
+            "V-GUARD",
+        );
+        draw_binding_post_below(
+            &painter,
+            l_gnd,
+            if act_gnd { col_grd } else { col_dim },
+            "GND",
+        );
+        painter.circle_stroke(l_wbnd, 5.5, Stroke::new(1.2_f32, col_dim));
+        painter.circle_filled(l_wbnd, 2.0, col_dim);
+        painter.text(
+            Pos2::new(l_wbnd.x + 10.0, l_wbnd.y),
+            Align2::LEFT_CENTER,
+            "WIDEBAND",
+            FontId::monospace(12.0),
+            Color32::from_rgb(120, 134, 155),
         );
     }
 }
@@ -1186,10 +1260,10 @@ impl Modals {
                         _ => (
                             WiringGroup::OpenTerminals,
                             &[
-                                "1. TERMINAL LAYOUT: Both instruments are drawn with their true 2-column x 3-row front-panel geometry (OUTPUT/INPUT + GUARD on left, SENSE + AUX/AMPS on right, separate MFC GND).",
+                                "1. TERMINAL LAYOUT: Both instruments are drawn with their exact physical front-panel geometry (57xx: OUT HI/LO & SENSE HI/LO top rows, AUX / V-GUARD / GND bottom row; 3458A: 4W SENSE + GUARD on left, 2W INPUT + AMPS on right).",
                                 "2. WARM-UP & BACKUP: Warm up both units >= 4 hours, verify 3458A ACAL within +-1 C, and capture a SHA-256 .cal5700.json backup before enabling writes.",
                                 "3. ZERO CALIBRATION (CAL_ZERO): Disconnect all leads from OUTPUT, SENSE, and AUX and allow 1-2 minutes for thermal EMFs to decay.",
-                                "4. SAFETY GATES: Every wiring transition places the 57xx in verified STANDBY (STBY) before prompting.",
+                                "4. SAFETY GATES: Every wiring transition places the 57xx in verified STANDBY (STBY; *WAI) before prompting.",
                             ],
                         ),
                     };
@@ -1264,7 +1338,7 @@ impl Modals {
                     });
                     ui.add_space(5.0);
                     ui.label(
-                        RichText::new("3458aStudy — Multi-Meter Stability, Parallel ACAL & xDevs Reference")
+                        RichText::new("3458aStudy — Multi-Meter Stability, Parallel ACAL & Drift Reference")
                             .strong()
                             .size(18.0),
                     );
@@ -1274,7 +1348,7 @@ impl Modals {
                     ui.horizontal_wrapped(|ui| {
                         for (idx, lbl) in [
                             (0usize, "1. Parallel Multi-Meter ACAL"),
-                            (1, "2. 2x2 xDevs Charts & LTZ Rescaling"),
+                            (1, "2. Performance Metrics & LTZ Rescaling"),
                             (2, "3. Plot Zooming & Strata"),
                             (3, "4. Log Import & Templates"),
                             (4, "5. Web URL & OS Services"),
@@ -1289,18 +1363,18 @@ impl Modals {
                     let lines: &[&str] = match app.wiring_guide_tab.min(4) {
                         0 => &[
                             "• PARALLEL ACAL BROADCAST: When monitoring multiple 3458As, 3458aStudy sends 'INBUF ON; ACAL DCV' (or 'ACAL ALL') to ALL enabled meters first, waits the configured ACAL duration once in parallel, polls IEEE-488 STB bit 4 (Ready), and only then reads ERRSTR?, TEMP?, and all CAL? constants.",
-                            "• FULL CONSTANT CAPTURE: Every cycle records CAL? 72 (10V), CAL? 2,1 (7V LTZ1000), CAL? 1,1 (40 kOhm), CAL? 73 (100V), CAL? 71 (1V), CAL? 70 (100mV), CAL? 78 (10k), CAL? 79 (100k), CAL? 86/87 (OHMF), CAL? 97 (DCI), CAL? 176 (high-res ACAL temp), and CAL? 59.",
+                            "• FULL 253-CONSTANT CAPTURE: Every cycle records all 253 internal constants (CAL? 1,1 through CAL? 253,1) unconditionally to timestamped and rolling history .dsv files alongside the primary stability CSV.",
                             "• I/O TIMEOUT & CLEAR ABORTS: Configure 'I/O Timeout (s)' (default 10 s) in '2. Meters & Schedule'. If any VXI-11, Prologix, or VISA gateway stops responding, monitoring aborts cleanly and names the exact device, gateway, GPIB bus, and PAD.",
                             "• INSTANT STOP: Clicking 'STOP ALL (Esc)' aborts any active ACAL wait within < 250 ms and returns meters to LOCAL.",
                         ],
                         1 => &[
                             "• SELECT ANY CONSTANT: In each unit's Deep Analyzer (or Stacked Monitor), use the 'Constant' dropdown to plot CAL? 72, 100V divider (CAL? 73), 10 kOhm gain (CAL? 78), LTZ1000 7V ref (CAL? 2,1), or 40 kOhm ref (CAL? 1,1).",
                             "• LTZ1000 / 40k STEP RESCALING: External 10V / 10k adjustments shift CAL? 2,1 or CAL? 1,1 and cause an equal scale step in CAL? 72 / OHM constants. Enabling 'LTZ1000 / 40k Ext-Cal Step Rescaling' subtracts that reference shift so continuous A3 U180 health is visible across external calibrations, while plotting LTZ1000 aging (red diamonds, ppm/yr) alongside.",
-                            "• 2x2 GOLDEN LAYOUT: Top-Left = Raw (open circles) + Temp/LTZ-Corrected (green triangles + dotted trend) + LTZ1000 (red diamonds); Top-Right = Constant ppms vs TEMP? (C) tempco scatter; Bottom-Left = TEMP? (C) purple crosses; Bottom-Right = Reference Drift / Allan sigma_y / OLS Residuals.",
+                            "• FOUR-PANEL PERFORMANCE METRICS: Top-Left = Raw (open circles) + Temp/LTZ-Corrected (green triangles + dotted trend) + LTZ1000 (red diamonds); Top-Right = Constant ppm vs TEMP? (C) tempco scatter; Bottom-Left = TEMP? (C) thermal trace; Bottom-Right = Reference Drift / Allan sigma_y / OLS Residuals.",
                         ],
                         2 => &[
-                            "• INDEPENDENT X & Y ZOOM: Hover any plot and spin the Mouse Wheel for 2D zoom, hold Shift + Wheel for X-axis-only zoom, or hold Alt + Wheel for Y-axis-only zoom.",
-                            "• BOX ZOOM & AXIS DRAG: Right-click and drag a rectangle to box-zoom into a specific region, left-drag to pan, drag axis numbers to stretch one axis, or double-click / press 'Reset Zoom' to auto-fit.",
+                            "• Y-AXIS WHEEL ZOOM & HARD X >= 0 CLAMP: Hover any plot and spin the Mouse Wheel to zoom the Y-axis around cursor level (hold Shift + Wheel for X-axis zoom). Panning clamps X >= 0 so time never scrolls into negative territory.",
+                            "• BOX ZOOM & DELTA CURSORS: Right-click and drag a rectangle to box-zoom, drop A/B measurement cursors (Shift+Click / Alt+Click) for live Δy, Δt, dy/dt, σ, and Vpp, or double-click / press 'Reset Zoom' to auto-fit.",
                             "• EXPLICIT SCALE PRESETS: Use the 'X / Y Scale' bar (±0.2, ±0.5, ±1, ±2, ±5, ±10 ppm, Custom Y, Custom X) for repeatable comparisons across units.",
                         ],
                         3 => &[
@@ -1364,7 +1438,7 @@ impl Modals {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(720.0)
+            .default_width(820.0)
             .frame(
                 Frame::NONE
                     .fill(pal.card_bg)
@@ -1417,37 +1491,7 @@ impl Modals {
                         });
                     });
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(eff_title).strong().size(18.0));
-                        if is_selectable {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let prev = app.config.cable_harness;
-                                    egui::ComboBox::from_id_salt("modal_compact_harness_combo")
-                                        .selected_text(app.config.cable_harness.label())
-                                        .width(265.0)
-                                        .show_ui(ui, |ui| {
-                                            for mode in CableHarnessMode::ALL {
-                                                ui.selectable_value(
-                                                    &mut app.config.cable_harness,
-                                                    mode,
-                                                    mode.label(),
-                                                );
-                                            }
-                                        });
-                                    if app.config.cable_harness != prev {
-                                        app.persist_local_state();
-                                    }
-                                    ui.label(
-                                        RichText::new("Harness:")
-                                            .size(12.5)
-                                            .color(pal.text_secondary),
-                                    );
-                                },
-                            );
-                        }
-                    });
+                    ui.label(RichText::new(eff_title).strong().size(18.0));
 
                     ui.add_space(8.0);
 
@@ -1475,7 +1519,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(260.0, 42.0));
+                        .min_size(egui::vec2(280.0, 42.0));
                         if ui.add(ok_btn).clicked() {
                             let decision = if is_selectable {
                                 GateDecision::ProceedWithHarness(app.config.cable_harness)
@@ -1496,7 +1540,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(165.0, 42.0));
+                        .min_size(egui::vec2(180.0, 42.0));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -1504,26 +1548,6 @@ impl Modals {
                             });
                             app.pending_gate = None;
                         }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_sized(
-                                    [195.0, 36.0],
-                                    egui::Button::new(
-                                        RichText::new("Skip Entire Function Group")
-                                            .size(12.5)
-                                            .color(pal.text_secondary),
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
-                                    gate_id,
-                                    decision: GateDecision::SkipStep,
-                                });
-                                app.pending_gate = None;
-                            }
-                        });
                     });
                 }
                 OperatorGate::AcalRecommended {

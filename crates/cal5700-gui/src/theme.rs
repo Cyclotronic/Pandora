@@ -49,31 +49,31 @@ impl Palette {
         match mode {
             ThemeMode::Dark => Self {
                 is_dark: true,
-                top_bar_bg: Color32::from_rgb(8, 12, 20),
-                top_bar_border: Color32::from_rgb(40, 56, 80),
-                app_bg: Color32::from_rgb(11, 16, 26),
-                rail_bg: Color32::from_rgb(15, 22, 34),
-                card_bg: Color32::from_rgb(19, 27, 42),
-                card_alt_bg: Color32::from_rgb(14, 20, 32),
-                readout_bg: Color32::from_rgb(6, 9, 15),
-                plot_bg: Color32::from_rgb(10, 14, 21),
-                plot_grid: Color32::from_rgb(26, 33, 46), // ~10% subtle luminosity step above plot_bg
-                cyan: Color32::from_rgb(56, 224, 248),
-                border: Color32::from_rgb(46, 63, 90),
+                top_bar_bg: Color32::from_rgb(18, 20, 23),
+                top_bar_border: Color32::from_rgb(46, 52, 64),
+                app_bg: Color32::from_rgb(18, 20, 23),
+                rail_bg: Color32::from_rgb(22, 25, 31),
+                card_bg: Color32::from_rgb(26, 29, 35),
+                card_alt_bg: Color32::from_rgb(22, 25, 31),
+                readout_bg: Color32::from_rgb(20, 23, 28),
+                plot_bg: Color32::from_rgb(18, 20, 23),
+                plot_grid: Color32::from_rgb(46, 52, 64),
+                cyan: Color32::from_rgb(56, 189, 248),
+                border: Color32::from_rgb(46, 52, 64),
                 border_strong: Color32::from_rgb(90, 114, 148),
                 text_primary: Color32::from_rgb(248, 250, 252),
                 text_secondary: Color32::from_rgb(203, 213, 225),
                 text_muted: Color32::from_rgb(148, 163, 184),
                 accent: Color32::from_rgb(14, 165, 233),
                 accent_soft_bg: Color32::from_rgb(17, 48, 78),
-                source_digits: Color32::from_rgb(251, 191, 36), // Crisp amber calibrator OLED
-                meter_digits: Color32::from_rgb(56, 224, 248),  // Crisp cyan 8.5-digit DMM VFD
-                good: Color32::from_rgb(16, 185, 129),          // Emerald (<=30% spec / Ref)
-                pass: Color32::from_rgb(56, 189, 248), // Sky sapphire (<=60% spec, CVD-distinct)
-                weak: Color32::from_rgb(245, 158, 11), // Amber (<=100% spec / Watch)
-                fail: Color32::from_rgb(249, 115, 22), // Orange (>100% spec)
-                bad: Color32::from_rgb(239, 68, 68),   // Crimson (SN18A / Hardware Fail)
-                hv_danger: Color32::from_rgb(220, 38, 38),
+                source_digits: Color32::from_rgb(251, 191, 36),
+                meter_digits: Color32::from_rgb(56, 189, 248),
+                good: Color32::from_rgb(52, 211, 153),
+                pass: Color32::from_rgb(56, 189, 248),
+                weak: Color32::from_rgb(251, 191, 36),
+                fail: Color32::from_rgb(249, 115, 22),
+                bad: Color32::from_rgb(248, 113, 113),
+                hv_danger: Color32::from_rgb(248, 113, 113),
             },
             ThemeMode::Light => Self {
                 is_dark: false,
@@ -153,23 +153,28 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
     let mut style = (*ctx.style()).clone();
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(19.0, FontFamily::Proportional),
+        FontId::new(20.0, FontFamily::Proportional),
     );
     style
         .text_styles
-        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+        .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(13.8, FontFamily::Proportional),
+        FontId::new(13.5, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Monospace,
-        FontId::new(13.2, FontFamily::Monospace),
+        FontId::new(12.5, FontFamily::Monospace),
     );
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::new(11.8, FontFamily::Proportional),
+        FontId::new(12.0, FontFamily::Proportional),
     );
+
+    style.spacing.scroll = egui::style::ScrollStyle::solid();
+    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 14.0;
+    style.spacing.scroll.handle_min_length = 38.0;
 
     style.spacing.item_spacing = egui::vec2(9.0, 7.0);
     style.spacing.button_padding = egui::vec2(11.0, 6.0);
@@ -224,7 +229,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.inactive.bg_fill = if pal.is_dark {
-        Color32::from_rgb(30, 42, 62)
+        Color32::from_rgb(36, 41, 50)
     } else {
         Color32::from_rgb(226, 234, 244)
     };
@@ -377,7 +382,7 @@ pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
         .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(11.8).strong().color(fg));
+            ui.label(egui::RichText::new(text).size(12.0).strong().color(fg));
         });
 }
 
@@ -409,7 +414,7 @@ pub fn draw_external_legend(ui: &mut egui::Ui, pal: &Palette, entries: &[(Legend
                 for &(glyph, label) in entries {
                     let galley = ui.painter().layout_no_wrap(
                         label.to_string(),
-                        egui::FontId::proportional(11.4),
+                        egui::FontId::proportional(12.0),
                         pal.text_secondary,
                     );
                     let glyph_w = 18.0_f32;
@@ -581,8 +586,8 @@ pub fn with_subtle_plot_grid<R>(
 /// and nearest-datapoint cursor snapping control the canvas cleanly.
 pub fn interactive_plot(id_str: &'static str, nonce: u64) -> egui_plot::Plot<'static> {
     egui_plot::Plot::new((id_str, nonce))
-        .allow_zoom([true, true])
-        .allow_drag([true, true])
+        .allow_zoom([false, false])
+        .allow_drag([false, false])
         .allow_boxed_zoom(true)
         .allow_scroll(false)
         .show_x(false)
@@ -609,6 +614,127 @@ pub fn apply_plot_zoom_and_preset_bounds(
 
 /// Same as [`apply_plot_zoom_and_preset_bounds`] for elapsed-time X axes (`Days` / `Hours`),
 /// guaranteeing X bounds originate at `>= 0.0` with no negative-day padding (`-5..-1` days).
+pub fn update_and_draw_ab_delta_cursors(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    pal: &Palette,
+    plot_id: &'static str,
+    unit_y: &str,
+    unit_x: &str,
+    series_pts: &[[f64; 2]],
+) -> Option<String> {
+    let cx_a_id = egui::Id::new((plot_id, "cx_a"));
+    let cx_b_id = egui::Id::new((plot_id, "cx_b"));
+
+    let resp = plot_ui.response().clone();
+
+    // Clear cursors on double right click
+    if resp.double_clicked_by(egui::PointerButton::Secondary) {
+        plot_ui.ctx().data_mut(|d| {
+            d.remove::<f64>(cx_a_id);
+            d.remove::<f64>(cx_b_id);
+        });
+    } else if resp.clicked_by(egui::PointerButton::Secondary)
+        || resp.clicked_by(egui::PointerButton::Middle)
+        || (resp.clicked() && plot_ui.ctx().input(|i| i.modifiers.ctrl))
+    {
+        if let Some(pos) = plot_ui.pointer_coordinate() {
+            plot_ui.ctx().data_mut(|d| {
+                let has_a = d.get_temp::<f64>(cx_a_id).is_some();
+                let has_b = d.get_temp::<f64>(cx_b_id).is_some();
+
+                if !has_a || (has_a && has_b) {
+                    d.insert_temp(cx_a_id, pos.x);
+                    d.remove::<f64>(cx_b_id);
+                } else {
+                    d.insert_temp(cx_b_id, pos.x);
+                }
+            });
+        }
+    }
+
+    let cx_a = plot_ui.ctx().data(|d| d.get_temp::<f64>(cx_a_id));
+    let cx_b = plot_ui.ctx().data(|d| d.get_temp::<f64>(cx_b_id));
+
+    if let Some(x_a) = cx_a {
+        plot_ui.vline(
+            egui_plot::VLine::new(x_a)
+                .color(pal.cyan)
+                .width(1.5_f32)
+                .name("A"),
+        );
+    }
+    if let Some(x_b) = cx_b {
+        plot_ui.vline(
+            egui_plot::VLine::new(x_b)
+                .color(pal.source_digits)
+                .width(1.5_f32)
+                .name("B"),
+        );
+    }
+
+    if let (Some(x_a), Some(x_b)) = (cx_a, cx_b) {
+        let x_min = x_a.min(x_b);
+        let x_max = x_a.max(x_b);
+
+        let mut y_min = f64::MAX;
+        let mut y_max = f64::MIN;
+        let mut n = 0;
+        let mut sum_y = 0.0;
+
+        let mut y_a = 0.0;
+        let mut y_b = 0.0;
+        let mut min_dist_a = f64::MAX;
+        let mut min_dist_b = f64::MAX;
+
+        for p in series_pts {
+            if p[0] >= x_min && p[0] <= x_max {
+                y_min = y_min.min(p[1]);
+                y_max = y_max.max(p[1]);
+                sum_y += p[1];
+                n += 1;
+            }
+
+            let dist_a = (p[0] - x_a).abs();
+            if dist_a < min_dist_a {
+                min_dist_a = dist_a;
+                y_a = p[1];
+            }
+
+            let dist_b = (p[0] - x_b).abs();
+            if dist_b < min_dist_b {
+                min_dist_b = dist_b;
+                y_b = p[1];
+            }
+        }
+
+        if n > 0 {
+            let _mean_y = sum_y / (n as f64);
+            let p_p = y_max - y_min;
+            let dy = y_b - y_a;
+            let dt = x_b - x_a;
+            let rate = if dt.abs() > 1e-9 { dy / dt } else { 0.0 };
+
+            let mut sum_sq = 0.0;
+            let mean = sum_y / (n as f64);
+            for p in series_pts {
+                if p[0] >= x_min && p[0] <= x_max {
+                    sum_sq += (p[1] - mean) * (p[1] - mean);
+                }
+            }
+            let sigma = (sum_sq / (n as f64)).sqrt();
+
+            return Some(format!(
+                "Cursor Δ: Δt = {:.4} {}, ΔY = {:.4} {}, dY/dt = {:.4} {}/{}, σ = {:.4} {}, p-p = {:.4} {}",
+                dt, unit_x, dy, unit_y, rate, unit_y, unit_x, sigma, unit_y, p_p, unit_y
+            ));
+        }
+    }
+
+    None
+}
+
+/// Same as [`apply_plot_zoom_and_preset_bounds`] for elapsed-time X axes (`Days` / `Hours`),
+/// guaranteeing X bounds originate at `>= 0.0` with a hard stop at `0.0` (never dragging into negative time).
 pub fn apply_time_plot_zoom_and_bounds(
     plot_ui: &mut egui_plot::PlotUi<'_>,
     id_str: &'static str,
@@ -640,25 +766,52 @@ fn apply_plot_zoom_and_bounds_inner(
         plot_ui
             .ctx()
             .data_mut(|d| d.insert_temp(user_zoom_key, false));
-    } else if resp.dragged() || resp.drag_stopped() {
-        plot_ui
-            .ctx()
-            .data_mut(|d| d.insert_temp(user_zoom_key, true));
     }
 
     let mut user_zoomed = plot_ui
         .ctx()
         .data(|d| d.get_temp::<bool>(user_zoom_key).unwrap_or(false));
 
+    let modifiers = plot_ui.ctx().input(|i| i.modifiers);
+    if resp.dragged_by(egui::PointerButton::Primary) && !modifiers.ctrl {
+        let d_px = resp.drag_delta();
+        if d_px.length_sq() > 0.01 {
+            plot_ui
+                .ctx()
+                .data_mut(|d| d.insert_temp(user_zoom_key, true));
+            let b = plot_ui.plot_bounds();
+            let min = b.min();
+            let max = b.max();
+            let span_x = (max[0] - min[0]).max(1e-12);
+            let span_y = (max[1] - min[1]).max(1e-12);
+            let rect = resp.rect;
+            let dx_data = -(d_px.x as f64) * span_x / (rect.width().max(1.0) as f64);
+            let dy_data = (d_px.y as f64) * span_y / (rect.height().max(1.0) as f64);
+            let eff_dx = if clamp_x_non_negative && preset_x.is_none() {
+                dx_data.max(-min[0])
+            } else {
+                dx_data
+            };
+            plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(
+                [min[0] + eff_dx, min[1] + dy_data],
+                [max[0] + eff_dx, max[1] + dy_data],
+            ));
+            draw_subtle_grid_marks(plot_ui);
+            return;
+        }
+    } else if resp.dragged_by(egui::PointerButton::Secondary) {
+        plot_ui
+            .ctx()
+            .data_mut(|d| d.insert_temp(user_zoom_key, true));
+        user_zoomed = true;
+    }
+
     if resp.hovered() {
         let hover_id = egui::Id::new("cal72_hovering_any_plot");
         plot_ui.ctx().data_mut(|d| d.insert_temp(hover_id, true));
 
-        let (scroll_y, modifiers) = plot_ui
-            .ctx()
-            .input(|i| (i.smooth_scroll_delta.y, i.modifiers));
+        let scroll_y = plot_ui.ctx().input(|i| i.smooth_scroll_delta.y);
         if !modifiers.ctrl && !modifiers.command && scroll_y.abs() > 0.1 {
-            user_zoomed = true;
             plot_ui
                 .ctx()
                 .data_mut(|d| d.insert_temp(user_zoom_key, true));
@@ -673,7 +826,8 @@ fn apply_plot_zoom_and_bounds_inner(
                     .map(|p| [p.x, p.y])
                     .unwrap_or([(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5]);
                 let factor = ((scroll_y as f64) * 0.0038).exp().clamp(0.72, 1.38);
-                let sx = if modifiers.alt { 1.0 } else { 1.0 / factor };
+                // Per #575: plain mouse-wheel roll rescales ONLY Vertical (Y) axis; Shift+Wheel rescales X.
+                let sx = if modifiers.shift { 1.0 / factor } else { 1.0 };
                 let sy = if modifiers.shift { 1.0 } else { 1.0 / factor };
                 let mut nx0 = anchor[0] - (anchor[0] - min[0]) * sx;
                 let mut nx1 = anchor[0] + (max[0] - anchor[0]) * sx;
@@ -925,7 +1079,7 @@ pub fn show_snapped_hover_tooltip(
             ui.label(
                 egui::RichText::new(coord_text)
                     .monospace()
-                    .size(11.8)
+                    .size(12.0)
                     .color(pal.text_secondary),
             );
         });

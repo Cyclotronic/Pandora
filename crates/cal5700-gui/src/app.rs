@@ -27,8 +27,13 @@ use cal5700_core::{
     RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade,
     VaultComparison, WebSecurityConfig,
 };
-use cal5700_instruments::{CalFunction, CalibratorLiveState, CalibratorModel, Meter3458ALiveState};
-use cal5700_transport::{BusDirection, BusEvent, DiscoveredResource, EndpointConfig};
+use cal5700_instruments::{
+    CalibratorLiveState, CalibratorModel, Fluke5790ALiveState, GpibScanHit, HardwareStateCertainty,
+    Meter3458ALiveState,
+};
+use cal5700_transport::{
+    resolve_app_path, BusDirection, BusEvent, BusMonitor, DiscoveredResource, EndpointConfig,
+};
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::collections::{BTreeMap, VecDeque};
@@ -298,6 +303,8 @@ pub struct Cal5700App {
     pub config: RunConfiguration,
     pub cal_ep_form: EndpointFormState,
     pub meter_ep_form: EndpointFormState,
+    pub meter_5790a_form: EndpointFormState,
+    pub meter_5790a_enabled: bool,
     pub discovered_visa: Vec<DiscoveredResource>,
     pub visa_scan_error: Option<String>,
     pub sim_knobs: SimKnobs,
@@ -320,10 +327,19 @@ pub struct Cal5700App {
     pub shunt_enabled: bool,
     pub shunt_ohms_val: f64,
     pub output_dir_text: String,
+    pub adj_password_input: String,
+    pub calibration_completed_in_session: bool,
+    pub protocol_csv_path_text: String,
 
     // Live Instrument & Campaign Telemetry
     pub calibrator_state: Option<CalibratorLiveState>,
     pub meter_state: Option<Meter3458ALiveState>,
+    pub meter_5790a_state: Option<Fluke5790ALiveState>,
+    pub calibrator_unknown_reason: Option<String>,
+    pub aborted_banner: Option<(String, Option<PathBuf>)>,
+    pub last_debug_bundle: Option<cal5700_core::SavedDebugBundle>,
+    pub show_pyvisa_drawer: bool,
+    pub show_signal_path_strip: bool,
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub settling_countdown: Option<(String, f64, f64)>,
     pub pending_gate: Option<(u64, OperatorGate)>,
@@ -357,6 +373,14 @@ pub struct Cal5700App {
     pub gpib_search: String,
     pub journal_enabled: bool,
     pub journal_path: String,
+    pub gpib_scan_running: bool,
+    pub gpib_scan_progress: (u8, u8),
+    pub gpib_scan_max_pad: u8,
+    pub gpib_scan_probe_idn: bool,
+    pub gpib_scan_hits: Vec<GpibScanHit>,
+    pub gpib_scan_template_form: EndpointFormState,
+    pub replay_file_path_text: String,
+    pub precheck_summary: Option<(bool, Vec<String>)>,
     pub console_target_is_meter: bool,
     pub console_study_slot_idx: usize,
     pub console_custom_ep: EndpointFormState,
@@ -439,6 +463,8 @@ pub struct Cal5700App {
     pub cal72_pointer_over_plot: bool,
     pub cal72_bottom_right_chart: usize,
     pub cal72_monitor_constant_key: String,
+    pub cal72_const_search_filter: String,
+    pub cal72_const_populated_only: bool,
     pub cal72_file_browser_open: bool,
     pub cal72_browser_dir: PathBuf,
     cal72_deep_cache: Option<((usize, usize, i64, AnalysisWindowSpec), DeepSlotAnalysis)>,
@@ -607,12 +633,20 @@ impl Cal5700App {
             _ => EndpointFormState::default_calibrator(start_in_sim),
         };
         let meter_ep_form = EndpointFormState::default_meter(start_in_sim);
+        let mut meter_5790a_form = EndpointFormState::default_meter(start_in_sim);
+        if start_in_sim {
+            meter_5790a_form.sim_profile = "Sim5790A".to_string();
+            meter_5790a_form.sim_pad = 6;
+        } else {
+            meter_5790a_form.visa_resource = "GPIB0::6::INSTR".to_string();
+        }
+
         let config = RunConfiguration {
             calibrator_endpoint: cal_ep_form.to_endpoint(),
             meter_endpoint: meter_ep_form.to_endpoint(),
             calibrator_family: match flavor {
                 AppFlavor::Datron4708 => CalibratorFamily::Datron4808,
-                _ => CalibratorFamily::Fluke57xx,
+                _ => CalibratorFamily::Fluke5720A,
             },
             perform_adjustment: false,
             ..Default::default()
@@ -674,6 +708,8 @@ impl Cal5700App {
             config,
             cal_ep_form,
             meter_ep_form,
+            meter_5790a_form,
+            meter_5790a_enabled: false,
             discovered_visa: Vec::new(),
             visa_scan_error: None,
             sim_knobs: SimKnobs::default(),
@@ -694,8 +730,17 @@ impl Cal5700App {
             shunt_enabled: false,
             shunt_ohms_val: 0.1,
             output_dir_text: "reports".to_string(),
+            adj_password_input: String::new(),
+            calibration_completed_in_session: false,
+            protocol_csv_path_text: String::new(),
             calibrator_state: None,
             meter_state: None,
+            meter_5790a_state: None,
+            calibrator_unknown_reason: None,
+            aborted_banner: None,
+            last_debug_bundle: None,
+            show_pyvisa_drawer: false,
+            show_signal_path_strip: false,
             phase_status: (None, "Ready".to_string(), 0.0, false),
             settling_countdown: None,
             pending_gate: None,
@@ -723,6 +768,14 @@ impl Cal5700App {
             gpib_search: String::new(),
             journal_enabled: false,
             journal_path: "reports/gpib_session.jsonl".to_string(),
+            gpib_scan_running: false,
+            gpib_scan_progress: (0, 0),
+            gpib_scan_max_pad: 30,
+            gpib_scan_probe_idn: true,
+            gpib_scan_hits: Vec::new(),
+            gpib_scan_template_form: EndpointFormState::default_calibrator(start_in_sim),
+            replay_file_path_text: String::new(),
+            precheck_summary: None,
             console_target_is_meter: matches!(flavor, AppFlavor::Study3458a),
             console_study_slot_idx: 0,
             console_custom_ep: EndpointFormState::default_meter(start_in_sim),
@@ -801,8 +854,10 @@ impl Cal5700App {
             cal72_pointer_over_plot: false,
             cal72_bottom_right_chart: 0,
             cal72_monitor_constant_key: "CAL72".to_string(),
+            cal72_const_search_filter: String::new(),
+            cal72_const_populated_only: false,
             cal72_file_browser_open: false,
-            cal72_browser_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            cal72_browser_dir: cal5700_transport::exe_base_dir(),
             cal72_deep_cache: None,
             web_security,
             shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim))),
@@ -1323,6 +1378,16 @@ impl Cal5700App {
         let store = UserProfilesStore::load_for_flavor(&path, self.flavor);
         self.profiles_path = Some(path);
         self.apply_loaded_store(store, force_sim, reload_engine_cal72);
+
+        let flight_log_path = resolve_app_path(Path::new(&format!(
+            "diagnostics/{}_flight_latest.jsonl",
+            self.flavor.bin_name()
+        )));
+        if let Some(parent) = flight_log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Enable process-wide always-on flight log next to executable
+        BusMonitor::set_global_flight_log_path(Some(flight_log_path));
     }
 
     pub fn persist_local_state(&mut self) {
@@ -1572,8 +1637,12 @@ impl Cal5700App {
     pub fn sync_config_from_forms(&mut self) {
         self.config.calibrator_endpoint = self.cal_ep_form.to_endpoint();
         self.config.meter_endpoint = self.meter_ep_form.to_endpoint();
+        self.config.meter_5790a_endpoint = (self.meter_5790a_enabled
+            || self.config.use_5790a_for_acv
+            || self.config.use_5790a_for_aci)
+            .then(|| self.meter_5790a_form.to_endpoint());
         self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(3, 120);
-        self.config.readings_per_point = self.config.readings_per_point.clamp(1, 2000);
+        self.config.readings_per_point = self.config.readings_per_point.clamp(1, 10_000_000);
         self.config.discard_first_readings = self
             .config
             .discard_first_readings
@@ -1602,29 +1671,34 @@ impl Cal5700App {
     }
 
     pub fn selected_phases(&self) -> Vec<CalibrationPhase> {
-        let mut phases = Vec::new();
-        if self.phase_preflight {
-            phases.push(CalibrationPhase::PreflightAndBackup);
+        match self.config.operation_mode {
+            OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
+                vec![
+                    CalibrationPhase::PreflightAndBackup,
+                    CalibrationPhase::PerformanceVerification,
+                ]
+            }
+            OperationMode::ArtifactAdjustment57xx => {
+                vec![
+                    CalibrationPhase::PreflightAndBackup,
+                    CalibrationPhase::ZeroCalibration,
+                    CalibrationPhase::ExternalArtifactCal,
+                ]
+            }
+            OperationMode::FullRangeAdjustment57xx => {
+                vec![
+                    CalibrationPhase::PreflightAndBackup,
+                    CalibrationPhase::RangeAdjustment,
+                ]
+            }
+            OperationMode::ArtifactAdjustment3458A => {
+                vec![CalibrationPhase::Meter3458AArtifactCal]
+            }
         }
-        if self.phase_zero {
-            phases.push(CalibrationPhase::ZeroCalibration);
-        }
-        if self.phase_ext_artifact {
-            phases.push(CalibrationPhase::ExternalArtifactCal);
-        }
-        if self.phase_wideband {
-            phases.push(CalibrationPhase::WidebandAndBoostCal);
-        }
-        if self.phase_range_adj {
-            phases.push(CalibrationPhase::RangeAdjustment);
-        }
-        if self.phase_verification {
-            phases.push(CalibrationPhase::PerformanceVerification);
-        }
-        if self.phase_meter_3458a_artifact {
-            phases.push(CalibrationPhase::Meter3458AArtifactCal);
-        }
-        phases
+    }
+
+    pub fn capture_full_debug_bundle(&mut self) -> Result<PathBuf, String> {
+        self.save_diagnostic_log_file()
     }
 
     /// Exports a complete plain-text diagnostic bundle (`.log`) containing app build info,
@@ -1636,21 +1710,29 @@ impl Cal5700App {
 
         let now = Utc::now();
         let ts_slug = now.format("%Y%m%d_%H%M%SZ");
-        let preferred_dir = match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                PathBuf::from(self.output_dir_text.trim())
+
+        let raw_dir = if self.flavor == AppFlavor::Study3458a {
+            let s = self.cal72_log_dir_text.trim();
+            if s.is_empty() {
+                "cal72_logs"
+            } else {
+                s
             }
-            AppFlavor::Study3458a => PathBuf::from(self.cal72_log_dir_text.trim()),
-        };
-        let out_dir = if !preferred_dir.as_os_str().is_empty()
-            && std::fs::create_dir_all(&preferred_dir).is_ok()
-        {
-            preferred_dir
         } else {
-            std::env::temp_dir()
+            let s = self.output_dir_text.trim();
+            if s.is_empty() {
+                "reports"
+            } else {
+                s
+            }
         };
+        let out_dir = resolve_app_path(Path::new(raw_dir));
+        if !out_dir.exists() {
+            let _ = std::fs::create_dir_all(&out_dir);
+        }
+
         let filename = format!("{}_debug_{ts_slug}.log", self.flavor.bin_name());
-        let out_path = out_dir.join(filename);
+        let out_path = out_dir.join(&filename);
 
         let mut buf = String::with_capacity(64 * 1024);
         let _ = writeln!(
@@ -1852,11 +1934,38 @@ impl Cal5700App {
         std::fs::write(&out_path, buf.as_bytes())
             .map_err(|e| format!("Failed writing diagnostic log {}: {e}", out_path.display()))?;
         self.last_saved_debug_log = Some(out_path.clone());
+
+        let ordered_bus: Vec<BusEvent> = self.bus_events.iter().rev().cloned().collect();
+        let os_arch = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
+        let bundle = cal5700_core::write_debug_capture_bundle(
+            self.flavor.bin_name(),
+            APP_VERSION_TAG,
+            APP_GIT_HASH,
+            &os_arch,
+            self.calibrator_state.as_ref(),
+            self.meter_state.as_ref(),
+            self.meter_5790a_state.as_ref(),
+            self.aborted_banner.as_ref().map(|(r, _)| r.as_str()),
+            &ordered_bus,
+        )
+        .map_err(|e| format!("Failed writing debug bundle: {e}"))?;
+
+        self.last_debug_bundle = Some(bundle);
+
         self.push_log(
             LogLevel::Success,
             format!("Saved diagnostic log file -> {}", out_path.display()),
         );
         Ok(out_path)
+    }
+
+    pub fn open_path_in_os_file_manager(path: &Path) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,\"{}\"", path.display()))
+                .spawn();
+        }
     }
 
     pub fn push_log(&mut self, level: LogLevel, msg: String) {
@@ -1871,7 +1980,11 @@ impl Cal5700App {
         let is_datron_flavor = self.flavor == AppFlavor::Datron4708;
         self.calibrator_state = Some(CalibratorLiveState {
             updated_at: Utc::now(),
-            model: CalibratorModel::Fluke5720A,
+            model: if is_datron_flavor {
+                CalibratorModel::Fluke5700A
+            } else {
+                CalibratorModel::Fluke5720A
+            },
             serial: if is_datron_flavor {
                 "Datron 4808".into()
             } else {
@@ -1884,12 +1997,12 @@ impl Cal5700App {
             },
             operate: true,
             high_voltage_active: false,
-            function: Some(CalFunction::DcVolts),
+            function: Some(cal5700_instruments::CalFunction::DcVolts),
             output_value: 10.0,
             output_unit: "V".into(),
             frequency_hz: 0.0,
             active_range: if is_datron_flavor {
-                "R6".into()
+                "10 V (R6)".into()
             } else {
                 "DC11V".into()
             },
@@ -1900,6 +2013,9 @@ impl Cal5700App {
             cal_switch_enabled: Some(true),
             cal_temp_c: if is_datron_flavor { None } else { Some(23.1) },
             last_fault: None,
+            state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
+            live_uncert_ppm: Some(3.5),
+            cur_post: "NORMAL".into(),
         });
         self.meter_state = Some(Meter3458ALiveState {
             updated_at: Utc::now(),
@@ -1915,14 +2031,33 @@ impl Cal5700App {
             spread_ppm: Some(0.24),
             internal_temp_c: Some(31.4),
             last_acal_temp_c: Some(31.2),
+            acv_mode: "SETACV SYNC".into(),
+            lfilter_on: false,
+            acband_hz: None,
+            ocomp_on: false,
+            delay_secs: None,
+            state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
         });
-        self.phase_status = (
-            Some(CalibrationPhase::RangeAdjustment),
-            "Range Adjust: DC11V (10 V) [3/23]".into(),
-            0.42,
-            true,
-        );
-        self.settling_countdown = Some(("DC22V (10 V)".into(), 2.4, 5.0));
+        if self.flavor == AppFlavor::Study3458a {
+            self.phase_status = (None, "Ready".into(), 0.0, false);
+            self.settling_countdown = None;
+        } else if is_datron_flavor {
+            self.phase_status = (
+                Some(CalibrationPhase::PerformanceVerification),
+                "Section 7 Verify: 10 V DCV (R6) [4/22]".into(),
+                0.42,
+                true,
+            );
+            self.settling_countdown = Some(("10 V DCV (R6)".into(), 2.4, 5.0));
+        } else {
+            self.phase_status = (
+                Some(CalibrationPhase::RangeAdjustment),
+                "Range Adjust: DC11V (10 V) [3/23]".into(),
+                0.42,
+                true,
+            );
+            self.settling_countdown = Some(("DC22V (10 V)".into(), 2.4, 5.0));
+        }
 
         let pre_vals = [
             10.000_215, 10.000_219, 10.000_222, 10.000_218, 10.000_224, 10.000_221, 10.000_225,
@@ -2337,23 +2472,54 @@ impl Cal5700App {
                     let cal72 = c0 * (1.0 + raw_ppm * 1e-6);
                     let n_jit = 1.0 + (((k * 13 + idx * 5) % 7) as f64 - 3.0) * 0.04;
                     let mut extra = BTreeMap::new();
-                    extra.insert(
-                        "CAL78_R10k".into(),
-                        0.999_842_10 * (1.0 + (0.011 * d - 0.14 * dt + jitter) * 1e-6),
-                    );
-                    extra.insert(
-                        "CAL79_R100k".into(),
-                        1.000_118_50 * (1.0 + (0.016 * d - 0.19 * dt + jitter) * 1e-6),
-                    );
-                    extra.insert(
-                        "CAL71_DCV1V".into(),
-                        1.000_045_20 * (1.0 + (raw_ppm * 0.94) * 1e-6),
-                    );
-                    extra.insert(
-                        "CAL70_DCV100mV".into(),
-                        0.999_964_80 * (1.0 + (raw_ppm * 0.92) * 1e-6),
-                    );
-                    extra.insert("CAL176_ACAL_TEMP".into(), temp_c - 0.06);
+                    for c_idx in 1..=253u16 {
+                        let canon = cal5700_core::canonical_constant_key_for_index(c_idx);
+                        let val = match c_idx {
+                            1 => r40k,
+                            2 => vref,
+                            3..=12 => ((c_idx as f64 - 7.5) * 1.2e-7) + dt * 2.0e-9,
+                            13..=48 => ((c_idx as f64 - 30.0) * 1.5e-4) + dt * 1.0e-5,
+                            49..=57 => ((c_idx as f64 - 53.0) * 2.0e-5) + dt * 4.0e-6,
+                            58..=60 => base_t,
+                            61 => 2048.0 + (idx as f64) * 3.0,
+                            62..=69 => ((c_idx as f64 - 65.0) * 1.0e-12) + dt * 2.0e-13,
+                            70 => 0.999_964_80 * (1.0 + (raw_ppm * 0.92) * 1e-6),
+                            71 => 1.000_045_20 * (1.0 + (raw_ppm * 0.94) * 1e-6),
+                            72 => cal72,
+                            73 => cal72 * 1.000_142,
+                            74 => cal72 * 0.999_918,
+                            75..=92 => {
+                                let base_g = 1.0 + ((c_idx as f64 - 83.0) * 18.5e-6);
+                                base_g * (1.0 + (0.013 * d - 0.16 * dt + jitter) * 1e-6)
+                            }
+                            93..=100 => {
+                                let base_i = 1.0 + ((c_idx as f64 - 96.5) * 24.0e-6);
+                                base_i * (1.0 + (0.018 * d - 0.21 * dt + jitter) * 1e-6)
+                            }
+                            101 | 102 => 128.0 + ((c_idx + idx as u16) % 9) as f64,
+                            103 => 1.000_210 * (1.0 + (raw_ppm * 0.85) * 1e-6),
+                            104 | 105 => 1.2e-12 * (1.0 + 0.02 * dt),
+                            106 => 10_000_120.0 * (1.0 - 3.5e-6 * dt),
+                            107..=112 => 1.0 + ((c_idx as f64 - 109.5) * 1.5e-5) + jitter * 1e-6,
+                            113..=174 => -1.20 + ((c_idx % 12) as f64) * 0.22 + jitter * 1e-6,
+                            175 => temp_c - 0.05,
+                            176 => temp_c - 0.06,
+                            177 => temp_c - 0.08,
+                            178..=204 => 2048.0 + ((c_idx % 17) as f64 - 8.0) * 6.0 + dt * 0.15,
+                            205..=221 => ((c_idx as f64 - 213.0) * 2.5e-5) + dt * 1.2e-6,
+                            222..=235 => {
+                                let base_ac = 1.0 + ((c_idx as f64 - 228.0) * 42.0e-6);
+                                base_ac * (1.0 + (0.022 * d - 0.31 * dt + jitter) * 1e-6)
+                            }
+                            236..=241 => ((c_idx as f64 - 238.5) * 3.0e-5) + dt * 1.5e-6,
+                            242..=245 => {
+                                1.000_012 * (1.0 + (0.010 * d - 0.12 * dt + jitter) * 1e-6)
+                            }
+                            246..=253 => 128.0 + ((c_idx - 246) as f64) * 7.0,
+                            _ => 1.0,
+                        };
+                        extra.insert(canon, val);
+                    }
                     extra.insert("CAL59_EXT_TEMP".into(), base_t);
                     samples.push(Cal72Sample {
                         timestamp_utc: t0 + chrono::Duration::hours((k as i64) * 6),
@@ -2391,6 +2557,56 @@ impl Cal5700App {
         self.cal72_selected_slot_idx = 2; // Focus SN18A U180 unit in findings/projections
         self.cal72_next_due_utc = Some(Utc::now() + chrono::Duration::minutes(214));
         self.cal72_status_text = "Background active — polled 4 units (10.0 d span)".into();
+
+        // Seed realistic 21-point (-10 V .. +10 V) multi-meter Linearity Sweep demo curve
+        {
+            let is_datron = self.flavor == AppFlavor::Datron4708;
+            let rng_tok = if is_datron { "R6" } else { "DC11V" };
+            self.service_linearity_ws.linearity.sweep.range_token = rng_tok.to_string();
+            let mut lin_pts = Vec::with_capacity(21);
+            for si in 0..21usize {
+                let pct = -100.0 + (si as f64) * 10.0;
+                let nom = (pct / 100.0) * 10.0;
+                let s_curve = 0.068 * (nom / 10.0 * std::f64::consts::PI).sin()
+                    - 0.019 * (2.0 * nom / 10.0 * std::f64::consts::PI).sin();
+                let aux_curve = -0.052 * (nom / 10.0 * std::f64::consts::PI).sin()
+                    + 0.015 * (nom / 10.0 * std::f64::consts::PI).cos();
+                let meas = nom + (s_curve + 0.35 * (nom / 10.0)) * 10.0 * 1e-6;
+                let aux_meas = nom + (aux_curve + 0.28 * (nom / 10.0)) * 10.0 * 1e-6;
+                lin_pts.push(cal5700_core::LinearityPointRecord {
+                    step_index: si,
+                    sweep_order_index: si,
+                    completed_at: Utc::now(),
+                    function: "DCV".to_string(),
+                    range_token: rng_tok.to_string(),
+                    pct_full_scale: pct,
+                    nominal: nom,
+                    unit: "V".to_string(),
+                    freq_hz: 0.0,
+                    measured_mean: meas,
+                    measured_median: meas,
+                    raw_error_ppm_fs: ((meas - nom) / 10.0) * 1e6,
+                    inl_residual_ppm_fs: s_curve,
+                    stdev_ppm_fs: 0.018 + ((si % 3) as f64) * 0.005,
+                    kept_samples: 12,
+                    discarded_samples: 4,
+                    meter_temp_c: Some(36.2 + (si as f64) * 0.01),
+                    env_temp_c: Some(23.14),
+                    env_rh_pct: Some(44.3),
+                    env_pressure_hpa: Some(1013.1),
+                    aux_readings: vec![cal5700_core::LinearityMeterReading {
+                        label: "HP 3458A #2 (HFL)".to_string(),
+                        measured_mean: aux_meas,
+                        raw_error_ppm_fs: ((aux_meas - nom) / 10.0) * 1e6,
+                        inl_residual_ppm_fs: aux_curve,
+                        stdev_ppm_fs: 0.015 + ((si % 2) as f64) * 0.004,
+                        meter_temp_c: Some(35.8),
+                    }],
+                });
+            }
+            cal5700_core::compute_best_fit_inl_ppm_fs(&mut lin_pts, 10.0);
+            self.service_linearity_ws.linearity.records = lin_pts;
+        }
 
         // Mirror seeded state into SharedWebSnapshot as well
         self.sync_shared_web_security();
@@ -2482,6 +2698,13 @@ impl Cal5700App {
                 PlotsPanel::OVERVIEW,
                 0,
                 "57xx_09_service_linearity_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::ServiceAndLinearity,
+                PlotsPanel::SAMPLES,
+                0,
+                "57xx_10_linearity_sweep_dark.png",
             ),
             (
                 ThemeMode::Dark,
@@ -2626,6 +2849,14 @@ impl Cal5700App {
                 0,
                 "3458a_11_web_and_service_dark.png",
             ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(0),
+                4,
+                false,
+                0,
+                "3458a_12_all_253_constants_dark.png",
+            ),
         ];
 
         let total_steps = match self.flavor {
@@ -2662,10 +2893,13 @@ impl Cal5700App {
                     cal57xx_plan
                 };
                 let (t_mode, ws_tab, p_tab, modal_kind, _) = active_plan[tour.step];
-                if ws_tab == WorkspaceTab::ServiceAndLinearity
-                    && self.flavor == AppFlavor::Datron4708
-                {
-                    self.service_linearity_ws.active_subtab = 1;
+                if ws_tab == WorkspaceTab::ServiceAndLinearity {
+                    self.service_linearity_ws.active_subtab =
+                        if self.flavor == AppFlavor::Datron4708 || p_tab == PlotsPanel::SAMPLES {
+                            1
+                        } else {
+                            0
+                        };
                 }
                 if self.theme_mode != t_mode {
                     self.theme_mode = t_mode;
@@ -2829,8 +3063,16 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::ServiceAndLinearity,
-                "4. Service & Linearity",
-                Some("CHK/INL".to_string()),
+                if self.flavor == AppFlavor::Datron4708 {
+                    "4. Linearity & Flatness"
+                } else {
+                    "4. Service & Linearity"
+                },
+                Some(if self.flavor == AppFlavor::Datron4708 {
+                    "INL".to_string()
+                } else {
+                    "CHK/INL".to_string()
+                }),
             ),
             (
                 WorkspaceTab::Vault,
@@ -3137,8 +3379,10 @@ impl Cal5700App {
 
         // 2. Calibration Instrument Bezels Deck (57xxCal & DatronCal)
         if self.flavor.is_calibrator_suite() {
-            egui::TopBottomPanel::top("instrument_deck")
-                .resizable(false)
+            egui::TopBottomPanel::top("cal_readout_deck")
+                .resizable(true)
+                .default_height(116.0)
+                .height_range(88.0..=280.0)
                 .frame(
                     Frame::NONE
                         .fill(pal.rail_bg)
@@ -3148,6 +3392,88 @@ impl Cal5700App {
                 .show(ctx, |ui| {
                     HeaderPanel::show_calibration_deck(self, ui, &pal);
                 });
+
+            if self.show_signal_path_strip {
+                egui::TopBottomPanel::top("signal_path_strip")
+                    .resizable(false)
+                    .frame(
+                        Frame::NONE
+                            .fill(pal.card_bg)
+                            .inner_margin(Margin::symmetric(14, 8))
+                            .stroke(Stroke::new(1.0_f32, pal.border)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            let (sense_txt, guard_txt) = if let Some(cs) = &self.calibrator_state {
+                                (
+                                    if cs.ext_sense {
+                                        "Sense: 4W"
+                                    } else {
+                                        "Sense: 2W"
+                                    },
+                                    if cs.ext_guard {
+                                        "Guard: Ext"
+                                    } else {
+                                        "Guard: Int"
+                                    },
+                                )
+                            } else {
+                                ("Sense: ?", "Guard: ?")
+                            };
+                            let (zin_txt, cond_txt) = if let Some(ms) = &self.meter_state {
+                                let is_high_z =
+                                    ms.active_function == "DCV" && ms.meter_range <= 10.0;
+                                let z = if is_high_z {
+                                    "Z_in: >10 GΩ"
+                                } else {
+                                    "Z_in: 10 MΩ"
+                                };
+                                let mut conds = vec!["AZERO"];
+                                if ms.ocomp_on {
+                                    conds.push("OCOMP");
+                                }
+                                if ms.lfilter_on {
+                                    conds.push("LFILTER");
+                                }
+                                (z, conds.join(" / "))
+                            } else {
+                                ("Z_in: ?", "Cond: ?".to_string())
+                            };
+
+                            let nplc_txt = if let Some(ms) = &self.meter_state {
+                                format!("ADC: {} NPLC", ms.nplc)
+                            } else {
+                                "ADC: ?".to_string()
+                            };
+
+                            ui.label(RichText::new("[Source HI/LO]").strong().color(pal.good));
+                            ui.label("->");
+                            ui.label(
+                                RichText::new(format!("[{} | {}]", sense_txt, guard_txt))
+                                    .strong()
+                                    .color(pal.accent_fg()),
+                            );
+                            ui.label("->");
+                            ui.label(
+                                RichText::new(format!("[3458A Front | {}]", zin_txt))
+                                    .strong()
+                                    .color(Color32::from_rgb(251, 191, 36)),
+                            );
+                            ui.label("->");
+                            ui.label(
+                                RichText::new(format!("[Cond: {}]", cond_txt))
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.label("->");
+                            ui.label(
+                                RichText::new(format!("[{}]", nplc_txt))
+                                    .strong()
+                                    .color(Color32::from_rgb(167, 243, 208)),
+                            );
+                        });
+                    });
+            }
         }
 
         // 3. Persistent Left Navigation Rail (never hijacked by plot subtabs!)
@@ -3156,8 +3482,9 @@ impl Cal5700App {
             AppFlavor::Study3458a => "drift_lab_rail",
         };
         egui::SidePanel::left(rail_id)
-            .resizable(false)
-            .exact_width(264.0)
+            .resizable(true)
+            .default_width(235.0)
+            .width_range(175.0..=620.0)
             .frame(
                 Frame::NONE
                     .fill(pal.rail_bg)
@@ -3165,9 +3492,69 @@ impl Cal5700App {
                     .stroke(Stroke::new(1.0_f32, pal.border)),
             )
             .show(ctx, |ui| {
-                ui.set_max_width(236.0);
+                ui.set_max_width(ui.available_width());
                 self.show_left_rail(ui, &pal);
             });
+
+        if self.show_pyvisa_drawer {
+            egui::TopBottomPanel::bottom("scpi_pyvisa_drawer")
+                .resizable(true)
+                .default_height(175.0)
+                .height_range(110.0..=360.0)
+                .frame(
+                    Frame::NONE
+                        .fill(pal.rail_bg)
+                        .inner_margin(Margin::symmetric(14, 8))
+                        .stroke(Stroke::new(1.0_f32, pal.border)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("SCPI / PyVISA Snippet Drawer")
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                self.show_pyvisa_drawer = false;
+                            }
+                            if ui.button("Copy Raw SCPI Commands").clicked() {
+                                let mut out = String::new();
+                                for ev in self.bus_events.iter().rev() {
+                                    if ev.direction == BusDirection::Tx {
+                                        out.push_str(&ev.payload);
+                                        out.push('\n');
+                                    }
+                                }
+                                ui.ctx().copy_text(out);
+                            }
+                            if ui.button("Copy Python (PyVISA) Script").clicked() {
+                                let mut out = String::new();
+                                out.push_str("import pyvisa\nrm = pyvisa.ResourceManager()\n");
+                                let ep_str = self.cal_ep_form.to_endpoint().bus_summary();
+                                out.push_str(&format!("inst = rm.open_resource('{}')\n", ep_str));
+                                for ev in self.bus_events.iter().rev() {
+                                    if ev.direction == BusDirection::Tx {
+                                        out.push_str(&format!(
+                                            "inst.write('{}')\n",
+                                            ev.payload.replace('\'', "\\'")
+                                        ));
+                                    }
+                                }
+                                ui.ctx().copy_text(out);
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for ev in self.bus_events.iter().rev() {
+                            if ev.direction == BusDirection::Tx {
+                                ui.label(RichText::new(&ev.payload).monospace());
+                            }
+                        }
+                    });
+                });
+        }
 
         // 4. Active Full-Screen Functional Page Content
         egui::CentralPanel::default()
@@ -3176,44 +3563,146 @@ impl Cal5700App {
                     .fill(pal.app_bg)
                     .inner_margin(Margin::symmetric(18, 12)),
             )
-            .show(ctx, |ui| match self.flavor {
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => match self.active_workspace {
-                    WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
-                    WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
-                    WorkspaceTab::GraphAndResults => {
-                        let avail_h = ui.available_height();
-                        let top_h = if self.plot_tab == PlotsPanel::OVERVIEW {
-                            252.0
-                        } else {
-                            (avail_h * 0.50).max(255.0)
-                        };
-                        ui.allocate_ui(egui::vec2(ui.available_width(), top_h), |ui| {
-                            PlotsPanel::show(self, ui, &pal);
+            .show(ctx, |ui| {
+                // STATUS BANNER
+                if let Some((reason, path)) = self.aborted_banner.clone() {
+                    ui.add_space(4.0);
+                    Frame::NONE
+                        .fill(pal.hv_danger.gamma_multiply(0.22))
+                        .stroke(Stroke::new(2.0_f32, pal.bad))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("⚠ ABORTED due to {reason}"))
+                                        .size(15.5)
+                                        .strong()
+                                        .color(pal.bad),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button(RichText::new("Dismiss").size(12.0)).clicked()
+                                        {
+                                            self.aborted_banner = None;
+                                        }
+                                        if let Some(ref bundle) = self.last_debug_bundle {
+                                            if ui
+                                                .button(
+                                                    RichText::new("Copy Summary for Redmine/IRC")
+                                                        .size(12.0),
+                                                )
+                                                .clicked()
+                                            {
+                                                ui.ctx()
+                                                    .copy_text(bundle.clipboard_summary.clone());
+                                            }
+                                        }
+                                        if ui
+                                            .button(
+                                                RichText::new("Capture Debug Bundle").size(12.0),
+                                            )
+                                            .clicked()
+                                        {
+                                            let _ = self.capture_full_debug_bundle();
+                                        }
+                                        if let Some(ref p) = path {
+                                            if ui
+                                                .button(
+                                                    RichText::new("Open Diagnostics Folder")
+                                                        .size(12.0),
+                                                )
+                                                .clicked()
+                                            {
+                                                Cal5700App::open_path_in_os_file_manager(p);
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                         });
-                        ui.add_space(10.0);
-                        ResultsPanel::show(self, ui, &pal);
-                    }
-                    WorkspaceTab::ServiceAndLinearity => {
-                        self.sync_config_from_forms();
-                        self.service_linearity_ws.show(
-                            ui,
-                            &pal,
-                            &self.config,
-                            &self.channels,
-                            self.calibrator_state.as_ref(),
-                            &self.completed_results,
-                            self.phase_status.3,
-                        );
-                    }
-                    WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
-                    WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
-                    WorkspaceTab::WebAndService => ServicePanel::show(self, ui, &pal),
-                },
-                AppFlavor::Study3458a => match self.drift_subview {
-                    DriftLabSubView::GpibBusMonitor => GpibMonitor::show(self, ui, &pal),
-                    DriftLabSubView::WebAndService => ServicePanel::show(self, ui, &pal),
-                    _ => Cal72MonitorPanel::show(self, ui, &pal),
-                },
+                    ui.add_space(8.0);
+                } else if self.phase_status.3 || self.cal72_active {
+                    ui.add_space(4.0);
+                    Frame::NONE
+                        .fill(pal.good.gamma_multiply(0.18))
+                        .stroke(Stroke::new(2.0_f32, pal.good))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            let detail = if self.phase_status.3 {
+                                &self.phase_status.1
+                            } else {
+                                &self.cal72_status_text
+                            };
+                            ui.label(
+                                RichText::new(format!("● RUNNING: {detail}"))
+                                    .size(15.5)
+                                    .strong()
+                                    .color(pal.good),
+                            );
+                        });
+                    ui.add_space(8.0);
+                }
+
+                match self.flavor {
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => match self.active_workspace {
+                        WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
+                        WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
+                        WorkspaceTab::GraphAndResults => {
+                            let default_top = if self.plot_tab == PlotsPanel::OVERVIEW {
+                                258.0
+                            } else {
+                                (ui.available_height() * 0.50).max(255.0)
+                            };
+                            egui::TopBottomPanel::top("graph_results_plot_split")
+                                .resizable(true)
+                                .default_height(default_top)
+                                .height_range(170.0..=720.0)
+                                .frame(Frame::NONE.inner_margin(Margin {
+                                    left: 0,
+                                    right: 0,
+                                    top: 0,
+                                    bottom: 6,
+                                }))
+                                .show_inside(ui, |ui| {
+                                    PlotsPanel::show(self, ui, &pal);
+                                });
+                            egui::CentralPanel::default()
+                                .frame(Frame::NONE.inner_margin(Margin {
+                                    left: 0,
+                                    right: 0,
+                                    top: 6,
+                                    bottom: 0,
+                                }))
+                                .show_inside(ui, |ui| {
+                                    ResultsPanel::show(self, ui, &pal);
+                                });
+                        }
+                        WorkspaceTab::ServiceAndLinearity => {
+                            self.sync_config_from_forms();
+                            self.service_linearity_ws.show(
+                                ui,
+                                &pal,
+                                &self.config,
+                                &self.channels,
+                                self.calibrator_state.as_ref(),
+                                self.meter_state.as_ref(),
+                                &self.completed_results,
+                                self.phase_status.3,
+                            );
+                        }
+                        WorkspaceTab::Vault => VaultPanel::show(self, ui, &pal),
+                        WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
+                        WorkspaceTab::WebAndService => ServicePanel::show(self, ui, &pal),
+                    },
+                    AppFlavor::Study3458a => match self.drift_subview {
+                        DriftLabSubView::GpibBusMonitor => GpibMonitor::show(self, ui, &pal),
+                        DriftLabSubView::WebAndService => ServicePanel::show(self, ui, &pal),
+                        _ => Cal72MonitorPanel::show(self, ui, &pal),
+                    },
+                }
             });
 
         // 5. Interactive Vector Wiring, Safety, and System/Web/PIN Configuration Modals
@@ -3261,9 +3750,11 @@ impl Cal5700App {
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s),
             EngineEvent::MeterState(s) => self.meter_state = Some(s),
+            EngineEvent::Meter5790AState(s) => self.meter_5790a_state = Some(s),
             EngineEvent::BenchDisconnected => {
                 self.calibrator_state = None;
                 self.meter_state = None;
+                self.meter_5790a_state = None;
                 self.settling_countdown = None;
                 self.phase_status = (None, "Disconnected (Local)".into(), 0.0, false);
             }
@@ -3378,9 +3869,47 @@ impl Cal5700App {
                 self.push_log(LogLevel::Success, msg);
             }
             EngineEvent::CampaignFinished { summary, .. } => {
+                if self.aborted_banner.is_none() {
+                    if !self.config.operation_mode.writes_nvm() {
+                        self.calibration_completed_in_session = true;
+                    }
+                    self.phase_status.3 = false;
+                    self.phase_status.1 = summary;
+                    self.settling_countdown = None;
+                }
+            }
+            EngineEvent::CampaignAborted {
+                reason,
+                auto_bundle_path,
+            } => {
+                self.aborted_banner = Some((reason.clone(), auto_bundle_path));
+                self.phase_status.0 = None;
+                self.phase_status.1 = format!("ABORTED due to {reason}");
                 self.phase_status.3 = false;
-                self.phase_status.1 = summary;
                 self.settling_countdown = None;
+            }
+            EngineEvent::InstrumentStateUnknown { target, reason } => {
+                if target == "calibrator" || target == "all" {
+                    if let Some(ref mut c) = self.calibrator_state {
+                        c.state_certainty = HardwareStateCertainty::Unknown {
+                            reason: reason.clone(),
+                        };
+                    } else {
+                        self.calibrator_unknown_reason = Some(reason.clone());
+                    }
+                }
+                if target == "meter_3458a" || target == "all" {
+                    if let Some(ref mut m) = self.meter_state {
+                        m.state_certainty = HardwareStateCertainty::Unknown {
+                            reason: reason.clone(),
+                        };
+                    }
+                }
+                if target == "meter_5790a" || target == "all" {
+                    if let Some(ref mut m) = self.meter_5790a_state {
+                        m.state_certainty = HardwareStateCertainty::Unknown { reason };
+                    }
+                }
             }
             EngineEvent::Cal72SessionLoaded {
                 config,
@@ -3496,6 +4025,26 @@ impl Cal5700App {
                         Some((false, format!("{context} failed: {message}"), Vec::new()));
                 }
                 self.push_log(LogLevel::Error, format!("{context}: {message}"));
+            }
+            EngineEvent::GpibScanProgress {
+                current_pad,
+                end_pad,
+                latest_hit,
+            } => {
+                self.gpib_scan_progress = (current_pad, end_pad);
+                if let Some(hit) = latest_hit {
+                    self.gpib_scan_hits.push(hit);
+                }
+            }
+            EngineEvent::GpibScanCompleted { hits, error } => {
+                self.gpib_scan_running = false;
+                self.gpib_scan_hits = hits;
+                if let Some(e) = error {
+                    self.push_log(LogLevel::Error, format!("GPIB Scan failed: {}", e));
+                }
+            }
+            EngineEvent::PrecheckCompleted { ok, summary_lines } => {
+                self.precheck_summary = Some((ok, summary_lines));
             }
         }
     }

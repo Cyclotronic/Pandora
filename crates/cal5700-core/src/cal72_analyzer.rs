@@ -472,7 +472,9 @@ pub fn analyze_slot_deep(
     } else {
         spec.constant_key.trim()
     };
-    let active_key = if samples.iter().any(|s| s.constant_value(req_key).is_some()) {
+    let active_key = if crate::cal72_monitor::is_known_constant_key(req_key)
+        || samples.iter().any(|s| s.constant_value(req_key).is_some())
+    {
         req_key.to_string()
     } else {
         "CAL72".to_string()

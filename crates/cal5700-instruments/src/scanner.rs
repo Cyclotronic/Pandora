@@ -1,0 +1,183 @@
+//! Non-invasive GPIB bus scanner (`PAD 1..=30`) for discovering HP 3458A (including units with
+//! dark/dead VFD displays) and optional SCPI instruments (`*IDN?`) on any configured gateway.
+
+use cal5700_transport::{EndpointConfig, TransportHub, WriteGateMode};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GpibScannedKind {
+    Hp3458A,
+    Fluke57xx,
+    Fluke5790A,
+    Datron4708Or4808,
+    OtherScpi,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpibScanHit {
+    pub pad: u8,
+    pub endpoint: EndpointConfig,
+    pub kind: GpibScannedKind,
+    pub id_string: String,
+    pub firmware_or_rev: String,
+    pub temp_c: Option<f64>,
+    pub response_ms: u64,
+}
+
+/// Rewrites `template` to address GPIB Primary Address `pad` on the same gateway/interface.
+pub fn endpoint_with_pad(template: &EndpointConfig, pad: u8) -> EndpointConfig {
+    let mut ep = template.clone();
+    match &mut ep {
+        EndpointConfig::Visa { resource } => {
+            let parts: Vec<&str> = resource.split("::").collect();
+            if resource.to_ascii_uppercase().starts_with("TCPIP") && parts.len() >= 3 {
+                if let Some((bus, _old_pad)) = parts[2].split_once(',') {
+                    let tail = if parts.len() > 3 {
+                        format!("::{}", parts[3..].join("::"))
+                    } else {
+                        "::INSTR".to_string()
+                    };
+                    *resource = format!("{}::{}::{bus},{pad}{tail}", parts[0], parts[1]);
+                }
+            } else if parts.len() >= 2 {
+                let tail = if parts.len() > 2 {
+                    format!("::{}", parts[2..].join("::"))
+                } else {
+                    "::INSTR".to_string()
+                };
+                *resource = format!("{}::{pad}{tail}", parts[0]);
+            }
+        }
+        EndpointConfig::PrologixEthernet { pad: p, .. }
+        | EndpointConfig::PrologixUsb { pad: p, .. }
+        | EndpointConfig::Vxi11Lan { pad: p, .. }
+        | EndpointConfig::Simulated { pad: p, .. } => {
+            *p = pad;
+        }
+    }
+    ep
+}
+
+/// Scans `start_pad..=end_pad` in the least invasive order:
+/// 1. Interrogates `END ALWAYS; ID?` to detect HP 3458A multimeters (without halting active runs
+///    or touching NVRAM, and reading `REV?` + `TEMP?` if `HP3458A` answers).
+/// 2. Optionally (when `probe_scpi_idn == true`) interrogates `*IDN?` on addresses that did not
+///    reply `HP3458A` to identify Fluke 5700A/5720A/5730A, Fluke 5790A, or other IEEE-488.2 gear.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_gpib_bus<F>(
+    hub: &TransportHub,
+    base_endpoint: &EndpointConfig,
+    start_pad: u8,
+    end_pad: u8,
+    probe_scpi_idn: bool,
+    per_pad_timeout: Duration,
+    cancel: &Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Vec<GpibScanHit>
+where
+    F: FnMut(u8, u8, Option<&GpibScanHit>),
+{
+    let lo = start_pad.clamp(1, 30);
+    let hi = end_pad.clamp(lo, 30);
+    let t = per_pad_timeout.clamp(Duration::from_millis(150), Duration::from_secs(5));
+    let mut hits = Vec::new();
+
+    for pad in lo..=hi {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let ep = endpoint_with_pad(base_endpoint, pad);
+        let mut found: Option<GpibScanHit> = None;
+
+        if let Ok(mut sess) = hub.open_session_with_timeout(
+            &format!("scan_pad_{pad}"),
+            ep.clone(),
+            WriteGateMode::ReadOnly,
+            t,
+        ) {
+            let t0 = Instant::now();
+            if let Ok(id_raw) = sess.query("END ALWAYS; ID?", t) {
+                let id_clean = id_raw.trim();
+                if id_clean.to_ascii_uppercase().contains("3458A") {
+                    let elapsed_ms = t0.elapsed().as_millis() as u64;
+                    let rev = sess
+                        .query("REV?", t)
+                        .ok()
+                        .map(|s| {
+                            s.trim()
+                                .strip_prefix("REV ")
+                                .unwrap_or(s.trim())
+                                .trim()
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    let temp_c = sess.query("TEMP?", t).ok().and_then(|s| {
+                        s.trim()
+                            .strip_prefix("TEMP ")
+                            .unwrap_or(s.trim())
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                    });
+                    let _ = sess.go_local();
+                    found = Some(GpibScanHit {
+                        pad,
+                        endpoint: ep.clone(),
+                        kind: GpibScannedKind::Hp3458A,
+                        id_string: id_clean.to_string(),
+                        firmware_or_rev: rev,
+                        temp_c,
+                        response_ms: elapsed_ms,
+                    });
+                }
+            }
+
+            if found.is_none() && probe_scpi_idn && !cancel.load(Ordering::Relaxed) {
+                let _ = sess.clear();
+                let t1 = Instant::now();
+                if let Ok(idn_raw) = sess.query("*IDN?", t) {
+                    let idn = idn_raw.trim();
+                    if !idn.is_empty() {
+                        let elapsed_ms = t1.elapsed().as_millis() as u64;
+                        let up = idn.to_ascii_uppercase();
+                        let kind = if up.contains("5790A") {
+                            GpibScannedKind::Fluke5790A
+                        } else if up.contains("5700") || up.contains("5720") || up.contains("5730")
+                        {
+                            GpibScannedKind::Fluke57xx
+                        } else if up.contains("3458A") {
+                            GpibScannedKind::Hp3458A
+                        } else {
+                            GpibScannedKind::OtherScpi
+                        };
+                        let fw = idn
+                            .split(',')
+                            .nth(3)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default();
+                        let _ = sess.go_local();
+                        found = Some(GpibScanHit {
+                            pad,
+                            endpoint: ep.clone(),
+                            kind,
+                            id_string: idn.to_string(),
+                            firmware_or_rev: fw,
+                            temp_c: None,
+                            response_ms: elapsed_ms,
+                        });
+                    }
+                }
+            }
+        }
+
+        on_progress(pad, hi, found.as_ref());
+        if let Some(h) = found {
+            hits.push(h);
+        }
+    }
+
+    hits
+}

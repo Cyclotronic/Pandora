@@ -92,6 +92,7 @@ pub fn parse_idn(idn: &str) -> Result<(CalibratorModel, String, String), String>
         return Err("Invalid IDN string".to_string());
     }
     let model = match parts[1].trim() {
+        "5700A/EP" | "5700A EP" => CalibratorModel::Fluke5700Aep,
         "5700A" => CalibratorModel::Fluke5700A,
         "5720A" => CalibratorModel::Fluke5720A,
         "5730A" => CalibratorModel::Fluke5730A,

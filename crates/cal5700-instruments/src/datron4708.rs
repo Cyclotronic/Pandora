@@ -50,12 +50,13 @@ impl DatronModel {
         }
     }
 
-    /// Detects `Datron4808` (`890088`) vs `Datron4708` (`890077`) from the `V3=` firmware string.
+    /// Detects `Datron4808` (`890088` / `890198`) vs `Datron4708` (`890077`) from the `V3=` firmware string.
     pub fn from_firmware_v3(v3_reply: &str) -> Self {
         let s = v3_reply.trim();
         if s.contains("890077") || s.contains("4708") {
             Self::Datron4708
         } else {
+            // Includes Wavetek/Datron 4808 firmware families (`890088`, `890198`, `4808`) and default fallback.
             Self::Datron4808
         }
     }
@@ -146,6 +147,63 @@ impl DatronFunction {
                     CalFunction::Resistance2W
                 }
             }
+        }
+    }
+
+    /// Formats a Datron `(function, range_code)` pair into a human-readable metrology range label
+    /// such as `"10 V (R6)"`, `"100 mA (R4)"`, or `"10 kΩ (R5)"`.
+    pub fn format_range_human(
+        self,
+        range_code: u8,
+        autorange: bool,
+        res_base: DatronResistanceRangeBase,
+    ) -> String {
+        let r_tag = if autorange {
+            format!("r{range_code}")
+        } else {
+            format!("R{range_code}")
+        };
+        let nom = match self {
+            Self::DcVolts => match range_code {
+                1 => Some("100 µV"),
+                2 => Some("1 mV"),
+                3 => Some("10 mV"),
+                4 => Some("100 mV"),
+                5 => Some("1 V"),
+                6 => Some("10 V"),
+                7 => Some("100 V"),
+                8 => Some("1000 V"),
+                _ => None,
+            },
+            Self::AcVolts => match range_code {
+                2 => Some("1 mV"),
+                3 => Some("10 mV"),
+                4 => Some("100 mV"),
+                5 => Some("1 V"),
+                6 => Some("10 V"),
+                7 => Some("100 V"),
+                8 => Some("1000 V"),
+                _ => None,
+            },
+            Self::DcCurrent | Self::AcCurrent => match range_code {
+                1 => Some("100 µA"),
+                2 => Some("1 mA"),
+                3 => Some("10 mA"),
+                4 => Some("100 mA"),
+                5 => Some("1 A"),
+                6 => Some("10 A"),
+                _ => None,
+            },
+            Self::Resistance => match res_base.nominal_ohms_for_range_code(range_code) {
+                Some(v) if v < 999.0 => return format!("{v:.0} Ω ({r_tag})"),
+                Some(v) if v < 999_000.0 => return format!("{:.0} kΩ ({r_tag})", v / 1.0e3),
+                Some(v) => return format!("{:.0} MΩ ({r_tag})", v / 1.0e6),
+                None => None,
+            },
+        };
+        match nom {
+            Some(lbl) => format!("{lbl} ({r_tag})"),
+            None => r_tag,
         }
     }
 }
@@ -754,15 +812,36 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         parse_datron_value_and_legend(&raw)
     }
 
-    /// Safe non-SCPI identification: configures `K0L0Q2=` (`CR+LF+EOI`, scientific + legend, SRQ off)
-    /// and queries `V3=` (firmware part/issue), `V2=` (status word), and `X8=` (16-char cal stamp).
-    /// Never sends `*IDN?`!
+    fn is_simulated(&self) -> bool {
+        matches!(
+            self.session.endpoint(),
+            cal5700_transport::EndpointConfig::Simulated { .. }
+        )
+    }
+
+    fn write_single_r2d2(&mut self, token_eq: &str) -> Result<(), DatronError> {
+        self.session.write(token_eq, self.timeout)?;
+        if !self.is_simulated() {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
+    }
+
+    fn init_framing_single_tokens(&mut self) -> Result<DatronStbDecoded, DatronError> {
+        self.write_single_r2d2("K0=")?;
+        self.write_single_r2d2("L0=")?;
+        self.write_single_r2d2("Q2=")?;
+        self.verify_stb_clean("K0=/L0=/Q2= framing init")
+    }
+
+    /// Safe non-SCPI identification: configures `K0=`, `L0=`, `Q2=` individually (`CR+LF+EOI`,
+    /// scientific + legend, SRQ off) and queries `V3=` (firmware part/issue), `V2=` (status word),
+    /// and `X8=` (16-char cal stamp). Never sends `*IDN?` or chained R2D2 writes!
     pub fn identify(&mut self) -> Result<DatronIdentity, DatronError> {
         if self.session.is_desync_suspected() {
             self.session.clear()?;
         }
-        self.session.write("K0L0Q2=", self.timeout)?;
-        let stb = self.verify_stb_clean("K0L0Q2= framing init")?;
+        let stb = self.init_framing_single_tokens()?;
 
         let v3_raw = self.session.query("V3=", self.timeout)?;
         let firmware_v3 = v3_raw.trim().to_string();
@@ -787,7 +866,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
     /// Places the Datron standard into `O0=` (Output OFF / Standby) and verifies `O0` via `V2=`.
     pub fn standby(&mut self) -> Result<DatronStatusWord, DatronError> {
-        self.session.write("O0=", self.timeout)?;
+        self.write_single_r2d2("O0=")?;
         let status = self.query_status_v2()?;
         if status.operate {
             return Err(DatronError::Protocol(format!(
@@ -798,128 +877,150 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         Ok(status)
     }
 
-    /// Safely in `O0` standby, probes `O0F4R2V0=` then `O0F4R1V0=` (checking `serial_poll()` bit 7
-    /// and `V0=` decade magnitude) to auto-detect whether `10 Ω..100 MΩ` map to `R2..R9` or `R1..R8`.
+    /// Safely in `O0` standby, selects `F4=`, `R2=` and queries `V0=` to detect whether
+    /// `10 Ω..100 MΩ` map to `R2..R9` (`R2` ≈ `10 Ω`) or `R1..R8` (`R2` ≈ `100 Ω`).
+    /// Never probes `R1` when `R2` already resolves the decade (avoiding timeouts on `R2..R9` 4808 units!).
     pub fn detect_resistance_range_base(
         &mut self,
     ) -> Result<DatronResistanceRangeBase, DatronError> {
         self.standby()?;
 
-        // Probe 1: `O0F4R2V0=` (valid on both R2..R9 -> ~10 Ω and R1..R8 -> ~100 Ω).
-        self.session.write("O0F4R2V0=", self.timeout)?;
+        self.write_single_r2d2("F4=")?;
+        self.write_single_r2d2("R2=")?;
         let stb_r2 = self.serial_poll()?;
-        let mut r2_ohms: Option<f64> = None;
-        if !stb_r2.syntax_or_option_error {
-            match self.session.read_to_eoi(self.timeout) {
-                Ok(v0_str) => {
-                    if let Ok((val, _)) = parse_datron_value_and_legend(&v0_str) {
-                        r2_ohms = Some(val.abs());
-                    }
-                }
-                Err(_) => {
-                    self.session.clear()?;
-                }
-            }
-        } else {
-            self.session.clear()?;
-        }
-
-        // Probe 2: `O0F4R1V0=` (rejected with STB bit 7 on R2..R9 units; returns ~10 Ω on R1..R8 units).
-        self.session.write("O0F4R1V0=", self.timeout)?;
-        let stb_r1 = self.serial_poll()?;
-        let base = if stb_r1.syntax_or_option_error {
-            // Clear syntax error latch and leave unit cleanly in O0 standby without a read timeout.
-            self.session.clear()?;
-            DatronResistanceRangeBase::R2ToR9
-        } else {
-            match self.session.read_to_eoi(self.timeout) {
-                Ok(v0_r1_str) => {
-                    let (r1_val, _) = parse_datron_value_and_legend(&v0_r1_str)?;
-                    if (5.0..=20.0).contains(&r1_val.abs()) {
+        let base = if !stb_r2.syntax_or_option_error && !stb_r2.error_mode {
+            match self.session.query("V0=", self.timeout) {
+                Ok(v0_str) => match parse_datron_value_and_legend(&v0_str) {
+                    Ok((val, _)) if (50.0..=200.0).contains(&val.abs()) => {
                         DatronResistanceRangeBase::R1ToR8
-                    } else if let Some(r2) = r2_ohms {
-                        if (50.0..=200.0).contains(&r2) {
-                            DatronResistanceRangeBase::R1ToR8
-                        } else {
-                            DatronResistanceRangeBase::R2ToR9
-                        }
-                    } else {
-                        DatronResistanceRangeBase::R2ToR9
                     }
-                }
+                    Ok(_) => DatronResistanceRangeBase::R2ToR9,
+                    Err(_) => DatronResistanceRangeBase::R2ToR9,
+                },
                 Err(_) => {
                     self.session.clear()?;
+                    let _ = self.init_framing_single_tokens();
                     DatronResistanceRangeBase::R2ToR9
                 }
             }
+        } else {
+            self.session.clear()?;
+            let _ = self.init_framing_single_tokens();
+            DatronResistanceRangeBase::R2ToR9
         };
 
-        // Restore clean `O0` DCV `10 V` standby state.
-        self.session.write("O0F0R6=", self.timeout)?;
-        let _ = self.verify_stb_clean("restore O0F0R6= after F4 probe")?;
+        // Restore clean `O0` DCV `10 V` standby state using individual commands.
+        self.write_single_r2d2("O0=")?;
+        self.write_single_r2d2("F0=")?;
+        self.write_single_r2d2("R6=")?;
+        let _ = self.verify_stb_clean("restore O0=/F0=/R6= after F4 probe")?;
         self.resistance_base = Some(base);
         Ok(base)
     }
 
     /// Programs function, range, sense (`S0`/`S1`), guard (`G0`/`G1`), amplitude (`M` or `A0..A2`),
-    /// and frequency (`H`), executes the two-step `O1=` sequence when HV (`> 110 V` DC or `> 75 V` AC),
-    /// verifies `V2=` & `serial_poll()`, and returns the actual `V0=` readback (including true
-    /// calibrated cardinal resistance in `F4`!).
+    /// and frequency (`H`) using strictly unchained individual `=` commands (required by 4808 firmware),
+    /// executes `O1=` in its own bus transaction after setup, verifies `V2=` & `serial_poll()`,
+    /// and returns the actual `V0=` readback (including true calibrated cardinal resistance in `F4`!).
     pub fn program_and_verify_output(
         &mut self,
         req: &DatronOutputRequest,
     ) -> Result<DatronVerifiedOutput, DatronError> {
         let two_step_hv = req.engage_output && req.requires_two_step_hv();
 
-        let mut setup = String::with_capacity(48);
-        setup.push_str("O0");
-        setup.push_str(if req.remote_guard { "G1" } else { "G0" });
-        setup.push_str(if req.override_hv_delay { "D1" } else { "D0" });
-        setup.push_str(&format!("F{}R{}", req.function.code(), req.range_code));
-
+        // Pre-validate the full logical state against WriteGate safety envelopes BEFORE touching the bus!
+        let mut gate_preview = format!("O0F{}R{}", req.function.code(), req.range_code);
         if let Some(card) = req.cardinal {
             if card > 2 {
                 return Err(DatronError::InvalidParameter(format!(
                     "invalid Datron cardinal code A{card}"
                 )));
             }
-            setup.push_str(&format!("A{card}"));
+            gate_preview.push_str(&format!("A{card}"));
         } else if let Some(amp) = req.amplitude {
             if !amp.is_finite() {
                 return Err(DatronError::InvalidParameter(
                     "non-finite Datron amplitude".into(),
                 ));
             }
-            setup.push_str(&format!("M{}", format_datron_sci(amp)));
+            gate_preview.push_str(&format!("M{}", format_datron_sci(amp)));
         } else if req.function == DatronFunction::Resistance {
-            setup.push_str("A1");
+            gate_preview.push_str("A1");
         }
-
-        setup.push_str(if req.remote_sense { "S1" } else { "S0" });
-
         if let Some(freq) = req.frequency_hz {
             if !freq.is_finite() || freq <= 0.0 {
                 return Err(DatronError::InvalidParameter(format!(
                     "invalid Datron AC frequency `{freq}` Hz"
                 )));
             }
-            setup.push_str(&format!("H{freq:.3}"));
+            gate_preview.push_str(&format!("H{freq:.1}"));
+        }
+        gate_preview.push('=');
+        cal5700_transport::gate::check_gate(&gate_preview, self.session.gate_mode())?;
+
+        // 1. Enter O0 standby first as an individual command
+        self.write_single_r2d2("O0=")?;
+
+        // 2. Guard & HV delay override (only when non-default or explicitly requested)
+        if req.remote_guard {
+            self.write_single_r2d2("G1=")?;
+        }
+        if req.override_hv_delay {
+            self.write_single_r2d2("D1=")?;
         }
 
-        if req.engage_output && !two_step_hv {
-            setup.push_str("O1");
+        // 3. Function & Range as individual commands
+        self.write_single_r2d2(&format!("F{}=", req.function.code()))?;
+        self.write_single_r2d2(&format!("R{}=", req.range_code))?;
+
+        // 4. Cardinal (`A0..A2`) or Amplitude (`M<sci>`) as individual command
+        if let Some(card) = req.cardinal {
+            self.write_single_r2d2(&format!("A{card}="))?;
+        } else if let Some(amp) = req.amplitude {
+            self.write_single_r2d2(&format!("M{}=", format_datron_sci(amp)))?;
+        } else if req.function == DatronFunction::Resistance {
+            self.write_single_r2d2("A1=")?;
         }
-        setup.push('=');
 
-        self.session.write(&setup, self.timeout)?;
-        let mut stb = self.verify_stb_clean(&setup)?;
-
-        if two_step_hv {
-            self.session.write("O1=", self.timeout)?;
-            stb = self.verify_stb_clean("O1= two-step HV engage")?;
+        // 5. Frequency (`H<hz>=`) for AC functions
+        if let Some(freq) = req.frequency_hz {
+            if matches!(
+                req.function,
+                DatronFunction::AcVolts | DatronFunction::AcCurrent
+            ) {
+                self.write_single_r2d2(&format!("H{freq:.1}="))?;
+            }
         }
 
-        let status = self.query_status_v2()?;
+        // 6. Local/Remote Sense (`S0=` required on Current and on DCV/ACV <= 100 mV `R1..R4`)
+        let allow_s1 = match req.function {
+            DatronFunction::Resistance => true,
+            DatronFunction::DcVolts | DatronFunction::AcVolts => req.range_code >= 5,
+            DatronFunction::DcCurrent | DatronFunction::AcCurrent => false,
+        };
+        let eff_sense = req.remote_sense && allow_s1;
+        self.write_single_r2d2(if eff_sense { "S1=" } else { "S0=" })?;
+
+        let mut stb = self.verify_stb_clean(&gate_preview)?;
+
+        // 7. Engage `O1=` as its own dedicated command transaction
+        if req.engage_output {
+            if two_step_hv && !req.override_hv_delay && !self.is_simulated() {
+                std::thread::sleep(Duration::from_millis(3200));
+            }
+            self.write_single_r2d2("O1=")?;
+            stb = self.verify_stb_clean("O1= output engage")?;
+        }
+
+        let mut status = self.query_status_v2()?;
+        // On 4808 hardware with `D0` safety delay active on >=10 V / HV ranges, re-assert `O1=` after delay if still `O0`
+        if req.engage_output && !status.operate && !self.is_simulated() {
+            std::thread::sleep(Duration::from_millis(3200));
+            self.write_single_r2d2("O1=")?;
+            stb = self.verify_stb_clean("O1= post-delay engage")?;
+            status = self.query_status_v2()?;
+        }
+
         if status.function != req.function {
             return Err(DatronError::Protocol(format!(
                 "Datron function mismatch: expected {:?}, got {:?} (V2={})",
@@ -1016,13 +1117,18 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
         let mut entries = Vec::with_capacity(38);
         for &(func, ranges) in groups {
+            self.write_single_r2d2("O0=")?;
+            self.write_single_r2d2(&format!("F{}=", func.code()))?;
             for &r in ranges {
-                let sel_cmd = format!("O0F{}R{r}=", func.code());
-                self.session.write(&sel_cmd, self.timeout)?;
+                let sel_cmd = format!("R{r}=");
+                self.write_single_r2d2(&sel_cmd)?;
                 let stb = self.serial_poll()?;
-                if stb.syntax_or_option_error {
-                    // Uninstalled optional range (e.g. Opt 60 10A not fitted): clear and skip cleanly.
+                if stb.syntax_or_option_error || stb.error_mode {
+                    // Uninstalled optional range (e.g. Opt 60 10A not fitted): clear, restore framing, and skip cleanly.
                     self.session.clear()?;
+                    let _ = self.init_framing_single_tokens();
+                    self.write_single_r2d2("O0=")?;
+                    self.write_single_r2d2(&format!("F{}=", func.code()))?;
                     continue;
                 }
 
@@ -1048,9 +1154,11 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
         }
 
-        // Restore safe `O0` DCV `10 V` standby.
-        self.session.write("O0F0R6=", self.timeout)?;
-        let _ = self.verify_stb_clean("restore O0F0R6= after cal store backup")?;
+        // Restore safe `O0` DCV `10 V` standby using individual commands.
+        self.write_single_r2d2("O0=")?;
+        self.write_single_r2d2("F0=")?;
+        self.write_single_r2d2("R6=")?;
+        let _ = self.verify_stb_clean("restore O0=/F0=/R6= after cal store backup")?;
 
         let sha256_hex = DatronCalBackupManifest::compute_canonical_sha256(
             id.model,
@@ -1080,10 +1188,12 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     ) -> Result<DatronAutocalStepResult, DatronError> {
         match step {
             DatronAutocalStepRequest::EnableCalMode => {
-                self.session.write("O0W1=", self.timeout)?;
+                self.write_single_r2d2("O0=")?;
+                self.write_single_r2d2("W1=")?;
                 let stb = self.serial_poll()?;
                 if stb.syntax_or_option_error {
                     self.session.clear()?;
+                    let _ = self.init_framing_single_tokens();
                     return Err(DatronError::CalSwitchLocked(
                         "W1= rejected (verify rear RUN / CALIBRATION ENABLE keyswitch is in ENABLE)"
                             .into(),
@@ -1108,11 +1218,11 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             DatronAutocalStepRequest::MasterStandardTransfer { true_10v_reference } => {
                 self.ensure_w1_active()?;
                 if let Some(ref_v) = *true_10v_reference {
-                    let set_cmd = format!("M{}C1=", format_datron_sci(ref_v));
-                    self.session.write(&set_cmd, self.timeout)?;
-                    let _ = self.verify_stb_clean("M<10V>C1= master ref SET")?;
+                    self.write_single_r2d2(&format!("M{}=", format_datron_sci(ref_v)))?;
+                    self.write_single_r2d2("C1=")?;
+                    let _ = self.verify_stb_clean("M<10V>= / C1= master ref SET")?;
                 }
-                self.session.write("C2=", self.timeout)?;
+                self.write_single_r2d2("C2=")?;
                 let stb = self.verify_stb_clean("C2= STD master reference transfer")?;
                 let status_v2 = self.query_status_v2()?;
                 let x2 = strip_cr_lf(&self.session.query("X2=", self.timeout)?).to_string();
@@ -1183,12 +1293,12 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 let _ = self.program_and_verify_output(&req)?;
 
                 if let Some(std_val) = *true_standard_value {
-                    let set_cmd = format!("M{}C1=", format_datron_sci(std_val));
-                    self.session.write(&set_cmd, self.timeout)?;
-                    let _ = self.verify_stb_clean("M<std>C1= SET non-nominal standard")?;
+                    self.write_single_r2d2(&format!("M{}=", format_datron_sci(std_val)))?;
+                    self.write_single_r2d2("C1=")?;
+                    let _ = self.verify_stb_clean("M<std>= / C1= SET non-nominal standard")?;
                 }
 
-                self.session.write("C0=", self.timeout)?;
+                self.write_single_r2d2("C0=")?;
                 let stb = self.verify_stb_clean("C0= CAL gain trigger")?;
                 let x1 = strip_cr_lf(&self.session.query("X1=", self.timeout)?).to_string();
                 let status_v2 = self.standby()?;
@@ -1206,11 +1316,13 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
             DatronAutocalStepRequest::DcLinearity { range_code, coarse } => {
                 self.ensure_w1_active()?;
-                let sel = format!("O0F0R{range_code}=");
-                self.session.write(&sel, self.timeout)?;
+                self.write_single_r2d2("O0=")?;
+                self.write_single_r2d2("F0=")?;
+                let sel = format!("R{range_code}=");
+                self.write_single_r2d2(&sel)?;
                 let _ = self.verify_stb_clean(&sel)?;
                 let trig = if *coarse { "C4=" } else { "C5=" };
-                self.session.write(trig, self.timeout)?;
+                self.write_single_r2d2(trig)?;
                 let stb = self.verify_stb_clean(trig)?;
                 let x5 = strip_cr_lf(&self.session.query("X5=", self.timeout)?).to_string();
                 let status_v2 = self.standby()?;
@@ -1255,8 +1367,9 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 })
             }
             DatronAutocalStepRequest::DisableCalMode => {
-                self.session.write("O0W0=", self.timeout)?;
-                let stb = self.verify_stb_clean("O0W0= disable cal mode")?;
+                self.write_single_r2d2("O0=")?;
+                self.write_single_r2d2("W0=")?;
+                let stb = self.verify_stb_clean("O0=/W0= disable cal mode")?;
                 let status_v2 = self.query_status_v2()?;
                 if status_v2.cal_enabled_w1 || status_v2.operate {
                     return Err(DatronError::Protocol(format!(
@@ -1265,7 +1378,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     )));
                 }
                 Ok(DatronAutocalStepResult {
-                    step_summary: "Calibration mode disabled (O0W0)".to_string(),
+                    step_summary: "Calibration mode disabled (O0 / W0)".to_string(),
                     status_v2,
                     stb,
                     x0_zero_cal: None,
@@ -1339,12 +1452,12 @@ fn strip_cr_lf(s: &str) -> &str {
 
 fn format_datron_sci(val: f64) -> String {
     let v = if val == 0.0 { 0.0 } else { val };
-    let raw = format!("{v:+.8E}");
-    if let Some((mant, exp_str)) = raw.split_once('E') {
+    let raw = format!("{v:.7e}");
+    if let Some((mant, exp_str)) = raw.split_once('e') {
         if let Ok(exp) = exp_str.parse::<i32>() {
             let sign = if exp < 0 { '-' } else { '+' };
             let abs_exp = exp.unsigned_abs();
-            return format!("{mant}E{sign}{abs_exp:02}");
+            return format!("{mant}e{sign}{abs_exp:02}");
         }
     }
     raw

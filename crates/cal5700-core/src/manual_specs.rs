@@ -39,36 +39,34 @@ impl CalInterval {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Meter3458ARefTier {
-    /// Standard A9 reference (`8 ppm/year` 10 V stability).
     #[default]
-    Standard,
-    /// Option 002 high-stability A9 reference (`4 ppm/year`, `03458-66519`).
     Opt002,
-    /// Official Fluke `HP 3458A/HFL` Special Laboratory DMM (Fluke PN `1281487`, `3 ppm/year` 10 V DCV
-    /// and tightened `7.5 ppm/year` 4-wire Ohms specifications).
+    Standard,
+    #[serde(
+        alias = "hfl2_ppm",
+        alias = "hfl_pn1281487",
+        alias = "hfl_custom2_ppm",
+        alias = "hfl_custom_2ppm"
+    )]
     Hfl,
-    /// Custom selected LTZ1000 A9 reference (`2 ppm/year`, `03458-66529`) + HFL 4W Ohms.
-    HflCustom2Ppm,
 }
 
 impl Meter3458ARefTier {
-    pub const ALL: [Self; 4] = [Self::Standard, Self::Opt002, Self::Hfl, Self::HflCustom2Ppm];
+    pub const ALL: [Self; 3] = [Self::Opt002, Self::Standard, Self::Hfl];
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::Standard => "Std (8 ppm/yr)",
             Self::Opt002 => "Opt 002 (4 ppm/yr)",
-            Self::Hfl => "HFL Spec (PN 1281487)",
-            Self::HflCustom2Ppm => "Custom 2 ppm/yr",
+            Self::Standard => "Standard (8 ppm/yr)",
+            Self::Hfl => "HFL (2 ppm/yr)",
         }
     }
 
     pub const fn cert_label(self) -> &'static str {
         match self {
-            Self::Standard => "Standard (8 ppm/yr)",
-            Self::Opt002 => "Opt 002 (4 ppm/yr)",
-            Self::Hfl => "HP 3458A/HFL (PN 1281487)",
-            Self::HflCustom2Ppm => "Custom Selected LTZ1000 (2 ppm/yr)",
+            Self::Opt002 => "3458A Opt 002 (4 ppm/yr)",
+            Self::Standard => "3458A Standard (8 ppm/yr)",
+            Self::Hfl => "3458A HFL (2 ppm/yr)",
         }
     }
 
@@ -703,6 +701,64 @@ impl ManualVerificationRow {
             None => self.spec_90d_ppm,
         }
     }
+}
+
+/// Offline model-specific UUT specification lookup across Fluke `5700A`, `5700A/EP`, `5720A`, and `5730A`
+/// when `UNCERT?` is unavailable (online runs always prefer live `UNCERT?` readback from the calibrator).
+pub fn fluke_model_uut_spec_ppm(
+    family: crate::protocol::CalibratorFamily,
+    func: &str,
+    nominal: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+) -> Option<f64> {
+    use crate::protocol::CalibratorFamily;
+    let fc = func.trim().to_ascii_uppercase();
+    let tbl: &[ManualVerificationRow] = match fc.as_str() {
+        "DCV" => DCV_3_18,
+        "ACV" => ACV_3_23,
+        "OHM" | "OHMF" | "RES4W" | "RES2W" => OHM_3_16,
+        "DCI" => DCI_3_20,
+        "ACI" => ACI_VERIFY,
+        _ => return None,
+    };
+    let best = tbl.iter().min_by(|a, b| {
+        let da = ((a.nominal.abs() - nominal.abs()).abs() / nominal.abs().max(1e-9))
+            + ((a.freq_hz - freq_hz).abs() / freq_hz.max(1.0)) * 0.25;
+        let db = ((b.nominal.abs() - nominal.abs()).abs() / nominal.abs().max(1e-9))
+            + ((b.freq_hz - freq_hz).abs() / freq_hz.max(1.0)) * 0.25;
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    })?;
+    let base_5720 = match interval {
+        CalInterval::Hours24 => best.effective_spec_90d_ppm() * 0.75,
+        CalInterval::Days90 => best.effective_spec_90d_ppm(),
+        CalInterval::Year1 => best
+            .spec_1y_ppm
+            .unwrap_or_else(|| best.effective_spec_90d_ppm() * 1.28),
+        CalInterval::Years2 => best
+            .spec_1y_ppm
+            .map(|y| y * 1.35)
+            .unwrap_or_else(|| best.effective_spec_90d_ppm() * 1.65),
+    };
+    let model_scale = match family {
+        CalibratorFamily::Fluke5700A => match fc.as_str() {
+            "DCV" => 2.15,
+            "OHM" | "OHMF" => 1.75,
+            _ => 1.55,
+        },
+        CalibratorFamily::Fluke5700Aep => match fc.as_str() {
+            "DCV" => 1.50,
+            "OHM" | "OHMF" => 1.35,
+            _ => 1.25,
+        },
+        CalibratorFamily::Fluke5720A => 1.00,
+        CalibratorFamily::Fluke5730A => match fc.as_str() {
+            "DCV" | "ACV" => 0.90,
+            _ => 0.95,
+        },
+        _ => return None,
+    };
+    Some((base_5720 * model_scale).max(0.2))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1520,12 +1576,7 @@ impl MeterRangeSpec {
         interval: CalInterval,
         tier: Meter3458ARefTier,
     ) -> (f64, f64) {
-        if tier == Meter3458ARefTier::Hfl {
-            if let Some(pair) = hfl_1281487_terms(canonical_func, self.range, interval) {
-                return pair;
-            }
-        }
-        if tier == Meter3458ARefTier::HflCustom2Ppm && canonical_func == "OHM" {
+        if tier == Meter3458ARefTier::Hfl && canonical_func == "OHM" {
             if let Some(pair) = hfl_1281487_terms("OHM", self.range, interval) {
                 return pair;
             }
@@ -1537,9 +1588,9 @@ impl MeterRangeSpec {
             CalInterval::Years2 => self.y2,
         };
         let tier_override = match tier {
-            Meter3458ARefTier::Standard | Meter3458ARefTier::Hfl => None,
+            Meter3458ARefTier::Standard => None,
             Meter3458ARefTier::Opt002 => self.opt002_rdg,
-            Meter3458ARefTier::HflCustom2Ppm => self.hfl_rdg.or(self.opt002_rdg),
+            Meter3458ARefTier::Hfl => self.hfl_rdg.or(self.opt002_rdg),
         };
         if let Some((d90, y1, y2)) = tier_override {
             match interval {
@@ -1582,7 +1633,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (8.0, 0.05),
         y2: (14.0, 0.05),
         opt002_rdg: Some((2.6, 4.0, 10.0)),
-        hfl_rdg: Some((1.6, 2.0, 4.0)),
+        hfl_rdg: Some((1.4, 2.0, 4.0)),
     },
     MeterRangeSpec {
         range: 100.0,
@@ -1615,7 +1666,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (15.0, 5.0),
         y2: (20.0, 10.0),
         opt002_rdg: None,
-        hfl_rdg: None,
+        hfl_rdg: Some((8.0, 10.0, 20.0)),
     },
     MeterRangeSpec {
         range: 100.0,
@@ -1625,7 +1676,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (12.0, 5.0),
         y2: (20.0, 10.0),
         opt002_rdg: None,
-        hfl_rdg: None,
+        hfl_rdg: Some((7.0, 8.0, 20.0)),
     },
     MeterRangeSpec {
         range: 1e3,
@@ -1635,7 +1686,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (10.0, 0.5),
         y2: (15.0, 1.0),
         opt002_rdg: None,
-        hfl_rdg: None,
+        hfl_rdg: Some((6.0, 7.5, 15.0)),
     },
     MeterRangeSpec {
         range: 1e4,
@@ -1645,7 +1696,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (10.0, 0.5),
         y2: (15.0, 1.0),
         opt002_rdg: None,
-        hfl_rdg: None,
+        hfl_rdg: Some((6.0, 7.5, 15.0)),
     },
     MeterRangeSpec {
         range: 1e5,
@@ -1655,7 +1706,7 @@ static METER_3458A_OHM: &[MeterRangeSpec] = &[
         y1: (10.0, 0.5),
         y2: (15.0, 1.0),
         opt002_rdg: None,
-        hfl_rdg: None,
+        hfl_rdg: Some((6.0, 7.5, 15.0)),
     },
     MeterRangeSpec {
         range: 1e6,
@@ -3765,8 +3816,8 @@ mod tests {
     }
 
     #[test]
-    fn hfl_pn_1281487_and_fluke_5790a_official_tables_match() {
-        // Official PN 1281487 HP 3458A/HFL 10 V DCV: 90d = 2.1 + 0.05 = 2.15 ppm, 1y = 3.0 + 0.05 = 3.05 ppm
+    fn hfl_2ppm_and_fluke_5790a_official_tables_match() {
+        // HP 3458A HFL (2 ppm/yr DCV 10V): 90d = 1.4 + 0.05 = 1.45 ppm, 1y = 2.0 + 0.05 = 2.05 ppm
         let hfl_10v_90d = meter_3458a_uncertainty_for_tier(
             "DCV",
             10.0,
@@ -3776,7 +3827,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!((hfl_10v_90d - 2.15).abs() < 1e-9);
+        assert!((hfl_10v_90d - 1.45).abs() < 1e-9);
         let hfl_10v_1y = meter_3458a_uncertainty_for_tier(
             "DCV",
             10.0,
@@ -3786,21 +3837,9 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!((hfl_10v_1y - 3.05).abs() < 1e-9);
+        assert!((hfl_10v_1y - 2.05).abs() < 1e-9);
 
-        // Custom 2 ppm/yr: 10 V 1y = 2.0 + 0.05 = 2.05 ppm
-        let custom2_10v_1y = meter_3458a_uncertainty_for_tier(
-            "DCV",
-            10.0,
-            0.0,
-            CalInterval::Year1,
-            Meter3458ARefTier::HflCustom2Ppm,
-            None,
-        )
-        .unwrap();
-        assert!((custom2_10v_1y - 2.05).abs() < 1e-9);
-
-        // Official PN 1281487 4W Ohms 10 kOhm: 90d = 6 + 0.5 = 6.5 ppm, 1y = 7.5 + 0.5 = 8.0 ppm
+        // HFL 4W Ohms 10 kOhm: 90d = 6 + 0.5 = 6.5 ppm, 1y = 7.5 + 0.5 = 8.0 ppm
         let hfl_10k_90d = meter_3458a_uncertainty_for_tier(
             "OHMF",
             10e3,

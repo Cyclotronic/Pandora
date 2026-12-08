@@ -61,7 +61,7 @@ UI only when events arrive or a phase is running.
 
 ## 3. Workspace layout
 
-`crates/cal5700-gui` builds two standalone executables: `57xxCal` (`57xxCal.local.json`, default web bind `127.0.0.1:6380`) for Fluke 5700A/5720A/5730A calibration, verification, Cal Data Vault, and GPIB monitoring, and `3458aStudy` (`3458aStudy.local.json`, default web bind `127.0.0.1:6380`, automatically stepping to `6381..=6389` if `6380` is already bound by a sibling tool) for multi-unit HP 3458A `CAL? 72` and `U180` drift, temperature-coefficient, noise, and deep stability analysis. Because state files are separate and the web server steps across `6380..=6389`, both tools can run concurrently on the same host.
+`crates/cal5700-gui` builds three standalone executables: `57xxCal` (`57xxCal.local.json`, default web bind `127.0.0.1:6380`) for Fluke 5700A, 5700A/EP, 5720A, and 5730A calibration, verification, Cal Data Vault, and GPIB monitoring; `DatronCal` (`DatronCal.local.json`, default web bind `127.0.0.1:6380`) for Datron / Wavetek 4708 and 4808 R2D2 IEEE-488 verification and autocalibration; and `3458aStudy` (`3458aStudy.local.json`, default web bind `127.0.0.1:6380`, automatically stepping to `6381..=6389` if `6380` is already bound by a sibling tool) for multi-unit HP 3458A `CAL? 72` and `U180` drift, full `CAL? 1..253` `.dsv` constant snapshots, temperature-coefficient, noise, and deep stability analysis. Because state files are separate and the web server steps across `6380..=6389`, all three tools can run concurrently on the same host.
 
 On startup, each tool provides explicit Resume and New Fresh Session controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
 
@@ -77,9 +77,22 @@ The following deck and workflow belong to `57xxCal`:
 - Operator Safety Modals: custom `egui::Painter` binding-post diagrams confirm
   physical lead changes while the calibrator is verified in `STBY`.
 
-### Desktop design language
+### Electrical metrology UX directives
 
-Both executables use the Obsidian Dark default theme and a High-Contrast Light scientific theme. Surfaces use crisp card borders with restrained fill contrast, and the color-vision-deficiency-safe status palette separates `Good` emerald from `Pass` sapphire blue so pass/fail verdicts and instrument states remain distinct.
+All three applications (`57xxCal`, `DatronCal`, and `3458aStudy`) follow a unified Instrument-Centric State and Telemetry UX model designed for electrical engineers and metrology scientists:
+
+1. Explicit hardware state-machine truthfulness (`HardwareStateCertainty`):
+   - Every instrument bezel reflects its verified hardware state (`STANDBY`, `ARMED`, `MEASURING`, `OPERATE`, `HV >100 V`, `COMPLIANCE / LIMIT`, `ABORTED`).
+   - Whenever hardware state is unverified (after a transport timeout, failed `ISR?` / `STBY` readback, bus desync, release to front-panel `LOCAL` via `GTL`, or editing an endpoint address before polling), the UI displays `STATE UNKNOWN` or `LOCAL CONTROL (STATE UNKNOWN)` instead of showing the last cached reading. Unread optional parameters render as `UNKNOWN`, never as synthetic `0.0` defaults.
+2. Deterministic readout hierarchy and standardized IEEE/SCPI terminology:
+   - Instantaneous raw readings are visually separated from processed statistics (`Rolling Mean`, `REL` offset, `±σ ppm`, temperature-normalized drift).
+   - Menus follow IEEE/EE conventions (`File`, `Instrument / Bus`, `Acquire / Sequence`, `Math & Analysis`, `View`, `Help`), and controls use exact metrology terms (`Integration Time (NPLC)` paired with effective aperture in `ms`, sample rate in `Sa/s`, and `NMRR`; `Compliance Limit (V-Limit / I-Limit)`; `Input Impedance (>10 GΩ High-Z vs 10 MΩ)`; `4-Wire Remote Sense`; `External Guard`).
+3. Dark-mode precision, typography, and unified pane/chart ergonomics:
+   - Deep non-halation charcoal surfaces (`#121417` base canvas, `#1A1D23` elevated panels, `#242932` active controls, `#2E3440` 1px borders) paired with semantic instrumentation colors (`#38BDF8` cyan primary/voltage, `#FBBF24` amber source/compliance, `#34D399` emerald locked/in-spec, `#F87171` crimson fault/HV/aborted).
+   - Minimum `12.0 pt` font size at `100%` zoom across all panels, tabular monospace numerals on all readouts and tables, user-resizable left rails and top readout decks, and solid `14 px` non-autohiding scrollbars.
+   - Unified chart interaction across all three apps: plain mouse-wheel rescales the vertical (Y) axis only, elapsed-time X axes hard-clamp at `>= 0.0` with no negative drag, cursor hover snaps to actual datapoints, and interactive `A/B` delta cursors report `ΔY`, `Δt`, `dY/dt`, `σ`, and peak-to-peak span.
+4. Built-in bench diagnostics, session recording, and automation export:
+   - Always-on background `.jsonl` flight recording, top-bar `REC` session recording, automatic `.diag.json` + `.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible bottom SCPI / Python (`PyVISA`) snippet drawer.
 
 Design each screen around the decision the operator came to make. On a
 connection screen, put the source, reference and connection action together.

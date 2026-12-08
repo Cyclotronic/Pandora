@@ -6,34 +6,51 @@ use serde::{Deserialize, Serialize};
 
 pub mod datron4708;
 pub mod fluke5700;
+pub mod fluke5790a;
 pub mod hp3458a;
 pub mod rom_tables;
+pub mod scanner;
 pub mod thp_sensor;
 pub mod units;
 
+pub use cal5700_transport::TransportError;
 pub use datron4708::DatronModel;
+pub use fluke5790a::{
+    Fluke5790ADriver, Fluke5790AError, Fluke5790AInput, Fluke5790ALiveState, Fluke5790AReading,
+};
+pub use scanner::{scan_gpib_bus, GpibScanHit, GpibScannedKind};
 
-/// HP 3458A offset-compensated ohms (`OCOMP`) policy for 4-wire resistance measurements.
+/// Hardware state truthfulness indicator: never show cached values when hardware state is unverified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareStateCertainty {
+    #[default]
+    Verified,
+    LocalControlUnknown,
+    Unknown {
+        reason: String,
+    },
+}
+
+/// HP 3458A offset-compensated ohms (`OCOMP`) policy (`OFF` or `ON`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MeterOcompMode {
-    /// Enables `OCOMP ON` + `DELAY` across all 3458A OCOMP-capable ranges (`10 Ω`..`100 kΩ`, i.e. `<= 120 kΩ`).
-    #[default]
-    OnUpTo100k,
-    /// Enables `OCOMP ON` + `DELAY` only up through the `10 kΩ` range (`<= 12 kΩ`).
-    OnUpTo10k,
-    /// Disables `OCOMP` (`OCOMP OFF; DELAY -1`) on all resistance ranges.
+    /// Disables `OCOMP` (`OCOMP OFF; DELAY -1`).
     Off,
+    /// Enables `OCOMP ON` + configured `DELAY` on 3458A OCOMP-capable resistance ranges.
+    #[default]
+    #[serde(alias = "on_up_to_100k", alias = "on_up_to_10k")]
+    On,
 }
 
 impl MeterOcompMode {
-    pub const ALL: [Self; 3] = [Self::OnUpTo100k, Self::OnUpTo10k, Self::Off];
+    pub const ALL: [Self; 2] = [Self::Off, Self::On];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::OnUpTo100k => "ON (<= 100 kΩ ranges)",
-            Self::OnUpTo10k => "ON (<= 10 kΩ ranges)",
             Self::Off => "OFF",
+            Self::On => "ON",
         }
     }
 }
@@ -41,6 +58,7 @@ impl MeterOcompMode {
 /// Supported Fluke multifunction calibrator models in the 5700 family.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CalibratorModel {
+    Fluke5700Aep,
     Fluke5700A,
     Fluke5720A,
     Fluke5730A,
@@ -61,6 +79,12 @@ pub enum CalFunction {
 /// Real-time telemetry snapshot of the Fluke 5700/5720/5730A for the Virtual Front Panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibratorLiveState {
+    #[serde(default)]
+    pub state_certainty: HardwareStateCertainty,
+    #[serde(default)]
+    pub live_uncert_ppm: Option<f64>,
+    #[serde(default)]
+    pub cur_post: String,
     pub updated_at: DateTime<Utc>,
     pub model: CalibratorModel,
     pub serial: String,
@@ -84,6 +108,18 @@ pub struct CalibratorLiveState {
 /// Real-time telemetry snapshot of the HP 3458A Reference DMM for the Virtual Front Panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meter3458ALiveState {
+    #[serde(default)]
+    pub state_certainty: HardwareStateCertainty,
+    #[serde(default)]
+    pub acv_mode: String,
+    #[serde(default)]
+    pub lfilter_on: bool,
+    #[serde(default)]
+    pub acband_hz: Option<(f64, f64)>,
+    #[serde(default)]
+    pub ocomp_on: bool,
+    #[serde(default)]
+    pub delay_secs: Option<f64>,
     pub updated_at: DateTime<Utc>,
     pub id_string: String,
     pub active_function: String,

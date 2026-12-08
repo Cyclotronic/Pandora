@@ -1,10 +1,10 @@
 //! Per-Unit HP/Agilent/Keysight 3458A Deep Stability & `U180` Analyzer UI (`3458aStudy`).
-//! Implements the `2x2` xDevs Golden Stability & Tempco layout:
+//! Implements the `2x2` Performance Metrics layout (`1x4` vertical stack below `1000 px` height):
 //! - Selectable calibration constant (`CAL? 72`, `CAL? 73`, `CAL? 71`, `CAL? 78` 10 kΩ, `CAL? 2,1`, `CAL? 1,1`, etc.),
 //! - Automatic `LTZ1000` (`CAL? 2,1`) / `40 kΩ` (`CAL? 1,1`) external-calibration step rescaling,
-//! - Independent X & Y interactive zoom (`Wheel`, `Shift+Wheel` X-only, `Alt+Wheel` Y-only, right-drag box zoom, and explicit X/Y presets),
+//! - Independent X & Y interactive zoom (`Wheel` Y-only, `Shift+Wheel` X-only, `Ctrl+Wheel` 2D, right-drag box zoom, and explicit X/Y presets),
 //! - External vector legends outside active plot canvases, with meter name & ID in every chart title,
-//! - Tab 1: `2x2` Grid (`[0,0]` xDevs Golden Stability w/ Raw ○, Temp+LTZ Corrected ▲, LTZ1000 ◆;
+//! - Tab 1: `Performance metrics` (`[0,0]` Stability w/ Raw ○, Temp+LTZ Corrected ▲, LTZ1000 ◆;
 //!   `[0,1]` `<Const> ppms vs TEMP? (°C)` Tempco Scatter; `[1,0]` `TEMP? (°C)` Purple `×` Time Series;
 //!   `[1,1]` `LTZ1000 & 40 kΩ Reference Drift` / `Allan σy(τ)` / `OLS Residuals`),
 //! - Tab 2: Same-`TEMP?` Iso-Thermal Strata Tables, Thermal Hysteresis Loop & Occupancy Histogram,
@@ -21,8 +21,9 @@ use crate::theme::{
     LegendGlyph, Palette, SnapSeries,
 };
 use cal5700_core::{
-    analyze_slot_deep, constant_short_title, AnalysisWindowMode, DeepSlotAnalysis, EngineCommand,
-    ExternalLogFormat,
+    analyze_slot_deep, canonical_constant_key_for_index, constant_short_title,
+    hp3458a_constant_official_name, hp3458a_constant_source_group, AnalysisWindowMode,
+    DeepSlotAnalysis, EngineCommand, ExternalLogFormat,
 };
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -78,7 +79,10 @@ impl Cal72AnalyzerPanel {
         app.cal72_analyzer_spec.drift_limit_ppm_per_day = app.cal72_drift_limit_ppm_day;
         let deep = app.get_or_compute_deep_analysis(slot_idx);
 
-        begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+        let win_h = ui.ctx().screen_rect().height();
+        let fit_no_scroll = win_h >= 1000.0 && app.cal72_analyzer_subtab == 0;
+
+        let mut render_body = |ui: &mut egui::Ui| {
             mark_scroll_content_origin(ui);
             Self::show_analyzer_header_card(app, ui, pal, slot_idx, &deep);
             ui.add_space(4.0);
@@ -95,7 +99,7 @@ impl Cal72AnalyzerPanel {
                     ui.selectable_value(
                         &mut app.cal72_analyzer_subtab,
                         0,
-                        "1. 2x2 xDevs Golden Stability & Tempco",
+                        "1. Performance metrics",
                     );
                     ui.selectable_value(
                         &mut app.cal72_analyzer_subtab,
@@ -112,19 +116,33 @@ impl Cal72AnalyzerPanel {
                         3,
                         "4. Log-Log Allan & Step Jumps",
                     );
+                    ui.selectable_value(
+                        &mut app.cal72_analyzer_subtab,
+                        4,
+                        "5. All 253 Constants (CAL? 1..253)",
+                    );
                 });
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(5.0);
 
                 match app.cal72_analyzer_subtab {
-                    0 => Self::show_tab_xdevs_2x2_golden(app, ui, pal, slot_idx, &deep),
+                    0 => Self::show_tab_performance_metrics(app, ui, pal, slot_idx, &deep),
                     1 => Self::show_tab_strata_and_hysteresis(app, ui, pal, slot_idx, &deep),
                     2 => Self::show_tab_projections(app, ui, pal, slot_idx, &deep),
-                    _ => Self::show_tab_noise_allan_steps(app, ui, pal, slot_idx, &deep),
+                    3 => Self::show_tab_noise_allan_steps(app, ui, pal, slot_idx, &deep),
+                    _ => Self::show_tab_all_253_constants(app, ui, pal, slot_idx, &deep),
                 }
             });
-        });
+        };
+
+        if fit_no_scroll {
+            render_body(ui);
+        } else {
+            begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+                render_body(ui);
+            });
+        }
 
         Self::show_file_browser_modal(app, ui.ctx(), pal);
     }
@@ -289,20 +307,55 @@ impl Cal72AnalyzerPanel {
                 ui.label(RichText::new("Constant:").strong());
                 egui::ComboBox::from_id_salt("deep_const_selector")
                     .selected_text(&deep.active_constant_label)
-                    .width(235.0)
+                    .width(255.0)
+                    .height(420.0)
                     .show_ui(ui, |ui| {
-                        for (k, lbl, cnt) in &deep.available_constants {
-                            if ui
-                                .selectable_value(
-                                    &mut app.cal72_analyzer_spec.constant_key,
-                                    k.clone(),
-                                    format!("{lbl} ({cnt})"),
-                                )
-                                .changed()
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.cal72_const_search_filter)
+                                    .hint_text("Filter 1..253 or name...")
+                                    .desired_width(160.0),
+                            );
+                            if !app.cal72_const_search_filter.is_empty()
+                                && ui.small_button("x").clicked()
                             {
-                                app.reset_plot_zoom();
+                                app.cal72_const_search_filter.clear();
                             }
-                        }
+                            ui.checkbox(&mut app.cal72_const_populated_only, "Has data");
+                        });
+                        ui.separator();
+                        let q = app.cal72_const_search_filter.trim().to_ascii_lowercase();
+                        egui::ScrollArea::vertical()
+                            .id_salt("deep_const_scroll_253")
+                            .max_height(330.0)
+                            .show(ui, |ui| {
+                                for (k, lbl, cnt) in &deep.available_constants {
+                                    if app.cal72_const_populated_only && *cnt == 0 {
+                                        continue;
+                                    }
+                                    if !q.is_empty()
+                                        && !lbl.to_ascii_lowercase().contains(&q)
+                                        && !k.to_ascii_lowercase().contains(&q)
+                                    {
+                                        continue;
+                                    }
+                                    let txt = if *cnt > 0 {
+                                        RichText::new(format!("{lbl} ({cnt})"))
+                                    } else {
+                                        RichText::new(format!("{lbl} (0)")).color(pal.text_muted)
+                                    };
+                                    if ui
+                                        .selectable_value(
+                                            &mut app.cal72_analyzer_spec.constant_key,
+                                            k.clone(),
+                                            txt,
+                                        )
+                                        .changed()
+                                    {
+                                        app.reset_plot_zoom();
+                                    }
+                                }
+                            });
                     });
 
                 ui.separator();
@@ -538,9 +591,11 @@ impl Cal72AnalyzerPanel {
                     app.reset_plot_zoom();
                 }
                 ui.label(
-                    RichText::new("Wheel: 2D Zoom • Shift+Wheel: X • Alt+Wheel: Y • Right-Drag: Box")
-                        .size(11.3)
-                        .color(pal.text_muted),
+                    RichText::new(
+                        "Wheel: Y Zoom • Shift+Wheel: X Zoom • Drag: Pan (t >= 0) • Right-Drag: Box",
+                    )
+                    .size(12.0)
+                    .color(pal.text_muted),
                 );
             });
         });
@@ -667,7 +722,7 @@ impl Cal72AnalyzerPanel {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(title)
-                        .size(11.6)
+                        .size(12.0)
                         .strong()
                         .color(pal.text_secondary),
                 );
@@ -679,18 +734,18 @@ impl Cal72AnalyzerPanel {
                         .strong()
                         .color(val_color),
                 );
-                ui.label(RichText::new(sub).size(11.1).color(pal.text_muted));
+                ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
             });
     }
 
     // ========================================================================
-    // TAB 1: `2x2` xDevs Golden Stability & Tempco Grid
+    // TAB 1: Performance Metrics (`2x2` >= 1000 px height, `1x4` stack < 1000 px)
     //   [0, 0] Uncorrected Raw (○) + Temp/LTZ Corrected (▲) + LTZ1000 Drift (◆)
     //   [0, 1] <Constant> ppms vs TEMP? (°C) Scatter & Tempco Trend
-    //   [1, 0] Internal Temperature TEMP? (°C) Purple `×` vs Time
+    //   [1, 0] Internal Temperature TEMP? (°C) Purple `×` Time Series
     //   [1, 1] LTZ1000 & 40 kΩ Reference Drift (or Allan σy / OLS Residuals)
     // ========================================================================
-    fn show_tab_xdevs_2x2_golden(
+    fn show_tab_performance_metrics(
         app: &mut Cal5700App,
         ui: &mut egui::Ui,
         pal: &Palette,
@@ -760,19 +815,29 @@ impl Cal72AnalyzerPanel {
         let pad_y = ((max_y - min_y) * 0.14).max(0.08);
         let fallback_y = (min_y - pad_y, max_y + pad_y);
 
-        // Dynamic full-viewport chart sizing across both rows of the 2x2 grid
-        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
-        let row_plot_h = ((avail_h - 148.0) * 0.5).max(220.0);
+        // Dynamic full-viewport chart sizing across both rows of the 2x2 grid (or 1x4 stack below 1000 px)
+        let avail_h = (ui.clip_rect().bottom() - ui.cursor().top())
+            .max(remaining_viewport_height(ui))
+            .max(180.0);
+        let win_h = ui.ctx().screen_rect().height();
+        let is_1x4 = win_h < 1000.0;
+        let row_plot_h = if is_1x4 {
+            265.0
+        } else {
+            ((avail_h - 172.0) * 0.5).max(165.0)
+        };
 
-        // ---------------- TOP ROW OF 2x2 GRID ----------------
-        ui.columns(2, |top_cols| {
-            // [0, 0] Top-Left: xDevs Golden Stability Chart
+        let show_sn18a_cone = app.cal72_show_sn18a_cone;
+        let drift_limit_ppm_day = app.cal72_drift_limit_ppm_day;
+
+        let render_tl = |ui_tl: &mut egui::Ui| {
+            // [0, 0] Top-Left: Constant Stability Chart
             Frame::NONE
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::symmetric(10, 8))
-                .show(&mut top_cols[0], |ui| {
+                .show(ui_tl, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(format!("{meter_hdr} — {const_short} Stability{since_txt}"))
@@ -855,9 +920,9 @@ impl Cal72AnalyzerPanel {
                                         .style(LineStyle::Dashed { length: 4.0 }),
                                 );
 
-                                if app.cal72_show_sn18a_cone && x1 > x0 {
+                                if show_sn18a_cone && x1 > x0 {
                                     let y0 = corr_pts.first().map(|p| p[1]).unwrap_or(0.0);
-                                    let bound = app.cal72_drift_limit_ppm_day * (x1 - x0);
+                                    let bound = drift_limit_ppm_day * (x1 - x0);
                                     plot_ui.polygon(
                                         Polygon::new(PlotPoints::from(vec![
                                             [x0, y0],
@@ -1004,14 +1069,16 @@ impl Cal72AnalyzerPanel {
                         format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0)
                     });
                 });
+        };
 
+        let render_tr = |ui_tr: &mut egui::Ui| {
             // [0, 1] Top-Right: `<Constant> ppms vs TEMP? (°C)` Tempco Trend Chart
             Frame::NONE
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::symmetric(10, 8))
-                .show(&mut top_cols[1], |ui| {
+                .show(ui_tr, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(format!("{meter_hdr} — {const_short} ppms vs TEMP? (°C)"))
@@ -1172,19 +1239,16 @@ impl Cal72AnalyzerPanel {
                         format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
                     });
                 });
-        });
+        };
 
-        ui.add_space(7.0);
-
-        // ---------------- BOTTOM ROW OF 2x2 GRID ----------------
-        ui.columns(2, |bot_cols| {
+        let render_bl = |ui_bl: &mut egui::Ui| {
             // [1, 0] Bottom-Left: Internal Temperature `TEMP? (°C)` vs Time (Purple `×` points)
             Frame::NONE
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::symmetric(10, 8))
-                .show(&mut bot_cols[0], |ui| {
+                .show(ui_bl, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(format!("{meter_hdr} — Internal Temperature TEMP? (°C)"))
@@ -1296,14 +1360,16 @@ impl Cal72AnalyzerPanel {
                         format!("Day {x:.3} d ({:.1} h)\nTEMP? = {y:.2} °C", x * 24.0)
                     });
                 });
+        };
 
+        let mut render_br = |ui_br: &mut egui::Ui| {
             // [1, 1] Bottom-Right: LTZ1000 & 40 kΩ Reference Stability | Allan σy(τ) | OLS Residuals
             Frame::NONE
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::symmetric(10, 8))
-                .show(&mut bot_cols[1], |ui| {
+                .show(ui_br, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         let sub_title = match app.cal72_bottom_right_chart {
@@ -1558,7 +1624,27 @@ impl Cal72AnalyzerPanel {
                         }
                     }
                 });
-        });
+        };
+
+        if is_1x4 {
+            render_tl(ui);
+            ui.add_space(7.0);
+            render_tr(ui);
+            ui.add_space(7.0);
+            render_bl(ui);
+            ui.add_space(7.0);
+            render_br(ui);
+        } else {
+            ui.columns(2, |top_cols| {
+                render_tl(&mut top_cols[0]);
+                render_tr(&mut top_cols[1]);
+            });
+            ui.add_space(7.0);
+            ui.columns(2, |bot_cols| {
+                render_bl(&mut bot_cols[0]);
+                render_br(&mut bot_cols[1]);
+            });
+        }
     }
 
     // ========================================================================
@@ -2709,7 +2795,7 @@ impl Cal72AnalyzerPanel {
                         acf_txt.join("  •  ")
                     ))
                     .monospace()
-                    .size(11.4)
+                    .size(12.0)
                     .color(pal.text_muted),
                 );
             }
@@ -2920,6 +3006,207 @@ impl Cal72AnalyzerPanel {
             open = false;
         }
         app.cal72_file_browser_open = open;
+    }
+
+    fn show_tab_all_253_constants(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        slot_idx: usize,
+        deep: &DeepSlotAnalysis,
+    ) {
+        let Some(slot) = app.cal72_slots.get(slot_idx) else {
+            return;
+        };
+        let slot_label = slot.label.clone();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "All 253 HP 3458A U132 Calibration Constants (CAL? 1,1 .. CAL? 253,1) — {slot_label} [{}]",
+                    deep.meter_id
+                ))
+                .size(13.0)
+                .strong()
+                .color(pal.text_primary),
+            );
+            ui.separator();
+            ui.label(RichText::new("Search:").size(12.0).color(pal.text_secondary));
+            ui.add(
+                egui::TextEdit::singleline(&mut app.cal72_const_search_filter)
+                    .hint_text("Index (1..253), name, ACAL DCV/OHMS/AC, SCAL...")
+                    .desired_width(250.0),
+            );
+            if !app.cal72_const_search_filter.is_empty() && ui.small_button("Clear").clicked() {
+                app.cal72_const_search_filter.clear();
+            }
+            ui.checkbox(&mut app.cal72_const_populated_only, "Recorded only");
+        });
+        ui.add_space(6.0);
+
+        let q = app.cal72_const_search_filter.trim().to_ascii_lowercase();
+        struct ConstRow {
+            idx: u16,
+            canon_key: String,
+            name: &'static str,
+            group: &'static str,
+            cnt: usize,
+            base: Option<f64>,
+            latest: Option<f64>,
+            delta_ppm: Option<f64>,
+        }
+        let mut rows = Vec::with_capacity(253);
+        for idx in 1..=253u16 {
+            let canon_key = canonical_constant_key_for_index(idx);
+            let name = hp3458a_constant_official_name(idx).unwrap_or("Reserved");
+            let group = hp3458a_constant_source_group(idx);
+            let mut cnt = 0usize;
+            let mut base = None;
+            let mut latest = None;
+            for s in &slot.samples {
+                if let Some(v) = s.constant_value(&canon_key) {
+                    cnt += 1;
+                    if base.is_none() {
+                        base = Some(v);
+                    }
+                    latest = Some(v);
+                }
+            }
+            if app.cal72_const_populated_only && cnt == 0 {
+                continue;
+            }
+            if !q.is_empty() {
+                let idx_s = idx.to_string();
+                let hpl_s = format!("cal? {idx}");
+                if !idx_s.contains(&q)
+                    && !hpl_s.contains(&q)
+                    && !canon_key.to_ascii_lowercase().contains(&q)
+                    && !name.to_ascii_lowercase().contains(&q)
+                    && !group.to_ascii_lowercase().contains(&q)
+                {
+                    continue;
+                }
+            }
+            let delta_ppm = match (base, latest) {
+                (Some(b), Some(l))
+                    if b.abs() > 1e-6
+                        && !(58..=60).contains(&idx)
+                        && !(175..=177).contains(&idx) =>
+                {
+                    Some(((l - b) / b) * 1e6)
+                }
+                _ => None,
+            };
+            rows.push(ConstRow {
+                idx,
+                canon_key,
+                name,
+                group,
+                cnt,
+                base,
+                latest,
+                delta_ppm,
+            });
+        }
+
+        let avail_h = (remaining_viewport_height(ui) - 36.0).max(320.0);
+        let mut pick_key: Option<String> = None;
+
+        TableBuilder::new(ui)
+            .id_salt("deep_all_253_constants_tbl")
+            .striped(true)
+            .resizable(true)
+            .max_scroll_height(avail_h)
+            .column(Column::initial(52.0))
+            .column(Column::initial(104.0))
+            .column(Column::initial(215.0))
+            .column(Column::initial(114.0))
+            .column(Column::initial(126.0))
+            .column(Column::initial(126.0))
+            .column(Column::initial(102.0))
+            .column(Column::initial(72.0))
+            .column(Column::remainder())
+            .header(25.0, |mut h| {
+                for col in [
+                    "Index",
+                    "HPL Query",
+                    "Official Constant Name",
+                    "Updated By",
+                    "Baseline Value",
+                    "Latest Value",
+                    "Net Δ (ppm)",
+                    "Samples",
+                    "Inspect",
+                ] {
+                    h.col(|ui| {
+                        ui.label(
+                            RichText::new(col)
+                                .size(12.0)
+                                .strong()
+                                .color(pal.text_secondary),
+                        );
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(23.0, rows.len(), |mut row| {
+                    let r = &rows[row.index()];
+                    let is_cur = deep.active_constant_key == r.canon_key;
+                    row.col(|ui| {
+                        ui.monospace(format!("{:>3}", r.idx));
+                    });
+                    row.col(|ui| {
+                        let q_lbl = format!("CAL? {},1", r.idx);
+                        if is_cur {
+                            ui.label(RichText::new(q_lbl).monospace().strong().color(pal.accent));
+                        } else {
+                            ui.monospace(q_lbl);
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(r.name).size(12.0).color(pal.text_primary));
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(r.group).size(12.0).color(pal.text_secondary));
+                    });
+                    row.col(|ui| {
+                        ui.monospace(
+                            r.base
+                                .map(|v| format!("{v:.8e}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.monospace(
+                            r.latest
+                                .map(|v| format!("{v:.8e}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.monospace(
+                            r.delta_ppm
+                                .map(|d| format!("{d:+.3}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.monospace(r.cnt.to_string());
+                    });
+                    row.col(|ui| {
+                        if ui.small_button("Plot in Analyzer ->").clicked() {
+                            pick_key = Some(r.canon_key.clone());
+                        }
+                    });
+                });
+            });
+
+        if let Some(k) = pick_key {
+            app.cal72_analyzer_spec.constant_key = k.clone();
+            app.cal72_monitor_constant_key = k;
+            app.cal72_analyzer_subtab = 0;
+            app.reset_plot_zoom();
+        }
     }
 }
 

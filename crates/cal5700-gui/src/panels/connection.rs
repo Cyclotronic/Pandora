@@ -31,7 +31,7 @@ const BACKEND_CHOICES: [(&str, &str); 5] = [
     ),
     (
         "Simulated Virtual Bench (Offline)",
-        "Built-in behavioral Fluke 5720A + HP 3458A model for testing workflows and graphing offline.",
+        "Built-in behavioral calibrator and reference DMM model for testing workflows and graphing offline.",
     ),
 ];
 
@@ -224,13 +224,22 @@ impl ConnectionPanel {
                     .as_ref()
                     .map(|s| format!("Connected • {}", s.id_string));
 
+                let cal_form_before = app.cal_ep_form.clone();
+                let meter_form_before = app.meter_ep_form.clone();
+                let m5790a_form_before = app.meter_5790a_form.clone();
+
+                let cal_sub = if app.flavor == crate::AppFlavor::Datron4708 {
+                    "Datron / Wavetek 4708 or 4808 Multifunction Standard"
+                } else {
+                    "Fluke 5700A, 5720A, or 5730A (+ 5725A Amplifier)"
+                };
                 ui.columns(2, |cols| {
                     Self::show_endpoint_card(
                         &mut cols[0],
                         pal,
                         "cal",
-                        "Source Calibrator (UUT)",
-                        "Fluke 5700A, 5720A, or 5730A (+ 5725A Amplifier)",
+                        "1. Source Calibrator (UUT)",
+                        cal_sub,
                         cal_badge,
                         &mut app.cal_ep_form,
                         &app.discovered_visa,
@@ -240,74 +249,101 @@ impl ConnectionPanel {
                             ui,
                             pal,
                             "dmm",
-                            "Reference Multimeter",
+                            "2. Reference Multimeter",
                             "HP / Agilent / Keysight 3458A (HPL Protocol)",
                             meter_badge,
                             &mut app.meter_ep_form,
                             &app.discovered_visa,
                         );
-                        ui.add_space(10.0);
-                        card_frame(pal).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new("HP 3458A Metrology Settings").size(14.5).strong());
-                            ui.add_space(6.0);
-                            egui::Grid::new("conn_3458a_settings_grid")
-                                .num_columns(2)
-                                .spacing([12.0, 7.0])
-                                .show(ui, |ui| {
-                                    ui.label("Reference Spec Tier:");
-                                    egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
-                                        .selected_text(app.config.meter_ref_tier.label())
-                                        .width(210.0)
-                                        .show_ui(ui, |ui| {
-                                            for tier in [
-                                                Meter3458ARefTier::Standard,
-                                                Meter3458ARefTier::Opt002,
-                                                Meter3458ARefTier::Hfl,
-                                            ] {
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_ref_tier,
-                                                    tier,
-                                                    tier.label(),
-                                                );
-                                            }
-                                        });
-                                    ui.end_row();
-
-                                    ui.label("4W Ohms OCOMP & DELAY:");
-                                    ui.horizontal(|ui| {
-                                        egui::ComboBox::from_id_salt("conn_3458a_ocomp")
-                                            .selected_text(app.config.meter_ocomp_mode.label())
-                                            .width(155.0)
-                                            .show_ui(ui, |ui| {
-                                                for m in [
-                                                    MeterOcompMode::OnUpTo100k,
-                                                    MeterOcompMode::OnUpTo10k,
-                                                    MeterOcompMode::Off,
-                                                ] {
-                                                    ui.selectable_value(
-                                                        &mut app.config.meter_ocomp_mode,
-                                                        m,
-                                                        m.label(),
-                                                    );
-                                                }
-                                            });
-                                        ui.add_enabled(
-                                            app.config.meter_ocomp_mode != MeterOcompMode::Off,
-                                            egui::DragValue::new(
-                                                &mut app.config.meter_ocomp_delay_secs,
-                                            )
-                                            .speed(0.05)
-                                            .range(0.0..=5.0)
-                                            .fixed_decimals(2)
-                                            .prefix("DELAY ")
-                                            .suffix(" s"),
-                                        );
-                                    });
-                                    ui.end_row();
-                                });
-                        });
                     });
+                });
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut app.meter_5790a_enabled, RichText::new("3. Fluke 5790A AC Measurement Standard (Optional / Extended ACV & ACI)").strong());
+                });
+                if app.meter_5790a_enabled {
+                    ui.add_space(4.0);
+                    let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| format!("Connected • SN {}", s.serial));
+                    Self::show_endpoint_card(
+                        ui,
+                        pal,
+                        "dmm_5790a",
+                        "Fluke 5790A AC Measurement Standard",
+                        "Fluke 5790A AC Voltmeter (Secondary ACV/ACI Reference)",
+                        m5790a_badge,
+                        &mut app.meter_5790a_form,
+                        &app.discovered_visa,
+                    );
+                }
+
+                if app.cal_ep_form != cal_form_before {
+                    if let Some(ref mut cs) = app.calibrator_state {
+                        cs.state_certainty = cal5700_instruments::HardwareStateCertainty::Unknown { reason: "Endpoint modified — Poll Bench to verify".into() };
+                    } else {
+                        app.calibrator_unknown_reason = Some("Endpoint modified — Poll Bench to verify".into());
+                    }
+                }
+                if app.meter_ep_form != meter_form_before {
+                    if let Some(ref mut ms) = app.meter_state {
+                        ms.state_certainty = cal5700_instruments::HardwareStateCertainty::Unknown { reason: "Endpoint modified — Poll Bench to verify".into() };
+                    }
+                }
+                if app.meter_5790a_form != m5790a_form_before {
+                    if let Some(ref mut fs) = app.meter_5790a_state {
+                        fs.state_certainty = cal5700_instruments::HardwareStateCertainty::Unknown { reason: "Endpoint modified — Poll Bench to verify".into() };
+                    }
+                }
+
+                ui.add_space(10.0);
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("HP 3458A Metrology Settings").size(14.5).strong());
+                    ui.add_space(6.0);
+                    egui::Grid::new("conn_3458a_settings_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 7.0])
+                        .show(ui, |ui| {
+                            ui.label("Reference Spec Tier:");
+                            egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
+                                .selected_text(app.config.meter_ref_tier.label())
+                                .width(235.0)
+                                .show_ui(ui, |ui| {
+                                    for tier in [
+                                        Meter3458ARefTier::Standard,
+                                        Meter3458ARefTier::Opt002,
+                                        Meter3458ARefTier::Hfl,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut app.config.meter_ref_tier,
+                                            tier,
+                                            tier.label(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("4W Ohms OCOMP & DELAY:");
+                            ui.horizontal(|ui| {
+                                for m in MeterOcompMode::ALL {
+                                    ui.selectable_value(
+                                        &mut app.config.meter_ocomp_mode,
+                                        m,
+                                        m.label(),
+                                    );
+                                }
+                                ui.add_enabled(
+                                    app.config.meter_ocomp_mode != MeterOcompMode::Off,
+                                    egui::DragValue::new(&mut app.config.meter_ocomp_delay_secs)
+                                        .speed(0.05)
+                                        .range(0.0..=5.0)
+                                        .fixed_decimals(2)
+                                        .prefix("DELAY ")
+                                        .suffix(" s"),
+                                );
+                            });
+                            ui.end_row();
+                        });
                 });
                 app.sync_config_from_forms();
 
@@ -316,7 +352,7 @@ impl ConnectionPanel {
                 // Primary Connect & Verify Action Card
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let connect_btn = egui::Button::new(
                             RichText::new("Connect & Verify Both Instruments")
                                 .size(15.5)
@@ -334,8 +370,26 @@ impl ConnectionPanel {
                             });
                         }
 
+                        let precheck_btn = egui::Button::new(
+                            RichText::new("Pre-Check Handshake & Bus Latency").size(14.5)
+                        ).min_size(egui::vec2(260.0, 42.0));
+                        if ui.add(precheck_btn).clicked() {
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(EngineCommand::PrecheckBench {
+                                config: app.config.clone(),
+                            });
+                        }
+
+                        let scanner_btn = egui::Button::new(
+                            RichText::new("Open GPIB Bus Scanner...").size(14.5)
+                        ).min_size(egui::vec2(200.0, 42.0));
+                        if ui.add(scanner_btn).clicked() {
+                            app.monitor_subtab = 1; // Index 1 is GPIB Bus Scanner
+                            app.active_workspace = WorkspaceTab::GpibMonitor;
+                        }
+
                         let any_connected =
-                            app.calibrator_state.is_some() || app.meter_state.is_some();
+                            app.calibrator_state.is_some() || app.meter_state.is_some() || app.meter_5790a_state.is_some();
                         let disc_btn = egui::Button::new(
                             RichText::new("Disconnect (Local)")
                                 .size(14.5)

@@ -694,7 +694,7 @@ impl ServicePanel {
                             } else {
                                 format!("Generated {} (Administrator PowerShell helper)", ps1_filename)
                             })
-                            .size(11.6)
+                            .size(12.0)
                             .color(Color32::from_rgb(148, 163, 184)),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

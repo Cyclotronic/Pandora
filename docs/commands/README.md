@@ -10,7 +10,7 @@ Command-level protocol reference for all instruments, environmental sensors, and
 | Datron / Wavetek 4708 & 4808 | R2D2 IEEE-488 (`=` / EOI) | `DatronCal` | [datron-4708-4808.md](datron-4708-4808.md) |
 | HP / Agilent / Keysight 3458A (Std / Opt 002 / HFL) | HPL (HP-IB) | `57xxCal`, `3458aStudy` | [hp-3458a-hpl.md](hp-3458a-hpl.md) |
 | Fluke 1620A DewK / LAN BME280 THP Server | TCP ASCII (`READ?1` / `READ?3`) | `57xxCal`, `3458aStudy` | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
-| Fluke 5790A AC Measurement Standard | IEEE-488 + Coaxial Guard | `57xxCal` (Extended) | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
+| Fluke 5790A AC Measurement Standard | IEEE-488 + Coaxial Guard | `57xxCal` (Extended) | [fluke-5790a.md](fluke-5790a.md) |
 | Fluke 752A Reference Divider | Passive `10:1` / `100:1` | `57xxCal` (Extended) | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
 
 ---

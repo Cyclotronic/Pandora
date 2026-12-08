@@ -429,7 +429,7 @@ impl ConfigModal {
                     if let Some(ref p) = app.profiles_path {
                         ui.label(
                             RichText::new(format!("Active store: {}", p.display()))
-                                .size(11.5)
+                                .size(12.0)
                                 .color(pal.text_muted),
                         );
                     }
@@ -842,7 +842,7 @@ impl ConfigModal {
                                         "Release: {}   •   Published: {}   •   Checked: {}",
                                         rep.release_name, rep.published_at, rep.checked_at_utc
                                     ))
-                                    .size(11.8)
+                                    .size(12.0)
                                     .color(pal.text_muted),
                                 );
 
@@ -929,7 +929,7 @@ impl ConfigModal {
                                     );
                                     ui.label(
                                         RichText::new(format!("Checked: {checked_at_utc}"))
-                                            .size(11.8)
+                                            .size(12.0)
                                             .color(pal.text_muted),
                                     );
                                 });
@@ -944,7 +944,7 @@ impl ConfigModal {
                                     RichText::new(format!(
                                         "If this bench PC is on an isolated lab LAN, check releases from an internet-connected host at: {RELEASES_WEB_URL}"
                                     ))
-                                    .size(11.8)
+                                    .size(12.0)
                                     .color(pal.text_muted),
                                 );
                             });

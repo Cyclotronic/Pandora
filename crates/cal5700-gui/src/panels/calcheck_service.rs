@@ -1,17 +1,21 @@
 //! Calibrator Service Diagnostics (`CAL_CHK`, `*TST?`, Historical Drift Trends, Fault Queue)
 //! and Automated DAC Linearity / AC Flatness Sweep Panels (`57xxCal` & `DatronCal`).
 
+use crate::app::EndpointFormState;
 use crate::theme::{card_frame, draw_pill, draw_subtle_grid_marks, Palette};
 use cal5700_core::{
     compute_best_fit_inl_ppm_fs, export_linearity_records, load_calcheck_csv,
-    write_calcheck_pdf_report, CalCheckHistoryRow, CalCheckSummary, EngineChannels, EngineCommand,
-    LinearityPointRecord, LinearitySweepConfig, RangePointResult, RunConfiguration,
+    write_calcheck_pdf_report, write_linearity_pdf_report, CalCheckHistoryRow, CalCheckSummary,
+    EngineChannels, EngineCommand, LinearityAuxMeter, LinearityPointRecord, LinearityPreAcal,
+    LinearitySweepConfig, RangePointResult, RunConfiguration,
 };
-use cal5700_instruments::CalibratorLiveState;
+use cal5700_instruments::{CalibratorLiveState, Meter3458ALiveState};
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Plot, Points};
+use egui_plot::{
+    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotBounds, Points,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -602,28 +606,138 @@ impl ServiceFunctionsPanel {
     }
 }
 
-/// Self-contained UI panel for DAC INL Linearity (`-FS..+FS`) and AC Flatness sweeps,
-/// supporting Sequential vs Randomized point order, Range Lock, Soak delay, `1..=1_000_000`
-/// samples with `Reject First X`, live best-fit INL `egui_plot`, and `.csv` / `.dsv` export.
-#[derive(Debug, Clone, Default)]
+/// Self-contained UI panel for DUT Linearity (`-FS..+FS`) and AC Flatness sweeps,
+/// supporting multi-meter fleets (up to 8 HP 3458A DMMs), human-readable range selection,
+/// Pre-Sweep `ACAL`, `±1σ` repeatability error bars, physical `-FS..+FS` X-axis, full-viewport
+/// resizable chart/table split, THP environment logging, and vector chart `.pdf` / `.csv` / `.dsv` export.
+#[derive(Debug, Clone)]
 pub struct LinearitySweepPanel {
     pub sweep: LinearitySweepConfig,
+    pub aux_forms: Vec<EndpointFormState>,
+    pub show_aux_meters_drawer: bool,
     pub records: Vec<LinearityPointRecord>,
     pub running: bool,
     pub plot_raw_error_instead_of_inl: bool,
+    pub plot_x_pct_fs: bool,
+    pub show_error_bars: bool,
+    pub custom_y_bounds: bool,
+    pub y_min_ppm: f64,
+    pub y_max_ppm: f64,
+    pub reset_bounds_nonce: u64,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
+}
+
+impl Default for LinearitySweepPanel {
+    fn default() -> Self {
+        Self {
+            sweep: LinearitySweepConfig::default(),
+            aux_forms: Vec::new(),
+            show_aux_meters_drawer: false,
+            records: Vec::new(),
+            running: false,
+            plot_raw_error_instead_of_inl: false,
+            plot_x_pct_fs: false,
+            show_error_bars: true,
+            custom_y_bounds: false,
+            y_min_ppm: -0.25,
+            y_max_ppm: 0.25,
+            reset_bounds_nonce: 0,
+            status_banner: None,
+        }
+    }
+}
+
+fn range_presets_for(
+    func: &str,
+    is_datron: bool,
+) -> &'static [(&'static str, &'static str, f64, &'static str)] {
+    match (is_datron, func) {
+        (false, "DCV") => &[
+            ("220 mV (DC220MV)", "DC220MV", 0.2, "V"),
+            ("2.2 V (DC2.2V)", "DC2.2V", 2.0, "V"),
+            ("11 V (±10 V FS)", "DC11V", 10.0, "V"),
+            ("22 V (DC22V)", "DC22V", 20.0, "V"),
+            ("220 V (DC220V)", "DC220V", 200.0, "V"),
+            ("1100 V (±1000 V FS)", "DC1100V", 1000.0, "V"),
+        ],
+        (false, "ACV") => &[
+            ("2.2 mV (AC2.2MV)", "AC2.2MV", 0.002, "V"),
+            ("22 mV (AC22MV)", "AC22MV", 0.02, "V"),
+            ("220 mV (AC220MV)", "AC220MV", 0.2, "V"),
+            ("2.2 V (AC2.2V)", "AC2.2V", 2.0, "V"),
+            ("22 V (10 V FS)", "AC22V", 10.0, "V"),
+            ("220 V (100 V FS)", "AC220V", 100.0, "V"),
+            ("1100 V (700 V FS)", "AC1100V", 700.0, "V"),
+        ],
+        (false, "DCI") => &[
+            ("220 µA (DC220UA)", "DC220UA", 0.0002, "A"),
+            ("2.2 mA (DC2.2MA)", "DC2.2MA", 0.002, "A"),
+            ("22 mA (±10 mA FS)", "DC22MA", 0.01, "A"),
+            ("220 mA (±100 mA FS)", "DC220MA", 0.1, "A"),
+            ("2.2 A (±1 A FS)", "DC2.2A", 1.0, "A"),
+        ],
+        (false, _) => &[
+            ("220 µA (AC220UA)", "AC220UA", 0.0002, "A"),
+            ("2.2 mA (AC2.2MA)", "AC2.2MA", 0.002, "A"),
+            ("22 mA (10 mA FS)", "AC22MA", 0.01, "A"),
+            ("220 mA (100 mA FS)", "AC220MA", 0.1, "A"),
+            ("2.2 A (1 A FS)", "AC2.2A", 1.0, "A"),
+        ],
+        (true, "DCV") => &[
+            ("100 mV (R4)", "R4", 0.1, "V"),
+            ("1 V (R5)", "R5", 1.0, "V"),
+            ("10 V (R6)", "R6", 10.0, "V"),
+            ("100 V (R7)", "R7", 100.0, "V"),
+            ("1000 V (R8)", "R8", 1000.0, "V"),
+        ],
+        (true, "ACV") => &[
+            ("10 mV (R3)", "R3", 0.01, "V"),
+            ("100 mV (R4)", "R4", 0.1, "V"),
+            ("1 V (R5)", "R5", 1.0, "V"),
+            ("10 V (R6)", "R6", 10.0, "V"),
+            ("100 V (R7)", "R7", 100.0, "V"),
+            ("700 V / 1 kV (R8)", "R8", 700.0, "V"),
+        ],
+        (true, _) => &[
+            ("100 µA (R1)", "R1", 0.0001, "A"),
+            ("1 mA (R2)", "R2", 0.001, "A"),
+            ("10 mA (R3)", "R3", 0.01, "A"),
+            ("100 mA (R4)", "R4", 0.1, "A"),
+            ("1 A (R5)", "R5", 1.0, "A"),
+        ],
+    }
+}
+
+fn smooth_series(pts: &[[f64; 2]], win: usize) -> Vec<[f64; 2]> {
+    let w = win.max(1);
+    if w <= 1 || pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let half = w / 2;
+    pts.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let lo = i.saturating_sub(half);
+            let hi = (i + half + 1).min(pts.len());
+            let slice = &pts[lo..hi];
+            let mean_y = slice.iter().map(|q| q[1]).sum::<f64>() / (slice.len() as f64);
+            [p[0], mean_y]
+        })
+        .collect()
 }
 
 impl LinearitySweepPanel {
     pub fn on_point_completed(&mut self, record: LinearityPointRecord) {
         self.records.push(record);
         compute_best_fit_inl_ppm_fs(&mut self.records, self.sweep.full_scale_value);
+        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
     }
 
     pub fn on_sweep_completed(&mut self, mut records: Vec<LinearityPointRecord>, aborted: bool) {
         compute_best_fit_inl_ppm_fs(&mut records, self.sweep.full_scale_value);
         self.records = records;
         self.running = false;
+        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
         self.status_banner = Some((
             !aborted,
             if aborted {
@@ -675,20 +789,28 @@ impl LinearitySweepPanel {
             }
             _ => {}
         }
+        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
         config: &RunConfiguration,
         channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
         is_busy: bool,
     ) {
         let is_datron = config.calibrator_family.is_datron();
         if is_datron && self.sweep.range_token == "DC11V" {
             self.sweep.range_token = "R6".to_string();
         }
+        if !is_datron && self.sweep.range_token == "R6" {
+            self.sweep.range_token = "DC11V".to_string();
+        }
+
         let mut clear_banner = false;
         if let Some((ok, ref msg, ref opt_path)) = self.status_banner {
             let border = if ok { pal.good } else { pal.weak };
@@ -696,7 +818,7 @@ impl LinearitySweepPanel {
                 .fill(border.gamma_multiply(if pal.is_dark { 0.16 } else { 0.11 }))
                 .stroke(Stroke::new(1.2_f32, border))
                 .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(12, 7))
+                .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
@@ -714,17 +836,17 @@ impl LinearitySweepPanel {
                         });
                     });
                 });
-            ui.add_space(8.0);
+            ui.add_space(6.0);
         }
         if clear_banner {
             self.status_banner = None;
         }
 
-        // 1. Sweep Configuration & Execution Controls
+        // 1. Compact Sweep Configuration & Multi-Meter Fleet Bar
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Function:").strong());
+                ui.label(RichText::new("Sense / Source Function:").strong());
                 for f in ["DCV", "ACV", "DCI", "ACI"] {
                     let active = self.sweep.function.eq_ignore_ascii_case(f);
                     if ui.selectable_label(active, f).clicked() {
@@ -732,18 +854,33 @@ impl LinearitySweepPanel {
                     }
                 }
                 ui.separator();
-                ui.label("Range Token:");
-                ui.add(egui::TextEdit::singleline(&mut self.sweep.range_token).desired_width(92.0));
+                ui.label(RichText::new("Range:").strong());
+                let presets = range_presets_for(&self.sweep.function, is_datron);
+                let cur_range_lbl = presets
+                    .iter()
+                    .find(|(_, tok, _, _)| *tok == self.sweep.range_token)
+                    .map(|(lbl, _, _, _)| (*lbl).to_string())
+                    .unwrap_or_else(|| format!("{} ({} {})", self.sweep.range_token, self.sweep.full_scale_value, self.sweep.unit));
+                egui::ComboBox::from_id_salt("linearity_range_dropdown")
+                    .selected_text(cur_range_lbl)
+                    .width(175.0)
+                    .show_ui(ui, |ui| {
+                        for &(lbl, tok, fs_v, u_str) in presets {
+                            let selected = self.sweep.range_token == tok;
+                            if ui.selectable_label(selected, lbl).clicked() {
+                                self.sweep.range_token = tok.to_string();
+                                self.sweep.full_scale_value = fs_v;
+                                self.sweep.unit = u_str.to_string();
+                                self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                            }
+                        }
+                    });
                 ui.checkbox(
                     &mut self.sweep.range_lock,
-                    if is_datron {
-                        "Fixed Range (R1..R9)"
-                    } else {
-                        "Range Lock (RANGELCK ON)"
-                    },
+                    if is_datron { "Fixed Range" } else { "Range Lock" },
                 );
                 ui.separator();
-                ui.label("Full Scale:");
+                ui.label("FS:");
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.full_scale_value)
                         .speed(0.1)
@@ -760,11 +897,32 @@ impl LinearitySweepPanel {
                             .suffix(" Hz"),
                     );
                 }
+
+                ui.separator();
+                ui.label("Pre-Sweep ACAL:");
+                egui::ComboBox::from_id_salt("lin_pre_acal")
+                    .selected_text(self.sweep.pre_acal.label())
+                    .width(98.0)
+                    .show_ui(ui, |ui| {
+                        for mode in [LinearityPreAcal::Off, LinearityPreAcal::Dcv, LinearityPreAcal::All] {
+                            ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
+                        }
+                    });
+
+                let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
+                let fleet_lbl = format!("Meters ({} active) v", 1 + aux_en);
+                if ui
+                    .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
+                    .on_hover_text("Configure up to 8 HP 3458A DMMs in parallel (1 Primary + up to 7 Auxiliary meters)")
+                    .clicked()
+                {
+                    self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
+                }
             });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label("Sweep Span:");
+                ui.label("Span:");
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.start_pct_fs)
                         .speed(1.0)
@@ -772,7 +930,7 @@ impl LinearitySweepPanel {
                         .fixed_decimals(1)
                         .suffix("% FS"),
                 );
-                ui.label("to");
+                ui.label("..");
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.stop_pct_fs)
                         .speed(1.0)
@@ -782,22 +940,10 @@ impl LinearitySweepPanel {
                 );
                 ui.label("Steps:");
                 ui.add(egui::DragValue::new(&mut self.sweep.step_count).range(3..=401));
-                let step_pct = if self.sweep.step_count > 1 {
-                    (self.sweep.stop_pct_fs - self.sweep.start_pct_fs).abs()
-                        / ((self.sweep.step_count - 1) as f64)
-                } else {
-                    0.0
-                };
-                ui.weak(format!("({step_pct:.2}% / step)"));
-
-                ui.separator();
-                ui.label("Order:");
                 ui.selectable_value(&mut self.sweep.randomized_order, false, "Sequential");
                 ui.selectable_value(&mut self.sweep.randomized_order, true, "Randomized");
-            });
 
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
+                ui.separator();
                 ui.label("Soak:");
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.soak_secs)
@@ -811,7 +957,7 @@ impl LinearitySweepPanel {
                     egui::DragValue::new(&mut self.sweep.nplc)
                         .speed(0.5)
                         .range(0.001..=1000.0)
-                        .fixed_decimals(3),
+                        .fixed_decimals(2),
                 );
                 ui.label("Samples:");
                 ui.add(egui::DragValue::new(&mut self.sweep.samples_per_step).range(1..=1_000_000));
@@ -819,99 +965,307 @@ impl LinearitySweepPanel {
                 if self.sweep.reject_first_samples > max_rej {
                     self.sweep.reject_first_samples = max_rej;
                 }
-                ui.label("Reject First:");
+                ui.label("Reject:");
                 ui.add_enabled(
                     max_rej > 0,
                     egui::DragValue::new(&mut self.sweep.reject_first_samples).range(0..=max_rej),
                 );
+                ui.separator();
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let stby_btn = egui::Button::new(
-                        RichText::new("ABORT (STBY)").strong().color(Color32::WHITE),
-                    )
-                    .fill(pal.hv_danger)
-                    .min_size(egui::vec2(122.0, 36.0));
-                    if ui.add(stby_btn).clicked() {
-                        self.running = false;
-                        channels.trigger_emergency_standby();
+                let start_btn = egui::Button::new(
+                    RichText::new("Start Sweep")
+                        .size(13.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.good)
+                .min_size(egui::vec2(114.0, 28.0));
+                if ui
+                    .add_enabled(!is_busy && !self.running, start_btn)
+                    .clicked()
+                {
+                    for (m, form) in self.sweep.aux_meters.iter_mut().zip(self.aux_forms.iter()) {
+                        m.endpoint = form.to_endpoint();
                     }
+                    self.records.clear();
+                    self.running = true;
+                    let _ = channels.cmd_tx.send(EngineCommand::StartLinearitySweep {
+                        config: config.clone(),
+                        sweep: self.sweep.clone(),
+                    });
+                }
 
-                    if ui
-                        .add_enabled(!self.records.is_empty(), egui::Button::new("Export .dsv"))
-                        .clicked()
-                    {
-                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                        let path = config.output_dir.join(format!(
-                            "linearity_{}_{}_{ts}.dsv",
-                            self.sweep.function, self.sweep.range_token
-                        ));
-                        match export_linearity_records(&self.records, &path, true) {
-                            Ok(()) => {
-                                self.status_banner = Some((
-                                    true,
-                                    format!("Exported semicolon DSV to {}", path.display()),
-                                    Some(path),
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_banner =
-                                    Some((false, format!("DSV export failed: {e}"), None));
-                            }
+                if ui
+                    .add_enabled(!self.records.is_empty(), egui::Button::new(".csv"))
+                    .clicked()
+                {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let path = config.output_dir.join(format!(
+                        "linearity_{}_{}_{ts}.csv",
+                        self.sweep.function, self.sweep.range_token
+                    ));
+                    match export_linearity_records(&self.records, &path, false) {
+                        Ok(()) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Exported CSV to {}", path.display()),
+                                Some(path),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("CSV export failed: {e}"), None));
                         }
                     }
+                }
 
-                    if ui
-                        .add_enabled(!self.records.is_empty(), egui::Button::new("Export .csv"))
-                        .clicked()
-                    {
-                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                        let path = config.output_dir.join(format!(
-                            "linearity_{}_{}_{ts}.csv",
-                            self.sweep.function, self.sweep.range_token
-                        ));
-                        match export_linearity_records(&self.records, &path, false) {
-                            Ok(()) => {
-                                self.status_banner = Some((
-                                    true,
-                                    format!("Exported CSV to {}", path.display()),
-                                    Some(path),
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_banner =
-                                    Some((false, format!("CSV export failed: {e}"), None));
-                            }
+                if ui
+                    .add_enabled(!self.records.is_empty(), egui::Button::new(".dsv"))
+                    .clicked()
+                {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let path = config.output_dir.join(format!(
+                        "linearity_{}_{}_{ts}.dsv",
+                        self.sweep.function, self.sweep.range_token
+                    ));
+                    match export_linearity_records(&self.records, &path, true) {
+                        Ok(()) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Exported semicolon DSV to {}", path.display()),
+                                Some(path),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("DSV export failed: {e}"), None));
                         }
                     }
+                }
 
-                    let start_btn = egui::Button::new(
-                        RichText::new("Start Linearity Sweep")
-                            .size(14.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(pal.good)
-                    .min_size(egui::vec2(190.0, 36.0));
-                    if ui
-                        .add_enabled(!is_busy && !self.running, start_btn)
-                        .clicked()
+                if ui
+                    .add_enabled(!self.records.is_empty(), egui::Button::new("Export PDF"))
+                    .on_hover_text("Generate Landscape A4 PDF with full-page light-theme vector INL chart, ±1σ error bars, and full recorded table")
+                    .clicked()
+                {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let path = config.output_dir.join(format!(
+                        "linearity_{}_{}_{ts}.pdf",
+                        self.sweep.function, self.sweep.range_token
+                    ));
+                    let cal_id = calibrator_state
+                        .map(|c| format!("{:?} SN {}", c.model, c.serial))
+                        .unwrap_or_else(|| {
+                            if is_datron {
+                                "Datron 4708/4808".to_string()
+                            } else {
+                                "Fluke 57xx Calibrator".to_string()
+                            }
+                        });
+                    let mtr_id = meter_state
+                        .map(|m| m.id_string.clone())
+                        .unwrap_or_else(|| "HP 3458A".to_string());
+                    match write_linearity_pdf_report(
+                        &self.sweep,
+                        &self.records,
+                        &cal_id,
+                        &mtr_id,
+                        &path,
+                    ) {
+                        Ok(p) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Saved Linearity PDF report to {}", p.display()),
+                                Some(p),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("PDF export failed: {e}"), None));
+                        }
+                    }
+                }
+
+                let stby_btn = egui::Button::new(
+                    RichText::new("ABORT (STBY)").strong().color(Color32::WHITE),
+                )
+                .fill(pal.hv_danger)
+                .min_size(egui::vec2(106.0, 28.0));
+                if ui.add(stby_btn).clicked() {
+                    self.running = false;
+                    channels.trigger_emergency_standby();
+                }
+            });
+
+            if self.show_aux_meters_drawer {
+                ui.add_space(6.0);
+                ui.separator();
+                while self.aux_forms.len() < self.sweep.aux_meters.len() {
+                    let ep = &self.sweep.aux_meters[self.aux_forms.len()].endpoint;
+                    self.aux_forms.push(EndpointFormState::from_endpoint(ep));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Parallel Multi-Meter Fleet: Primary 3458A [{}] + up to 7 Auxiliary 3458As",
+                            config.meter_endpoint.bus_summary()
+                        ))
+                        .size(12.2)
+                        .strong()
+                        .color(pal.text_secondary),
+                    );
+                    if self.sweep.aux_meters.len() < 7
+                        && ui.small_button("+ Add Auxiliary 3458A").clicked()
                     {
-                        self.records.clear();
-                        self.running = true;
-                        let _ = channels.cmd_tx.send(EngineCommand::StartLinearitySweep {
-                            config: config.clone(),
-                            sweep: self.sweep.clone(),
+                        let idx = self.sweep.aux_meters.len() + 2;
+                        let mut form = EndpointFormState::from_endpoint(&config.meter_endpoint);
+                        form.prologix_pad = (21 + idx as u8).min(30);
+                        form.vxi11_pad = (21 + idx as u8).min(30);
+                        let ep = form.to_endpoint();
+                        self.aux_forms.push(form);
+                        self.sweep.aux_meters.push(LinearityAuxMeter {
+                            enabled: true,
+                            label: format!("3458A #{idx}"),
+                            endpoint: ep,
+                            nplc: self.sweep.nplc,
+                            range_override: None,
+                            pre_acal: self.sweep.pre_acal,
                         });
                     }
                 });
-            });
+                let mut remove_idx: Option<usize> = None;
+                let b_names = ["VISA", "Prologix TCP", "Prologix USB", "VXI-11 LAN", "Simulated"];
+                for i in 0..self.sweep.aux_meters.len() {
+                    let m = &mut self.sweep.aux_meters[i];
+                    let f = &mut self.aux_forms[i];
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut m.enabled, "");
+                        ui.add(egui::TextEdit::singleline(&mut m.label).desired_width(95.0));
+                        let cur_b = f.backend_idx.min(4);
+                        egui::ComboBox::from_id_salt(format!("aux_m_bk_{i}"))
+                            .selected_text(b_names[cur_b])
+                            .width(105.0)
+                            .show_ui(ui, |ui| {
+                                for (bi, bl) in b_names.iter().enumerate() {
+                                    ui.selectable_value(&mut f.backend_idx, bi, *bl);
+                                }
+                            });
+                        match f.backend_idx {
+                            0 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.visa_resource)
+                                        .hint_text("GPIB0::23::INSTR")
+                                        .desired_width(145.0),
+                                );
+                            }
+                            1 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.prologix_host)
+                                        .desired_width(110.0),
+                                );
+                                ui.label("PAD:");
+                                ui.add(egui::DragValue::new(&mut f.prologix_pad).range(0..=30));
+                            }
+                            2 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.usb_port_name)
+                                        .desired_width(82.0),
+                                );
+                                ui.label("PAD:");
+                                ui.add(egui::DragValue::new(&mut f.usb_pad).range(0..=30));
+                            }
+                            3 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.vxi11_host)
+                                        .desired_width(110.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.vxi11_interface)
+                                        .desired_width(54.0),
+                                );
+                                ui.label("PAD:");
+                                ui.add(egui::DragValue::new(&mut f.vxi11_pad).range(0..=30));
+                            }
+                            _ => {
+                                ui.weak("Sim 3458A");
+                            }
+                        }
+                        ui.label("NPLC:");
+                        ui.add(
+                            egui::DragValue::new(&mut m.nplc)
+                                .speed(0.5)
+                                .range(0.001..=1000.0)
+                                .fixed_decimals(2),
+                        );
+                        egui::ComboBox::from_id_salt(format!("aux_m_acal_{i}"))
+                            .selected_text(m.pre_acal.label())
+                            .width(92.0)
+                            .show_ui(ui, |ui| {
+                                for mode in [
+                                    LinearityPreAcal::Off,
+                                    LinearityPreAcal::Dcv,
+                                    LinearityPreAcal::All,
+                                ] {
+                                    ui.selectable_value(&mut m.pre_acal, mode, mode.label());
+                                }
+                            });
+                        if ui.small_button("Remove").clicked() {
+                            remove_idx = Some(i);
+                        }
+                        m.endpoint = f.to_endpoint();
+                    });
+                }
+                if let Some(ri) = remove_idx {
+                    self.sweep.aux_meters.remove(ri);
+                    if ri < self.aux_forms.len() {
+                        self.aux_forms.remove(ri);
+                    }
+                }
+            }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
-        // 2. Live Best-Fit INL / AC Flatness Plot
+        // 2 & 3. Full-Viewport Resizable Chart + Measurement Records Split (Zero Dead Space!)
+        let avail_total_h = ui.available_height().max(320.0);
+        let default_chart_h = (avail_total_h * 0.64).clamp(240.0, 760.0);
+
+        egui::TopBottomPanel::top("linearity_full_viewport_chart_split")
+            .resizable(true)
+            .default_height(default_chart_h)
+            .height_range(210.0..=(avail_total_h - 115.0).max(220.0))
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 5,
+            }))
+            .show_inside(ui, |ui| {
+                self.show_inl_chart_card(ui, pal, meter_state);
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 5,
+                bottom: 0,
+            }))
+            .show_inside(ui, |ui| {
+                self.show_records_table_card(ui, pal);
+            });
+    }
+
+    fn show_inl_chart_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        meter_state: Option<&Meter3458ALiveState>,
+    ) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_height(ui.available_height());
+
             let max_inl = self
                 .records
                 .iter()
@@ -935,61 +1289,237 @@ impl LinearitySweepPanel {
 
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("DAC Linearity (Best-Fit INL) & AC Flatness Curve")
-                        .size(15.5)
+                    RichText::new("DUT Linearity (Best-Fit INL) & AC Flatness")
+                        .size(14.5)
                         .strong(),
                 );
-                ui.selectable_value(
-                    &mut self.plot_raw_error_instead_of_inl,
-                    false,
-                    "Best-Fit INL (ppm FS)",
-                );
-                ui.selectable_value(
-                    &mut self.plot_raw_error_instead_of_inl,
-                    true,
-                    "Raw Error / Flatness (ppm FS)",
-                );
+                if ui
+                    .selectable_value(
+                        &mut self.plot_raw_error_instead_of_inl,
+                        false,
+                        "Best-Fit INL (ppm FS)",
+                    )
+                    .changed()
+                    || ui
+                        .selectable_value(
+                            &mut self.plot_raw_error_instead_of_inl,
+                            true,
+                            "Raw Error (ppm FS)",
+                        )
+                        .changed()
+                {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+
+                ui.separator();
+                ui.checkbox(&mut self.show_error_bars, "±1σ Bars");
+                if ui
+                    .checkbox(&mut self.plot_x_pct_fs, "X in % FS")
+                    .changed()
+                {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+
+                ui.label("Smooth:");
+                let cur_sm = self.sweep.smoothing_window.max(1);
+                egui::ComboBox::from_id_salt("lin_smooth_win")
+                    .selected_text(if cur_sm <= 1 {
+                        "Raw (1)".to_string()
+                    } else {
+                        format!("{cur_sm}-pt")
+                    })
+                    .width(74.0)
+                    .show_ui(ui, |ui| {
+                        for (w, lbl) in [(1usize, "Raw (1)"), (3, "3-pt"), (5, "5-pt"), (7, "7-pt")]
+                        {
+                            ui.selectable_value(&mut self.sweep.smoothing_window, w, lbl);
+                        }
+                    });
+
+                ui.separator();
+                if ui.checkbox(&mut self.custom_y_bounds, "Lock Y:").changed() {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+                if self.custom_y_bounds {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.y_min_ppm)
+                                .speed(0.02)
+                                .range(-5000.0..=5000.0)
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                    }
+                    ui.label("..");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.y_max_ppm)
+                                .speed(0.02)
+                                .range(-5000.0..=5000.0)
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                    }
+                }
+                if ui
+                    .small_button("Auto-Fit")
+                    .on_hover_text("Reset plot zoom to tight [min, max] bounds (Wheel = Y zoom, Shift+Wheel = X zoom)")
+                    .clicked()
+                {
+                    self.custom_y_bounds = false;
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+
                 if !self.records.is_empty() {
-                    draw_pill(
-                        ui,
-                        &format!("Peak |INL|: {max_inl:.3} ppm FS"),
-                        Color32::WHITE,
-                        if max_inl <= 0.25 { pal.good } else { pal.pass },
-                    );
-                    draw_pill(
-                        ui,
-                        &format!(
-                            "p-p INL: {pk_pk_inl:.3} ppm FS ({} pts)",
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "Peak |INL|: {max_inl:.3} ppm FS   •   p-p: {pk_pk_inl:.3} ppm FS ({} pts)",
                             self.records.len()
-                        ),
-                        pal.text_primary,
-                        pal.card_alt_bg,
+                        ))
+                        .size(12.2)
+                        .strong()
+                        .color(if max_inl <= 0.25 { pal.good } else { pal.pass }),
                     );
                 }
             });
             ui.add_space(4.0);
 
             let mut sorted_pts: Vec<&LinearityPointRecord> = self.records.iter().collect();
-            sorted_pts.sort_by(|a, b| a.pct_full_scale.total_cmp(&b.pct_full_scale));
+            sorted_pts.sort_by(|a, b| a.nominal.total_cmp(&b.nominal));
 
-            Plot::new("linearity_inl_sweep_plot")
-                .height(235.0)
-                .legend(Legend::default())
-                .show_grid([false, false])
-                .x_axis_label("Setpoint (% Full Scale)")
-                .y_axis_label(if self.plot_raw_error_instead_of_inl {
-                    "Raw Error (ppm FS)"
+            let fs = self.sweep.full_scale_value.abs().max(1e-9);
+            let x_of = |r: &LinearityPointRecord| -> f64 {
+                if self.plot_x_pct_fs {
+                    r.pct_full_scale
                 } else {
-                    "INL Residual (ppm FS)"
+                    r.nominal
+                }
+            };
+
+            let x_min_nom = if self.plot_x_pct_fs {
+                self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs)
+            } else {
+                (self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs) / 100.0) * fs
+            };
+            let x_max_nom = if self.plot_x_pct_fs {
+                self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs)
+            } else {
+                (self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs) / 100.0) * fs
+            };
+            let x_span = (x_max_nom - x_min_nom).abs().max(1e-6);
+            let cap_dx = x_span * 0.0085;
+
+            let mut y_lo = f64::INFINITY;
+            let mut y_hi = f64::NEG_INFINITY;
+            for r in &sorted_pts {
+                let y = if self.plot_raw_error_instead_of_inl {
+                    r.raw_error_ppm_fs
+                } else {
+                    r.inl_residual_ppm_fs
+                };
+                let sig = if self.show_error_bars {
+                    r.stdev_ppm_fs.abs()
+                } else {
+                    0.0
+                };
+                y_lo = y_lo.min(y - sig);
+                y_hi = y_hi.max(y + sig);
+                for aux in &r.aux_readings {
+                    let ay = if self.plot_raw_error_instead_of_inl {
+                        aux.raw_error_ppm_fs
+                    } else {
+                        aux.inl_residual_ppm_fs
+                    };
+                    let asig = if self.show_error_bars {
+                        aux.stdev_ppm_fs.abs()
+                    } else {
+                        0.0
+                    };
+                    y_lo = y_lo.min(ay - asig);
+                    y_hi = y_hi.max(ay + asig);
+                }
+            }
+            if !y_lo.is_finite() || !y_hi.is_finite() {
+                y_lo = -0.20;
+                y_hi = 0.20;
+            }
+            let y_pad = ((y_hi - y_lo).abs() * 0.16).max(0.02);
+            let (fit_y0, fit_y1) = if self.custom_y_bounds && self.y_max_ppm > self.y_min_ppm {
+                (self.y_min_ppm, self.y_max_ppm)
+            } else {
+                ((y_lo - y_pad).min(-0.02), (y_hi + y_pad).max(0.02))
+            };
+
+            let (shift_down, ctrl_down) =
+                ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
+            let zoom_axes: [bool; 2] = if ctrl_down {
+                [true, true]
+            } else if shift_down {
+                [true, false]
+            } else {
+                [false, true]
+            };
+
+            let plot_h = (ui.available_height() - 4.0).max(165.0);
+            let x_lbl = if self.plot_x_pct_fs {
+                "Nominal Setpoint (% Full Scale)".to_string()
+            } else {
+                format!("Nominal Setpoint ({})", self.sweep.unit)
+            };
+            let primary_name = meter_state
+                .map(|m| m.id_string.clone())
+                .unwrap_or_else(|| "Primary 3458A".to_string());
+
+            let trace_palette = [
+                Color32::from_rgb(56, 189, 248),  // Cyan (Primary)
+                Color32::from_rgb(52, 211, 153),  // Emerald (Aux 1)
+                Color32::from_rgb(251, 191, 36),  // Amber (Aux 2)
+                Color32::from_rgb(167, 139, 250), // Violet (Aux 3)
+                Color32::from_rgb(251, 113, 133), // Rose (Aux 4)
+                Color32::from_rgb(45, 212, 191),  // Teal (Aux 5)
+                Color32::from_rgb(163, 230, 53),  // Lime (Aux 6)
+                Color32::from_rgb(244, 114, 182), // Pink (Aux 7)
+            ];
+
+            Plot::new(("linearity_inl_sweep_plot", self.reset_bounds_nonce))
+                .height(plot_h)
+                .legend(Legend::default())
+                .show_grid([true, true])
+                .grid_spacing(28.0..=52.0)
+                .include_y(fit_y0)
+                .include_y(fit_y1)
+                .allow_scroll(false)
+                .allow_zoom(zoom_axes)
+                .allow_boxed_zoom(true)
+                .x_axis_label(x_lbl)
+                .y_axis_label(if self.plot_raw_error_instead_of_inl {
+                    "Raw Error (ppm of FS)"
+                } else {
+                    "Best-Fit INL Residual (ppm of FS)"
                 })
                 .show(ui, |plot_ui| {
+                    if plot_ui.response().double_clicked() {
+                        // Handled next frame if user double-clicks
+                    }
+                    if self.records.is_empty() || self.custom_y_bounds {
+                        plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                            [x_min_nom - x_span * 0.03, fit_y0],
+                            [x_max_nom + x_span * 0.03, fit_y1],
+                        ));
+                    }
                     draw_subtle_grid_marks(plot_ui);
                     plot_ui.hline(
                         HLine::new(0.0)
                             .color(pal.border_strong)
                             .style(LineStyle::Dashed { length: 5.0 }),
                     );
-                    let curve: Vec<[f64; 2]> = sorted_pts
+
+                    let raw_curve: Vec<[f64; 2]> = sorted_pts
                         .iter()
                         .map(|r| {
                             let y = if self.plot_raw_error_instead_of_inl {
@@ -997,73 +1527,176 @@ impl LinearitySweepPanel {
                             } else {
                                 r.inl_residual_ppm_fs
                             };
-                            [r.pct_full_scale, y]
+                            [x_of(r), y]
                         })
                         .collect();
+                    let curve = smooth_series(&raw_curve, self.sweep.smoothing_window);
+
+                    if self.show_error_bars {
+                        let bar_col = trace_palette[0].gamma_multiply(0.62);
+                        for (r, &[xv, yv]) in sorted_pts.iter().zip(curve.iter()) {
+                            let sig = r.stdev_ppm_fs.abs();
+                            if sig > 0.0 {
+                                plot_ui.line(
+                                    Line::new(vec![[xv, yv - sig], [xv, yv + sig]])
+                                        .color(bar_col)
+                                        .width(1.3_f32),
+                                );
+                                plot_ui.line(
+                                    Line::new(vec![
+                                        [xv - cap_dx, yv - sig],
+                                        [xv + cap_dx, yv - sig],
+                                    ])
+                                    .color(bar_col)
+                                    .width(1.3_f32),
+                                );
+                                plot_ui.line(
+                                    Line::new(vec![
+                                        [xv - cap_dx, yv + sig],
+                                        [xv + cap_dx, yv + sig],
+                                    ])
+                                    .color(bar_col)
+                                    .width(1.3_f32),
+                                );
+                            }
+                        }
+                    }
+
                     if !curve.is_empty() {
                         plot_ui.line(
                             Line::new(curve.clone())
                                 .name(format!(
-                                    "{} {}",
-                                    self.sweep.function, self.sweep.range_token
+                                    "{} ({} {})",
+                                    primary_name, self.sweep.function, self.sweep.range_token
                                 ))
-                                .color(pal.good)
-                                .width(2.0_f32),
+                                .color(trace_palette[0])
+                                .width(2.1_f32),
                         );
                         plot_ui.points(
                             Points::new(curve)
-                                .name("Sweep Points")
-                                .color(pal.accent)
+                                .name(format!("{primary_name} Pts"))
+                                .color(trace_palette[0])
                                 .radius(4.8_f32)
                                 .shape(MarkerShape::Diamond),
                         );
                     }
+
+                    let aux_cnt = sorted_pts
+                        .first()
+                        .map(|r| r.aux_readings.len())
+                        .unwrap_or(0);
+                    for ai in 0..aux_cnt {
+                        let col = trace_palette[(ai + 1) % trace_palette.len()];
+                        let bar_col = col.gamma_multiply(0.55);
+                        let mut aux_lbl = format!("Aux #{}", ai + 1);
+                        let mut aux_raw: Vec<[f64; 2]> = Vec::new();
+                        let mut aux_sigs: Vec<f64> = Vec::new();
+                        for r in &sorted_pts {
+                            if let Some(ar) = r.aux_readings.get(ai) {
+                                aux_lbl = ar.label.clone();
+                                let ay = if self.plot_raw_error_instead_of_inl {
+                                    ar.raw_error_ppm_fs
+                                } else {
+                                    ar.inl_residual_ppm_fs
+                                };
+                                aux_raw.push([x_of(r), ay]);
+                                aux_sigs.push(ar.stdev_ppm_fs.abs());
+                            }
+                        }
+                        let aux_curve = smooth_series(&aux_raw, self.sweep.smoothing_window);
+                        if self.show_error_bars {
+                            for (&[xv, yv], &sig) in aux_curve.iter().zip(aux_sigs.iter()) {
+                                if sig > 0.0 {
+                                    plot_ui.line(
+                                        Line::new(vec![[xv, yv - sig], [xv, yv + sig]])
+                                            .color(bar_col)
+                                            .width(1.1_f32),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![
+                                            [xv - cap_dx, yv - sig],
+                                            [xv + cap_dx, yv - sig],
+                                        ])
+                                        .color(bar_col)
+                                        .width(1.1_f32),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![
+                                            [xv - cap_dx, yv + sig],
+                                            [xv + cap_dx, yv + sig],
+                                        ])
+                                        .color(bar_col)
+                                        .width(1.1_f32),
+                                    );
+                                }
+                            }
+                        }
+                        if !aux_curve.is_empty() {
+                            plot_ui.line(
+                                Line::new(aux_curve.clone())
+                                    .name(&aux_lbl)
+                                    .color(col)
+                                    .width(1.9_f32),
+                            );
+                            plot_ui.points(
+                                Points::new(aux_curve)
+                                    .name(format!("{aux_lbl} Pts"))
+                                    .color(col)
+                                    .radius(4.2_f32)
+                                    .shape(MarkerShape::Circle),
+                            );
+                        }
+                    }
                 });
         });
+    }
 
-        ui.add_space(10.0);
-
-        // 3. Linearity Sweep Results Table
+    fn show_records_table_card(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_height(ui.available_height());
             ui.label(
                 RichText::new(format!(
-                    "Sweep Measurement Records ({} / {} steps)",
+                    "Sweep Measurement Records ({} / {} steps) — Drag splitter above to resize",
                     self.records.len(),
                     self.sweep.step_count
                 ))
-                .size(15.0)
+                .size(13.5)
                 .strong(),
             );
             ui.add_space(4.0);
 
+            let tbl_h = (ui.available_height() - 4.0).max(80.0);
             TableBuilder::new(ui)
+                .id_salt("linearity_sweep_records_tbl")
                 .striped(true)
                 .resizable(true)
-                .max_scroll_height(210.0)
-                .column(Column::initial(42.0))
-                .column(Column::initial(52.0))
-                .column(Column::initial(72.0))
+                .max_scroll_height(tbl_h)
+                .column(Column::initial(38.0))
+                .column(Column::initial(40.0))
+                .column(Column::initial(62.0))
+                .column(Column::initial(108.0))
                 .column(Column::initial(120.0))
-                .column(Column::initial(135.0))
-                .column(Column::initial(95.0))
-                .column(Column::initial(98.0))
                 .column(Column::initial(84.0))
-                .column(Column::remainder())
+                .column(Column::initial(84.0))
+                .column(Column::initial(78.0))
+                .column(Column::initial(62.0))
+                .column(Column::remainder().at_least(210.0))
                 .header(22.0, |mut h| {
                     for c in [
                         "Step",
-                        "Order",
+                        "Ord",
                         "% FS",
                         "Nominal",
                         "Measured Mean",
                         "Raw (ppm FS)",
                         "INL (ppm FS)",
-                        "σ (ppm FS)",
-                        "Kept / Env",
+                        "1σ (ppm FS)",
+                        "DMM °C",
+                        "Kept / Lab THP",
                     ] {
                         h.col(|ui| {
-                            ui.label(RichText::new(c).strong());
+                            ui.label(RichText::new(c).size(12.0).strong());
                         });
                     }
                 })
@@ -1071,10 +1704,10 @@ impl LinearitySweepPanel {
                     body.rows(22.0, self.records.len(), |mut row| {
                         let r = &self.records[row.index()];
                         row.col(|ui| {
-                            ui.label((r.step_index + 1).to_string());
+                            ui.monospace((r.step_index + 1).to_string());
                         });
                         row.col(|ui| {
-                            ui.label((r.sweep_order_index + 1).to_string());
+                            ui.monospace((r.sweep_order_index + 1).to_string());
                         });
                         row.col(|ui| {
                             ui.monospace(format!("{:+.1}%", r.pct_full_scale));
@@ -1097,13 +1730,35 @@ impl LinearitySweepPanel {
                             );
                         });
                         row.col(|ui| {
-                            ui.monospace(format!("{:.3}", r.stdev_ppm_fs));
+                            ui.monospace(format!("±{:.3}", r.stdev_ppm_fs));
                         });
                         row.col(|ui| {
-                            let env_str = match (r.env_temp_c, r.meter_temp_c) {
-                                (Some(et), _) => format!("n={} • Lab {:.2}°C", r.kept_samples, et),
-                                (None, Some(mt)) => {
-                                    format!("n={} • DMM {:.2}°C", r.kept_samples, mt)
+                            ui.monospace(
+                                r.meter_temp_c
+                                    .map(|t| format!("{t:.2}"))
+                                    .unwrap_or_else(|| "—".into()),
+                            );
+                        });
+                        row.col(|ui| {
+                            let env_str = match (r.env_temp_c, r.env_rh_pct, r.env_pressure_hpa) {
+                                (Some(et), Some(rh), Some(pr)) => {
+                                    format!(
+                                        "n={} • {et:.2}°C • {rh:.1}%RH • {pr:.1}hPa",
+                                        r.kept_samples
+                                    )
+                                }
+                                (Some(et), Some(rh), None) => {
+                                    format!("n={} • {et:.2}°C • {rh:.1}%RH", r.kept_samples)
+                                }
+                                (Some(et), None, _) => {
+                                    format!("n={} • Lab {et:.2}°C", r.kept_samples)
+                                }
+                                _ if !r.aux_readings.is_empty() => {
+                                    format!(
+                                        "n={} (+{} aux DMMs)",
+                                        r.kept_samples,
+                                        r.aux_readings.len()
+                                    )
                                 }
                                 _ => format!("n={}", r.kept_samples),
                             };
@@ -1115,8 +1770,8 @@ impl LinearitySweepPanel {
     }
 }
 
-/// Optional combined workspace view hosting both [`ServiceFunctionsPanel`] and [`LinearitySweepPanel`]
-/// behind a clean sub-tab bar for 1-line integration in `app.rs`.
+/// Combined workspace view hosting [`ServiceFunctionsPanel`] (`57xxCal` only) and [`LinearitySweepPanel`]
+/// (`57xxCal` & `DatronCal`).
 #[derive(Debug, Clone, Default)]
 pub struct CalCheckAndLinearityWorkspace {
     pub active_subtab: usize,
@@ -1133,37 +1788,49 @@ impl CalCheckAndLinearityWorkspace {
         config: &RunConfiguration,
         channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
         completed_results: &[RangePointResult],
         is_busy: bool,
     ) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Service Diagnostics & Linearity")
-                            .size(26.0)
-                            .strong(),
-                    );
-                    ui.separator();
-                    ui.selectable_value(
-                        &mut self.active_subtab,
-                        0,
-                        RichText::new("1. Service Functions & CalCheck")
-                            .size(14.5)
-                            .strong(),
-                    );
-                    ui.selectable_value(
-                        &mut self.active_subtab,
-                        1,
-                        RichText::new("2. DAC Linearity & AC Flatness Sweep")
-                            .size(14.5)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
+        let is_datron = config.calibrator_family.is_datron();
+        if is_datron {
+            self.active_subtab = 1;
+        }
 
-                if self.active_subtab == 0 {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(if is_datron {
+                    "DUT Linearity & AC Flatness Sweep"
+                } else {
+                    "Service Diagnostics & DUT Linearity"
+                })
+                .size(21.0)
+                .strong(),
+            );
+            if !is_datron {
+                ui.separator();
+                ui.selectable_value(
+                    &mut self.active_subtab,
+                    0,
+                    RichText::new("1. Service Functions & CalCheck")
+                        .size(13.5)
+                        .strong(),
+                );
+                ui.selectable_value(
+                    &mut self.active_subtab,
+                    1,
+                    RichText::new("2. DUT Linearity / AC Flatness Sweep")
+                        .size(13.5)
+                        .strong(),
+                );
+            }
+        });
+        ui.add_space(6.0);
+
+        if self.active_subtab == 0 && !is_datron {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                     self.service.show(
                         ui,
                         pal,
@@ -1173,9 +1840,17 @@ impl CalCheckAndLinearityWorkspace {
                         completed_results,
                         is_busy,
                     );
-                } else {
-                    self.linearity.show(ui, pal, config, channels, is_busy);
-                }
-            });
+                });
+        } else {
+            self.linearity.show(
+                ui,
+                pal,
+                config,
+                channels,
+                calibrator_state,
+                meter_state,
+                is_busy,
+            );
+        }
     }
 }

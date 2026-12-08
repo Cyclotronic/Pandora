@@ -100,6 +100,8 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*TST?",
                 "ISR?",
+                "ISCR0?",
+                "ISCR1?",
                 "OUT?",
                 "RANGE?",
                 "STATE?",
@@ -140,6 +142,19 @@ fn check_single_subcommand(
                 "INBUF OFF",
                 "MEM OFF",
                 "TERM?",
+                "EXPLAIN?",
+                "CMDSTR?",
+                "INPUT?",
+                "VAL?",
+                "MEAS?",
+                "CAL_SPEC?",
+                "REF?",
+                "DELTA?",
+                "DFILT?",
+                "HIRES?",
+                "EXTGUARD?",
+                "EXTRIG?",
+                "DUNIT?",
             ];
             let prefix_allowed = [
                 "EXPLAIN?",
@@ -166,11 +181,12 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC",
-                "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND",
-                "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV",
-                "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP",
-                "MATH", "CSB",
+                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG",
+                "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV",
+                "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC",
+                "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM",
+                "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET",
+                "REFAVG", "REFCLR", "DUNIT", "*RST",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -181,6 +197,8 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*TST?",
                 "ISR?",
+                "ISCR0?",
+                "ISCR1?",
                 "OUT?",
                 "RANGE?",
                 "STATE?",
@@ -221,6 +239,19 @@ fn check_single_subcommand(
                 "INBUF OFF",
                 "MEM OFF",
                 "TERM?",
+                "EXPLAIN?",
+                "CMDSTR?",
+                "INPUT?",
+                "VAL?",
+                "MEAS?",
+                "CAL_SPEC?",
+                "REF?",
+                "DELTA?",
+                "DFILT?",
+                "HIRES?",
+                "EXTGUARD?",
+                "EXTRIG?",
+                "DUNIT?",
             ];
             let prefix_ro = [
                 "EXPLAIN?",
@@ -255,11 +286,12 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "NPLC",
-                "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND",
-                "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV",
-                "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP",
-                "MATH", "CSB",
+                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG",
+                "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV",
+                "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC",
+                "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM",
+                "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET",
+                "REFAVG", "REFCLR", "DUNIT", "*RST",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -270,6 +302,8 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*TST?",
                 "ISR?",
+                "ISCR0?",
+                "ISCR1?",
                 "OUT?",
                 "RANGE?",
                 "STATE?",
@@ -310,6 +344,19 @@ fn check_single_subcommand(
                 "INBUF OFF",
                 "MEM OFF",
                 "TERM?",
+                "EXPLAIN?",
+                "CMDSTR?",
+                "INPUT?",
+                "VAL?",
+                "MEAS?",
+                "CAL_SPEC?",
+                "REF?",
+                "DELTA?",
+                "DFILT?",
+                "HIRES?",
+                "EXTGUARD?",
+                "EXTRIG?",
+                "DUNIT?",
             ];
             let prefix_ro = [
                 "EXPLAIN?",
@@ -423,6 +470,7 @@ fn check_single_subcommand(
                 "END",
                 "TARM",
                 "TRIG",
+                "*TRG",
                 "NPLC",
                 "NDIG",
                 "NRDGS",
@@ -454,6 +502,15 @@ fn check_single_subcommand(
                 "DISP",
                 "MATH",
                 "CSB",
+                "INPUT",
+                "DFILT",
+                "HIRES",
+                "EXTRIG",
+                "REFSET",
+                "REFAVG",
+                "REFCLR",
+                "DUNIT",
+                "*RST",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -464,6 +521,8 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*TST?",
                 "ISR?",
+                "ISCR0?",
+                "ISCR1?",
                 "OUT?",
                 "RANGE?",
                 "STATE?",
@@ -493,6 +552,19 @@ fn check_single_subcommand(
                 "DELAY?",
                 "NPLC?",
                 "TERM?",
+                "EXPLAIN?",
+                "CMDSTR?",
+                "INPUT?",
+                "VAL?",
+                "MEAS?",
+                "CAL_SPEC?",
+                "REF?",
+                "DELTA?",
+                "DFILT?",
+                "HIRES?",
+                "EXTGUARD?",
+                "EXTRIG?",
+                "DUNIT?",
             ];
             let prefix_ro = [
                 "EXPLAIN?",
@@ -721,6 +793,29 @@ fn check_3458a_input_envelope(
                 return refuse(format!(
                     "`INCR {raw_d}` exceeds ±{MAX_INCR_DELTA_ABS} closed-loop trim safety ceiling"
                 ));
+            }
+        }
+        "LIMIT" => {
+            let mut num_limits = 0;
+            for &tok in tokens.iter().skip(1) {
+                if tok == "V"
+                    || tok == "A"
+                    || tok == "MA"
+                    || tok == "UA"
+                    || tok == "MV"
+                    || tok == "UV"
+                {
+                    continue;
+                }
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.abs() > 1100.0 {
+                        return refuse(format!("LIMIT `{v}` exceeds absolute hardware boundaries"));
+                    }
+                    num_limits += 1;
+                }
+            }
+            if num_limits > 2 {
+                return refuse("Fluke 57xx LIMIT accepts at most 2 parameters per command (LIMIT <pos> V, <neg> V or LIMIT <pos> A, <neg> A)".into());
             }
         }
         "DCI" | "ACI" | "ACDCI" => {

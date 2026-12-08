@@ -21,7 +21,7 @@ Environmental temperature, relative humidity, and barometric pressure are polled
 
 ## 2. Fluke 5790A Automated AC Measurement Standard
 
-The Fluke 5790A extends `57xxCal` ACV verification to full `1,000 V` RMS (`10 Hz–1 MHz`, or `30 MHz` with Wideband option) where the HP 3458A is limited to `700 V` RMS / `1,000 V` peak.
+The Fluke 5790A extends `57xxCal` ACV verification to full `1,000 V` RMS (`10 Hz–1 MHz`, or `30 MHz` with Wideband option) where the HP 3458A is limited to `700 V` RMS / `1,000 V` peak. See [fluke-5790a.md](fluke-5790a.md) for the complete IEEE-488 command reference.
 
 ### Coaxial & Guard Setup (with Fluke 5700A / 5720A / 5730A)
 

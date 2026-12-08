@@ -343,6 +343,30 @@ pub struct Fluke5700Driver {
 }
 
 impl Fluke5700Driver {
+    pub fn mark_state_unknown(&mut self, err: impl Into<String>) {
+        if let Some(st) = &mut self.live_state {
+            st.state_certainty = crate::HardwareStateCertainty::Unknown { reason: err.into() };
+        }
+    }
+
+    pub fn reset_safe_after_fault(&mut self) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
+        let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+        let _ = self.sess_mut()?.write("*CLS", t);
+        let _ = self.sess_mut()?.write("RANGELCK OFF; *WAI", t);
+        let _ = self.sess_mut()?.write("EXTSENSE OFF; *WAI", t);
+        let _ = self.sess_mut()?.write("EXTGUARD OFF; *WAI", t);
+        let _ = self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t);
+        let _ = self.sess_mut()?.write("OUT 0 V, 0 HZ; *WAI", t_sw);
+        while let Ok(st) = self.drain_faults() {
+            if st.is_empty() {
+                break;
+            }
+        }
+        let _ = self.snapshot_metadata();
+        Ok(())
+    }
     pub fn new(session: Box<dyn GpibSession>) -> Self {
         Self {
             session: Some(session),
@@ -446,12 +470,18 @@ impl Fluke5700Driver {
             .expect("Fluke5700Driver session still owned")
     }
 
-    /// Places the calibrator in `STBY` and issues IEEE-488 `GTL` so the front panel unlocks.
+    /// Places the calibrator in verified `STBY; *WAI` and issues IEEE-488 `GTL` so the front panel unlocks.
     pub fn disconnect_local(&mut self) -> Result<(), FlukeError> {
-        let t = self.cmd_timeout();
-        let _ = self.sess_mut()?.write("STBY", t);
+        let t_sw = self.post_switch_timeout();
+        let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
         self.armed_by_session = false;
         self.sess_mut()?.go_local()?;
+        if let Some(st) = &mut self.live_state {
+            st.operate = false;
+            st.high_voltage_active = false;
+            st.state_certainty = crate::HardwareStateCertainty::LocalControlUnknown;
+            st.updated_at = Utc::now();
+        }
         Ok(())
     }
 
@@ -462,9 +492,14 @@ impl Fluke5700Driver {
 
         let state = CalibratorLiveState {
             updated_at: Utc::now(),
+            cur_post: "NORMAL".to_string(),
+            live_uncert_ppm: None,
             model,
             serial,
             firmware,
+            state_certainty: crate::HardwareStateCertainty::Unknown {
+                reason: "Identified only".to_string(),
+            },
             operate: false,
             high_voltage_active: false,
             function: None,
@@ -480,8 +515,9 @@ impl Fluke5700Driver {
             cal_temp_c: None,
             last_fault: None,
         };
-        self.live_state = Some(state.clone());
-        Ok(state)
+        self.live_state = Some(state);
+        let _ = self.snapshot_metadata();
+        Ok(self.live_state.clone().unwrap())
     }
 
     pub fn query_options(&mut self) -> Result<Vec<String>, FlukeError> {
@@ -536,7 +572,14 @@ impl Fluke5700Driver {
         let cal_confidence = self.sess_mut()?.query("CAL_CONF?", t)?.trim().to_string();
         let cur_post = self.sess_mut()?.query("CUR_POST?", t)?.trim().to_string();
 
+        let live_uncert_ppm = if output_value.abs() > 0.0 {
+            self.query_live_uncert(output_value).ok().map(|u| u.ppm)
+        } else {
+            None
+        };
+
         if let Some(st) = &mut self.live_state {
+            st.state_certainty = crate::HardwareStateCertainty::Verified;
             st.operate = isr.operate;
             st.ext_sense = isr.extsense;
             st.ext_guard = isr.extguard;
@@ -544,6 +587,8 @@ impl Fluke5700Driver {
             st.output_unit = output_unit.clone();
             st.frequency_hz = frequency_hz;
             st.active_range = active_range.clone();
+            st.cur_post = cur_post.clone();
+            st.live_uncert_ppm = live_uncert_ppm;
             st.cal_temp_c = cal_temp_cal_c;
             st.high_voltage_active =
                 isr.operate && output_unit.eq_ignore_ascii_case("V") && output_value.abs() > 100.0;
@@ -696,43 +741,58 @@ impl Fluke5700Driver {
             CalFunction::DcCurrent | CalFunction::AcCurrent => "A",
             CalFunction::Resistance2W | CalFunction::Resistance4W => "OHM",
         };
+        let is_res = matches!(func, CalFunction::Resistance2W | CalFunction::Resistance4W);
         self.validate_output_for_mode(unit, value, freq_hz)?;
         self.standby()?;
 
-        let is_res = matches!(func, CalFunction::Resistance2W | CalFunction::Resistance4W);
-        let effective_ext_sense = if is_res && value >= 50e6 {
-            false
-        } else {
-            ext_sense
-        };
-        let es_cmd = if effective_ext_sense {
-            "EXTSENSE ON"
-        } else {
-            "EXTSENSE OFF"
-        };
-        self.sess_mut()?.write(es_cmd, t)?;
+        self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
 
-        if let Some(eg) = ext_guard {
-            let eg_cmd = if eg { "EXTGUARD ON" } else { "EXTGUARD OFF" };
-            self.sess_mut()?.write(eg_cmd, t)?;
-        }
-
-        if matches!(func, CalFunction::DcCurrent | CalFunction::AcCurrent) {
-            self.sess_mut()?.write(cur_post.scpi_cmd(), t)?;
-        }
-
-        self.sess_mut()?.write("RANGELCK OFF", t)?;
+        // Always clear `EXTSENSE OFF` BEFORE changing function/range so stepping from a 4W range
+        // into `100 MOhm` or `DC220MV` never triggers Fault 835 (`Can't Use Ext Sense On Selected Range`),
+        // then assert `EXTSENSE ON` AFTER `OUT` once the target range is active (`#4673`).
+        self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let out_cmd = format_out(value, unit, freq_hz);
         self.sess_mut()?.write(&format!("{out_cmd}; *WAI"), t_sw)?;
 
+        let read_range = self.sess_mut()?.query("RANGE?", t_sw)?.trim().to_string();
+        let r_upper = read_range.to_ascii_uppercase();
+
+        if matches!(func, CalFunction::DcCurrent | CalFunction::AcCurrent) {
+            self.sess_mut()?
+                .write(&format!("{}; *WAI", cur_post.scpi_cmd()), t)?;
+        }
+
+        let is_unsupported_es = r_upper.starts_with("DC220MV")
+            || r_upper.starts_with("AC2_2MV")
+            || r_upper.starts_with("AC22MV")
+            || r_upper.starts_with("WB")
+            || (r_upper.starts_with("OHM") && value >= 50e6);
+        let effective_ext_sense = if is_unsupported_es { false } else { ext_sense };
+
+        if effective_ext_sense {
+            self.sess_mut()?.write("EXTSENSE ON; *WAI", t)?;
+        }
+
+        if let Some(eg) = ext_guard {
+            let eg_cmd = if eg {
+                "EXTGUARD ON; *WAI"
+            } else {
+                "EXTGUARD OFF; *WAI"
+            };
+            self.sess_mut()?.write(eg_cmd, t)?;
+        }
+
         if range_lock {
-            self.sess_mut()?.write("RANGELCK ON", t)?;
+            self.sess_mut()?.write("RANGELCK ON; *WAI", t)?;
         }
 
         let faults = self.drain_faults()?;
         if !faults.is_empty() {
             return Err(FlukeError::Faults(faults));
+        }
+        if let Some(st) = &mut self.live_state {
+            st.last_fault = None;
         }
 
         let read_out = self.sess_mut()?.query("OUT?", t_sw)?;
@@ -788,9 +848,16 @@ impl Fluke5700Driver {
             });
         }
 
+        let live_uncert_ppm = if rb_val.abs() > 0.0 {
+            self.query_live_uncert(rb_val).ok().map(|u| u.ppm)
+        } else {
+            None
+        };
+
         let updated = match &mut self.live_state {
             Some(st) => {
                 st.updated_at = Utc::now();
+                st.state_certainty = crate::HardwareStateCertainty::Verified;
                 st.operate = isr.operate;
                 st.high_voltage_active = false;
                 st.function = Some(func);
@@ -801,11 +868,16 @@ impl Fluke5700Driver {
                 st.range_locked = range_lock;
                 st.ext_sense = isr.extsense;
                 st.ext_guard = isr.extguard;
+                st.cur_post = cur_post.label().to_string();
+                st.live_uncert_ppm = live_uncert_ppm;
                 st.clone()
             }
             None => {
                 let st = CalibratorLiveState {
                     updated_at: Utc::now(),
+                    cur_post: cur_post.label().to_string(),
+                    live_uncert_ppm,
+                    state_certainty: crate::HardwareStateCertainty::Verified,
                     model: CalibratorModel::Fluke5720A,
                     serial: String::new(),
                     firmware: String::new(),
@@ -884,11 +956,24 @@ impl Fluke5700Driver {
         if self.sess_mut()?.is_desync_suspected() {
             let _ = self.sess_mut()?.clear();
         }
-        self.sess_mut()?.write("STBY", t_sw)?;
+        // `STBY` is an Overlapped command on Fluke 5700A/5720A/5730A while `ISR?` is Sequential.
+        // Always append `; *WAI` and poll `ISR?` bit 0 if the physical output relay is still opening.
+        self.sess_mut()?.write("STBY; *WAI", t_sw)?;
 
-        let isr_str = self.sess_mut()?.query("ISR?", t_sw)?;
-        let isr_val: u16 = isr_str.trim().parse().unwrap_or(0);
-        let isr = IsrState::parse(isr_val);
+        let mut isr = IsrState::parse(0);
+        for attempt in 0..10 {
+            let isr_str = self.sess_mut()?.query("ISR?", t_sw)?;
+            let isr_val: u16 = isr_str.trim().parse().unwrap_or(0);
+            isr = IsrState::parse(isr_val);
+            if !isr.operate {
+                break;
+            }
+            if attempt < 9 && !self.is_simulated_endpoint() {
+                std::thread::sleep(Duration::from_millis(120));
+            } else if attempt == 4 {
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+            }
+        }
 
         if isr.operate {
             return Err(FlukeError::Safety(
@@ -909,10 +994,10 @@ impl Fluke5700Driver {
     pub fn restore_safe_idle_state(&mut self) -> Result<(), FlukeError> {
         self.standby()?;
         let t = self.cmd_timeout();
-        self.sess_mut()?.write("RANGELCK OFF", t)?;
-        self.sess_mut()?.write("EXTSENSE OFF", t)?;
-        let _ = self.sess_mut()?.write("EXTGUARD OFF", t);
-        self.sess_mut()?.write("CUR_POST NORMAL", t)?;
+        self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
+        self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
+        let _ = self.sess_mut()?.write("EXTGUARD OFF; *WAI", t);
+        self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t)?;
         Ok(())
     }
 
@@ -1212,34 +1297,46 @@ impl Fluke5700Driver {
             0.0
         };
         self.validate_output_for_mode(eff_unit, cal_value, expected_freq)?;
-        // Program and verify `CAL_RNG` in `STBY` first so an out-of-spec setpoint or fault can
-        // never close the output relays (`OPER`) into the HP 3458A.
         self.standby()?;
-
         self.unlock_5730a_if_needed()?;
-        let es_cmd = if ext_sense {
-            "EXTSENSE ON"
-        } else {
-            "EXTSENSE OFF"
-        };
-        self.sess_mut()?.write(es_cmd, t)?;
+
+        self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
+        self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
+
+        let cal_cmd = format!("CAL_RNG {range_token}, {cal_value}{unit}; *WAI");
+        self.sess_mut()?.write(&cal_cmd, t_sw)?;
+
+        let read_range = self.sess_mut()?.query("RANGE?", t_sw)?.trim().to_string();
+        let r_upper = read_range.to_ascii_uppercase();
 
         if matches!(eff_unit, "A" | "MA" | "UA") {
             let auto_aux = cur_post_aux || cal_value.abs() <= 2.2;
             let cp = if auto_aux {
-                "CUR_POST AUX"
+                "CUR_POST AUX; *WAI"
             } else {
-                "CUR_POST NORMAL"
+                "CUR_POST NORMAL; *WAI"
             };
             self.sess_mut()?.write(cp, t)?;
         }
 
-        let cal_cmd = format!("CAL_RNG {range_token}, {cal_value}{unit}; *WAI");
-        self.sess_mut()?.write(&cal_cmd, t_sw)?;
+        let is_unsupported_es = r_upper.starts_with("DC220MV")
+            || r_upper.starts_with("AC2_2MV")
+            || r_upper.starts_with("AC22MV")
+            || r_upper.starts_with("WB")
+            || (r_upper.starts_with("OHM") && cal_value >= 50e6);
+        let effective_ext_sense = if is_unsupported_es { false } else { ext_sense };
+
+        if effective_ext_sense {
+            self.sess_mut()?.write("EXTSENSE ON; *WAI", t)?;
+        }
+
         let faults = self.drain_faults()?;
         if !faults.is_empty() {
             let _ = self.standby();
             return Err(FlukeError::Faults(faults));
+        }
+        if let Some(st) = &mut self.live_state {
+            st.last_fault = None;
         }
 
         let out_reply = self.sess_mut()?.query("OUT?", t_sw)?;
@@ -1496,16 +1593,23 @@ impl Fluke5700Driver {
             ));
         }
         let t = self.cmd_timeout();
-        self.sess_mut()?.write(
-            &format!(
-                "LIMIT {:.8e} V, {:.8e} V, {:.8e} A, {:.8e} A",
-                v_max, v_min, a_max, a_min
-            ),
-            t,
-        )?;
-        let faults = self.drain_faults()?;
-        if !faults.is_empty() {
-            return Err(FlukeError::Faults(faults));
+        // Fluke 5700A/5720A/5730A Operators Manual p. 6-34:
+        // `LIMIT?` returns 4 parameters (vmax,vmin,amax,amin), whereas `LIMIT` accepts ONLY 2
+        // parameters of the same unit per command (`LIMIT <pos> V, <neg> V` and `LIMIT <pos> A, <neg> A`).
+        self.sess_mut()?
+            .write(&format!("LIMIT {:.8e} V, {:.8e} V", v_max, v_min), t)?;
+        let faults_v = self.drain_faults()?;
+        if !faults_v.is_empty() {
+            return Err(FlukeError::Faults(faults_v));
+        }
+        self.sess_mut()?
+            .write(&format!("LIMIT {:.8e} A, {:.8e} A", a_max, a_min), t)?;
+        let faults_a = self.drain_faults()?;
+        if !faults_a.is_empty() {
+            return Err(FlukeError::Faults(faults_a));
+        }
+        if let Some(st) = &mut self.live_state {
+            st.last_fault = None;
         }
         Ok(())
     }
@@ -1727,13 +1831,17 @@ mod tests {
     }
 
     #[test]
-    fn program_100mohm_forces_extsense_off_before_out() {
+    fn program_extsense_clears_off_before_100mohm_and_enables_on_after_1ohm_out() {
+        // 1. 100 MOhm: `EXTSENSE OFF` MUST precede `OUT 100000000 OHM` so stepping out of `19 MOhm` 4W
+        //    never trips V1.4 Fault 835 (`Can't Use Ext Sense On Selected Range`), and stays OFF after!
         let (mock, cmds) = MockSession::new(vec![
             "0",                    // ISR? inside standby()
+            "OHM100M",              // RANGE? immediately after OUT
             "0",                    // FAULT?
             "+1.0000120E+08,OHM,0", // OUT?
             "OHM100M",              // RANGE?
             "6144",                 // ISR? (4096 | 2048, extsense = 0, stby)
+            "25.0,PPM,99",          // UNCERT?
         ]);
         let mut drv = Fluke5700Driver::new(Box::new(mock));
         let st = drv
@@ -1743,9 +1851,46 @@ mod tests {
         assert_eq!(st.active_range, "OHM100M");
 
         let log = cmds.lock().unwrap().clone();
-        let es_idx = log.iter().position(|c| c == "EXTSENSE OFF").unwrap();
+        let es_off_idx = log
+            .iter()
+            .position(|c| c.starts_with("EXTSENSE OFF"))
+            .unwrap();
         let out_idx = log.iter().position(|c| c.starts_with("OUT ")).unwrap();
-        assert!(es_idx < out_idx, "EXTSENSE OFF must precede OUT 100 MOHM");
+        assert!(
+            es_off_idx < out_idx,
+            "EXTSENSE OFF must precede OUT 100M to prevent V1.4 Fault 835: {log:?}"
+        );
+        assert!(
+            !log.iter().any(|c| c.starts_with("EXTSENSE ON")),
+            "100 MOhm must never assert EXTSENSE ON: {log:?}"
+        );
+
+        // 2. 1 Ohm 4W: `OUT 1 OHM` MUST precede `EXTSENSE ON` (`#4673`) so stepping from `DC220MV` or
+        //    `100 MOhm` into 4W Ohms switches function/range BEFORE enabling external sense!
+        let (mock_1r, cmds_1r) = MockSession::new(vec![
+            "0",                    // ISR? inside standby()
+            "OHM1",                 // RANGE? immediately after OUT
+            "0",                    // FAULT?
+            "+1.0000150E+00,OHM,0", // OUT?
+            "OHM1",                 // RANGE?
+            "6148",                 // ISR? (4096 | 2048 | 4 = extsense ON, stby)
+            "12.0,PPM,99",          // UNCERT?
+        ]);
+        let mut drv_1r = Fluke5700Driver::new(Box::new(mock_1r));
+        let st_1r = drv_1r
+            .program_and_verify_output(CalFunction::Resistance4W, 1.0, 0.0, true, false, false)
+            .unwrap();
+        assert!(st_1r.ext_sense);
+        let log_1r = cmds_1r.lock().unwrap().clone();
+        let out_1r_idx = log_1r.iter().position(|c| c.starts_with("OUT ")).unwrap();
+        let es_on_idx = log_1r
+            .iter()
+            .position(|c| c.starts_with("EXTSENSE ON"))
+            .unwrap();
+        assert!(
+            out_1r_idx < es_on_idx,
+            "OUT 1 OHM must precede EXTSENSE ON (#4673): {log_1r:?}"
+        );
     }
 
     #[test]
@@ -1786,7 +1931,7 @@ mod tests {
             .is_err());
         assert!(drv.begin_range_cal("AC1100V", 750.0, "V", false).is_err());
         assert!(
-            cmds.lock().unwrap().iter().all(|c| c == "STBY"),
+            cmds.lock().unwrap().iter().all(|c| c.starts_with("STBY")),
             "Only STBY may be sent when rejecting unsafe setpoints"
         );
 
@@ -1794,7 +1939,7 @@ mod tests {
         //    operate() must refuse to send OPER, command STBY, and return an error.
         let (mock_ro, cmds_ro) = MockSession::new(vec![
             "+1.0000000E+03,V,1000", // OUT? readback inside operate() -> unsafe 1414 V pk!
-            "0",                     // FAULT? inside standby()
+            "0",                     // ISR? inside standby()
         ]);
         let mut drv_ro = Fluke5700Driver::new(Box::new(mock_ro));
         assert!(drv_ro.operate().is_err());
@@ -1804,7 +1949,7 @@ mod tests {
             "OPER must never be sent when OUT? readback exceeds 3458A specs: {sent:?}"
         );
         assert!(
-            sent.iter().any(|c| c == "STBY"),
+            sent.iter().any(|c| c.starts_with("STBY")),
             "Driver must force STBY on unsafe OUT? readback: {sent:?}"
         );
     }
@@ -1822,6 +1967,15 @@ mod tests {
             "0",                       // FAULT? after CUR_POST BOOST
             "0",                       // ISR? inside standby() for execute_cal_check
             "FLUKE,5720A,7800202,1.4", // *IDN?
+            "0",                       // ISR? inside snapshot_metadata()
+            "0,V,0",                   // OUT?
+            "DC11V",                   // RANGE?
+            "\"15 MAY 25\"",           // CAL_DATE? CAL
+            "\"01 DEC 26\"",           // CAL_DATE? ZERO
+            "23.15",                   // CAL_TEMP? CAL
+            "365",                     // CAL_INTV?
+            "99",                      // CAL_CONF?
+            "NORMAL",                  // CUR_POST?
             "1",                       // *OPC?
             "0",                       // FAULT?
             "\"15 MAY 25\"",           // CAL_DATE? CAL

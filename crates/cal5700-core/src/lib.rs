@@ -3,6 +3,7 @@
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
 pub mod datron_specs;
+pub mod diagnostics;
 pub mod engine;
 pub mod manual_specs;
 pub mod protocol;
@@ -11,9 +12,10 @@ pub mod vault;
 
 pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
+pub use diagnostics::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
 pub use protocol::*;
-pub use report::write_calcheck_pdf_report;
+pub use report::{write_calcheck_pdf_report, write_linearity_pdf_report};
 
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.
 pub fn spawn_engine() -> EngineChannels {

@@ -463,7 +463,7 @@ impl ResultsPanel {
                                 if let Some(t) = tur.filter(|&t| t < 4.0) {
                                     ui.label(
                                         RichText::new(format!("Simple acc. (TUR {t:.2}:1 < 4:1)"))
-                                            .size(11.8)
+                                            .size(12.0)
                                             .color(pal.text_secondary),
                                     );
                                 } else {
@@ -474,7 +474,7 @@ impl ResultsPanel {
                             } else {
                                 ui.label(
                                     RichText::new(flg.trim())
-                                        .size(11.8)
+                                        .size(12.0)
                                         .color(if stage_stats.is_trending
                                             || !stage_stats.outlier_indices.is_empty()
                                         {

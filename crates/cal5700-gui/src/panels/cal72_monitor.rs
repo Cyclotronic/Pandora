@@ -13,9 +13,10 @@ use crate::theme::{
     SnapSeries,
 };
 use cal5700_core::{
-    analyze_slot_with_limit, available_constants_in_samples, constant_short_title,
-    Cal72MonitorConfig, Cal72PollMode, Cal72SlotAnalysis, EngineCommand, ExternalLogFormat,
-    U180HealthVerdict, APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM,
+    analyze_slot_with_limit, available_constants_in_samples, canonical_constant_key_for_index,
+    constant_display_label, constant_short_title, hp3458a_constant_official_name,
+    hp3458a_constant_source_group, Cal72PollMode, Cal72SlotAnalysis, EngineCommand,
+    ExternalLogFormat, U180HealthVerdict, APERTURE_OFFSET_WATCH_PPM, NOISE_WATCH_NPLC100_PPM,
 };
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
@@ -102,28 +103,34 @@ impl Cal72MonitorPanel {
             return;
         }
 
-        begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+        let win_h = ui.ctx().screen_rect().height();
+        let fit_stacked_no_scroll = matches!(app.drift_subview, DriftLabSubView::StackedMonitor)
+            && win_h >= 1000.0
+            && !app.cal72_stack_per_unit_cards;
+
+        if fit_stacked_no_scroll {
             mark_scroll_content_origin(ui);
-            match app.drift_subview {
-                DriftLabSubView::StackedMonitor => {
-                    Self::show_stacked_graphs_card(app, ui, pal);
-                    if app.cal72_slots.iter().any(|slot| !slot.samples.is_empty()) {
-                        ui.add_space(10.0);
+            Self::show_stacked_graphs_card(app, ui, pal);
+        } else {
+            begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+                mark_scroll_content_origin(ui);
+                match app.drift_subview {
+                    DriftLabSubView::StackedMonitor => {
+                        Self::show_stacked_graphs_card(app, ui, pal);
+                    }
+                    DriftLabSubView::SetupAndSchedule => {
+                        Self::show_setup_and_import_drawer(app, ui, pal);
+                    }
+                    DriftLabSubView::TempcoAndTables => {
                         Self::show_tables_and_projections_card(app, ui, pal);
                     }
+                    DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
+                    DriftLabSubView::UnitAnalyzer(idx) => {
+                        Cal72AnalyzerPanel::show(app, ui, pal, idx);
+                    }
                 }
-                DriftLabSubView::SetupAndSchedule => {
-                    Self::show_setup_and_import_drawer(app, ui, pal);
-                }
-                DriftLabSubView::TempcoAndTables => {
-                    Self::show_tables_and_projections_card(app, ui, pal);
-                }
-                DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
-                DriftLabSubView::UnitAnalyzer(idx) => {
-                    Cal72AnalyzerPanel::show(app, ui, pal, idx);
-                }
-            }
-        });
+            });
+        }
 
         Cal72AnalyzerPanel::show_file_browser_modal(app, ui.ctx(), pal);
     }
@@ -132,7 +139,7 @@ impl Cal72MonitorPanel {
         let lbl = egui::Label::new(
             RichText::new("(?)")
                 .monospace()
-                .size(11.6)
+                .size(12.0)
                 .strong()
                 .color(pal.accent_fg()),
         )
@@ -325,20 +332,21 @@ impl Cal72MonitorPanel {
                     "Requires a low-thermal copper short on the 3458A Front HI-LO terminals! Measures N samples on the 10 V DCV range after ACAL to log A3 ADC RMS noise and 1-step Allan deviation. Keep OFF when measuring live external references or open terminals.",
                 );
                 if app.cal72_run_noise_probe {
-                    ui.label("NPLC:");
-                    for &nplc in &[10.0_f64, 100.0] {
-                        if ui
-                            .selectable_label(
-                                (app.cal72_noise_nplc - nplc).abs() < 0.1,
-                                format!("{nplc:.0}"),
-                            )
-                            .clicked()
-                        {
-                            app.cal72_noise_nplc = nplc;
-                        }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Integration Time (NPLC):").strong());
+                for &nplc in &[10.0_f64, 100.0] {
+                    if ui.selectable_label((app.cal72_noise_nplc - nplc).abs() < 0.1, format!("{nplc:.0}")).clicked() {
+                        app.cal72_noise_nplc = nplc;
                     }
-                    ui.label("Samples:");
-                    ui.add(egui::DragValue::new(&mut app.cal72_noise_samples).range(3..=100));
+                }
+
+                let ms = app.cal72_noise_nplc * (1000.0 / 60.0);
+                let nmrr = if app.cal72_noise_nplc >= 1.0 { "≥60 dB" } else { "None" };
+                ui.label(RichText::new(format!("Aperture: {:.1} ms @ 60 Hz • NMRR: {}", ms, nmrr)).size(12.2).color(pal.text_muted));
+
+                ui.label("Samples:");
+                ui.add(egui::DragValue::new(&mut app.cal72_noise_samples).range(3..=100));
+            });
                 }
 
                 ui.separator();
@@ -366,37 +374,31 @@ impl Cal72MonitorPanel {
 
             ui.add_space(5.0);
             ui.horizontal_wrapped(|ui| {
-                let mut save_all_253 = Cal72MonitorConfig::save_all_253_default();
-                if ui
-                    .checkbox(
-                        &mut save_all_253,
-                        RichText::new("Save All 253 Constants (CAL? 1,1 .. CAL? 253,1) to .dsv")
-                            .strong(),
-                    )
-                    .changed()
-                {
-                    Cal72MonitorConfig::set_save_all_253_default(save_all_253);
-                }
+                draw_pill(
+                    ui,
+                    "ALWAYS SAVES ALL 253 CONSTANTS (CAL? 1,1 .. CAL? 253,1)",
+                    Color32::WHITE,
+                    pal.good,
+                );
                 Self::draw_help_badge(
                     ui,
                     pal,
-                    "After each ACAL batch (and initial baseline), sweeps CAL? 1,1 through CAL? 253,1 and saves both an individual per-ACAL snapshot DSV and a rolling 253-constant time-series history DSV per meter.",
+                    "After each ACAL batch (and initial baseline), 3458aStudy unconditionally sweeps CAL? 1,1 through CAL? 253,1 and saves both an individual per-ACAL snapshot DSV and a rolling 253-constant time-series history DSV per meter.",
                 );
-                let folder_disp = if app.cal72_log_dir_text.trim().is_empty() {
-                    "cal72_logs"
-                } else {
-                    app.cal72_log_dir_text.trim()
-                };
+                let resolved_dir = cal5700_transport::resolve_app_path(std::path::Path::new(
+                    if app.cal72_log_dir_text.trim().is_empty() {
+                        "cal72_logs"
+                    } else {
+                        app.cal72_log_dir_text.trim()
+                    },
+                ));
                 ui.label(
                     RichText::new(format!(
-                        "•  Saved in `{folder_disp}/<meter>_cal_constants_<YYYYMMDD_HHMMSS>.dsv` & `<meter>_cal_constants_history.dsv`"
+                        "•  Saved in `{}` (`<meter>_cal_dump_*.dsv` & `<meter>_cal_dump_history.dsv`)",
+                        resolved_dir.display()
                     ))
-                    .size(11.8)
-                    .color(if save_all_253 {
-                        pal.text_secondary
-                    } else {
-                        pal.text_muted
-                    }),
+                    .size(12.2)
+                    .color(pal.text_secondary),
                 );
             });
 
@@ -442,6 +444,14 @@ impl Cal72MonitorPanel {
                 }
                 if ui.small_button("Scan VISA").clicked() {
                     let _ = app.channels.cmd_tx.send(EngineCommand::ScanVisaResources);
+                }
+                if ui
+                    .small_button("+ Scan GPIB Bus (ID? / *IDN?)...")
+                    .on_hover_text("Open the non-invasive GPIB Bus Scanner (PAD 1..30) to discover 3458A units even with dark/dead displays")
+                    .clicked()
+                {
+                    app.monitor_subtab = 1;
+                    app.drift_subview = DriftLabSubView::GpibBusMonitor;
                 }
             });
 
@@ -542,7 +552,7 @@ impl Cal72MonitorPanel {
                     RichText::new(
                         "Writes an annotated example file to the CSV folder so custom scripts can match column names cleanly.",
                     )
-                    .size(11.8)
+                    .size(12.0)
                     .color(pal.text_muted),
                 );
             });
@@ -771,8 +781,28 @@ impl Cal72MonitorPanel {
                         pal.text_primary,
                         pal.card_alt_bg,
                     );
+                    draw_pill(
+                        ui,
+                        "LIVE HARDWARE STATE UNKNOWN (UNPOLLED)",
+                        Color32::from_rgb(20, 20, 20),
+                        pal.weak,
+                    );
                 } else {
                     draw_pill(ui, "CLEAN DAY-0 SESSION", pal.accent_fg(), pal.accent_soft_bg);
+                    draw_pill(
+                        ui,
+                        "LIVE HARDWARE STATE UNKNOWN (UNPOLLED)",
+                        Color32::from_rgb(20, 20, 20),
+                        pal.weak,
+                    );
+                }
+                if total_samples > 0
+                    && ui
+                        .small_button("Tempco & Tables ->")
+                        .on_hover_text("Open multi-unit Tempco regressions, projections, and constant tables")
+                        .clicked()
+                {
+                    app.drift_subview = DriftLabSubView::TempcoAndTables;
                 }
             });
 
@@ -874,16 +904,19 @@ impl Cal72MonitorPanel {
 
             ui.add_space(7.0);
             let mut open_unit_btn: Option<usize> = None;
-            let mut available_consts: Vec<(String, String)> = Vec::new();
+            let mut available_consts: Vec<(String, String, usize)> = Vec::new();
             for s in &app.cal72_slots {
-                for (k, lbl, _) in available_constants_in_samples(&s.samples) {
-                    if !available_consts.iter().any(|(ek, _)| ek == &k) {
-                        available_consts.push((k, lbl));
+                for (k, lbl, cnt) in available_constants_in_samples(&s.samples) {
+                    if let Some(existing) = available_consts.iter_mut().find(|(ek, _, _)| ek == &k)
+                    {
+                        existing.2 = existing.2.max(cnt);
+                    } else {
+                        available_consts.push((k, lbl, cnt));
                     }
                 }
             }
             if available_consts.is_empty() {
-                available_consts.push(("CAL72".into(), "CAL? 72 (10V DCV Gain)".into()));
+                available_consts = available_constants_in_samples(&[]);
             }
 
             ui.horizontal_wrapped(|ui| {
@@ -895,8 +928,8 @@ impl Cal72MonitorPanel {
                             RichText::new(&slot.label).strong().color(sc),
                         );
                         if ui
-                            .small_button("2x2 Analyze ->")
-                            .on_hover_text("Open per-unit 2x2 xDevs Stability & Tempco Analyzer")
+                            .small_button("Performance Metrics ->")
+                            .on_hover_text("Open per-unit Performance Metrics & Tempco Analyzer")
                             .clicked()
                         {
                             open_unit_btn = Some(i);
@@ -909,21 +942,60 @@ impl Cal72MonitorPanel {
                 ui.label(RichText::new("Constant:").size(12.0).strong().color(pal.text_secondary));
                 let cur_c_lbl = available_consts
                     .iter()
-                    .find(|(k, _)| k == &app.cal72_monitor_constant_key)
-                    .map(|(_, l)| l.as_str())
-                    .unwrap_or("CAL? 72 (10V DCV Gain)");
+                    .find(|(k, _, _)| k == &app.cal72_monitor_constant_key)
+                    .map(|(_, l, _)| l.clone())
+                    .unwrap_or_else(|| constant_display_label(&app.cal72_monitor_constant_key));
                 egui::ComboBox::from_id_salt("stack_const_sel")
-                    .selected_text(cur_c_lbl)
-                    .width(205.0)
+                    .selected_text(&cur_c_lbl)
+                    .width(245.0)
+                    .height(420.0)
                     .show_ui(ui, |ui| {
-                        for (k, l) in &available_consts {
-                            if ui
-                                .selectable_value(&mut app.cal72_monitor_constant_key, k.clone(), l)
-                                .changed()
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.cal72_const_search_filter)
+                                    .hint_text("Filter 1..253 or name...")
+                                    .desired_width(155.0),
+                            );
+                            if !app.cal72_const_search_filter.is_empty()
+                                && ui.small_button("x").clicked()
                             {
-                                app.reset_plot_zoom();
+                                app.cal72_const_search_filter.clear();
                             }
-                        }
+                            ui.checkbox(&mut app.cal72_const_populated_only, "Has data");
+                        });
+                        ui.separator();
+                        let q = app.cal72_const_search_filter.trim().to_ascii_lowercase();
+                        egui::ScrollArea::vertical()
+                            .id_salt("stack_const_scroll_253")
+                            .max_height(330.0)
+                            .show(ui, |ui| {
+                                for (k, l, cnt) in &available_consts {
+                                    if app.cal72_const_populated_only && *cnt == 0 {
+                                        continue;
+                                    }
+                                    if !q.is_empty()
+                                        && !l.to_ascii_lowercase().contains(&q)
+                                        && !k.to_ascii_lowercase().contains(&q)
+                                    {
+                                        continue;
+                                    }
+                                    let item_txt = if *cnt > 0 {
+                                        RichText::new(format!("{l}  (n={cnt})"))
+                                    } else {
+                                        RichText::new(format!("{l}  (0)")).color(pal.text_muted)
+                                    };
+                                    if ui
+                                        .selectable_value(
+                                            &mut app.cal72_monitor_constant_key,
+                                            k.clone(),
+                                            item_txt,
+                                        )
+                                        .changed()
+                                    {
+                                        app.reset_plot_zoom();
+                                    }
+                                }
+                            });
                     });
 
                 ui.separator();
@@ -979,16 +1051,18 @@ impl Cal72MonitorPanel {
                 if ui
                     .small_button("Reset Zoom")
                     .on_hover_text(
-                        "Wheel: 2D Zoom • Shift+Wheel: X-Axis Zoom • Alt+Wheel: Y-Axis Zoom • Right-Drag: Box Zoom • Drag Axis Numbers: Rescale Single Axis",
+                        "Wheel: Y-Axis Zoom • Shift+Wheel: X-Axis Zoom • Drag: Pan (t >= 0) • Right-Drag: Box Zoom",
                     )
                     .clicked()
                 {
                     app.reset_plot_zoom();
                 }
                 ui.label(
-                    RichText::new("Wheel: Zoom • Shift+Wheel: X • Alt+Wheel: Y • Right-Drag: Box")
-                        .size(11.3)
-                        .color(pal.text_muted),
+                    RichText::new(
+                        "Wheel: Y Zoom • Shift+Wheel: X Zoom • Drag: Pan (t >= 0) • Right-Drag: Box",
+                    )
+                    .size(12.0)
+                    .color(pal.text_muted),
                 );
             });
 
@@ -1115,11 +1189,17 @@ impl Cal72MonitorPanel {
             }
 
             // Dynamic full-viewport proportional split across StackedMonitor charts (58% / 42% on standard 2-stack view)
-            let avail_h = remaining_viewport_height(ui).max(ui.available_height());
-            let extra_chrome = 42.0
-                + if any_noise_data { 32.0 } else { 0.0 }
-                + if app.cal72_show_tempco_scatter { 32.0 } else { 0.0 };
-            let rem_plot_h = (avail_h - extra_chrome).max(360.0);
+            let avail_h = (ui.clip_rect().bottom() - ui.cursor().top())
+                .max(remaining_viewport_height(ui))
+                .max(240.0);
+            let extra_chrome = 88.0
+                + if any_noise_data { 36.0 } else { 0.0 }
+                + if app.cal72_show_tempco_scatter { 36.0 } else { 0.0 };
+            let rem_plot_h = if ui.ctx().screen_rect().height() < 1000.0 {
+                520.0
+            } else {
+                (avail_h - extra_chrome).max(260.0)
+            };
             let (h_drift, h_temp, h_noise, h_scatter) =
                 match (any_noise_data, app.cal72_show_tempco_scatter) {
                     (false, false) => (
@@ -1895,6 +1975,11 @@ impl Cal72MonitorPanel {
                     "2. Tempco Projections & Windows",
                 );
                 ui.selectable_value(&mut app.cal72_table_subtab, 2, "3. Findings & CSV Log");
+                ui.selectable_value(
+                    &mut app.cal72_table_subtab,
+                    3,
+                    "4. All 253 Constants (CAL? 1..253)",
+                );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -1927,7 +2012,8 @@ impl Cal72MonitorPanel {
             match app.cal72_table_subtab {
                 0 => Self::show_summary_matrix(app, ui, pal),
                 1 => Self::show_tempco_projections(app, ui, pal),
-                _ => Self::show_findings_and_raw_log(app, ui, pal),
+                2 => Self::show_findings_and_raw_log(app, ui, pal),
+                _ => Self::show_all_253_constants_viewer(app, ui, pal),
             }
         });
     }
@@ -2408,5 +2494,212 @@ impl Cal72MonitorPanel {
                     });
                 });
             });
+    }
+
+    fn show_all_253_constants_viewer(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let slot_idx = app
+            .cal72_selected_slot_idx
+            .min(app.cal72_slots.len().saturating_sub(1));
+        let Some(slot) = app.cal72_slots.get(slot_idx) else {
+            return;
+        };
+        let slot_label = slot.label.clone();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Complete HP 3458A U132 Calibration Constant Directory (CAL? 1,1 .. CAL? 253,1) — Focus Unit: {slot_label}"
+                ))
+                .size(12.5)
+                .strong()
+                .color(pal.text_primary),
+            );
+            ui.separator();
+            ui.label(RichText::new("Filter:").size(12.0).color(pal.text_secondary));
+            ui.add(
+                egui::TextEdit::singleline(&mut app.cal72_const_search_filter)
+                    .hint_text("Index (1..253), name, ACAL DCV/OHMS/AC, SCAL...")
+                    .desired_width(240.0),
+            );
+            if !app.cal72_const_search_filter.is_empty() && ui.small_button("Clear").clicked() {
+                app.cal72_const_search_filter.clear();
+            }
+            ui.checkbox(&mut app.cal72_const_populated_only, "Recorded only");
+        });
+        ui.add_space(4.0);
+
+        let q = app.cal72_const_search_filter.trim().to_ascii_lowercase();
+        struct RowData {
+            idx: u16,
+            canon_key: String,
+            name: &'static str,
+            group: &'static str,
+            cnt: usize,
+            base: Option<f64>,
+            latest: Option<f64>,
+            delta_ppm: Option<f64>,
+        }
+        let mut rows = Vec::with_capacity(253);
+        for idx in 1..=253u16 {
+            let canon_key = canonical_constant_key_for_index(idx);
+            let name = hp3458a_constant_official_name(idx).unwrap_or("Reserved");
+            let group = hp3458a_constant_source_group(idx);
+            let mut cnt = 0usize;
+            let mut base = None;
+            let mut latest = None;
+            for s in &slot.samples {
+                if let Some(v) = s.constant_value(&canon_key) {
+                    cnt += 1;
+                    if base.is_none() {
+                        base = Some(v);
+                    }
+                    latest = Some(v);
+                }
+            }
+            if app.cal72_const_populated_only && cnt == 0 {
+                continue;
+            }
+            if !q.is_empty() {
+                let idx_s = idx.to_string();
+                let hpl_s = format!("cal? {idx}");
+                if !idx_s.contains(&q)
+                    && !hpl_s.contains(&q)
+                    && !canon_key.to_ascii_lowercase().contains(&q)
+                    && !name.to_ascii_lowercase().contains(&q)
+                    && !group.to_ascii_lowercase().contains(&q)
+                {
+                    continue;
+                }
+            }
+            let delta_ppm = match (base, latest) {
+                (Some(b), Some(l))
+                    if b.abs() > 1e-6
+                        && !(58..=60).contains(&idx)
+                        && !(175..=177).contains(&idx) =>
+                {
+                    Some(((l - b) / b) * 1e6)
+                }
+                _ => None,
+            };
+            rows.push(RowData {
+                idx,
+                canon_key,
+                name,
+                group,
+                cnt,
+                base,
+                latest,
+                delta_ppm,
+            });
+        }
+
+        let mut select_monitor_key: Option<String> = None;
+        let mut analyze_key: Option<String> = None;
+
+        TableBuilder::new(ui)
+            .id_salt("cal72_all_253_constants_tbl")
+            .striped(true)
+            .resizable(true)
+            .max_scroll_height(280.0)
+            .column(Column::initial(48.0))
+            .column(Column::initial(96.0))
+            .column(Column::initial(195.0))
+            .column(Column::initial(105.0))
+            .column(Column::initial(118.0))
+            .column(Column::initial(118.0))
+            .column(Column::initial(94.0))
+            .column(Column::initial(64.0))
+            .column(Column::remainder())
+            .header(24.0, |mut h| {
+                for col in [
+                    "#",
+                    "HPL Query",
+                    "Official Constant Name",
+                    "Updated By",
+                    "Baseline",
+                    "Latest",
+                    "Net Δ (ppm)",
+                    "Samples",
+                    "Action",
+                ] {
+                    h.col(|ui| {
+                        ui.label(
+                            RichText::new(col)
+                                .size(12.0)
+                                .strong()
+                                .color(pal.text_secondary),
+                        );
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(22.0, rows.len(), |mut row| {
+                    let r = &rows[row.index()];
+                    let is_active = app.cal72_monitor_constant_key == r.canon_key;
+                    row.col(|ui| {
+                        ui.monospace(format!("{:>3}", r.idx));
+                    });
+                    row.col(|ui| {
+                        let txt = format!("CAL? {},1", r.idx);
+                        if is_active {
+                            ui.label(RichText::new(txt).monospace().strong().color(pal.accent));
+                        } else {
+                            ui.monospace(txt);
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(r.name).size(12.0).color(pal.text_primary));
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(r.group).size(12.0).color(pal.text_secondary));
+                    });
+                    row.col(|ui| {
+                        ui.monospace(
+                            r.base
+                                .map(|v| format!("{v:.8e}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.monospace(
+                            r.latest
+                                .map(|v| format!("{v:.8e}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.monospace(
+                            r.delta_ppm
+                                .map(|d| format!("{d:+.3}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.monospace(r.cnt.to_string());
+                    });
+                    row.col(|ui| {
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Plot").clicked() {
+                                select_monitor_key = Some(r.canon_key.clone());
+                            }
+                            if ui.small_button("Analyze ->").clicked() {
+                                analyze_key = Some(r.canon_key.clone());
+                            }
+                        });
+                    });
+                });
+            });
+
+        if let Some(k) = select_monitor_key {
+            app.cal72_monitor_constant_key = k;
+            app.reset_plot_zoom();
+        }
+        if let Some(k) = analyze_key {
+            app.cal72_monitor_constant_key = k.clone();
+            app.cal72_analyzer_spec.constant_key = k;
+            app.cal72_analyzer_subtab = 0;
+            app.reset_plot_zoom();
+            app.open_deep_analyzer(slot_idx);
+        }
     }
 }

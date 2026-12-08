@@ -360,22 +360,20 @@ linearity methodology.
   RAM, no X11, Wayland, or OpenGL required), and built-in Windows Service (`SCM`
   `--run-service`) and Linux `systemd` (`.service`) installation and control in
   both tools.
-- Parallel multi-3458A `ACAL` and multi-constant stability lab: broadcasts
+- Parallel multi-3458A `ACAL` and full 253-constant stability lab: broadcasts
   `INBUF ON; ACAL ...` across all enabled meters first, waits in parallel with
   `< 250 ms` `STOP ALL` interruptibility, verifies IEEE-488 `STB` bit 4, and
-  logs `CAL? 72` (10V), `CAL? 2,1` (7V LTZ1000), `CAL? 1,1` (40 kΩ), `CAL? 73`
-  (100V), `CAL? 71` (1V), `CAL? 70` (100mV), `CAL? 78` (10 kΩ), `CAL? 79`
-  (100 kΩ), `CAL? 86/87` (OHMF), `CAL? 97` (DCI), `CAL? 176`, and `CAL? 59`,
+  logs all 253 `U132` calibration constants (`CAL? 1,1` through `CAL? 253,1`),
   with configurable VXI-11 / Prologix / VISA I/O timeouts (`10 s` default) and
   explicit device/gateway/GPIB/PAD error aborts and GPIB monitor columns.
-- Per-unit `2x2` xDevs Golden Stability & Tempco Analyzer with selectable
-  calibration constant, automatic `LTZ1000` (`CAL? 2,1`) and `40 kΩ` (`CAL? 1,1`)
-  external-cal step rescaling, external vector legends, meter-named chart
-  titles, independent X and Y rescaling (`Wheel`, `Shift+Wheel`, `Alt+Wheel`,
-  box zoom, and explicit presets), iso-thermal same-`TEMP?` matching, Theil-Sen
-  and AR(1)/HAC drift estimators, log-log Allan deviation, and external log
-  importers (WinGPIB, `tin-/3458a_diag`, xDevs `X18`, `xDevs legacy (do not use)`,
-  and TestController, plus saveable format templates).
+- Per-unit `2x2` Performance Metrics & Tempco Analyzer with searchable selection
+  across all 253 calibration constants (`CAL? 1,1..253,1`) plus a dedicated
+  `All 253 Constants` directory view, automatic `LTZ1000` (`CAL? 2,1`) and
+  `40 kΩ` (`CAL? 1,1`) external-cal step rescaling, external vector legends,
+  meter-named chart titles, Y-only mouse-wheel zoom (`Shift+Wheel` for X, hard
+  `X >= 0` time-axis clamp), iso-thermal same-`TEMP?` matching, Theil-Sen and
+  AR(1)/HAC drift estimators, log-log Allan deviation, and external log
+  importers (WinGPIB, `tin-/3458a_diag`, xDevs `X18`, and TestController).
 - Vector binding-post wiring diagrams (`egui::Painter`) that pause execution in
   verified `STBY` whenever physical 2-wire, 4-wire Kelvin, reversed-polarity
   10 V, or external current-shunt connections change.
@@ -433,21 +431,24 @@ Cargo writes the compiled release executables to `target/release/57xxCal`,
 
 ## Verification status
 
-Version 0.5.0 passes 140+ automated unit and integration tests covering positive
-allowlist write gates across both SCPI/HPL and Datron R2D2 token parsers,
-out-of-band mid-burst Emergency `STBY` / `O0=` cancellation, VXI-11 15-second
-post-relay timeout recovery, HP 3458A input-protection envelopes (`<= 1000 V DC`,
-`<= 700 V RMS` and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz` HV AC,
-`<= 1.05 A` direct current, `<= 10 V` external shunt burden), official Fluke
-`HP 3458A/HFL` (`PN 1281487`) and `Fluke 5790A` uncertainty tables, Datron 4708
-and 4808 two-step HV `O1=` sequencing and `X0..X8` store verification, TCP port
-`10001` `READ?3` / `READ?1` THP environmental logging, `CAL_CHK` drift history,
-`1,000,000`-sample $O(N)$ burst rejection, parallel multi-3458A `ACAL` broadcast
-with full `CAL? 1,1..253,1` `.dsv` constant snapshots, salted `SHA-256` Web PIN
-authentication, Windows Service and Linux `systemd` unit generation, ISO/IEC
-17025 As-Found / As-Returned vector PDF generation, and headless UI rendering
-across Dark and Light themes. Live bench runs require a compatible VISA runtime
-or Prologix/VXI-11 gateway; always verify a fresh backup in the Cal Data Vault
+Version 0.5.1 passes 140+ automated unit and integration tests covering positive
+allowlist write gates across both SCPI/HPL and unchained Datron R2D2 token
+parsers, out-of-band mid-burst Emergency `STBY` / `O0=` cancellation, VXI-11
+15-second post-relay timeout recovery, HP 3458A input-protection envelopes
+(`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz`
+HV AC, `<= 1.05 A` direct current, `<= 10 V` external shunt burden), official
+`HP 3458A/HFL` (`2 ppm/year`) and automated `Fluke 5790A` ACV/ACI measurement
+drivers and uncertainty tables, Datron 4708 and 4808 single-token R2D2 framing,
+two-step HV `O1=` sequencing and `X0..X8` store verification, TCP port `10001`
+`READ?3` / `READ?1` THP environmental logging, `CAL_CHK` drift history,
+multi-meter DUT linearity sweeps (up to 8 HP 3458As, `±1σ` error bars, and
+full-page light-theme vector chart PDF reports), `1,000,000`-sample $O(N)$ burst
+rejection, parallel multi-3458A `ACAL` broadcast with all 253 `CAL? 1,1..253,1`
+constants selectable and browsable, salted `SHA-256` Web PIN authentication,
+Windows Service and Linux `systemd` unit generation, ISO/IEC 17025 As-Found /
+As-Returned vector PDF generation, and headless UI rendering across Dark and
+Light themes. Live bench runs require a compatible VISA runtime or
+Prologix/VXI-11 gateway; always verify a fresh backup in the Cal Data Vault
 before unlocking EEPROM/NVM adjustment on physical hardware.
 
 ## Project policies

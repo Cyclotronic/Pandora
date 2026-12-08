@@ -19,8 +19,70 @@ pub use vxi11::*;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
+
+/// Returns the parent directory of the current executable when it exists and is writable,
+/// falling back to the current directory or temp dir.
+pub fn exe_base_dir() -> PathBuf {
+    let cur_exe = std::env::current_exe().unwrap_or_default();
+    let s = cur_exe.to_string_lossy().replace('\\', "/");
+    if s.contains("target/debug/deps") {
+        return std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+    }
+    if let Some(parent) = cur_exe.parent() {
+        let p_str = parent.to_string_lossy().to_lowercase().replace('\\', "/");
+        if !p_str.ends_with("/usr/bin")
+            && !p_str.ends_with("/bin")
+            && !p_str.contains("program files")
+        {
+            return parent.to_path_buf();
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
+}
+
+/// Resolves a path relative to `exe_base_dir()` or returns the absolute path.
+pub fn resolve_app_path(rel_or_abs: &std::path::Path) -> PathBuf {
+    if rel_or_abs.is_absolute() {
+        if let Some(parent) = rel_or_abs.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        return rel_or_abs.to_path_buf();
+    }
+    let base = exe_base_dir();
+    let joined = base.join(rel_or_abs);
+    if let Some(parent) = joined.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if parent.exists() {
+            if let Ok(canon) = std::fs::canonicalize(parent) {
+                // Windows canonicalization returns UNC paths like \\?\C:\...
+                // To clean it up, we can just use the canonicalized parent + filename
+                // Actually, let's keep it simple to avoid breaking Windows paths
+                let s = canon.to_string_lossy();
+                let clean_parent = if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                    PathBuf::from(stripped)
+                } else {
+                    canon
+                };
+                return clean_parent.join(joined.file_name().unwrap_or_default());
+            }
+        }
+    }
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        if comp.as_os_str() == "." {
+            continue;
+        }
+        normalized.push(comp);
+    }
+    normalized
+}
 
 /// Per-instrument connection endpoint. Defaults to Host VISA (`GPIB0::<addr>::INSTR`),
 /// with selectable direct gateway backends when bypassing VISA or reaching remote adapters.

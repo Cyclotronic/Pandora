@@ -252,6 +252,7 @@ fn explain_fault_code(code: u16) -> &'static str {
         1903 => "EEPROM Object ID Out Of Range",
         2004 => "Fatal Fault, Output Tripped",
         2200 => "Unknown Command",
+        2201 => "Invalid Number Of Parameters",
         2203 => "Invalid Keyword",
         2207 => "Invalid Parameter Value",
         2213 => "Remote Only",
@@ -335,6 +336,7 @@ pub struct SimBench {
     pub datron: SimDatronState,
     pub meter: Sim3458AState,
     pub extra_meters: BTreeMap<String, Sim3458AState>,
+    pub fluke5790a: Sim5790AState,
 }
 
 impl Default for SimBench {
@@ -360,6 +362,7 @@ impl SimBench {
             datron: SimDatronState::new(seed ^ 0x4808_DDDD_7777_0010),
             meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
             extra_meters: BTreeMap::new(),
+            fluke5790a: Sim5790AState::new(),
         }
     }
 
@@ -379,7 +382,7 @@ impl SimBench {
 }
 
 #[derive(Debug, Clone)]
-enum SimReply {
+pub(crate) enum SimReply {
     Message(String),
     MessageWithoutEoi(String),
     SilentTimeout,
@@ -400,6 +403,11 @@ pub struct Sim5720AState {
     pub rangelck: bool,
     pub locked_range: Option<String>,
     pub cur_post: String,
+
+    pub v_max: f64,
+    pub v_min: f64,
+    pub a_max: f64,
+    pub a_min: f64,
 
     pub value: f64,
     pub unit: String,
@@ -616,6 +624,10 @@ impl Sim5720AState {
             rangelck: false,
             locked_range: None,
             cur_post: "NORMAL".to_string(),
+            v_max: 1100.0,
+            v_min: -1100.0,
+            a_max: 2.2,
+            a_min: -2.2,
             value: 0.0,
             unit: "V".to_string(),
             freq_hz: 0.0,
@@ -944,12 +956,50 @@ impl Sim5720AState {
                     .push_back(SimReply::Message("\"\n\"".to_string()));
             }
             "LIMIT?" => {
-                self.tx_queue.push_back(SimReply::Message(
-                    "+1.1000000E+03,-1.1000000E+03,+2.2000000E+00,-2.2000000E+00".to_string(),
-                ));
+                self.tx_queue.push_back(SimReply::Message(format!(
+                    "{:+E},{:+E},{:+E},{:+E}",
+                    self.v_max, self.v_min, self.a_max, self.a_min
+                )));
             }
             "LIMIT" => {
-                // Dummy acceptance of limits
+                let uc = arg_raw.to_uppercase();
+                let tokens: Vec<&str> = uc
+                    .split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let mut v_args = Vec::new();
+                let mut is_amps = false;
+                for &tok in tokens.iter() {
+                    if tok == "A" || tok == "MA" || tok == "UA" {
+                        is_amps = true;
+                        continue;
+                    }
+                    if tok == "V" || tok == "MV" || tok == "UV" {
+                        continue;
+                    }
+                    if let Ok(v) = tok.parse::<f64>() {
+                        v_args.push(v);
+                    }
+                }
+                if v_args.len() != 2 {
+                    self.faults.push(2201);
+                } else if is_amps {
+                    self.a_max = v_args[0];
+                    self.a_min = v_args[1];
+                } else {
+                    self.v_max = v_args[0];
+                    self.v_min = v_args[1];
+                }
+            }
+            "RESET" => {
+                self.operate = false;
+                self.extsense = false;
+                self.extguard = false;
+                self.cur_post = "NORMAL".to_string();
+                self.rangelck = false;
+                self.value = 0.0;
+                self.freq_hz = 0.0;
+                self.tx_queue.clear();
             }
             "RPT_STR?" => {
                 self.tx_queue
@@ -2231,6 +2281,9 @@ impl SimDatronState {
                     }
                 }
                 DatronR2d2Token::M(val) => {
+                    if self.func == 4 && (has_c1_set || self.cal_mode_w1) && val > 0.0 {
+                        self.pending_set_value = Some(val);
+                    }
                     if self.func == 4 && has_c1_set {
                         self.pending_set_value = Some(val);
                     } else if self.func == 4 {
@@ -2867,11 +2920,40 @@ impl Sim3458AState {
                                 let days = self.sim_elapsed_hours / 24.0;
                                 1.002_449_0 * (1.0 + (0.011 * days) * 1e-6)
                             }
-                            (87, _) => 1.003_349_2,
-                            (97, _) => 0.999_042_0,
+                            (87, _) => {
+                                let days = self.sim_elapsed_hours / 24.0;
+                                1.003_349_2 * (1.0 + (0.007 * days) * 1e-6)
+                            }
+                            (97, _) => {
+                                let days = self.sim_elapsed_hours / 24.0;
+                                0.999_042_0 * (1.0 - (0.014 * days) * 1e-6)
+                            }
                             (59, _) => self.internal_temp_base_c,
                             (176, _) => self.last_acal_temp_c.unwrap_or(self.internal_temp_base_c),
-                            _ => 1.0 + ((idx as f64) * 1.37e-6),
+                            (177..=180, _) => {
+                                self.last_acal_temp_c.unwrap_or(self.internal_temp_base_c)
+                            }
+                            _ => {
+                                let days = self.sim_elapsed_hours / 24.0;
+                                let dt_c =
+                                    self.last_acal_temp_c.unwrap_or(self.internal_temp_base_c)
+                                        - self.internal_temp_base_c;
+                                let base = match idx {
+                                    3..=58 => ((idx as f64) - 30.0) * 1.25e-7,
+                                    60..=69 => ((idx as f64) - 64.0) * 2.10e-7,
+                                    74..=96 => 1.0 + (((idx as f64) - 80.0) * 4.5e-5),
+                                    98..=175 => 1.0 + (((idx as f64) - 120.0) * 2.2e-5),
+                                    _ => 1.0 + ((idx as f64) * 1.37e-6),
+                                };
+                                let drift_factor = 1.0
+                                    + ((0.004 * ((idx % 11) as f64 - 5.0)) * days - 0.03 * dt_c)
+                                        * 1e-6;
+                                if base.abs() < 1e-3 {
+                                    base + (dt_c * 1.5e-9)
+                                } else {
+                                    base * drift_factor
+                                }
+                            }
                         };
                         let s = self.format_q("CAL", format!("{val:+.8E}"));
                         self.push_meter_reply(s);
@@ -3388,6 +3470,18 @@ impl SimSession {
             || self.target_name.to_ascii_uppercase().contains("DATRON")
     }
 
+    fn is_5790a(&self) -> bool {
+        if self.pad == 6 {
+            return true;
+        }
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            if profile.to_ascii_lowercase().contains("5790") {
+                return true;
+            }
+        }
+        false
+    }
+
     fn is_meter(&self) -> bool {
         if self.is_datron() {
             return false;
@@ -3538,6 +3632,20 @@ impl GpibSession for SimSession {
                 }
             } else if self.is_datron() {
                 b.datron.handle_command_chain(cmd);
+            } else if self.is_5790a() {
+                let (cal_out, cal_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                    let v = if b.calibrator.unit.eq_ignore_ascii_case("A") {
+                        b.external_shunt_ohms.unwrap_or(0.5) * cv.abs()
+                    } else {
+                        cv.abs()
+                    };
+                    (Some(v), b.calibrator.freq_hz)
+                } else if let Some(dv) = b.datron.terminal_output() {
+                    (Some(dv.abs()), b.datron.freq_hz)
+                } else {
+                    (None, 0.0)
+                };
+                b.fluke5790a.process_commands(cmd, cal_out, cal_freq);
             } else {
                 b.calibrator.handle_command_chain(cmd);
             }
@@ -3572,6 +3680,8 @@ impl GpibSession for SimSession {
                 }
             } else if self.is_datron() {
                 b.datron.tx_queue.pop_front()
+            } else if self.is_5790a() {
+                b.fluke5790a.tx_queue.pop_front()
             } else {
                 b.calibrator.tx_queue.pop_front()
             }
@@ -3620,6 +3730,12 @@ impl GpibSession for SimSession {
                 }
             } else if self.is_datron() {
                 b.datron.stb_byte()
+            } else if self.is_5790a() {
+                if b.fluke5790a.tx_queue.is_empty() {
+                    0x80
+                } else {
+                    0x90
+                }
             } else {
                 b.calibrator.stb_byte()
             }
@@ -3649,6 +3765,8 @@ impl GpibSession for SimSession {
                 }
             } else if self.is_datron() {
                 b.datron.clear_io();
+            } else if self.is_5790a() {
+                b.fluke5790a.tx_queue.clear();
             } else {
                 b.calibrator.clear_io();
             }
@@ -3673,6 +3791,160 @@ impl GpibSession for SimSession {
             Duration::ZERO,
         );
         Ok(())
+    }
+}
+
+pub struct Sim5790AState {
+    pub operate: bool,
+    pub input: String,
+    pub range_val: f64,
+    pub locked: bool,
+    pub extguard: bool,
+    pub dfilt: String,
+    pub hires: bool,
+    pub extrig: bool,
+    pub ref_val: Option<f64>,
+    pub dunit: String,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl Default for Sim5790AState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sim5790AState {
+    pub fn new() -> Self {
+        Self {
+            operate: false,
+            input: "INPUT2".to_string(),
+            range_val: 1000.0,
+            locked: false,
+            extguard: false,
+            dfilt: "MEDIUM".to_string(),
+            hires: false,
+            extrig: false,
+            ref_val: None,
+            dunit: "PPM".to_string(),
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn process_commands(&mut self, cmd: &str, cal_out: Option<f64>, cal_freq: f64) {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        for sub in trimmed.split(';') {
+            let part = sub.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let uc = part.to_uppercase();
+            let tokens: Vec<&str> = uc
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .collect();
+            let base = tokens.first().copied().unwrap_or("");
+            match base {
+                "*IDN?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("FLUKE,5790A,7649820,1.7,1.2".to_string())),
+                "*OPT?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("WBND".to_string())),
+                "ISR?" => self.tx_queue.push_back(SimReply::Message("2".to_string())),
+                "ERR?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("0,\"No Error\"".to_string())),
+                "FAULT?" => self.tx_queue.push_back(SimReply::Message("0".to_string())),
+                "EXPLAIN?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("\"No Error\"".to_string())),
+                "INPUT" => {
+                    if tokens.len() > 1 {
+                        self.input = tokens[1].to_string();
+                    }
+                }
+                "INPUT?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(self.input.clone())),
+                "RANGE" => {
+                    if tokens.len() > 1 {
+                        if tokens[1] == "AUTO" {
+                            self.locked = false;
+                        } else if tokens[1] == "LOCK" {
+                            self.locked = true;
+                        } else if let Ok(v) = tokens[1].parse::<f64>() {
+                            self.range_val = v;
+                            self.locked = true;
+                        }
+                    }
+                }
+                "RANGE?" => {
+                    let r = if self.locked { 0 } else { 1 };
+                    self.tx_queue.push_back(SimReply::Message(format!(
+                        "{:.6E},0.0,0.0,{r}",
+                        self.range_val
+                    )));
+                }
+                "EXTGUARD" => {
+                    if tokens.len() > 1 {
+                        self.extguard = tokens[1] == "ON" || tokens[1] == "1";
+                    }
+                }
+                "DFILT" => {
+                    if tokens.len() > 1 {
+                        self.dfilt = tokens[1].to_string();
+                    }
+                }
+                "HIRES" => {
+                    if tokens.len() > 1 {
+                        self.hires = tokens[1] == "ON" || tokens[1] == "1";
+                    }
+                }
+                "EXTRIG" => {
+                    if tokens.len() > 1 {
+                        self.extrig = tokens[1] == "ON" || tokens[1] == "1";
+                    }
+                }
+                "MEAS?" | "VAL?" => {
+                    let v = cal_out.unwrap_or(0.0);
+                    let f = cal_freq;
+                    let st = if cal_out.is_some() { 0 } else { 7 };
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{v:+.6E},{f:+.6E},{st}")));
+                }
+                "TRIG" | "*TRG" => {}
+                "UNCERT?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("2.4000E+01,PPM,365".to_string())),
+                "CAL_SPEC?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("2.4000E+01".to_string())),
+                "REFSET" => self.ref_val = cal_out,
+                "REFCLR" => self.ref_val = None,
+                "DUNIT" => {
+                    if tokens.len() > 1 {
+                        self.dunit = tokens[1].to_string();
+                    }
+                }
+                "DELTA?" => {
+                    let v = cal_out.unwrap_or(0.0);
+                    let ref_v = self.ref_val.unwrap_or(0.0);
+                    let d = if ref_v != 0.0 {
+                        (v - ref_v) / ref_v * 1e6
+                    } else {
+                        0.0
+                    };
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{d:+.6E},{0}", self.dunit)));
+                }
+                "*CLS" | "*WAI" | "*RST" => {}
+                _ => {}
+            }
+        }
     }
 }
 

@@ -1,9 +1,20 @@
-use crate::BusEvent;
+use crate::{resolve_app_path, BusEvent};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+fn global_active_session() -> &'static Mutex<Option<(PathBuf, u64, Instant)>> {
+    static SESSION: OnceLock<Mutex<Option<(PathBuf, u64, Instant)>>> = OnceLock::new();
+    SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn global_flight_log() -> &'static Mutex<Option<PathBuf>> {
+    static FLIGHT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    FLIGHT.get_or_init(|| Mutex::new(None))
+}
 
 #[derive(Clone)]
 pub struct BusMonitor {
@@ -11,6 +22,7 @@ pub struct BusMonitor {
     subscribers: Arc<Mutex<Vec<Sender<BusEvent>>>>,
     recent: Arc<Mutex<Vec<BusEvent>>>,
     journal_path: Arc<Mutex<Option<PathBuf>>>,
+    flight_log_path: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl BusMonitor {
@@ -20,6 +32,7 @@ impl BusMonitor {
             subscribers: Arc::new(Mutex::new(Vec::new())),
             recent: Arc::new(Mutex::new(Vec::new())),
             journal_path: Arc::new(Mutex::new(None)),
+            flight_log_path: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -31,7 +44,8 @@ impl BusMonitor {
 
     pub fn recent_events(&self, limit: usize) -> Vec<BusEvent> {
         let r = self.recent.lock();
-        r.iter().rev().take(limit).cloned().collect()
+        let start = r.len().saturating_sub(limit);
+        r[start..].to_vec()
     }
 
     pub fn all_events_chronological(&self) -> Vec<BusEvent> {
@@ -42,24 +56,117 @@ impl BusMonitor {
         self.journal_path.lock().clone()
     }
 
-    pub fn set_journal_path(&self, path: PathBuf) {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        *self.journal_path.lock() = Some(path);
+    pub fn set_journal_path(&self, path: Option<PathBuf>) {
+        self.set_journal_path_opt(path);
     }
 
     pub fn set_journal_path_opt(&self, path: Option<PathBuf>) {
-        if let Some(ref p) = path {
+        let resolved = path.map(|p| {
+            let r = resolve_app_path(&p);
+            if let Some(parent) = r.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            r
+        });
+        *self.journal_path.lock() = resolved;
+    }
+
+    pub fn flight_log_path(&self) -> Option<PathBuf> {
+        self.flight_log_path
+            .lock()
+            .clone()
+            .or_else(|| global_flight_log().lock().clone())
+    }
+
+    pub fn set_flight_log_path(&self, path: Option<PathBuf>) {
+        let resolved = Self::prepare_flight_log(path);
+        *self.flight_log_path.lock() = resolved;
+    }
+
+    pub fn set_global_flight_log_path(path: Option<PathBuf>) {
+        let resolved = Self::prepare_flight_log(path);
+        *global_flight_log().lock() = resolved;
+    }
+
+    fn prepare_flight_log(path: Option<PathBuf>) -> Option<PathBuf> {
+        path.map(|raw| {
+            let p = resolve_app_path(&raw);
             if let Some(parent) = p.parent() {
                 if !parent.as_os_str().is_empty() {
                     let _ = std::fs::create_dir_all(parent);
                 }
             }
+            if let Ok(meta) = std::fs::metadata(&p) {
+                if meta.len() > 25 * 1024 * 1024 {
+                    let rotated = p.with_extension("jsonl.prev");
+                    let _ = std::fs::rename(&p, rotated);
+                }
+            }
+            p
+        })
+    }
+
+    pub fn start_session_recording(path: PathBuf) {
+        let resolved = resolve_app_path(&path);
+        if let Some(parent) = resolved.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
         }
-        *self.journal_path.lock() = path;
+        let _ = std::fs::File::create(&resolved);
+        *global_active_session().lock() = Some((resolved, 0, Instant::now()));
+    }
+
+    pub fn stop_session_recording() -> Option<(PathBuf, u64)> {
+        global_active_session()
+            .lock()
+            .take()
+            .map(|(path, count, _)| (path, count))
+    }
+
+    pub fn active_session_recording() -> Option<(PathBuf, u64, Instant)> {
+        global_active_session().lock().clone()
+    }
+
+    pub fn load_recorded_events(path: &std::path::Path) -> Result<Vec<BusEvent>, String> {
+        let resolved = resolve_app_path(path);
+        let content = std::fs::read_to_string(&resolved).map_err(|e| e.to_string())?;
+        if resolved.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            || resolved.to_string_lossy().ends_with(".jsonl")
+        {
+            let mut events = Vec::new();
+            for line in content.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(ev) = serde_json::from_str::<BusEvent>(line) {
+                    events.push(ev);
+                }
+            }
+            Ok(events)
+        } else {
+            #[derive(serde::Deserialize)]
+            struct Bundle {
+                bus_events: Option<Vec<BusEvent>>,
+            }
+            match serde_json::from_str::<Bundle>(&content) {
+                Ok(b) => Ok(b.bus_events.unwrap_or_default()),
+                Err(_) => {
+                    let mut events = Vec::new();
+                    for line in content.lines() {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        if let Ok(ev) = serde_json::from_str::<BusEvent>(line) {
+                            events.push(ev);
+                        }
+                    }
+                    Ok(events)
+                }
+            }
+        }
     }
 
     pub fn broadcast(&self, mut event: BusEvent) {
@@ -69,20 +176,50 @@ impl BusMonitor {
 
         let mut rec = self.recent.lock();
         rec.push(event.clone());
-        if rec.len() > 5000 {
+        if rec.len() > 25_000 {
             rec.remove(0);
         }
+        drop(rec);
+
+        let json = serde_json::to_string(&event).unwrap_or_default();
+        if json.is_empty() {
+            return;
+        }
+        use std::io::Write;
 
         if let Some(ref path) = *self.journal_path.lock() {
-            if let Ok(json) = serde_json::to_string(&event) {
-                use std::io::Write;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                {
-                    let _ = writeln!(f, "{}", json);
-                }
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(f, "{json}");
+            }
+        }
+
+        let flight_target = self
+            .flight_log_path
+            .lock()
+            .clone()
+            .or_else(|| global_flight_log().lock().clone());
+        if let Some(ref path) = flight_target {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(f, "{json}");
+            }
+        }
+
+        if let Some(session) = &mut *global_active_session().lock() {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&session.0)
+            {
+                let _ = writeln!(f, "{json}");
+                session.1 += 1;
             }
         }
     }

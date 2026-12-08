@@ -44,22 +44,47 @@ fn default_env_sensor_port() -> u16 {
     10001
 }
 
+pub const ADJUSTMENT_UNLOCK_PASSWORD: &str = "I_am_expert_PPM";
+
 /// Calibrator instrument family supported across `57xxCal` and `DatronCal`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CalibratorFamily {
+    Fluke5700A,
+    Fluke5700Aep,
     #[default]
-    Fluke57xx,
+    #[serde(alias = "fluke57xx")]
+    Fluke5720A,
+    Fluke5730A,
     Datron4808,
     Datron4708,
 }
 
 impl CalibratorFamily {
-    pub const ALL: [Self; 3] = [Self::Fluke57xx, Self::Datron4808, Self::Datron4708];
+    pub const ALL: [Self; 6] = [
+        Self::Fluke5700A,
+        Self::Fluke5700Aep,
+        Self::Fluke5720A,
+        Self::Fluke5730A,
+        Self::Datron4808,
+        Self::Datron4708,
+    ];
+
+    pub const FLUKE_ALL: [Self; 4] = [
+        Self::Fluke5700A,
+        Self::Fluke5700Aep,
+        Self::Fluke5720A,
+        Self::Fluke5730A,
+    ];
+
+    pub const DATRON_ALL: [Self; 2] = [Self::Datron4808, Self::Datron4708];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Fluke57xx => "Fluke 5700A / 5720A / 5730A",
+            Self::Fluke5700A => "Fluke 5700A",
+            Self::Fluke5700Aep => "Fluke 5700A/EP",
+            Self::Fluke5720A => "Fluke 5720A",
+            Self::Fluke5730A => "Fluke 5730A",
             Self::Datron4808 => "Datron / Wavetek 4808",
             Self::Datron4708 => "Datron / Wavetek 4708",
         }
@@ -67,7 +92,10 @@ impl CalibratorFamily {
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::Fluke57xx => "Fluke 57xx",
+            Self::Fluke5700A => "5700A",
+            Self::Fluke5700Aep => "5700A/EP",
+            Self::Fluke5720A => "5720A",
+            Self::Fluke5730A => "5730A",
             Self::Datron4808 => "Datron 4808",
             Self::Datron4708 => "Datron 4708",
         }
@@ -75,6 +103,13 @@ impl CalibratorFamily {
 
     pub const fn is_datron(self) -> bool {
         matches!(self, Self::Datron4808 | Self::Datron4708)
+    }
+
+    pub const fn is_fluke(self) -> bool {
+        matches!(
+            self,
+            Self::Fluke5700A | Self::Fluke5700Aep | Self::Fluke5720A | Self::Fluke5730A
+        )
     }
 }
 
@@ -150,6 +185,12 @@ pub struct EditableTestPoint {
     pub freq_hz: f64,
     #[serde(default)]
     pub custom_ref_uncert_ppm: Option<f64>,
+    #[serde(default)]
+    pub dmm_range_override: Option<f64>,
+    #[serde(default)]
+    pub samples_override: Option<usize>,
+    #[serde(default)]
+    pub reject_override: Option<usize>,
 }
 
 /// Builds a full default list of [`EditableTestPoint`] rows from either the Fluke Service Manual
@@ -169,6 +210,9 @@ pub fn default_editable_points_for_profile(
                     unit: p.unit.to_string(),
                     freq_hz: p.freq_hz,
                     custom_ref_uncert_ppm: None,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
                 })
                 .collect()
         }
@@ -183,6 +227,9 @@ pub fn default_editable_points_for_profile(
                     unit: "V".to_string(),
                     freq_hz: 0.0,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
                 });
             }
             for r in OHM_3_16 {
@@ -194,6 +241,9 @@ pub fn default_editable_points_for_profile(
                     unit: "OHM".to_string(),
                     freq_hz: 0.0,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
                 });
             }
             for r in ACV_3_23 {
@@ -205,6 +255,9 @@ pub fn default_editable_points_for_profile(
                     unit: "V".to_string(),
                     freq_hz: r.freq_hz,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
                 });
             }
             for r in DCI_VERIFY {
@@ -216,6 +269,9 @@ pub fn default_editable_points_for_profile(
                     unit: "A".to_string(),
                     freq_hz: 0.0,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
                 });
             }
             for r in ACI_VERIFY {
@@ -227,6 +283,9 @@ pub fn default_editable_points_for_profile(
                     unit: "A".to_string(),
                     freq_hz: r.freq_hz,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
                 });
             }
             out
@@ -427,6 +486,18 @@ pub struct RunConfiguration {
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
     pub lab_env_summary: Option<LabEnvSummary>,
+    #[serde(default)]
+    pub dont_stop_on_faults: bool,
+    #[serde(default)]
+    pub adjustments_unlocked: bool,
+    #[serde(default)]
+    pub meter_5790a_endpoint: Option<EndpointConfig>,
+    #[serde(default)]
+    pub use_5790a_for_acv: bool,
+    #[serde(default)]
+    pub use_5790a_for_aci: bool,
+    #[serde(default)]
+    pub a40b_shunt_resistance_override_ohms: Option<f64>,
 }
 
 impl Default for RunConfiguration {
@@ -455,12 +526,12 @@ impl Default for RunConfiguration {
             ref_spec_interval: CalInterval::Days90,
             meter_has_opt002: false,
             meter_ref_tier: Meter3458ARefTier::Standard,
-            meter_ocomp_mode: MeterOcompMode::OnUpTo100k,
+            meter_ocomp_mode: MeterOcompMode::On,
             meter_ocomp_delay_secs: default_ocomp_delay_secs(),
             output_dir: PathBuf::from("reports"),
             sim_fast_settle: true,
             auto_confirm_gates_in_sim: false,
-            calibrator_family: CalibratorFamily::Fluke57xx,
+            calibrator_family: CalibratorFamily::Fluke5720A,
             current_post: CurrentPostChoice::Aux,
             ext_guard_enabled: false,
             custom_ref_uncert_ppm: None,
@@ -470,6 +541,12 @@ impl Default for RunConfiguration {
             pre_run_meter_cmds: String::new(),
             env_sensor: EnvSensorConfig::default(),
             lab_env_summary: None,
+            dont_stop_on_faults: false,
+            adjustments_unlocked: false,
+            meter_5790a_endpoint: None,
+            use_5790a_for_acv: false,
+            use_5790a_for_aci: false,
+            a40b_shunt_resistance_override_ohms: None,
         }
     }
 }
@@ -486,6 +563,141 @@ impl RunConfiguration {
             self.meter_ref_tier
         }
     }
+}
+
+pub fn export_editable_points_csv(
+    points: &[EditableTestPoint],
+    path: &Path,
+) -> std::io::Result<PathBuf> {
+    use cal5700_transport::resolve_app_path;
+    let out_path = resolve_app_path(path);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut w = BufWriter::new(std::fs::File::create(&out_path)?);
+    writeln!(w, "enabled,function,label,nominal,freq_hz,range_lock_from,dmm_range,samples,reject_first,uut_spec_ppm,ref_uncert_ppm")?;
+    for p in points {
+        let enabled = if p.enabled { "true" } else { "false" };
+        let function = &p.function;
+        let label = &p.range_token;
+        let nominal = p.value;
+        let freq_hz = p.freq_hz;
+
+        let range_lock_from = "default";
+
+        let dmm_range = p
+            .dmm_range_override
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
+        let samples = p
+            .samples_override
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
+        let reject = p
+            .reject_override
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
+        let uut_spec = "default";
+        let ref_uncert = p
+            .custom_ref_uncert_ppm
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
+
+        writeln!(
+            w,
+            "{},{},{},{},{},{},{},{},{},{},{}",
+            enabled,
+            function,
+            label,
+            nominal,
+            freq_hz,
+            range_lock_from,
+            dmm_range,
+            samples,
+            reject,
+            uut_spec,
+            ref_uncert
+        )?;
+    }
+    Ok(out_path)
+}
+
+pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>, String> {
+    use cal5700_transport::resolve_app_path;
+    let in_path = resolve_app_path(path);
+    let content =
+        std::fs::read_to_string(&in_path).map_err(|e| format!("Failed to read CSV: {}", e))?;
+    let mut pts = Vec::new();
+    for (i, line) in content.lines().enumerate() {
+        let line = line.trim();
+        if i == 0 || line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').collect();
+        if cols.len() < 11 {
+            return Err(format!(
+                "Line {}: Expected 11 columns, got {}",
+                i + 1,
+                cols.len()
+            ));
+        }
+        let enabled = cols[0] == "true";
+        let function = cols[1].to_string();
+        let range_token = cols[2].to_string();
+        let value = cols[3]
+            .parse::<f64>()
+            .map_err(|_| format!("Line {}: Invalid nominal", i + 1))?;
+        let freq_hz = cols[4]
+            .parse::<f64>()
+            .map_err(|_| format!("Line {}: Invalid freq", i + 1))?;
+
+        let parse_opt_f64 = |s: &str| -> Result<Option<f64>, String> {
+            let s = s.trim();
+            if s == "default" || s.is_empty() {
+                Ok(None)
+            } else {
+                s.parse::<f64>()
+                    .map(Some)
+                    .map_err(|_| format!("Line {}: Invalid value", i + 1))
+            }
+        };
+        let parse_opt_usize = |s: &str| -> Result<Option<usize>, String> {
+            let s = s.trim();
+            if s == "default" || s.is_empty() {
+                Ok(None)
+            } else {
+                s.parse::<usize>()
+                    .map(Some)
+                    .map_err(|_| format!("Line {}: Invalid value", i + 1))
+            }
+        };
+
+        let dmm_range_override = parse_opt_f64(cols[6])?;
+        let samples_override = parse_opt_usize(cols[7])?;
+        let reject_override = parse_opt_usize(cols[8])?;
+        let custom_ref_uncert_ppm = parse_opt_f64(cols[10])?;
+
+        let inferred_unit = match function.trim().to_ascii_uppercase().as_str() {
+            "OHM" | "OHMF" | "RES4W" | "RES2W" => "OHM",
+            "DCI" | "ACI" => "A",
+            _ => "V",
+        };
+        pts.push(EditableTestPoint {
+            enabled,
+            function,
+            range_token,
+            value,
+            unit: inferred_unit.to_string(),
+            freq_hz,
+            custom_ref_uncert_ppm,
+            dmm_range_override,
+            samples_override,
+            reject_override,
+        });
+    }
+    Ok(pts)
 }
 
 /// Interactive operator confirmation prompt emitted whenever physical leads must change,
@@ -938,6 +1150,59 @@ impl From<CalCheckExecution> for CalCheckSummary {
     }
 }
 
+/// Optional pre-sweep `ACAL` mode for HP 3458A meters before running a Linearity / AC Flatness sweep.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LinearityPreAcal {
+    #[default]
+    Off,
+    Dcv,
+    All,
+}
+
+impl LinearityPreAcal {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Dcv, Self::All];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "ACAL Off",
+            Self::Dcv => "ACAL DCV",
+            Self::All => "ACAL ALL",
+        }
+    }
+}
+
+/// Secondary / multi-meter channel configuration for `DUT Linearity / AC Flatness Sweep` (up to 7 aux meters).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinearityAuxMeter {
+    pub enabled: bool,
+    pub label: String,
+    pub endpoint: EndpointConfig,
+    pub nplc: f64,
+    pub range_override: Option<f64>,
+    #[serde(default)]
+    pub pre_acal: LinearityPreAcal,
+}
+
+/// Per-point reading captured from an auxiliary meter during a multi-meter Linearity sweep.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinearityMeterReading {
+    pub label: String,
+    pub measured_mean: f64,
+    pub raw_error_ppm_fs: f64,
+    pub inl_residual_ppm_fs: f64,
+    pub stdev_ppm_fs: f64,
+    #[serde(default)]
+    pub meter_temp_c: Option<f64>,
+}
+
+/// Operation mode for low-level interactive GPIB debugging in `GPIB Bus Monitor`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ManualBusOp {
+    Write,
+    Read,
+    Query,
+}
+
 /// Configuration for DAC / Amplifier INL Linearity & AC Flatness Sweeps (`-FS..+FS` or `10%..100%`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearitySweepConfig {
@@ -955,6 +1220,12 @@ pub struct LinearitySweepConfig {
     pub samples_per_step: usize,
     pub reject_first_samples: usize,
     pub nplc: f64,
+    #[serde(default)]
+    pub pre_acal: LinearityPreAcal,
+    #[serde(default)]
+    pub smoothing_window: usize,
+    #[serde(default)]
+    pub aux_meters: Vec<LinearityAuxMeter>,
 }
 
 impl Default for LinearitySweepConfig {
@@ -974,6 +1245,9 @@ impl Default for LinearitySweepConfig {
             samples_per_step: 16,
             reject_first_samples: 4,
             nplc: 10.0,
+            pre_acal: LinearityPreAcal::Off,
+            smoothing_window: 1,
+            aux_meters: Vec::new(),
         }
     }
 }
@@ -1005,15 +1279,21 @@ pub struct LinearityPointRecord {
     pub env_rh_pct: Option<f64>,
     #[serde(default)]
     pub env_pressure_hpa: Option<f64>,
+    #[serde(default)]
+    pub aux_readings: Vec<LinearityMeterReading>,
 }
 
 /// Computes ordinary least-squares straight-line INL residuals (`ppm of full_scale`) across DC sweep points
-/// (or relative deviation vs mean/1kHz reference on AC sweeps) and updates `inl_residual_ppm_fs` in place.
+/// (or relative deviation vs mean/1kHz reference on AC sweeps) and updates `inl_residual_ppm_fs` in place
+/// for both the primary reference meter and any enabled auxiliary meters.
 pub fn compute_best_fit_inl_ppm_fs(points: &mut [LinearityPointRecord], full_scale: f64) {
     let fs = full_scale.abs().max(1e-12);
     if points.len() < 2 {
         for p in points {
             p.inl_residual_ppm_fs = 0.0;
+            for aux in &mut p.aux_readings {
+                aux.inl_residual_ppm_fs = 0.0;
+            }
         }
         return;
     }
@@ -1028,13 +1308,54 @@ pub fn compute_best_fit_inl_ppm_fs(points: &mut [LinearityPointRecord], full_sca
             .sum();
         let gain = sxy / sxx;
         let offset = y_mean - gain * x_mean;
-        for p in points {
+        for p in points.iter_mut() {
             let fit = gain * p.nominal + offset;
             p.inl_residual_ppm_fs = ((p.measured_mean - fit) / fs) * 1e6;
         }
     } else {
-        for p in points {
+        for p in points.iter_mut() {
             p.inl_residual_ppm_fs = ((p.measured_mean - y_mean) / fs) * 1e6;
+        }
+    }
+
+    // Also compute per-meter OLS INL residuals for every auxiliary meter channel
+    let max_aux = points
+        .iter()
+        .map(|p| p.aux_readings.len())
+        .max()
+        .unwrap_or(0);
+    for aux_idx in 0..max_aux {
+        let valid: Vec<(f64, f64)> = points
+            .iter()
+            .filter_map(|p| {
+                p.aux_readings
+                    .get(aux_idx)
+                    .map(|a| (p.nominal, a.measured_mean))
+            })
+            .collect();
+        if valid.len() < 2 {
+            continue;
+        }
+        let vn = valid.len() as f64;
+        let vx_m = valid.iter().map(|(x, _)| *x).sum::<f64>() / vn;
+        let vy_m = valid.iter().map(|(_, y)| *y).sum::<f64>() / vn;
+        let vsxx: f64 = valid.iter().map(|(x, _)| (*x - vx_m).powi(2)).sum();
+        if vsxx > 1e-24 {
+            let vsxy: f64 = valid.iter().map(|(x, y)| (*x - vx_m) * (*y - vy_m)).sum();
+            let vgain = vsxy / vsxx;
+            let voff = vy_m - vgain * vx_m;
+            for p in points.iter_mut() {
+                if let Some(aux) = p.aux_readings.get_mut(aux_idx) {
+                    let fit = vgain * p.nominal + voff;
+                    aux.inl_residual_ppm_fs = ((aux.measured_mean - fit) / fs) * 1e6;
+                }
+            }
+        } else {
+            for p in points.iter_mut() {
+                if let Some(aux) = p.aux_readings.get_mut(aux_idx) {
+                    aux.inl_residual_ppm_fs = ((aux.measured_mean - vy_m) / fs) * 1e6;
+                }
+            }
         }
     }
 }
@@ -1094,10 +1415,14 @@ pub enum EngineCommand {
     /// Scan Host VISA resources (`?*::INSTR`).
     ScanVisaResources,
     /// Connect and run non-invasive identification + status poll on both endpoints.
-    ConnectAndPoll { config: RunConfiguration },
+    ConnectAndPoll {
+        config: RunConfiguration,
+    },
     /// Safely place calibrator in `STBY`, return 3458A to `TARM AUTO`, send IEEE-488 `GTL`
     /// (Go-To-Local) to unlock physical front panels, and close pooled gateway handles.
-    DisconnectBench { config: RunConfiguration },
+    DisconnectBench {
+        config: RunConfiguration,
+    },
     /// Immediately send `STBY` to the calibrator and abort any active sequence.
     EmergencyStandby,
     /// Run a single phase or an ordered multi-phase campaign.
@@ -1124,17 +1449,32 @@ pub enum EngineCommand {
         is_3458a: bool,
         query: String,
     },
+    /// Execute a low-level GPIB `Write`, `Read`, or `Query` from the GPIB Bus Monitor console.
+    ManualBusCommand {
+        endpoint: EndpointConfig,
+        label: String,
+        is_3458a: bool,
+        op: ManualBusOp,
+        payload: String,
+        allow_hv_above_100v: bool,
+    },
     /// Enable or disable `.jsonl` bus journaling on disk.
-    SetJournalPath { path: Option<PathBuf> },
+    SetJournalPath {
+        path: Option<PathBuf>,
+    },
     /// Capture a SHA-256-verified 5700/5720/5730A backup to `output_dir`.
-    CaptureCalibratorBackup { config: RunConfiguration },
+    CaptureCalibratorBackup {
+        config: RunConfiguration,
+    },
     /// Capture a 3458A `CAL?` + optional 2 KB `U132` `MREAD` NVRAM backup to `output_dir`.
     CaptureMeter3458ABackup {
         config: RunConfiguration,
         include_u132_nvram: bool,
     },
     /// Reset `TW1..TW60` range constants to `1.0` via `FORMAT RNG` (captures backup first).
-    ResetRangeConstants { config: RunConfiguration },
+    ResetRangeConstants {
+        config: RunConfiguration,
+    },
     /// Restore constants from a `.cal5700.json` manifest via guarded `WIZARD` + `SETCCO`.
     RestoreCalibratorBackup {
         config: RunConfiguration,
@@ -1162,7 +1502,9 @@ pub enum EngineCommand {
         json_path: PathBuf,
     },
     /// Update `SimBench` knobs live during simulated runs.
-    UpdateSimKnobs { knobs: SimKnobs },
+    UpdateSimKnobs {
+        knobs: SimKnobs,
+    },
     /// Reload saved `CAL? 72` monitor checkpoint and CSV histories from `log_dir`, optionally
     /// auto-resuming scheduled monitoring if active prior to app restart / OS patching.
     LoadOrResumeCal72Session {
@@ -1177,7 +1519,9 @@ pub enum EngineCommand {
     /// Stop continuous `CAL? 72` monitoring, unlock front panels (`GTL`), and mark checkpoint inactive.
     StopCal72Monitor,
     /// Execute a single immediate `CAL? 72` capture cycle across enabled 3458A slots.
-    TriggerCal72PollNow { config: Cal72MonitorConfig },
+    TriggerCal72PollNow {
+        config: Cal72MonitorConfig,
+    },
     /// Import an external CSV/DSV/TSV/LOG 3458A file (e.g. Ian Johnston WinGPIB, `tin-/3458a_diag`,
     /// xDevs X18, Python, or TestController) into `slot_index` to analyze or start a live session.
     ImportExternalCal72Log {
@@ -1201,9 +1545,13 @@ pub enum EngineCommand {
     },
     /// Execute internal `CAL_CHK` (`CalCheck`) on the calibrator in `STBY`, log shifts to
     /// `<model>_<serial>_calcheck_history.csv`, and emit `EngineEvent::CalCheckCompleted`.
-    RunCalCheck { config: RunConfiguration },
+    RunCalCheck {
+        config: RunConfiguration,
+    },
     /// Execute internal `*TST?` self-diagnostics on the calibrator in `STBY` and drain `FAULT?` + `EXPLAIN?`.
-    RunSelfTest { config: RunConfiguration },
+    RunSelfTest {
+        config: RunConfiguration,
+    },
     /// Execute an automated DAC / Amplifier INL Linearity or AC Flatness sweep.
     StartLinearitySweep {
         config: RunConfiguration,
@@ -1211,6 +1559,16 @@ pub enum EngineCommand {
     },
     /// Shut down the worker thread cleanly.
     Shutdown,
+    ScanGpibBus {
+        template_endpoint: EndpointConfig,
+        start_pad: u8,
+        end_pad: u8,
+        probe_idn: bool,
+        timeout_ms: u64,
+    },
+    PrecheckBench {
+        config: RunConfiguration,
+    },
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
@@ -1307,6 +1665,28 @@ pub enum EngineEvent {
         context: String,
         message: String,
     },
+    Meter5790AState(cal5700_instruments::Fluke5790ALiveState),
+    CampaignAborted {
+        reason: String,
+        auto_bundle_path: Option<PathBuf>,
+    },
+    GpibScanProgress {
+        current_pad: u8,
+        end_pad: u8,
+        latest_hit: Option<cal5700_instruments::GpibScanHit>,
+    },
+    GpibScanCompleted {
+        hits: Vec<cal5700_instruments::GpibScanHit>,
+        error: Option<String>,
+    },
+    PrecheckCompleted {
+        ok: bool,
+        summary_lines: Vec<String>,
+    },
+    InstrumentStateUnknown {
+        target: String,
+        reason: String,
+    },
 }
 
 /// Asynchronous handle linking `cal5700-gui` (or headless test harnesses) to the background engine thread.
@@ -1384,7 +1764,38 @@ pub fn function_code_str(func: CalFunction) -> &'static str {
 pub fn model_display_str(model: CalibratorModel) -> &'static str {
     match model {
         CalibratorModel::Fluke5700A => "Fluke 5700A",
+        CalibratorModel::Fluke5700Aep => "Fluke 5700A/EP",
         CalibratorModel::Fluke5720A => "Fluke 5720A",
         CalibratorModel::Fluke5730A => "Fluke 5730A",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_export_import_csv() {
+        let pts = vec![EditableTestPoint {
+            enabled: true,
+            function: "DCV".to_string(),
+            range_token: "10V".to_string(),
+            value: 10.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: Some(20),
+            reject_override: None,
+        }];
+
+        let path = std::path::PathBuf::from("test_editable_points.csv");
+        let out_path = export_editable_points_csv(&pts, &path).unwrap();
+        let imported = import_editable_points_csv(&out_path).unwrap();
+
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].samples_override, Some(20));
+        assert_eq!(imported[0].dmm_range_override, None);
+        let _ = std::fs::remove_file(out_path);
     }
 }

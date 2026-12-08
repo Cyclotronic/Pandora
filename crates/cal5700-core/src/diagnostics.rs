@@ -1,0 +1,175 @@
+//! Self-contained diagnostic bundle writer (`<exe_dir>/diagnostics/<app>_*.diag.json` + `.log`)
+//! and concise Redmine / IRC diagnostic summary formatter.
+
+use crate::protocol::model_display_str;
+use cal5700_instruments::{CalibratorLiveState, Fluke5790ALiveState, Meter3458ALiveState};
+use cal5700_transport::{exe_base_dir, resolve_app_path, BusEvent};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedDebugBundle {
+    pub json_path: PathBuf,
+    pub log_path: PathBuf,
+    pub clipboard_summary: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DebugBundlePayload<'a> {
+    captured_at_utc: String,
+    app_flavor: &'a str,
+    version: &'a str,
+    git_hash: &'a str,
+    os_arch: &'a str,
+    exe_base_dir: String,
+    abort_reason: Option<&'a str>,
+    calibrator: Option<&'a CalibratorLiveState>,
+    meter: Option<&'a Meter3458ALiveState>,
+    fluke_5790a: Option<&'a Fluke5790ALiveState>,
+    bus_events: &'a [BusEvent],
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_debug_capture_bundle(
+    app_flavor: &str,
+    version: &str,
+    git_hash: &str,
+    os_arch: &str,
+    calibrator: Option<&CalibratorLiveState>,
+    meter: Option<&Meter3458ALiveState>,
+    fluke_5790a: Option<&Fluke5790ALiveState>,
+    abort_reason: Option<&str>,
+    bus_events: &[BusEvent],
+) -> Result<SavedDebugBundle, String> {
+    let now = Utc::now();
+    let tag = if abort_reason.is_some() {
+        "auto_fault"
+    } else {
+        "debug"
+    };
+    let file_prefix = format!("{app_flavor}_{tag}_{}", now.format("%Y%m%d_%H%M%SZ"));
+    let diag_dir = resolve_app_path(Path::new("diagnostics"));
+    std::fs::create_dir_all(&diag_dir).map_err(|e| e.to_string())?;
+
+    let json_path = diag_dir.join(format!("{file_prefix}.diag.json"));
+    let log_path = diag_dir.join(format!("{file_prefix}.bundle.log"));
+
+    let tail_start = bus_events.len().saturating_sub(5_000);
+    let recent_slice = &bus_events[tail_start..];
+
+    let mut clipboard = String::new();
+    let _ = writeln!(
+        clipboard,
+        "[{app_flavor} {version} ({git_hash}, {os_arch})] @ {}",
+        now.to_rfc3339()
+    );
+    let _ = writeln!(clipboard, "Exe Dir: {}", exe_base_dir().display());
+    if let Some(r) = abort_reason {
+        let _ = writeln!(clipboard, "ABORTED DUE TO: {r}");
+    }
+    if let Some(c) = calibrator {
+        let _ = writeln!(
+            clipboard,
+            "Calibrator: {} SN {} (FW {}) | Range={} | Oper={} | Sense={} | Guard={} | State={:?} | Fault={:?}",
+            model_display_str(c.model),
+            c.serial,
+            c.firmware,
+            c.active_range,
+            c.operate,
+            c.ext_sense,
+            c.ext_guard,
+            c.state_certainty,
+            c.last_fault
+        );
+    }
+    if let Some(m) = meter {
+        let _ = writeln!(
+            clipboard,
+            "HP 3458A: {} | Func={} Range={} NPLC={} | Temp={:?} C | State={:?}",
+            m.id_string,
+            m.active_function,
+            m.meter_range,
+            m.nplc,
+            m.internal_temp_c,
+            m.state_certainty
+        );
+    }
+    if let Some(f) = fluke_5790a {
+        let _ = writeln!(
+            clipboard,
+            "Fluke 5790A: SN {} (FW {}/{}) | Input={} Range={}V Locked={} ExtGuard={} | State={:?}",
+            f.serial,
+            f.main_fw,
+            f.inguard_fw,
+            f.active_input,
+            f.active_range_v,
+            f.range_locked,
+            f.ext_guard,
+            f.state_certainty
+        );
+    }
+
+    let mut full_log = clipboard.clone();
+    let _ = writeln!(
+        full_log,
+        "\n--- Recent GPIB Bus Frames ({} recorded) ---",
+        recent_slice.len()
+    );
+    let human_tail = recent_slice.len().saturating_sub(250);
+    for ev in &recent_slice[human_tail..] {
+        let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
+        let _ = writeln!(
+            full_log,
+            "#{:05} {} [{}] {:?} ({} us): {}{}",
+            ev.seq,
+            ev.timestamp.format("%H:%M:%S%.3f"),
+            ev.target,
+            ev.direction,
+            ev.elapsed_us,
+            clean,
+            if ev.eoi { " [EOI]" } else { "" }
+        );
+    }
+    let tail_clip = recent_slice.len().saturating_sub(15);
+    if !recent_slice[tail_clip..].is_empty() {
+        let _ = writeln!(
+            clipboard,
+            "Last {} GPIB frames:",
+            recent_slice[tail_clip..].len()
+        );
+        for ev in &recent_slice[tail_clip..] {
+            let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
+            let _ = writeln!(
+                clipboard,
+                "  #{:04} [{}] {:?}: {}",
+                ev.seq, ev.target, ev.direction, clean
+            );
+        }
+    }
+    let _ = writeln!(clipboard, "Saved Bundle: {}", json_path.display());
+
+    let payload = DebugBundlePayload {
+        captured_at_utc: now.to_rfc3339(),
+        app_flavor,
+        version,
+        git_hash,
+        os_arch,
+        exe_base_dir: exe_base_dir().display().to_string(),
+        abort_reason,
+        calibrator,
+        meter,
+        fluke_5790a,
+        bus_events: recent_slice,
+    };
+    let json_bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
+    std::fs::write(&json_path, json_bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&log_path, full_log).map_err(|e| e.to_string())?;
+
+    Ok(SavedDebugBundle {
+        json_path,
+        log_path,
+        clipboard_summary: clipboard,
+    })
+}

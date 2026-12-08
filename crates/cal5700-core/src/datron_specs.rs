@@ -575,18 +575,16 @@ pub fn generate_datron_verification_table(
     let mut pts = Vec::with_capacity(64);
 
     // ------------------------------------------------------------------------
-    // Group 1 (`RS1` + `RS2`): DC Voltage (`100 µV .. 1000 V`)
+    // Group 1 (`RS1` + `RS2`): DC Voltage (`100 mV .. 1000 V` direct 3458A ranges)
+    // Note: 100 mV (`R4`) is the lowest native DCV range on HP 3458A and standard 4808 bench runs.
     // ------------------------------------------------------------------------
     if has_dcv {
         let dcv_ranges: &[(u8, &str, f64, bool)] = &[
-            (1, "100 µV", 100.0e-6, false),
-            (2, "1 mV", 1.0e-3, false),
-            (3, "10 mV", 10.0e-3, false),
-            (4, "100 mV", 100.0e-3, false),
-            (5, "1 V", 1.0, true),
-            (6, "10 V", 10.0, true),
-            (7, "100 V", 100.0, true),
-            (8, "1000 V", 1000.0, true),
+            (4, "100 mV (R4)", 100.0e-3, false),
+            (5, "1 V (R5)", 1.0, true),
+            (6, "10 V (R6)", 10.0, true),
+            (7, "100 V (R7)", 100.0, true),
+            (8, "1000 V (R8)", 1000.0, true),
         ];
         for &(r, label, fs, rem_sense) in dcv_ranges {
             if r == 8 && !has_hv {
@@ -647,7 +645,7 @@ pub fn generate_datron_verification_table(
                 datron_function: DatronFunction::Resistance,
                 cal_function: CalFunction::Resistance4W,
                 range_code: r_10,
-                range_label: "0 Ω Short".to_string(),
+                range_label: format!("0 Ω Short (R{r_10})"),
                 nominal_value: 0.0,
                 unit: "OHM",
                 frequency_hz: None,
@@ -677,7 +675,7 @@ pub fn generate_datron_verification_table(
                     datron_function: DatronFunction::Resistance,
                     cal_function: cal_fn,
                     range_code: r_code,
-                    range_label: label.to_string(),
+                    range_label: format!("{label} (R{r_code})"),
                     nominal_value: nom_ohm,
                     unit: "OHM",
                     frequency_hz: None,
@@ -694,22 +692,21 @@ pub fn generate_datron_verification_table(
     }
 
     // ------------------------------------------------------------------------
-    // Group 3 (`RS1` + `RS2`): AC Voltage (`1 mV .. 1000 V` across frequency spots)
+    // Group 3 (`RS1` + `RS2`): AC Voltage (`10 mV .. 1000 V` across frequency spots)
     // ------------------------------------------------------------------------
     if has_acv {
         let acv_matrix: &[(u8, &str, f64, &[f64])] = &[
-            (2, "1 mV", 1.0e-3, &[1_000.0, 20_000.0]),
-            (3, "10 mV", 10.0e-3, &[40.0, 1_000.0, 50_000.0]),
-            (4, "100 mV", 100.0e-3, &[40.0, 1_000.0, 100_000.0]),
+            (3, "10 mV (R3)", 10.0e-3, &[40.0, 1_000.0, 50_000.0]),
+            (4, "100 mV (R4)", 100.0e-3, &[40.0, 1_000.0, 100_000.0]),
             (
                 5,
-                "1 V",
+                "1 V (R5)",
                 1.0,
                 &[40.0, 1_000.0, 20_000.0, 100_000.0, 1_000_000.0],
             ),
             (
                 6,
-                "10 V",
+                "10 V (R6)",
                 10.0,
                 &[
                     40.0,
@@ -721,9 +718,14 @@ pub fn generate_datron_verification_table(
                     1_000_000.0,
                 ],
             ),
-            (7, "100 V", 100.0, &[40.0, 1_000.0, 20_000.0, 100_000.0]),
-            (8, "1000 V", 700.0, &[40.0, 1_000.0]),
-            (8, "1000 V", 1000.0, &[1_000.0]),
+            (
+                7,
+                "100 V (R7)",
+                100.0,
+                &[40.0, 1_000.0, 20_000.0, 100_000.0],
+            ),
+            (8, "1000 V (R8)", 700.0, &[40.0, 1_000.0]),
+            (8, "1000 V (R8)", 1000.0, &[1_000.0]),
         ];
 
         for &(r, label, volts, freqs) in acv_matrix {
@@ -769,14 +771,14 @@ pub fn generate_datron_verification_table(
     // ------------------------------------------------------------------------
     if has_curr {
         let mut curr_ranges: Vec<(u8, &str, f64)> = vec![
-            (1, "100 µA", 100.0e-6),
-            (2, "1 mA", 1.0e-3),
-            (3, "10 mA", 10.0e-3),
-            (4, "100 mA", 100.0e-3),
-            (5, "1 A", 1.0),
+            (1, "100 µA (R1)", 100.0e-6),
+            (2, "1 mA (R2)", 1.0e-3),
+            (3, "10 mA (R3)", 10.0e-3),
+            (4, "100 mA (R4)", 100.0e-3),
+            (5, "1 A (R5)", 1.0),
         ];
         if has_10a {
-            curr_ranges.push((6, "10 A", 10.0));
+            curr_ranges.push((6, "10 A (R6)", 10.0));
         }
 
         // DCI ascending: 100 µA -> 1 A (-> 10 A)

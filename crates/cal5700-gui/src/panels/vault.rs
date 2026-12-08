@@ -21,39 +21,52 @@ fn human_category_name(cat: ConstantCategory) -> &'static str {
 
 impl VaultPanel {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let is_datron = app.flavor == crate::AppFlavor::Datron4708;
         ui.heading("Calibration Constants & Backups");
         ui.label(
-            RichText::new(
-                "Capture SHA-256 verified calibration constant archives, compare active vs previous EEPROM banks, and run serial-guarded SETCCO restores.",
-            )
+            RichText::new(if is_datron {
+                "Capture SHA-256 verified Datron X0..X8 calibration store archives, HP 3458A CAL? dumps, and compare archived snapshots."
+            } else {
+                "Capture SHA-256 verified calibration constant archives, compare active vs previous EEPROM banks, and run serial-guarded SETCCO restores."
+            })
             .color(pal.text_secondary),
         );
         ui.add_space(12.0);
 
         // Top Row: 3 Action Cards
         ui.columns(3, |cols| {
-            // Card 1: Fluke 5700/5720A Backup & FORMAT RNG
+            // Card 1: Calibrator Backup (& Fluke FORMAT RNG)
             card_frame(pal).show(&mut cols[0], |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(172.0);
                 ui.label(
-                    RichText::new("1. Fluke 5700 / 5720A EEPROM")
-                        .size(15.5)
-                        .strong(),
+                    RichText::new(if is_datron {
+                        "1. Datron 4708 / 4808 Store (X0..X8)"
+                    } else {
+                        "1. Fluke 5700 / 5720A EEPROM"
+                    })
+                    .size(15.5)
+                    .strong(),
                 );
                 ui.label(
-                    RichText::new(
-                        "Reads all 435 constants (CAL, PREVIOUS, DEFAULT) + dates & cal temps into a signed JSON archive.",
-                    )
+                    RichText::new(if is_datron {
+                        "Reads X0..X8 calibration store records across installed functions and ranges into a SHA-256 signed JSON archive."
+                    } else {
+                        "Reads all 435 constants (CAL, PREVIOUS, DEFAULT) + dates & cal temps into a signed JSON archive."
+                    })
                     .size(12.5)
                     .color(pal.text_muted),
                 );
                 ui.add_space(10.0);
 
                 let bkp_btn = egui::Button::new(
-                    RichText::new("Backup 5700/5720A Now")
-                        .strong()
-                        .color(Color32::WHITE),
+                    RichText::new(if is_datron {
+                        "Backup 4708/4808 Now"
+                    } else {
+                        "Backup 5700/5720A Now"
+                    })
+                    .strong()
+                    .color(Color32::WHITE),
                 )
                 .fill(pal.accent)
                 .min_size(egui::vec2(ui.available_width(), 36.0));
@@ -67,47 +80,49 @@ impl VaultPanel {
                         });
                 }
 
-                ui.add_space(6.0);
-                if !app.confirm_reset_tw_armed {
-                    if ui
-                        .button(
-                            RichText::new("Reset TW1..TW60 Range Constants (FORMAT RNG)")
-                                .size(12.5)
-                                .color(pal.weak),
-                        )
-                        .clicked()
-                    {
-                        app.confirm_reset_tw_armed = true;
+                if !is_datron {
+                    ui.add_space(6.0);
+                    if !app.confirm_reset_tw_armed {
+                        if ui
+                            .button(
+                                RichText::new("Reset TW1..TW60 Range Constants (FORMAT RNG)")
+                                    .size(12.5)
+                                    .color(pal.weak),
+                            )
+                            .clicked()
+                        {
+                            app.confirm_reset_tw_armed = true;
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            let c_btn = egui::Button::new(
+                                RichText::new("Confirm FORMAT RNG")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.hv_danger);
+                            if ui.add(c_btn).clicked() {
+                                app.confirm_reset_tw_armed = false;
+                                app.sync_config_from_forms();
+                                let _ = app
+                                    .channels
+                                    .cmd_tx
+                                    .send(EngineCommand::ResetRangeConstants {
+                                        config: app.config.clone(),
+                                    });
+                            }
+                            if ui.button("Cancel").clicked() {
+                                app.confirm_reset_tw_armed = false;
+                            }
+                        });
                     }
-                } else {
-                    ui.horizontal(|ui| {
-                        let c_btn = egui::Button::new(
-                            RichText::new("Confirm FORMAT RNG")
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.hv_danger);
-                        if ui.add(c_btn).clicked() {
-                            app.confirm_reset_tw_armed = false;
-                            app.sync_config_from_forms();
-                            let _ = app
-                                .channels
-                                .cmd_tx
-                                .send(EngineCommand::ResetRangeConstants {
-                                    config: app.config.clone(),
-                                });
-                        }
-                        if ui.button("Cancel").clicked() {
-                            app.confirm_reset_tw_armed = false;
-                        }
-                    });
                 }
 
                 if let Some(ref p) = app.last_cal_backup_path {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!("Saved: {}", p.display()))
-                            .size(11.5)
+                            .size(12.0)
                             .color(pal.good),
                     );
                 }
@@ -153,20 +168,24 @@ impl VaultPanel {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(format!("Saved: {}", p.display()))
-                            .size(11.5)
+                            .size(12.0)
                             .color(pal.good),
                     );
                 }
             });
 
-            // Card 3: Diff & Guarded SETCCO Restore
+            // Card 3: Diff (& Guarded SETCCO Restore on Fluke)
             card_frame(pal).show(&mut cols[2], |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(172.0);
                 ui.label(
-                    RichText::new("3. Diff & Guarded SETCCO Restore")
-                        .size(15.5)
-                        .strong(),
+                    RichText::new(if is_datron {
+                        "3. Compare Backup Archives"
+                    } else {
+                        "3. Diff & Guarded SETCCO Restore"
+                    })
+                    .size(15.5)
+                    .strong(),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut app.restore_path)
@@ -178,10 +197,12 @@ impl VaultPanel {
                         .hint_text("Compare against (blank = ROM Defaults)")
                         .desired_width(ui.available_width()),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut app.restore_tw_only, "TW1..60 Only");
-                    ui.checkbox(&mut app.restore_force_serial, "Force Cross-SN");
-                });
+                if !is_datron {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut app.restore_tw_only, "TW1..60 Only");
+                        ui.checkbox(&mut app.restore_force_serial, "Force Cross-SN");
+                    });
+                }
 
                 ui.horizontal(|ui| {
                     if ui
@@ -199,38 +220,40 @@ impl VaultPanel {
                         });
                     }
 
-                    if !app.confirm_restore_armed {
-                        if ui
-                            .add_enabled(
-                                !app.restore_path.trim().is_empty(),
-                                egui::Button::new("Arm Restore..."),
+                    if !is_datron {
+                        if !app.confirm_restore_armed {
+                            if ui
+                                .add_enabled(
+                                    !app.restore_path.trim().is_empty(),
+                                    egui::Button::new("Arm Restore..."),
+                                )
+                                .clicked()
+                            {
+                                app.confirm_restore_armed = true;
+                            }
+                        } else {
+                            let ex_btn = egui::Button::new(
+                                RichText::new("EXECUTE RESTORE")
+                                    .strong()
+                                    .color(Color32::WHITE),
                             )
-                            .clicked()
-                        {
-                            app.confirm_restore_armed = true;
-                        }
-                    } else {
-                        let ex_btn = egui::Button::new(
-                            RichText::new("EXECUTE RESTORE")
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.hv_danger);
-                        if ui.add(ex_btn).clicked() {
-                            app.confirm_restore_armed = false;
-                            app.sync_config_from_forms();
-                            let _ = app
-                                .channels
-                                .cmd_tx
-                                .send(EngineCommand::RestoreCalibratorBackup {
-                                    config: app.config.clone(),
-                                    backup_path: PathBuf::from(app.restore_path.trim()),
-                                    range_tweaks_only: app.restore_tw_only,
-                                    force_cross_serial: app.restore_force_serial,
-                                });
-                        }
-                        if ui.small_button("Cancel").clicked() {
-                            app.confirm_restore_armed = false;
+                            .fill(pal.hv_danger);
+                            if ui.add(ex_btn).clicked() {
+                                app.confirm_restore_armed = false;
+                                app.sync_config_from_forms();
+                                let _ = app
+                                    .channels
+                                    .cmd_tx
+                                    .send(EngineCommand::RestoreCalibratorBackup {
+                                        config: app.config.clone(),
+                                        backup_path: PathBuf::from(app.restore_path.trim()),
+                                        range_tweaks_only: app.restore_tw_only,
+                                        force_cross_serial: app.restore_force_serial,
+                                    });
+                            }
+                            if ui.small_button("Cancel").clicked() {
+                                app.confirm_restore_armed = false;
+                            }
                         }
                     }
                 });
@@ -241,7 +264,7 @@ impl VaultPanel {
                             "Restored {} constants ({} verified)",
                             sum.constants_written, sum.constants_verified
                         ))
-                        .size(11.5)
+                        .size(12.0)
                         .color(pal.good),
                     );
                 }
