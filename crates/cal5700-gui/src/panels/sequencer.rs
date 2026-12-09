@@ -270,6 +270,8 @@ impl SequencerPanel {
                                 );
                             } else {
                                 app.completed_results.clear();
+                                app.suncal_reports.clear();
+                                app.suncal_running_point = None;
                                 app.selected_result_idx = None;
                                 app.live_pre_samples.clear();
                                 app.live_post_samples.clear();

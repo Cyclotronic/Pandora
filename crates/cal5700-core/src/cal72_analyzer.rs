@@ -119,9 +119,12 @@ pub struct WindowedPoint {
     /// Constant shift (`ppm`) after external calibration reference step rescaling (before tempco removal).
     #[serde(default)]
     pub ltz_dejumped_ppm: f64,
-    /// High-resolution `CAL? 176` internal ACAL temperature (`°C`), when recorded.
+    /// High-resolution `CAL? 175` (`ACAL DCV`) internal temperature (`°C`), falling back to `CAL? 176` (`ACAL OHMS`) on legacy logs.
     #[serde(default)]
     pub acal_temp_176_c: Option<f64>,
+    /// True when `acal_temp_176_c` came from `CAL? 175` (`ACAL DCV` temp) rather than legacy `CAL? 176`.
+    #[serde(default)]
+    pub acal_temp_is_175: bool,
     /// Temperature- and LTZ-normalized shift (`ppm`) adjusted to `reference_temp_c`:
     /// `ltz_dejumped_ppm - beta * (temp_c - reference_temp_c)`.
     pub temp_normalized_ppm: f64,
@@ -837,7 +840,10 @@ pub fn analyze_slot_deep(
             ltz_shift_ppm: ltz_opt_ppms[k],
             r40k_shift_ppm: r40k_opt_ppms[k],
             ltz_dejumped_ppm: dj_ppm,
-            acal_temp_176_c: s.constant_value("CAL176_ACAL_TEMP"),
+            acal_temp_176_c: s
+                .constant_value("CAL175_ACAL_DCV_TEMP")
+                .or_else(|| s.constant_value("CAL176_ACAL_OHMS_TEMP")),
+            acal_temp_is_175: s.constant_value("CAL175_ACAL_DCV_TEMP").is_some(),
             temp_normalized_ppm: norm_ppm,
             time_detrended_ppm: detrend_ppm,
             is_iso_matched: is_matched,

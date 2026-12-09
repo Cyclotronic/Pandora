@@ -5,6 +5,7 @@ pub mod gate;
 pub mod hub;
 pub mod journal;
 pub mod prologix;
+pub mod rom_tables;
 pub mod sim;
 pub mod visa;
 pub mod vxi11;

@@ -73,7 +73,12 @@ pub(crate) fn constant_unit_suffix(key: &str) -> &'static str {
     }
     if matches!(
         trimmed,
-        "CAL176_ACAL_TEMP" | "CAL59_CAL10V_TEMP" | "CAL59_EXT_TEMP"
+        "CAL175_ACAL_DCV_TEMP"
+            | "CAL176_ACAL_OHMS_TEMP"
+            | "CAL176_ACAL_TEMP"
+            | "CAL177_ACAL_AC_TEMP"
+            | "CAL59_CAL10V_TEMP"
+            | "CAL59_EXT_TEMP"
     ) {
         return " °C";
     }
@@ -83,7 +88,7 @@ pub(crate) fn constant_unit_suffix(key: &str) -> &'static str {
             return match idx {
                 1 => " Ω",
                 2 => " V",
-                59 | 176 => " °C",
+                58..=60 | 175..=177 => " °C",
                 _ => "",
             };
         }

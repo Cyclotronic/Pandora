@@ -609,6 +609,10 @@ impl ServiceFunctionsPanel {
     }
 }
 
+type SuncalPendingSlot = std::sync::Arc<
+    std::sync::Mutex<Option<Result<cal5700_core::gum_mc::SuncalHostArtifacts, String>>>,
+>;
+
 /// Self-contained UI panel for DUT Linearity (`-FS..+FS`) and AC Flatness sweeps,
 /// supporting multi-meter fleets (up to 8 HP 3458A DMMs), human-readable range selection,
 /// Pre-Sweep `ACAL`, `±1σ` repeatability error bars, physical `-FS..+FS` X-axis, full-viewport
@@ -628,6 +632,9 @@ pub struct LinearitySweepPanel {
     pub y_max_ppm: f64,
     pub reset_bounds_nonce: u64,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
+    pub selected_record_idx: Option<usize>,
+    pub suncal_reports: std::collections::BTreeMap<usize, (PathBuf, PathBuf)>,
+    pub suncal_pending: Option<(usize, SuncalPendingSlot)>,
 }
 
 impl Default for LinearitySweepPanel {
@@ -646,6 +653,9 @@ impl Default for LinearitySweepPanel {
             y_max_ppm: 0.25,
             reset_bounds_nonce: 0,
             status_banner: None,
+            selected_record_idx: None,
+            suncal_reports: std::collections::BTreeMap::new(),
+            suncal_pending: None,
         }
     }
 }
@@ -1083,6 +1093,9 @@ impl LinearitySweepPanel {
                         m.endpoint = form.to_endpoint();
                     }
                     self.records.clear();
+                    self.selected_record_idx = None;
+                    self.suncal_reports.clear();
+                    self.suncal_pending = None;
                     self.running = true;
                     let _ = channels.cmd_tx.send(EngineCommand::StartLinearitySweep {
                         config: config.clone(),
@@ -1350,7 +1363,7 @@ impl LinearitySweepPanel {
                 bottom: 0,
             }))
             .show_inside(ui, |ui| {
-                self.show_records_table_card(ui, pal);
+                self.show_records_table_card(ui, pal, config);
             });
     }
 
@@ -1510,7 +1523,6 @@ impl LinearitySweepPanel {
                 (self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs) / 100.0) * fs
             };
             let x_span = (x_max_nom - x_min_nom).abs().max(1e-6);
-            let cap_dx = x_span * 0.0085;
 
             let mut y_lo = f64::INFINITY;
             let mut y_hi = f64::NEG_INFINITY;
@@ -1616,6 +1628,20 @@ impl LinearitySweepPanel {
                         ));
                     }
                     draw_subtle_grid_marks(plot_ui);
+                    let b = plot_ui.plot_bounds();
+                    let active_x_span = {
+                        let s = (b.max()[0] - b.min()[0]).abs();
+                        if s.is_finite() && s > 1e-12 {
+                            s
+                        } else {
+                            x_span * 1.06
+                        }
+                    };
+                    let px_to_x =
+                        active_x_span / (plot_ui.response().rect.width().max(120.0) as f64);
+                    // 5 linewidths total horizontal cap width (±2.5 * stroke_width in screen pixels)
+                    let primary_cap_dx = px_to_x * (2.5 * 1.3);
+                    let aux_cap_dx = px_to_x * (2.5 * 1.1);
                     plot_ui.hline(
                         HLine::new(0.0)
                             .color(pal.border_strong)
@@ -1647,16 +1673,16 @@ impl LinearitySweepPanel {
                                 );
                                 plot_ui.line(
                                     Line::new(vec![
-                                        [xv - cap_dx, yv - sig],
-                                        [xv + cap_dx, yv - sig],
+                                        [xv - primary_cap_dx, yv - sig],
+                                        [xv + primary_cap_dx, yv - sig],
                                     ])
                                     .color(bar_col)
                                     .width(1.3_f32),
                                 );
                                 plot_ui.line(
                                     Line::new(vec![
-                                        [xv - cap_dx, yv + sig],
-                                        [xv + cap_dx, yv + sig],
+                                        [xv - primary_cap_dx, yv + sig],
+                                        [xv + primary_cap_dx, yv + sig],
                                     ])
                                     .color(bar_col)
                                     .width(1.3_f32),
@@ -1717,16 +1743,16 @@ impl LinearitySweepPanel {
                                     );
                                     plot_ui.line(
                                         Line::new(vec![
-                                            [xv - cap_dx, yv - sig],
-                                            [xv + cap_dx, yv - sig],
+                                            [xv - aux_cap_dx, yv - sig],
+                                            [xv + aux_cap_dx, yv - sig],
                                         ])
                                         .color(bar_col)
                                         .width(1.1_f32),
                                     );
                                     plot_ui.line(
                                         Line::new(vec![
-                                            [xv - cap_dx, yv + sig],
-                                            [xv + cap_dx, yv + sig],
+                                            [xv - aux_cap_dx, yv + sig],
+                                            [xv + aux_cap_dx, yv + sig],
                                         ])
                                         .color(bar_col)
                                         .width(1.1_f32),
@@ -1755,24 +1781,152 @@ impl LinearitySweepPanel {
         });
     }
 
-    fn show_records_table_card(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn show_records_table_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+    ) {
+        if let Some((step_idx, ref slot)) = self.suncal_pending.clone() {
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                self.suncal_pending = None;
+                match res {
+                    Ok(art) => {
+                        let msg = format!(
+                            "Suncal PDF ready ({}) -> {}",
+                            art.backend_used,
+                            art.pdf_path.display()
+                        );
+                        self.suncal_reports
+                            .insert(step_idx, (art.yaml_path, art.pdf_path.clone()));
+                        self.status_banner = Some((true, msg, Some(art.pdf_path)));
+                    }
+                    Err(err_msg) => {
+                        self.status_banner = Some((false, err_msg, None));
+                    }
+                }
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+            }
+        }
+
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
-            ui.label(
-                RichText::new(format!(
-                    "Sweep Measurement Records ({} / {} steps) — Drag splitter above to resize",
-                    self.records.len(),
-                    self.sweep.step_count
-                ))
-                .size(13.5)
-                .strong(),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Sweep Measurement Records ({} / {} steps) — Click any row for Suncal",
+                        self.records.len(),
+                        self.sweep.step_count
+                    ))
+                    .size(13.5)
+                    .strong(),
+                );
+                if let Some(sel_rec) = self
+                    .selected_record_idx
+                    .and_then(|i| self.records.get(i))
+                    .or_else(|| self.records.last())
+                    .cloned()
+                {
+                    ui.separator();
+                    let fs = self.sweep.full_scale_value.abs().max(1e-9);
+                    let ref_ppm_fs = match config.effective_meter_ref_tier() {
+                        cal5700_core::manual_specs::Meter3458ARefTier::Hfl => 0.15,
+                        cal5700_core::manual_specs::Meter3458ARefTier::Opt002 => 0.25,
+                        cal5700_core::manual_specs::Meter3458ARefTier::Standard => 0.50,
+                    };
+                    if ui
+                        .small_button(format!("Suncal (.yaml, Step #{})", sel_rec.step_index + 1))
+                        .on_hover_text("Export this captured INL step to a Sandia Suncal .yaml project file")
+                        .clicked()
+                    {
+                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                        let yaml_req = config.output_dir.join(format!(
+                            "suncal_inl_step{:03}_{ts}.yaml",
+                            sel_rec.step_index + 1
+                        ));
+                        match cal5700_core::gum_mc::export_linearity_suncal_yaml(
+                            &sel_rec, fs, ref_ppm_fs, &yaml_req,
+                        ) {
+                            Ok(written) => {
+                                self.status_banner = Some((
+                                    true,
+                                    format!("Exported Suncal YAML -> {}", written.display()),
+                                    Some(written),
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_banner =
+                                    Some((false, format!("Suncal YAML export failed: {e}"), None));
+                            }
+                        }
+                    }
+                    let busy = self.suncal_pending.is_some();
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(format!(
+                                "Run Suncal PDF (Step #{})",
+                                sel_rec.step_index + 1
+                            ))
+                            .small(),
+                        )
+                        .on_hover_text("Save .yaml, run host Sandia 'suncal', and link the PDF report for this INL step")
+                        .clicked()
+                    {
+                        let out_dir = config.output_dir.clone();
+                        let step_idx = sel_rec.step_index;
+                        let rec_bg = sel_rec.clone();
+                        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+                        let slot_bg = std::sync::Arc::clone(&slot);
+                        std::thread::spawn(move || {
+                            let res = cal5700_core::gum_mc::run_host_suncal_linearity_pdf(
+                                &rec_bg, fs, ref_ppm_fs, &out_dir,
+                            );
+                            if let Ok(mut g) = slot_bg.lock() {
+                                *g = Some(res);
+                            }
+                        });
+                        self.suncal_pending = Some((step_idx, slot));
+                    }
+                    if busy {
+                        draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
+                    }
+                    if let Some((yaml_p, pdf_p)) =
+                        self.suncal_reports.get(&sel_rec.step_index).cloned()
+                    {
+                        if pdf_p.exists()
+                            && ui
+                                .add(egui::Link::new(
+                                    RichText::new(format!(
+                                        "📄 Open Suncal PDF (Step #{})",
+                                        sel_rec.step_index + 1
+                                    ))
+                                    .strong()
+                                    .color(pal.accent_fg()),
+                                ))
+                                .on_hover_text(format!(
+                                    "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                    pdf_p.display(),
+                                    yaml_p.display()
+                                ))
+                                .clicked()
+                        {
+                            crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
+                        }
+                    }
+                }
+            });
             ui.add_space(4.0);
 
+            let mut deferred_open_pdf: Option<PathBuf> = None;
             let tbl_h = (ui.available_height() - 4.0).max(80.0);
             TableBuilder::new(ui)
                 .id_salt("linearity_sweep_records_tbl")
+                .sense(egui::Sense::click())
                 .striped(true)
                 .resizable(true)
                 .max_scroll_height(tbl_h)
@@ -1806,7 +1960,9 @@ impl LinearitySweepPanel {
                 })
                 .body(|body| {
                     body.rows(22.0, self.records.len(), |mut row| {
-                        let r = &self.records[row.index()];
+                        let r_idx = row.index();
+                        let r = &self.records[r_idx];
+                        row.set_selected(self.selected_record_idx == Some(r_idx));
                         row.col(|ui| {
                             ui.monospace((r.step_index + 1).to_string());
                         });
@@ -1866,10 +2022,38 @@ impl LinearitySweepPanel {
                                 }
                                 _ => format!("n={}", r.kept_samples),
                             };
-                            ui.monospace(env_str);
+                            ui.horizontal(|ui| {
+                                if let Some((yaml_p, pdf_p)) = self.suncal_reports.get(&r.step_index)
+                                {
+                                    if pdf_p.exists()
+                                        && ui
+                                            .add(egui::Link::new(
+                                                RichText::new("[📄 Suncal PDF]")
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(pal.accent_fg()),
+                                            ))
+                                            .on_hover_text(format!(
+                                                "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                                pdf_p.display(),
+                                                yaml_p.display()
+                                            ))
+                                            .clicked()
+                                    {
+                                        deferred_open_pdf = Some(pdf_p.clone());
+                                    }
+                                }
+                                ui.monospace(env_str);
+                            });
                         });
+                        if row.response().clicked() {
+                            self.selected_record_idx = Some(r_idx);
+                        }
                     });
                 });
+            if let Some(pdf_p) = deferred_open_pdf {
+                crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
+            }
         });
     }
 }

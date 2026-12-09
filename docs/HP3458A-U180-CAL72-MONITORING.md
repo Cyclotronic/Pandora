@@ -21,8 +21,9 @@ The 3458A stores its active calibration constants in outguard non-volatile RAM `
 | :--- | :--- | :--- | :--- |
 | `CAL? 1,1` | `40.000E+03` Ohm | Characterized `40 kOhm` internal reference resistor | External `CAL 10E3` only |
 | `CAL? 2,1` | `7.05` to `7.20` V | Characterized A9 `LTZ1000` reference voltage | External `CAL 10` only |
-| `CAL? 72` | `~0.997` to `1.003` | DCV `10 V` A3 converter gain ratio relative to A9 | Every `ACAL DCV` or `ACAL ALL` |
-| `CAL? 73` | `~0.997` to `1.003` | Companion DCV range transfer constant | Every `ACAL DCV` or `ACAL ALL` |
+| `CAL? 72` | `0.96` to `1.04` | DCV `10 V` A3 converter gain ratio relative to A9 | Every `ACAL DCV` or `ACAL ALL` |
+| `CAL? 73` | `0.96` to `1.04` | Companion DCV range transfer constant | Every `ACAL DCV` or `ACAL ALL` |
+| `CAL? 175` | `°C` | Internal temperature recorded during last `ACAL DCV` | Every `ACAL DCV` or `ACAL ALL` |
 | `CALNUM?` | Integer count | Cumulative calibration and autocalibration write count | Increments on `CAL` |
 
 `CAL? 72` does not change while the multimeter sits idle or takes ordinary `DCV` measurements. The firmware recalculates and writes `CAL? 72` into `U132` only when `ACAL DCV` (about 150 seconds) or `ACAL ALL` (about 832 seconds) runs.

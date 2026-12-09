@@ -283,6 +283,50 @@ impl ResultsPanel {
                             json_path,
                         });
                     }
+
+                    if let Some(sel_pt) = app
+                        .selected_result_idx
+                        .and_then(|i| app.completed_results.get(i))
+                        .or_else(|| app.completed_results.last())
+                        .cloned()
+                    {
+                        let suncal_busy = app.suncal_running_point.is_some();
+                        let run_lbl = format!("Run Suncal PDF (#{})", sel_pt.index + 1);
+                        if ui
+                            .add_enabled(!suncal_busy, egui::Button::new(run_lbl))
+                            .on_hover_text(
+                                "Saves a Sandia Suncal .yaml project file for the selected test point, runs host 'suncal', and links the generated PDF report (click or right-click any row below to pick any point)",
+                            )
+                            .clicked()
+                        {
+                            app.trigger_host_suncal_for_point(&sel_pt);
+                        }
+                        if suncal_busy {
+                            draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
+                        }
+                        if let Some((yaml_p, pdf_p)) = app.suncal_reports.get(&sel_pt.index).cloned()
+                        {
+                            if pdf_p.exists()
+                                && ui
+                                    .add(egui::Link::new(
+                                        RichText::new(format!(
+                                            "📄 Suncal PDF (#{})",
+                                            sel_pt.index + 1
+                                        ))
+                                        .strong()
+                                        .color(pal.accent_fg()),
+                                    ))
+                                    .on_hover_text(format!(
+                                        "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                        pdf_p.display(),
+                                        yaml_p.display()
+                                    ))
+                                    .clicked()
+                            {
+                                Cal5700App::open_file_with_os_default(&pdf_p);
+                            }
+                        }
+                    }
                 });
             });
 
@@ -323,6 +367,10 @@ impl ResultsPanel {
                 })
                 .map(|(i, _)| i)
                 .collect();
+
+            let mut deferred_open_pdf: Option<std::path::PathBuf> = None;
+            let mut deferred_run_suncal_idx: Option<usize> = None;
+            let mut deferred_export_yaml_idx: Option<usize> = None;
 
             TableBuilder::new(ui)
                 .sense(egui::Sense::click())
@@ -468,57 +516,127 @@ impl ResultsPanel {
                         row.col(|ui| { ui.monospace(if let Some(v) = r.env_rh_pct { format!("{:.1}", v) } else { "—".to_string() }); });
                         row.col(|ui| { ui.monospace(if let Some(v) = r.env_pressure_hpa { format!("{:.1}", v) } else { "—".to_string() }); });
                         row.col(|ui| {
-                            let mut flg = String::new();
-                            if stage_stats.is_trending {
-                                flg.push_str("DRIFT ");
-                            }
-                            if !stage_stats.outlier_indices.is_empty() {
-                                flg.push_str(&format!(
-                                    "OUTLIER({}) ",
-                                    stage_stats.outlier_indices.len()
-                                ));
-                            }
-                            if stage_stats.effective_discarded_count() > 0 {
-                                flg.push_str(&format!(
-                                    "Rej {} ",
-                                    stage_stats.effective_discarded_count()
-                                ));
-                            }
-                            if !r.notes.is_empty() {
-                                flg.push_str(&r.notes.replace("DC22V", "22 V"));
-                            }
-                            if flg.is_empty() {
-                                if let Some(t) = tur.filter(|&t| t < 4.0) {
-                                    ui.label(
-                                        RichText::new(format!("Simple acc. (TUR {t:.2}:1 < 4:1)"))
-                                            .size(12.0)
-                                            .color(pal.text_secondary),
-                                    );
+                            ui.horizontal(|ui| {
+                                if let Some((yaml_p, pdf_p)) = app.suncal_reports.get(&r.index) {
+                                    if pdf_p.exists()
+                                        && ui
+                                            .add(egui::Link::new(
+                                                RichText::new("[📄 Suncal PDF]")
+                                                    .size(11.8)
+                                                    .strong()
+                                                    .color(pal.accent_fg()),
+                                            ))
+                                            .on_hover_text(format!(
+                                                "Open Sandia Suncal PDF report for Point #{}:\nPDF: {}\nYAML: {}",
+                                                r.index + 1,
+                                                pdf_p.display(),
+                                                yaml_p.display()
+                                            ))
+                                            .clicked()
+                                    {
+                                        deferred_open_pdf = Some(pdf_p.clone());
+                                    }
+                                }
+                                let mut flg = String::new();
+                                if stage_stats.is_trending {
+                                    flg.push_str("DRIFT ");
+                                }
+                                if !stage_stats.outlier_indices.is_empty() {
+                                    flg.push_str(&format!(
+                                        "OUTLIER({}) ",
+                                        stage_stats.outlier_indices.len()
+                                    ));
+                                }
+                                if stage_stats.effective_discarded_count() > 0 {
+                                    flg.push_str(&format!(
+                                        "Rej {} ",
+                                        stage_stats.effective_discarded_count()
+                                    ));
+                                }
+                                if !r.notes.is_empty() {
+                                    flg.push_str(&r.notes.replace("DC22V", "22 V"));
+                                }
+                                if flg.is_empty() {
+                                    if let Some(t) = tur.filter(|&t| t < 4.0) {
+                                        ui.label(
+                                            RichText::new(format!("Simple acc. (TUR {t:.2}:1 < 4:1)"))
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Stable").size(12.0).color(pal.text_muted),
+                                        );
+                                    }
                                 } else {
                                     ui.label(
-                                        RichText::new("Stable").size(12.0).color(pal.text_muted),
+                                        RichText::new(flg.trim())
+                                            .size(12.0)
+                                            .color(if stage_stats.is_trending
+                                                || !stage_stats.outlier_indices.is_empty()
+                                            {
+                                                pal.weak
+                                            } else {
+                                                pal.text_secondary
+                                            }),
                                     );
                                 }
-                            } else {
-                                ui.label(
-                                    RichText::new(flg.trim())
-                                        .size(12.0)
-                                        .color(if stage_stats.is_trending
-                                            || !stage_stats.outlier_indices.is_empty()
-                                        {
-                                            pal.weak
-                                        } else {
-                                            pal.text_secondary
-                                        }),
-                                );
-                            }
+                            });
                         });
 
-                        if row.response().clicked() {
+                        let resp = row.response();
+                        if resp.clicked() {
                             app.selected_result_idx = Some(orig_idx);
                         }
+                        let row_pdf_opt = app.suncal_reports.get(&r.index).cloned();
+                        let busy_suncal = app.suncal_running_point.is_some();
+                        resp.context_menu(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Point #{}: {} ({})",
+                                    r.index + 1,
+                                    r.clean_test_point(false),
+                                    r.human_function_name()
+                                ))
+                                .strong(),
+                            );
+                            ui.separator();
+                            if ui
+                                .add_enabled(!busy_suncal, egui::Button::new("Run Host Suncal -> PDF"))
+                                .clicked()
+                            {
+                                deferred_run_suncal_idx = Some(orig_idx);
+                                ui.close_menu();
+                            }
+                            if ui.button("Export Suncal (.yaml)").clicked() {
+                                deferred_export_yaml_idx = Some(orig_idx);
+                                ui.close_menu();
+                            }
+                            if let Some((_, pdf_p)) = row_pdf_opt {
+                                if pdf_p.exists() && ui.button("📄 Open Suncal PDF").clicked() {
+                                    deferred_open_pdf = Some(pdf_p);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                     });
                 });
+
+            if let Some(pdf_p) = deferred_open_pdf {
+                Cal5700App::open_file_with_os_default(&pdf_p);
+            }
+            if let Some(idx) = deferred_run_suncal_idx {
+                app.selected_result_idx = Some(idx);
+                if let Some(pt) = app.completed_results.get(idx).cloned() {
+                    app.trigger_host_suncal_for_point(&pt);
+                }
+            }
+            if let Some(idx) = deferred_export_yaml_idx {
+                app.selected_result_idx = Some(idx);
+                if let Some(pt) = app.completed_results.get(idx).cloned() {
+                    app.export_suncal_yaml_only_for_point(&pt);
+                }
+            }
         });
     }
 }

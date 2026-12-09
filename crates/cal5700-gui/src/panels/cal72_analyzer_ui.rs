@@ -1482,7 +1482,14 @@ impl Cal72AnalyzerPanel {
                     );
 
                     let tt = &deep.temp_trends;
-                    let has_176 = deep.points.iter().any(|p| p.acal_temp_176_c.is_some());
+                    let has_acal_temp = deep.points.iter().any(|p| p.acal_temp_176_c.is_some());
+                    let uses_175 = deep.points.iter().any(|p| p.acal_temp_is_175);
+                    let acal_temp_lbl = if uses_175 {
+                        "CAL? 175 ACAL DCV Temp"
+                    } else {
+                        "CAL? 176 ACAL Ohms Temp"
+                    };
+                    let acal_temp_short = if uses_175 { "CAL? 175" } else { "CAL? 176" };
                     let modal_s = format!(
                         "Modal {:.1}°C ({:.1}..{:.1}°C, {:.2} K p-p)",
                         tt.modal_c, tt.min_c, tt.max_c, tt.pk_to_pk_c
@@ -1491,11 +1498,8 @@ impl Cal72AnalyzerPanel {
                         (LegendGlyph::Cross(purple_temp), "TEMP? (°C)".into()),
                         (LegendGlyph::DottedLine(purple_temp), modal_s),
                     ];
-                    if has_176 {
-                        bl_leg.push((
-                            LegendGlyph::SolidLine(pal.pass),
-                            "CAL? 176 ACAL Temp".into(),
-                        ));
+                    if has_acal_temp {
+                        bl_leg.push((LegendGlyph::SolidLine(pal.pass), acal_temp_lbl.into()));
                     }
                     let bl_refs: Vec<(LegendGlyph, &str)> =
                         bl_leg.iter().map(|(g, s)| (*g, s.as_str())).collect();
@@ -1559,7 +1563,7 @@ impl Cal72AnalyzerPanel {
                                 if !t176_pts.is_empty() {
                                     plot_ui.line(
                                         Line::new(decimate_minmax_pts(&t176_pts, 400))
-                                            .name("CAL? 176")
+                                            .name(acal_temp_short)
                                             .color(pal.pass)
                                             .width(1.6_f32),
                                     );
@@ -1572,7 +1576,7 @@ impl Cal72AnalyzerPanel {
                                 }];
                                 if !t176_pts.is_empty() {
                                     snap_list.push(SnapSeries {
-                                        name: "CAL? 176 ACAL Temp",
+                                        name: acal_temp_lbl,
                                         points: &t176_pts,
                                         color: pal.pass,
                                     });

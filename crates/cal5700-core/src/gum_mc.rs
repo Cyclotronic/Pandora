@@ -1,5 +1,15 @@
-use crate::protocol::RangePointResult;
+use crate::protocol::{LinearityPointRecord, RangePointResult};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Output files produced by invoking an installed Sandia PSL `suncal` package on the host.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SuncalHostArtifacts {
+    pub yaml_path: PathBuf,
+    pub pdf_path: PathBuf,
+    pub html_path: Option<PathBuf>,
+    pub backend_used: String,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GumMcDistribution {
@@ -288,10 +298,28 @@ pub fn compute_point_gum_mc(
     }
 }
 
+fn pint_unit_for(unit_str: &str) -> &'static str {
+    match unit_str.trim().to_ascii_uppercase().as_str() {
+        "V" | "MV" | "UV" | "KV" | "DCV" | "ACV" => "volt",
+        "A" | "MA" | "UA" | "NA" | "DCI" | "ACI" => "ampere",
+        "OHM" | "OHMS" | "Ω" | "KOHM" | "MOHM" | "GOHM" | "OHM4W" | "OHM2W" => "ohm",
+        "HZ" | "KHZ" | "MHZ" => "hertz",
+        _ => "dimensionless",
+    }
+}
+
+fn yaml_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Exports a captured [`RangePointResult`] to an authentic Sandia PSL `suncal` project `.yaml`
+/// file compatible with `suncal.project.Project.from_configfile`, `suncalf`, and `suncalui`.
 pub fn export_suncal_yaml(point: &RangePointResult, path: &Path) -> std::io::Result<PathBuf> {
     let p = cal5700_transport::resolve_app_path(path);
     if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
     }
 
     let stats = point.post_stats.as_ref().unwrap_or(&point.pre_stats);
@@ -313,43 +341,351 @@ pub fn export_suncal_yaml(point: &RangePointResult, path: &Path) -> std::io::Res
     let type_b_expanded_k2 = point.ref_uncert_ppm.unwrap_or(point.spec_ppm).abs() / 1e6 * base_si;
 
     let df_a = (n - 1.0).max(1.0);
-    let uut_abs = (point.spec_ppm.abs() / 1e6) * nom.abs();
+    let uut_abs_k2 = (point.spec_ppm.abs() / 1e6) * nom.abs();
+    let pint_u = pint_unit_for(&point.unit);
+    let title = yaml_escape(&format!(
+        "Pt #{}: {} ({})",
+        point.index + 1,
+        point.clean_test_point(false),
+        point.human_function_name()
+    ));
 
-    let desc = point
-        .clean_test_point(false)
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let sym = cal5700_instruments::units::display_unit_symbol(&point.unit);
+    let mut x_std_extra = String::new();
+    let mut x_std_uncerts = String::new();
+    if stats.readings.len() >= 2 {
+        let r_list = stats
+            .readings
+            .iter()
+            .map(|v| format!("{v:.12e}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        x_std_extra.push_str(&format!(
+            "    numnewmeas: {}\n    autocorrelate: false\n    typea: [{r_list}]\n",
+            stats.readings.len()
+        ));
+    } else if type_a > 0.0 {
+        x_std_uncerts.push_str(&format!(
+            "      - name: u_type_a\n        desc: \"Type A Repeatability of Mean\"\n        dist: normal\n        std: {type_a}\n        degf: {df_a}\n        units: {pint_u}\n"
+        ));
+    }
+    let eff_ref_k2 = if type_b_expanded_k2 == 0.0 && type_a == 0.0 && stats.readings.len() < 2 {
+        1e-12
+    } else {
+        type_b_expanded_k2
+    };
+    x_std_uncerts.push_str(&format!(
+        "      - name: u_ref\n        desc: \"Reference Standard Type B Uncertainty (k=2)\"\n        dist: normal\n        unc: {eff_ref_k2}\n        k: 2\n        units: {pint_u}\n"
+    ));
 
     let yaml = format!(
-        "mode: uncertainty
-description: \"{}\"
-functions:
-  f: x_std - x_uut
-inputs:
-  x_std:
-    value: {}
-    components:
-      type_a:
-        std: {}
-        df: {}
-      type_b:
-        unc: {}
-        dist: normal
-        k: 2
-  x_uut:
-    value: {}
-    components:
-      spec:
-        unc: {}
-        dist: normal
-        k: 2
-unit: \"{}\"
-",
-        desc, mean, type_a, df_a, type_b_expanded_k2, nom, uut_abs, sym
+        "- mode: uncertainty\n  name: \"{title}\"\n  desc: \"{title}\"\n  samples: 100000\n  seed: 42\n  functions:\n    - name: err\n      expr: x_std - x_uut\n      units: {pint_u}\n      desc: \"Calibration Deviation (Standard - UUT)\"\n  inputs:\n    - name: x_std\n      mean: {mean}\n      units: {pint_u}\n      desc: \"Reference Standard Reading\"\n{x_std_extra}      uncerts:\n{x_std_uncerts}    - name: x_uut\n      mean: {nom}\n      units: {pint_u}\n      desc: \"UUT Output / Setpoint\"\n      uncerts:\n        - name: u_uut_spec\n          desc: \"UUT Specification Limit (k=2)\"\n          dist: normal\n          unc: {uut_abs_k2}\n          k: 2\n          units: {pint_u}\n"
     );
     std::fs::write(&p, yaml)?;
     Ok(p)
+}
+
+/// Exports a captured [`LinearityPointRecord`] from `4. DUT Linearity` to an authentic Sandia PSL
+/// `suncal` project `.yaml` file compatible with `suncal.project.Project.from_configfile`.
+pub fn export_linearity_suncal_yaml(
+    rec: &LinearityPointRecord,
+    full_scale: f64,
+    ref_uncert_ppm_fs: f64,
+    path: &Path,
+) -> std::io::Result<PathBuf> {
+    let p = cal5700_transport::resolve_app_path(path);
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let fs = full_scale.abs().max(rec.nominal.abs()).max(1e-9);
+    let n = rec.kept_samples.max(1) as f64;
+    let df_a = (n - 1.0).max(1.0);
+    let sigma_single_si = (rec.stdev_ppm_fs.abs() * 1e-6) * fs;
+    let type_a_mean_si = if n > 1.0 {
+        sigma_single_si / n.sqrt()
+    } else {
+        sigma_single_si
+    };
+    let ref_k2_si = ((ref_uncert_ppm_fs.abs().max(0.05)) * 1e-6) * fs;
+    let pint_u = pint_unit_for(&rec.unit);
+    let title = yaml_escape(&format!(
+        "INL Step #{}: {:+.7} {} ({} {})",
+        rec.step_index + 1,
+        rec.nominal,
+        rec.unit,
+        rec.function,
+        rec.range_token
+    ));
+
+    let mut x_std_uncerts = String::new();
+    if type_a_mean_si > 0.0 {
+        x_std_uncerts.push_str(&format!(
+            "        - name: u_type_a\n          desc: \"DMM Repeatability of Step Mean (s / sqrt(n))\"\n          dist: normal\n          std: {type_a_mean_si}\n          degf: {df_a}\n          units: {pint_u}\n"
+        ));
+    }
+    x_std_uncerts.push_str(&format!(
+        "        - name: u_ref\n          desc: \"Reference DMM Linearity / Transfer Uncertainty (k=2)\"\n          dist: normal\n          unc: {ref_k2_si}\n          k: 2\n          units: {pint_u}\n"
+    ));
+
+    let yaml = format!(
+        "- mode: uncertainty\n  name: \"{title}\"\n  desc: \"{title}\"\n  samples: 100000\n  seed: 42\n  functions:\n    - name: err\n      expr: x_std - x_uut\n      units: {pint_u}\n      desc: \"Step Error (Measured Mean - Programmed Nominal)\"\n  inputs:\n    - name: x_std\n      mean: {}\n      units: {pint_u}\n      desc: \"Reference DMM Step Mean\"\n      uncerts:\n{x_std_uncerts}    - name: x_uut\n      mean: {}\n      units: {pint_u}\n      desc: \"Programmed Calibrator Setpoint\"\n      uncerts:\n        - name: u_src_res\n          desc: \"Programmed Setpoint Quantization\"\n          dist: uniform\n          unc: {}\n          units: {pint_u}\n",
+        rec.measured_mean,
+        rec.nominal,
+        (fs * 1e-8).max(1e-12),
+    );
+    std::fs::write(&p, yaml)?;
+    Ok(p)
+}
+
+const HOST_SUNCAL_PYTHON_DRIVER: &str = r#"import sys, pathlib
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+import suncal
+from suncal.project import Project
+
+yaml_p = pathlib.Path(sys.argv[1])
+pdf_p = pathlib.Path(sys.argv[2])
+html_p = pathlib.Path(sys.argv[3])
+
+proj = Project.from_configfile(str(yaml_p))
+proj.calculate()
+rep = proj.report_all()
+try:
+    rep.save_html(str(html_p))
+except Exception:
+    pass
+
+used = f"suncal-{getattr(suncal, '__version__', 'host')}-pandoc"
+native_ok = False
+try:
+    rep.save_pdf(str(pdf_p))
+    if pdf_p.is_file() and pdf_p.stat().st_size > 256:
+        native_ok = True
+except Exception:
+    native_ok = False
+
+if not native_ok:
+    used = f"suncal-{getattr(suncal, '__version__', 'host')}-matplotlib"
+    txt = rep.get_md(mathfmt='ascii')
+    with PdfPages(str(pdf_p)) as pdf:
+        header = (
+            f"Sandia PSL Suncal {getattr(suncal, '__version__', '')} — GUM & Monte Carlo Report\n"
+            f"Project File: {yaml_p.name}\n"
+            + ("=" * 82) + "\n\n"
+        )
+        lines = (header + txt).splitlines()
+        chunk_sz = 62
+        for ci in range(0, max(1, len(lines)), chunk_sz):
+            fig_t = plt.figure(figsize=(8.5, 11.0))
+            fig_t.patch.set_facecolor('white')
+            ax = fig_t.add_axes([0.06, 0.05, 0.88, 0.90])
+            ax.axis('off')
+            ax.text(
+                0.0,
+                1.0,
+                "\n".join(lines[ci:ci + chunk_sz]),
+                va='top',
+                ha='left',
+                family='monospace',
+                fontsize=8.3,
+                transform=ax.transAxes,
+            )
+            pdf.savefig(fig_t)
+            plt.close(fig_t)
+
+        for idx in range(proj.count()):
+            item = proj.get_item(idx)
+            res = getattr(item, 'result', None)
+            if res is not None and hasattr(res, 'report') and hasattr(res.report, 'plot'):
+                fig_p = plt.figure(figsize=(10.0, 6.2))
+                try:
+                    res.report.plot.pdf(fig=fig_p)
+                    fig_p.tight_layout()
+                    pdf.savefig(fig_p)
+                except Exception:
+                    pass
+                finally:
+                    plt.close(fig_p)
+
+print(f"SUNCAL_OK|{used}|{pdf_p}")
+"#;
+
+fn configure_headless_cmd(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let _ = cmd;
+}
+
+fn discover_pipx_suncal_python() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+        for cand in [
+            home.join(r"pipx\venvs\suncal\Scripts\python.exe"),
+            home.join(r".local\pipx\venvs\suncal\Scripts\python.exe"),
+            home.join(r"AppData\Local\pipx\pipx\venvs\suncal\Scripts\python.exe"),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        for cand in [
+            home.join(".local/pipx/venvs/suncal/bin/python"),
+            home.join(".local/share/pipx/venvs/suncal/bin/python"),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        None
+    }
+}
+
+/// Runs an installed host Sandia `suncal` environment against `yaml_path`, writing `<stem>.pdf`
+/// (and `<stem>.html` when supported) next to `yaml_path`.
+pub fn run_host_suncal_on_yaml(yaml_path: &Path) -> Result<SuncalHostArtifacts, String> {
+    let env_py = std::env::var("CAL5700_SUNCAL_PYTHON")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    run_host_suncal_on_yaml_with_python(yaml_path, env_py.as_deref())
+}
+
+pub fn run_host_suncal_on_yaml_with_python(
+    yaml_path: &Path,
+    python_override: Option<&Path>,
+) -> Result<SuncalHostArtifacts, String> {
+    let yaml_p = cal5700_transport::resolve_app_path(yaml_path);
+    if !yaml_p.is_file() {
+        return Err(format!("Suncal YAML file not found: {}", yaml_p.display()));
+    }
+    let pdf_p = yaml_p.with_extension("pdf");
+    let html_p = yaml_p.with_extension("html");
+
+    let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
+    if let Some(custom) = python_override {
+        candidates.push((custom.display().to_string(), Vec::new()));
+    } else {
+        if let Some(pipx_py) = discover_pipx_suncal_python() {
+            candidates.push((pipx_py.display().to_string(), Vec::new()));
+        }
+        candidates.push(("python3".to_string(), Vec::new()));
+        candidates.push(("python".to_string(), Vec::new()));
+        #[cfg(target_os = "windows")]
+        candidates.push(("py".to_string(), vec!["-3".to_string()]));
+    }
+
+    let mut last_err = String::new();
+    for (prog, prefix_args) in &candidates {
+        let mut cmd = Command::new(prog);
+        configure_headless_cmd(&mut cmd);
+        for a in prefix_args {
+            cmd.arg(a);
+        }
+        cmd.arg("-c")
+            .arg(HOST_SUNCAL_PYTHON_DRIVER)
+            .arg(&yaml_p)
+            .arg(&pdf_p)
+            .arg(&html_p);
+
+        match cmd.output() {
+            Ok(out) if out.status.success() && pdf_p.is_file() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let backend = stdout
+                    .lines()
+                    .find_map(|l| l.strip_prefix("SUNCAL_OK|"))
+                    .and_then(|rest| rest.split('|').next())
+                    .unwrap_or("suncal-host")
+                    .to_string();
+                return Ok(SuncalHostArtifacts {
+                    yaml_path: yaml_p,
+                    pdf_path: pdf_p,
+                    html_path: html_p.is_file().then_some(html_p),
+                    backend_used: backend,
+                });
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !stderr.is_empty() && !stderr.contains("No module named 'suncal'") {
+                    last_err = format!("{prog}: {stderr}");
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    // Also try standalone `suncalf` CLI on PATH if pythonoverride wasn't forced
+    if python_override.is_none() {
+        let mut cli = Command::new("suncalf");
+        configure_headless_cmd(&mut cli);
+        cli.arg(&yaml_p).arg("-vv").arg("-o").arg(&pdf_p);
+        if let Ok(out) = cli.output() {
+            if out.status.success() && pdf_p.is_file() {
+                return Ok(SuncalHostArtifacts {
+                    yaml_path: yaml_p,
+                    pdf_path: pdf_p,
+                    html_path: html_p.is_file().then_some(html_p),
+                    backend_used: "suncalf-cli".to_string(),
+                });
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if !stderr.is_empty() {
+                last_err = format!("suncalf: {stderr}");
+            }
+        }
+    }
+
+    let detail = if last_err.is_empty() {
+        "Sandia 'suncal' Python package was not found on host PATH (install with 'pip install suncal' or set CAL5700_SUNCAL_PYTHON).".to_string()
+    } else {
+        last_err
+    };
+    Err(format!(
+        "Saved Suncal YAML ({}), but PDF generation could not complete: {detail}",
+        yaml_p.display()
+    ))
+}
+
+/// Saves `<out_dir>/suncal_pt<NN>_<UTC>.yaml` for `point` and runs host Sandia `suncal` to produce the PDF report.
+pub fn run_host_suncal_pdf(
+    point: &RangePointResult,
+    out_dir: &Path,
+) -> Result<SuncalHostArtifacts, String> {
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let yaml_req = out_dir.join(format!("suncal_pt{:02}_{ts}.yaml", point.index + 1));
+    let written_yaml = export_suncal_yaml(point, &yaml_req)
+        .map_err(|e| format!("Failed writing Suncal YAML {}: {e}", yaml_req.display()))?;
+    run_host_suncal_on_yaml(&written_yaml)
+}
+
+/// Saves `<out_dir>/suncal_inl_step<NN>_<UTC>.yaml` for `rec` and runs host Sandia `suncal` to produce the PDF report.
+pub fn run_host_suncal_linearity_pdf(
+    rec: &LinearityPointRecord,
+    full_scale: f64,
+    ref_uncert_ppm_fs: f64,
+    out_dir: &Path,
+) -> Result<SuncalHostArtifacts, String> {
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let yaml_req = out_dir.join(format!(
+        "suncal_inl_step{:03}_{ts}.yaml",
+        rec.step_index + 1
+    ));
+    let written_yaml = export_linearity_suncal_yaml(rec, full_scale, ref_uncert_ppm_fs, &yaml_req)
+        .map_err(|e| format!("Failed writing Suncal YAML {}: {e}", yaml_req.display()))?;
+    run_host_suncal_on_yaml(&written_yaml)
 }
 
 #[cfg(test)]
@@ -411,15 +747,56 @@ mod tests {
         let out_yaml = std::env::temp_dir().join("cal5700_suncal_export_test.yaml");
         let written = export_suncal_yaml(&pt, &out_yaml).unwrap();
         let text = std::fs::read_to_string(&written).unwrap();
-        assert!(text.contains("mode: uncertainty"));
-        assert!(text.contains("f: x_std - x_uut"));
-        assert!(text.contains("unit: \"Ω\""));
+        assert!(text.contains("- mode: uncertainty"));
+        assert!(text.contains("expr: x_std - x_uut"));
+        assert!(text.contains("units: ohm"));
+        assert!(text.contains("numnewmeas: 6"));
+        assert!(text.contains("typea: ["));
         // Verify k=2 expanded Type B uncertainty (2.4 ppm of 10,000 Ohm = 0.024 Ohm) is NOT double-divided by 2!
         assert!(
             text.contains("unc: 0.024"),
             "Expected k=2 unc 0.024 in YAML, got:\n{text}"
         );
         let _ = std::fs::remove_file(&written);
+
+        // Verify LinearityPointRecord Suncal YAML export and mock host bridge
+        let lin_rec = LinearityPointRecord {
+            step_index: 3,
+            sweep_order_index: 3,
+            completed_at: Utc::now(),
+            function: "DCV".to_string(),
+            range_token: "DC11V".to_string(),
+            pct_full_scale: 50.0,
+            nominal: 5.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            measured_mean: 5.000_001_2,
+            measured_median: 5.000_001_2,
+            raw_error_ppm_fs: 0.12,
+            inl_residual_ppm_fs: 0.03,
+            stdev_ppm_fs: 0.02,
+            kept_samples: 16,
+            discarded_samples: 2,
+            meter_temp_c: Some(34.5),
+            env_temp_c: Some(23.0),
+            env_rh_pct: Some(45.0),
+            env_pressure_hpa: Some(1013.0),
+            aux_readings: Vec::new(),
+        };
+        let lin_yaml = std::env::temp_dir().join("cal5700_suncal_lin_export_test.yaml");
+        let lin_written = export_linearity_suncal_yaml(&lin_rec, 10.0, 0.5, &lin_yaml).unwrap();
+        let lin_txt = std::fs::read_to_string(&lin_written).unwrap();
+        assert!(lin_txt.contains("- mode: uncertainty"));
+        assert!(lin_txt.contains("units: volt"));
+        assert!(lin_txt.contains("degf: 15"));
+
+        // Verify host runner cleanly handles missing interpreter by preserving YAML and returning clear diagnostic
+        let missing_py = std::env::temp_dir().join("nonexistent_suncal_python_bin_xyz");
+        let err_msg = run_host_suncal_on_yaml_with_python(&lin_written, Some(&missing_py))
+            .expect_err("nonexistent python should report diagnostic");
+        assert!(err_msg.contains("Saved Suncal YAML"));
+        let _ = std::fs::remove_file(&lin_written);
+        let _ = std::fs::remove_file(lin_written.with_extension("pdf"));
 
         // Verify 0 V / 0 Ohm nominal points preserve raw SI Type A spread without collapsing to zero
         let zero_rdgs = vec![1.2e-7, -0.8e-7, 0.5e-7, 1.0e-7, -0.4e-7, 0.9e-7];

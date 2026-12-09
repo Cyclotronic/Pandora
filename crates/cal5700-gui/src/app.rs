@@ -356,6 +356,11 @@ pub struct Cal5700App {
     pub results_grade_filter: usize,
     pub results_stage_as_returned: bool,
     pub last_export_banner: Option<(bool, String, Vec<PathBuf>)>,
+    pub suncal_reports: BTreeMap<usize, (PathBuf, PathBuf)>,
+    pub suncal_running_point: Option<(
+        usize,
+        std::sync::mpsc::Receiver<Result<cal5700_core::gum_mc::SuncalHostArtifacts, String>>,
+    )>,
 
     // Plot Controls
     pub plot_tab: usize,
@@ -773,6 +778,8 @@ impl Cal5700App {
             results_grade_filter: 0,
             results_stage_as_returned: false,
             last_export_banner: None,
+            suncal_reports: BTreeMap::new(),
+            suncal_running_point: None,
             plot_tab: PlotsPanel::OVERVIEW,
             plot_y_ppm: true,
             plot_x_elapsed: false,
@@ -963,6 +970,8 @@ impl Cal5700App {
                     });
                 }
                 self.completed_results.clear();
+                self.suncal_reports.clear();
+                self.suncal_running_point = None;
                 self.selected_result_idx = None;
                 self.live_pre_samples.clear();
                 self.live_post_samples.clear();
@@ -1982,6 +1991,76 @@ impl Cal5700App {
             format!("Saved diagnostic log file -> {}", out_path.display()),
         );
         Ok(out_path)
+    }
+
+    pub fn open_file_with_os_default(path: &Path) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(path).spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        }
+        #[cfg(not(any(target_os = "windows", unix)))]
+        {
+            let _ = path;
+        }
+    }
+
+    pub fn export_suncal_yaml_only_for_point(&mut self, pt: &RangePointResult) {
+        self.sync_config_from_forms();
+        let ts = Utc::now().format("%Y%m%d_%H%M%S");
+        let yaml_path = self
+            .config
+            .output_dir
+            .join(format!("suncal_pt{:02}_{ts}.yaml", pt.index + 1));
+        match cal5700_core::gum_mc::export_suncal_yaml(pt, &yaml_path) {
+            Ok(written) => {
+                self.push_log(
+                    LogLevel::Success,
+                    format!("Exported Suncal YAML -> {}", written.display()),
+                );
+                self.last_export_banner = Some((
+                    true,
+                    format!("Exported Suncal YAML -> {}", written.display()),
+                    vec![written],
+                ));
+            }
+            Err(e) => {
+                self.last_export_banner =
+                    Some((false, format!("Suncal YAML export failed: {e}"), Vec::new()));
+            }
+        }
+    }
+
+    pub fn trigger_host_suncal_for_point(&mut self, pt: &RangePointResult) {
+        if self.suncal_running_point.is_some() {
+            return;
+        }
+        self.sync_config_from_forms();
+        let out_dir = self.config.output_dir.clone();
+        let pt_clone = pt.clone();
+        let pt_idx = pt.index;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.push_log(
+            LogLevel::Info,
+            format!(
+                "Running host Sandia Suncal for Pt #{}: {} ({})...",
+                pt.index + 1,
+                pt.clean_test_point(false),
+                pt.human_function_name()
+            ),
+        );
+        std::thread::spawn(move || {
+            let res = cal5700_core::gum_mc::run_host_suncal_pdf(&pt_clone, &out_dir);
+            let _ = tx.send(res);
+        });
+        self.suncal_running_point = Some((pt_idx, rx));
     }
 
     pub fn open_path_in_os_file_manager(path: &Path) {
@@ -3416,6 +3495,35 @@ impl Cal5700App {
         while let Ok(ev) = self.channels.event_rx.try_recv() {
             self.handle_event(ev);
             received_any = true;
+        }
+        if let Some((pt_idx, ref rx)) = self.suncal_running_point {
+            match rx.try_recv() {
+                Ok(Ok(art)) => {
+                    self.suncal_running_point = None;
+                    let msg = format!(
+                        "Suncal PDF ready ({}) -> {}",
+                        art.backend_used,
+                        art.pdf_path.display()
+                    );
+                    self.suncal_reports
+                        .insert(pt_idx, (art.yaml_path.clone(), art.pdf_path.clone()));
+                    self.push_log(LogLevel::Success, msg.clone());
+                    self.last_export_banner = Some((true, msg, vec![art.pdf_path, art.yaml_path]));
+                    received_any = true;
+                }
+                Ok(Err(err_msg)) => {
+                    self.suncal_running_point = None;
+                    self.push_log(LogLevel::Warn, err_msg.clone());
+                    self.last_export_banner = Some((false, err_msg, Vec::new()));
+                    received_any = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.suncal_running_point = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                }
+            }
         }
         if received_any || self.phase_status.3 || self.service_op_progress.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));

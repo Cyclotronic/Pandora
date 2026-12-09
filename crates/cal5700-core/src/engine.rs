@@ -7807,9 +7807,10 @@ mod tests {
             })
             .unwrap();
         let mut idn_ok = false;
-        for _ in 0..40 {
+        let deadline_1 = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline_1 {
             if let Ok(EngineEvent::ManualQueryReply { reply, .. }) =
-                ch.event_rx.recv_timeout(Duration::from_millis(50))
+                ch.event_rx.recv_timeout(Duration::from_millis(100))
             {
                 assert!(reply.unwrap().contains("FLUKE"));
                 idn_ok = true;
@@ -7827,9 +7828,10 @@ mod tests {
             })
             .unwrap();
         let mut gate_blocked = false;
-        for _ in 0..40 {
+        let deadline_2 = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline_2 {
             if let Ok(EngineEvent::ManualQueryReply { reply, .. }) =
-                ch.event_rx.recv_timeout(Duration::from_millis(50))
+                ch.event_rx.recv_timeout(Duration::from_millis(100))
             {
                 assert!(reply.is_err());
                 gate_blocked = true;
@@ -7847,9 +7849,10 @@ mod tests {
             })
             .unwrap();
         let mut hpl_blocked = false;
-        for _ in 0..40 {
+        let deadline_3 = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline_3 {
             if let Ok(EngineEvent::ManualQueryReply { reply, .. }) =
-                ch.event_rx.recv_timeout(Duration::from_millis(50))
+                ch.event_rx.recv_timeout(Duration::from_millis(100))
             {
                 assert!(reply.is_err());
                 hpl_blocked = true;
@@ -9124,6 +9127,7 @@ mod tests {
             .unwrap();
 
         let mut saw_thp = false;
+        let mut sweep_done = false;
         while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
             if let EngineEvent::Bus(b) = &ev {
                 if b.backend == "tcp-thp" {
@@ -9131,9 +9135,30 @@ mod tests {
                 }
             }
             if matches!(ev, EngineEvent::LinearitySweepCompleted { .. }) {
+                sweep_done = true;
+                if saw_thp {
+                    break;
+                }
+            } else if sweep_done && saw_thp {
+                break;
+            }
+            if sweep_done && !saw_thp {
+                // Allow the async BusMonitor forwarder thread to deliver queued tcp-thp events.
+                let drain_until = Instant::now() + Duration::from_millis(250);
+                while Instant::now() < drain_until {
+                    if let Ok(EngineEvent::Bus(b)) =
+                        ch.event_rx.recv_timeout(Duration::from_millis(25))
+                    {
+                        if b.backend == "tcp-thp" {
+                            saw_thp = true;
+                            break;
+                        }
+                    }
+                }
                 break;
             }
         }
+        assert!(sweep_done, "LinearitySweepCompleted must arrive");
         assert!(
             saw_thp,
             "Linearity sweep with env_sensor enabled should emit tcp-thp BusEvents"

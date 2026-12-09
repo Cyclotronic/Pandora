@@ -2038,7 +2038,8 @@ pub fn write_linearity_pdf_report(
         if !sorted.is_empty() {
             let p_col = trace_colors[0].clone();
             let err_col = rgb(0.32, 0.56, 0.84);
-            let cap_mm = 1.15_f32;
+            // ~5 linewidths (5 * 0.65 pt = 1.14 mm total width -> ±0.57 mm half-cap), clamped to step spacing
+            let cap_mm = (pw / (sorted.len().max(1) as f32) * 0.32).clamp(0.18, 0.57);
             for r in &sorted {
                 let xp = map_x(r.nominal);
                 let y_mid = r.inl_residual_ppm_fs;

@@ -920,7 +920,7 @@ impl Fluke5700Driver {
         Ok((stb_val & 0x08) != 0)
     }
 
-    /// Drains the 5700/5720/5730A fault queue (`FAULT?` LIFO pop until `0`) using `post_switch_timeout()`
+    /// Drains the 5700/5720/5730A 16-slot FIFO fault queue (`FAULT?` until `0`) using `post_switch_timeout()`
     /// so slow internal relay/guard-crossing transitions after `OUT`, `OPER; *WAI`, or `CAL_RNG` never
     /// trip a premature 2-second VXI-11 read timeout.
     pub fn execute_cal_check_monitored<S, P>(
@@ -1134,7 +1134,10 @@ impl Fluke5700Driver {
         if let Some(last) = faults.last() {
             if let Some(st) = &mut self.live_state {
                 st.last_fault = Some(last.clone());
-                if last.0 == 838 || last.0 == 855 {
+                if faults
+                    .iter()
+                    .any(|(c, _)| matches!(*c, 838 | 839 | 845 | 850 | 851 | 855))
+                {
                     st.cal_switch_enabled = Some(false);
                 }
             }

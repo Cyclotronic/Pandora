@@ -59,10 +59,10 @@ Power-on and `PRESET NORM` default to `END OFF` (no hardware `EOI` on `\r\n` rep
 
 | Command | Scope | Typical Duration |
 | :--- | :--- | :--- |
-| `ACAL ALL` | Full internal DCV, AC, and Ohms autocal | ~`832 s` (~14 min; `1,200 s` timeout) |
-| `ACAL DCV` | DCV + A3 `U180` gain ratio (`CAL? 72`) | ~`150 s` (~2.5 min; `360 s` timeout) |
-| `ACAL OHMS` | Resistance autocal | ~`360 s` timeout |
-| `ACAL AC` | ACV/ACI autocal | ~`360 s` timeout |
+| `ACAL ALL` | Full internal DCV, AC, and Ohms autocal | ~`11–14 min` (`1,500 s` timeout) |
+| `ACAL DCV` | DCV + A3 `U180` gain ratio (`CAL? 72`) | ~`1–2.5 min` (`360 s` timeout) |
+| `ACAL OHMS` | Resistance autocal | ~`10 min` (`900 s` timeout) |
+| `ACAL AC` | ACV/ACI autocal | ~`1–2.5 min` (`360 s` timeout) |
 
 ### Parallel Multi-Meter `ACAL` Pattern
 
@@ -81,14 +81,14 @@ To run `ACAL` across multiple 3458A units on the same GPIB gateway without holdi
 | `TEMP?` | Internal temperature (°C, `0.1 °C` res) | `ACAL` recommended if `|T - T_last_acal| >= 1.0 °C` |
 | `CAL? 1,1` | Characterized `40 kΩ` internal reference | Updated only on external `CAL 10E3` |
 | `CAL? 2,1` | Characterized A9 `LTZ1000` (~`7.05–7.20 V`) | Updated only on external `CAL 10` |
-| `CAL? 72` | `10 V` DCV A3 `U180` gain ratio (~`0.997–1.003`) | Updated on every `ACAL DCV` / `ACAL ALL`; SN18A limit `0.43 ppm/day` |
+| `CAL? 72` | `10 V` DCV A3 `U180` gain ratio (`0.96–1.04` ROM range) | Updated on every `ACAL DCV` / `ACAL ALL`; SN18A limit `0.43 ppm/day` |
 | `CAL? 73` | Companion DCV range transfer constant | Updated on `ACAL DCV` / `ACAL ALL` |
 | `CAL? 70` / `71` | DCV `100 mV` / `1 V` gain constants | Multi-domain health check |
-| `CAL? 78` / `79` / `87` | `OHM 10 kΩ`, `OHM 100 kΩ`, `OHMF 10 kΩ` gains | Resistance health tracking |
-| `CAL? 97` / `176` / `59` | `DCI 1 mA` gain, `ACAL` temp, `10 V` cal temp | Full `U132` CalRAM spans `CAL? 1,1`..`CAL? 253,1` |
-| `CALNUM?` | Cumulative cal/autocal write counter | Increments on `CAL` / `ACAL` |
+| `CAL? 78` / `79` / `87` | `OHM 10 kΩ`, `OHM 100 kΩ`, `10 kΩ OCOMP` gains | Resistance health tracking |
+| `CAL? 97` / `175` / `176` / `59` | `DCI 1 mA` gain, `ACAL DCV` temp, `ACAL OHMS` temp, `10 V` cal temp | Full `U132` CalRAM spans `CAL? 1,1`..`CAL? 253,1` |
+| `CALNUM?` | Cumulative cal/autocal write counter | Increments on `CAL` |
 | `CALSTR?` | Calibration string stored in `U132` | Up to 75 ASCII characters |
-| `MREAD <addr>` | Read-only 16-bit word at `0x60000..0x60FFF` | Step by `2` to dump the 2 KB `U132` (`DS1220Y`) NVRAM |
+| `MREAD <addr>` | Read-only 16-bit word at `0x60000..0x60FFF` | Step by `2`, extract high byte (`D8..D15`) to dump 2 KB `U132` (`DS1220Y`) NVRAM |
 | `CAL 0[,<code>]` | External zero offset adjustment | 4-wire low-thermal short on active terminals (`<= 600 s`) |
 | `CAL <10V>[,<code>]` | External `10 V` DC artifact gain (`9.5–10.5 V`) | Certified `10 V` standard (e.g., Fluke 732B/C) |
 | `CAL <10k>[,<code>]` | External `10 kΩ` 4W artifact (`9500–10500 Ω`) | Certified `10 kΩ` standard (e.g., Fluke 742A-10k / SR104) |

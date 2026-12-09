@@ -8,11 +8,11 @@ pub mod datron4708;
 pub mod fluke5700;
 pub mod fluke5790a;
 pub mod hp3458a;
-pub mod rom_tables;
 pub mod scanner;
 pub mod thp_sensor;
 pub mod units;
 
+pub use cal5700_transport::rom_tables;
 pub use cal5700_transport::TransportError;
 pub use datron4708::DatronModel;
 pub use fluke5790a::{

@@ -502,6 +502,16 @@ impl Cal72Sample {
                             return Some(v);
                         }
                     }
+                    if idx == 176 {
+                        if let Some(v) = self
+                            .extra_constants
+                            .get("CAL176_ACAL_TEMP")
+                            .copied()
+                            .filter(|v| v.is_finite())
+                        {
+                            return Some(v);
+                        }
+                    }
                 }
             }
         }
@@ -528,7 +538,9 @@ pub fn canonical_constant_key_for_index(idx: u16) -> String {
         86 => "CAL86_R1kO".to_string(),
         87 => "CAL87_R10kO".to_string(),
         97 => "CAL97_DCI1mA".to_string(),
-        176 => "CAL176_ACAL_TEMP".to_string(),
+        175 => "CAL175_ACAL_DCV_TEMP".to_string(),
+        176 => "CAL176_ACAL_OHMS_TEMP".to_string(),
+        177 => "CAL177_ACAL_AC_TEMP".to_string(),
         other => format!("CAL{other}"),
     }
 }
@@ -892,7 +904,9 @@ pub fn constant_kpi_stability_title(key: &str) -> String {
         "CAL86_R1kO" => "CAL? 86 1kΩ OCOMP Gain".to_string(),
         "CAL87_R10kO" => "CAL? 87 10kΩ OCOMP Gain".to_string(),
         "CAL97_DCI1mA" => "CAL? 97 1mA DCI Gain".to_string(),
-        "CAL176_ACAL_TEMP" => "CAL? 176 ACAL DCV Temp".to_string(),
+        "CAL175_ACAL_DCV_TEMP" => "CAL? 175 ACAL DCV Temp".to_string(),
+        "CAL176_ACAL_OHMS_TEMP" | "CAL176_ACAL_TEMP" => "CAL? 176 ACAL Ohms Temp".to_string(),
+        "CAL177_ACAL_AC_TEMP" => "CAL? 177 ACAL ACV Temp".to_string(),
         "CAL59_CAL10V_TEMP" => "CAL? 59 Ext 10V Cal Temp".to_string(),
         other => {
             if let Some(idx) = parse_cal_key_number(other) {
@@ -925,7 +939,9 @@ pub fn constant_display_label(key: &str) -> String {
         "CAL86_R1kO" => "CAL? 86 (1 kΩ OCOMP Ohms Gain)".to_string(),
         "CAL87_R10kO" => "CAL? 87 (10 kΩ OCOMP Ohms Gain)".to_string(),
         "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI Gain)".to_string(),
-        "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Internal Temp C)".to_string(),
+        "CAL175_ACAL_DCV_TEMP" => "CAL? 175 (ACAL DCV Temp C)".to_string(),
+        "CAL176_ACAL_OHMS_TEMP" | "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Ohms Temp C)".to_string(),
+        "CAL177_ACAL_AC_TEMP" => "CAL? 177 (ACAL ACV Temp C)".to_string(),
         "CAL59_CAL10V_TEMP" => "CAL? 59 (Ext 10 V Cal Temp C)".to_string(),
         other => {
             if let Some(idx) = parse_cal_key_number(other) {
@@ -954,7 +970,9 @@ pub fn constant_short_title(key: &str) -> String {
         "CAL86_R1kO" => "CAL? 86 (1 kΩ OCOMP)".to_string(),
         "CAL87_R10kO" => "CAL? 87 (10 kΩ OCOMP)".to_string(),
         "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI)".to_string(),
-        "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Temp)".to_string(),
+        "CAL175_ACAL_DCV_TEMP" => "CAL? 175 (ACAL DCV Temp)".to_string(),
+        "CAL176_ACAL_OHMS_TEMP" | "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Ohms Temp)".to_string(),
+        "CAL177_ACAL_AC_TEMP" => "CAL? 177 (ACAL ACV Temp)".to_string(),
         "CAL59_CAL10V_TEMP" => "CAL? 59 (Cal 10V Temp)".to_string(),
         other => {
             if let Some(idx) = parse_cal_key_number(other) {
@@ -2153,8 +2171,14 @@ fn map_header_or_tag_to_extra_constant_key(raw_label: &str) -> Option<String> {
     {
         return Some("CAL97_DCI1mA".to_string());
     }
+    if low.contains("175") || low.contains("acal dcv t") {
+        return Some("CAL175_ACAL_DCV_TEMP".to_string());
+    }
+    if low.contains("177") || low.contains("acal ac") {
+        return Some("CAL177_ACAL_AC_TEMP".to_string());
+    }
     if low.contains("acal temp") || low.contains("acal t") || low.contains("176") {
-        return Some("CAL176_ACAL_TEMP".to_string());
+        return Some("CAL176_ACAL_OHMS_TEMP".to_string());
     }
     if low.contains("cal 10v t")
         || low.contains("59 ")
@@ -2190,7 +2214,9 @@ fn map_header_or_tag_to_extra_constant_key(raw_label: &str) -> Option<String> {
                 86 => Some("CAL86_R1kO".to_string()),
                 87 => Some("CAL87_R10kO".to_string()),
                 97 => Some("CAL97_DCI1mA".to_string()),
-                176 => Some("CAL176_ACAL_TEMP".to_string()),
+                175 => Some("CAL175_ACAL_DCV_TEMP".to_string()),
+                176 => Some("CAL176_ACAL_OHMS_TEMP".to_string()),
+                177 => Some("CAL177_ACAL_AC_TEMP".to_string()),
                 3..=253 => Some(format!("CAL{idx}")),
                 _ => None,
             };
@@ -2571,7 +2597,7 @@ pub fn ingest_external_log_str_with_format(
                     (7, "CAL70_DCV100mV".to_string()),
                     (8, "CAL86_R1kO".to_string()),
                     (9, "CAL87_R10kO".to_string()),
-                    (10, "CAL176_ACAL_TEMP".to_string()),
+                    (10, "CAL176_ACAL_OHMS_TEMP".to_string()),
                     (11, "CAL59_CAL10V_TEMP".to_string()),
                     (12, "CAL97_DCI1mA".to_string()),
                 ]);
@@ -4549,5 +4575,40 @@ CAL? 176 = 39.56
         assert_eq!(old_cfg.thp_sensor.port, 10001);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cal72_rom_bounds_096_to_104_and_cal175_vs_cal176_and_cal87_ocomp_labels() {
+        // 1. Units with CAL? 72 at 0.9866, 0.9835, and ROM extremes 0.9600 / 1.0400 import cleanly
+        let headerless = "\
+2026-11-01T08:00:00Z,35.2,0.986600120
+2026-11-01T12:00:00Z,35.4,0.983500450
+2026-11-01T16:00:00Z,35.1,0.960000100
+2026-11-01T20:00:00Z,35.3,1.040000100
+";
+        let rows = ingest_external_log_str(headerless, "slot_rom").unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!((rows[0].cal72 - 0.986_600_120).abs() < 1e-9);
+        assert!((rows[1].cal72 - 0.983_500_450).abs() < 1e-9);
+        assert!((rows[2].cal72 - 0.960_000_100).abs() < 1e-9);
+        assert!((rows[3].cal72 - 1.040_000_100).abs() < 1e-9);
+
+        // 2. CAL? 175 = ACAL DCV Temp, CAL? 176 = ACAL Ohms Temp, CAL? 87 = 10kΩ OCOMP Gain
+        assert_eq!(
+            canonical_constant_key_for_index(175),
+            "CAL175_ACAL_DCV_TEMP"
+        );
+        assert_eq!(
+            canonical_constant_key_for_index(176),
+            "CAL176_ACAL_OHMS_TEMP"
+        );
+        assert_eq!(canonical_constant_key_for_index(87), "CAL87_R10kO");
+        assert_eq!(hp3458a_constant_official_name(175), Some("ACAL DCV Temp"));
+        assert_eq!(hp3458a_constant_official_name(176), Some("ACAL Ohms Temp"));
+        assert_eq!(hp3458a_constant_official_name(87), Some("10kΩ OCOMP Gain"));
+        assert!(constant_kpi_stability_title("CAL175_ACAL_DCV_TEMP").contains("175 ACAL DCV Temp"));
+        assert!(
+            constant_kpi_stability_title("CAL176_ACAL_OHMS_TEMP").contains("176 ACAL Ohms Temp")
+        );
     }
 }

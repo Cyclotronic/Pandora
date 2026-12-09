@@ -69,38 +69,42 @@ impl PlotsPanel {
                                 )
                                 .clicked()
                             {
-                                app.sync_config_from_forms();
-                                let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
-                                let yaml_path = app
-                                    .config
-                                    .output_dir
-                                    .join(format!("suncal_pt{:02}_{ts}.yaml", sel_pt.index + 1));
-                                match cal5700_core::gum_mc::export_suncal_yaml(&sel_pt, &yaml_path)
+                                app.export_suncal_yaml_only_for_point(&sel_pt);
+                            }
+                            let is_running_suncal = app.suncal_running_point.is_some();
+                            if ui
+                                .add_enabled(
+                                    !is_running_suncal,
+                                    egui::Button::new("Run Suncal PDF").small(),
+                                )
+                                .on_hover_text(
+                                    "Saves the Sandia Suncal .yaml file, invokes the host 'suncal' Python installation, and links the generated PDF report",
+                                )
+                                .clicked()
+                            {
+                                app.trigger_host_suncal_for_point(&sel_pt);
+                            }
+                            if is_running_suncal {
+                                draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
+                            }
+                            if let Some((yaml_p, pdf_p)) =
+                                app.suncal_reports.get(&sel_pt.index).cloned()
+                            {
+                                if pdf_p.exists()
+                                    && ui
+                                        .add(egui::Link::new(
+                                            RichText::new("📄 Open Suncal PDF")
+                                                .strong()
+                                                .color(pal.accent_fg()),
+                                        ))
+                                        .on_hover_text(format!(
+                                            "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                            pdf_p.display(),
+                                            yaml_p.display()
+                                        ))
+                                        .clicked()
                                 {
-                                    Ok(written) => {
-                                        app.push_log(
-                                            cal5700_core::LogLevel::Success,
-                                            format!(
-                                                "Exported Suncal YAML -> {}",
-                                                written.display()
-                                            ),
-                                        );
-                                        app.last_export_banner = Some((
-                                            true,
-                                            format!(
-                                                "Exported Suncal YAML -> {}",
-                                                written.display()
-                                            ),
-                                            vec![written],
-                                        ));
-                                    }
-                                    Err(e) => {
-                                        app.last_export_banner = Some((
-                                            false,
-                                            format!("Suncal YAML export failed: {e}"),
-                                            Vec::new(),
-                                        ));
-                                    }
+                                    Cal5700App::open_file_with_os_default(&pdf_p);
                                 }
                             }
                         }
@@ -177,6 +181,7 @@ impl PlotsPanel {
             .selected_result_idx
             .and_then(|i| app.completed_results.get(i))
             .or_else(|| app.completed_results.last())
+            .cloned()
         else {
             if !app.live_pre_samples.is_empty() {
                 Self::show_strip_chart(app, ui, pal);
@@ -265,6 +270,36 @@ impl PlotsPanel {
                 .size(12.0)
                 .color(pal.text_secondary),
             );
+            if app.plot_tab != Self::OVERVIEW || app.gum_view_mode != 1 {
+                let busy = app.suncal_running_point.is_some();
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Run Suncal PDF").small())
+                    .on_hover_text(
+                        "Saves the Sandia Suncal .yaml file for this point, runs host 'suncal', and links the PDF report",
+                    )
+                    .clicked()
+                {
+                    app.trigger_host_suncal_for_point(&r);
+                }
+                if let Some((yaml_p, pdf_p)) = app.suncal_reports.get(&r.index).cloned() {
+                    if pdf_p.exists()
+                        && ui
+                            .add(egui::Link::new(
+                                RichText::new("📄 Open Suncal PDF")
+                                    .strong()
+                                    .color(pal.accent_fg()),
+                            ))
+                            .on_hover_text(format!(
+                                "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                pdf_p.display(),
+                                yaml_p.display()
+                            ))
+                            .clicked()
+                    {
+                        Cal5700App::open_file_with_os_default(&pdf_p);
+                    }
+                }
+            }
         });
 
         if detail {
@@ -500,7 +535,7 @@ impl PlotsPanel {
             });
         } else if app.gum_view_mode == 1 {
             let use_post = after.is_some_and(|s| !s.readings.is_empty());
-            Self::show_gum_mc_plot(app, r, use_post, ui, pal);
+            Self::show_gum_mc_plot(app, &r, use_post, ui, pal);
         } else {
             // KPI Row + Cleveland Dot-and-Interval Tolerance Gauge
             ui.add_space(4.0);
@@ -1306,13 +1341,25 @@ impl PlotsPanel {
         plot_ui: &mut egui_plot::PlotUi,
         pts: &[[f64; 2]],
         half_bar: f64,
-        cap_half_dx: f64,
+        _cap_half_dx: f64,
         color: Color32,
         legend_name: Option<&str>,
     ) {
         if half_bar <= 0.0 || pts.is_empty() {
             return;
         }
+        let b = plot_ui.plot_bounds();
+        let span_x = {
+            let raw = (b.max()[0] - b.min()[0]).abs();
+            if raw.is_finite() && raw > 1e-12 {
+                raw
+            } else {
+                (pts.len().max(2) as f64) + 1.0
+            }
+        };
+        let rect_w = plot_ui.response().rect.width().max(120.0) as f64;
+        // 5 linewidths total horizontal cap width (5 * 1.25 px -> ±2.5 * 1.25 px)
+        let cap_half_dx = (span_x / rect_w) * (2.5 * 1.25);
         // Stride-decimate error bars when > 200 samples so dense bursts stay clean
         let stride = (pts.len() / 200).max(1);
         for (idx, &[x, y]) in pts.iter().enumerate().step_by(stride) {

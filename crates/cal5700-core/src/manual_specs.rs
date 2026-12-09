@@ -1555,6 +1555,13 @@ fn hfl_1281487_terms(
             ((50.0, 5.0), (50.0, 10.0), (50.0, 10.0), (75.0, 10.0))
         } else if (range - 1e8).abs() < 100.0 {
             ((500.0, 10.0), (500.0, 10.0), (500.0, 10.0), (1000.0, 10.0))
+        } else if (range - 1e9).abs() < 1000.0 {
+            (
+                (5000.0, 10.0),
+                (5000.0, 10.0),
+                (5000.0, 10.0),
+                (10_000.0, 10.0),
+            )
         } else {
             return None;
         };
@@ -1576,8 +1583,8 @@ impl MeterRangeSpec {
         interval: CalInterval,
         tier: Meter3458ARefTier,
     ) -> (f64, f64) {
-        if tier == Meter3458ARefTier::Hfl && canonical_func == "OHM" {
-            if let Some(pair) = hfl_1281487_terms("OHM", self.range, interval) {
+        if tier == Meter3458ARefTier::Hfl {
+            if let Some(pair) = hfl_1281487_terms(canonical_func, self.range, interval) {
                 return pair;
             }
         }
@@ -1613,7 +1620,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (9.0, 3.0),
         y2: (14.0, 3.0),
         opt002_rdg: Some((3.5, 5.0, 10.0)),
-        hfl_rdg: Some((2.8, 3.0, 6.0)),
+        hfl_rdg: Some((3.0, 4.0, 10.0)),
     },
     MeterRangeSpec {
         range: 1.0,
@@ -1623,7 +1630,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (8.0, 0.3),
         y2: (14.0, 0.3),
         opt002_rdg: Some((3.1, 4.0, 10.0)),
-        hfl_rdg: Some((2.1, 2.0, 6.0)),
+        hfl_rdg: Some((2.6, 3.0, 10.0)),
     },
     MeterRangeSpec {
         range: 10.0,
@@ -1633,7 +1640,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (8.0, 0.05),
         y2: (14.0, 0.05),
         opt002_rdg: Some((2.6, 4.0, 10.0)),
-        hfl_rdg: Some((1.4, 2.0, 4.0)),
+        hfl_rdg: Some((2.1, 3.0, 10.0)),
     },
     MeterRangeSpec {
         range: 100.0,
@@ -1643,7 +1650,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (10.0, 0.3),
         y2: (14.0, 0.3),
         opt002_rdg: Some((4.5, 6.0, 10.0)),
-        hfl_rdg: Some((3.5, 4.0, 6.0)),
+        hfl_rdg: Some((4.0, 5.0, 10.0)),
     },
     MeterRangeSpec {
         range: 1000.0,
@@ -1653,7 +1660,7 @@ static METER_3458A_DCV: &[MeterRangeSpec] = &[
         y1: (10.0, 0.1),
         y2: (14.0, 0.1),
         opt002_rdg: Some((4.5, 6.0, 10.0)),
-        hfl_rdg: Some((3.5, 4.0, 6.0)),
+        hfl_rdg: Some((4.0, 5.0, 10.0)),
     },
 ];
 
@@ -3817,7 +3824,8 @@ mod tests {
 
     #[test]
     fn hfl_2ppm_and_fluke_5790a_official_tables_match() {
-        // HP 3458A HFL (2 ppm/yr DCV 10V): 90d = 1.4 + 0.05 = 1.45 ppm, 1y = 2.0 + 0.05 = 2.05 ppm
+        // Fluke HP 3458A/HFL (PN 1281487, Sept 1999) DCV 10V:
+        // 90d = 2.1 + 0.05 = 2.15 ppm, 1y = 3.0 + 0.05 = 3.05 ppm
         let hfl_10v_90d = meter_3458a_uncertainty_for_tier(
             "DCV",
             10.0,
@@ -3827,7 +3835,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!((hfl_10v_90d - 1.45).abs() < 1e-9);
+        assert!((hfl_10v_90d - 2.15).abs() < 1e-9);
         let hfl_10v_1y = meter_3458a_uncertainty_for_tier(
             "DCV",
             10.0,
@@ -3837,7 +3845,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!((hfl_10v_1y - 2.05).abs() < 1e-9);
+        assert!((hfl_10v_1y - 3.05).abs() < 1e-9);
 
         // HFL 4W Ohms 10 kOhm: 90d = 6 + 0.5 = 6.5 ppm, 1y = 7.5 + 0.5 = 8.0 ppm
         let hfl_10k_90d = meter_3458a_uncertainty_for_tier(

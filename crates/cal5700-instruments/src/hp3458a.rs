@@ -16,7 +16,7 @@ pub enum MeterError {
     UnexpectedIdentity(String),
     #[error("3458A HPL error(s): {0:?}")]
     Errors(Vec<(i32, String)>),
-    #[error("3458A input overload (+9.99E+37) persisted across retries")]
+    #[error("3458A input overload (±1.0E+38) persisted across retries")]
     Overload,
     #[error("Range {0} A exceeds HP 3458A 1.05 A direct input limit (use external shunt)")]
     CurrentExceedsDirectLimit(f64),
@@ -28,7 +28,8 @@ pub enum MeterError {
     Cancelled,
 }
 
-pub const HP3458A_ACAL_ALL_TIMEOUT_SECS: u64 = 1200;
+pub const HP3458A_ACAL_ALL_TIMEOUT_SECS: u64 = 1500;
+pub const HP3458A_ACAL_OHMS_TIMEOUT_SECS: u64 = 900;
 pub const HP3458A_ACAL_PARTIAL_TIMEOUT_SECS: u64 = 360;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,6 +38,16 @@ pub enum AcalKind {
     Ohms,
     Ac,
     All,
+}
+
+impl AcalKind {
+    pub const fn timeout_secs(self) -> u64 {
+        match self {
+            Self::DcVolts | Self::Ac => HP3458A_ACAL_PARTIAL_TIMEOUT_SECS,
+            Self::Ohms => HP3458A_ACAL_OHMS_TIMEOUT_SECS,
+            Self::All => HP3458A_ACAL_ALL_TIMEOUT_SECS,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -555,10 +566,7 @@ impl Hp3458ADriver {
     where
         S: FnMut() -> bool,
     {
-        let timeout_secs = match kind {
-            AcalKind::All => HP3458A_ACAL_ALL_TIMEOUT_SECS,
-            _ => HP3458A_ACAL_PARTIAL_TIMEOUT_SECS,
-        };
+        let timeout_secs = kind.timeout_secs();
         self.start_acal_nonblocking(kind, self.io_timeout.max(Duration::from_secs(15)))?;
 
         let start = std::time::Instant::now();
@@ -745,9 +753,10 @@ impl Hp3458ADriver {
         let calnum = self.query_calnum().ok();
 
         let mut extra = BTreeMap::new();
-        // Standard 3458A multi-domain health constants (`03458-90014` / xDevs suite):
+        // Standard 3458A multi-domain health constants (`03458-90014` / `03458-90017`):
         // 70 = DCV 100 mV gain, 71 = DCV 1 V gain, 78 = OHM 10 kOhm gain, 79 = OHM 100 kOhm gain,
-        // 87 = OHMF 10 kOhm gain, 97 = DCI 1 mA gain, 176 = High-Res ACAL Temp, 59 = Ext 10V Cal Temp.
+        // 87 = 10 kOhm OCOMP gain, 97 = DCI 1 mA gain,
+        // 175 = ACAL DCV Temp, 176 = ACAL Ohms Temp, 177 = ACAL ACV Temp, 59 = Ext 10V Cal Temp.
         for &(key, idx) in &[
             ("CAL70_DCV100mV", 70u16),
             ("CAL71_DCV1V", 71),
@@ -755,7 +764,9 @@ impl Hp3458ADriver {
             ("CAL79_R100k", 79),
             ("CAL87_R10kO", 87),
             ("CAL97_DCI1mA", 97),
-            ("CAL176_ACAL_TEMP", 176),
+            ("CAL175_ACAL_DCV_TEMP", 175),
+            ("CAL176_ACAL_OHMS_TEMP", 176),
+            ("CAL177_ACAL_AC_TEMP", 177),
             ("CAL59_CAL10V_TEMP", 59),
         ] {
             if let Ok(val) = self.query_cal_constant_with_timeout(idx, None, t) {
@@ -764,10 +775,11 @@ impl Hp3458ADriver {
                 }
             }
         }
-        // Drain any non-fatal constant query error on older firmware revisions so queue stays clean
+        // Drain any non-fatal constant query error (106 = parameter out of range, 105 = undefined param)
+        // on older firmware revisions so the error register stays clean.
         if let Ok(post_errs) = self.drain_errors() {
             for (code, msg) in post_errs {
-                if code != 105 {
+                if code != 105 && code != 106 {
                     errs.push((code, msg));
                 }
             }
@@ -1217,7 +1229,8 @@ impl Hp3458ADriver {
     }
 
     /// Performs a read-only GPIB `MREAD` dump of the 2 KB `U132` (`DS1220Y`) calibration NVRAM
-    /// (`0x60000..0x60FFF` step 2 on the 3458A 68000 bus). Handles signed 16-bit HPL integers cleanly.
+    /// (`0x60000..0x60FFF` step 2 on the 3458A 68000 upper data bus `D8..D15`).
+    /// Each `MREAD` returns a signed 16-bit big-endian word whose high byte holds the `U132` byte.
     pub fn dump_cal_nvram_u132<P>(&mut self, mut on_progress: P) -> Result<Vec<u8>, MeterError>
     where
         P: FnMut(usize, usize),
@@ -1238,7 +1251,7 @@ impl Hp3458ADriver {
             let word = cleaned.parse::<i32>().map_err(|e| {
                 MeterError::Parse(format!("MREAD {addr:#X} parse error ({resp:?}): {e}"))
             })?;
-            image.push((word & 0xFF) as u8);
+            image.push(((word >> 8) & 0xFF) as u8);
             on_progress(i + 1, total);
         }
         Ok(image)
@@ -1519,7 +1532,7 @@ mod tests {
     #[test]
     fn burst_streaming_retries_transient_overload_and_streams_each_sample() {
         let (mock, _cmds) = Mock3458Session::new(vec![
-            "+9.99999000E+37".into(), // transient overload -> retry
+            "+1.00000000E+38".into(), // transient overload -> retry
             "+1.00000100E+01".into(),
             "+1.00000200E+01".into(),
             "+1.00000300E+01".into(),
@@ -1537,13 +1550,15 @@ mod tests {
     }
 
     #[test]
-    fn current_above_1_05a_is_rejected_and_signed_mread_works() {
+    fn current_above_1_05a_is_rejected_and_signed_mread_extracts_high_byte() {
         let mread_replies: Vec<String> = (0..2048)
             .map(|i| {
                 if i % 2 == 0 {
-                    "-1".to_string() // signed 16-bit 0xFFFF -> low byte 0xFF
+                    // Signed 16-bit 0xA57F (-23169): high byte (D8..D15) = 0xA5, low byte = 0x7F
+                    ((0xA57Fu16 as i16) as i32).to_string()
                 } else {
-                    "66".to_string() // 0x42
+                    // Signed 16-bit 0x42FF (17151): high byte (D8..D15) = 0x42, low byte = 0xFF
+                    ((0x42FFu16 as i16) as i32).to_string()
                 }
             })
             .collect();
@@ -1555,8 +1570,15 @@ mod tests {
         ));
         let dump = dmm.dump_cal_nvram_u132(|_, _| {}).unwrap();
         assert_eq!(dump.len(), 2048);
-        assert_eq!(dump[0], 0xFF);
+        assert_eq!(dump[0], 0xA5);
         assert_eq!(dump[1], 0x42);
+
+        // Verify ACAL OHMS timeout comfortably covers ~560-660 s hardware execution
+        assert_eq!(AcalKind::DcVolts.timeout_secs(), 360);
+        assert_eq!(AcalKind::Ac.timeout_secs(), 360);
+        assert_eq!(AcalKind::Ohms.timeout_secs(), 900);
+        assert!(AcalKind::Ohms.timeout_secs() > 559);
+        assert_eq!(AcalKind::All.timeout_secs(), 1500);
     }
 
     #[test]
