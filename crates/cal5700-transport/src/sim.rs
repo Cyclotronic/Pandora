@@ -664,11 +664,17 @@ impl Sim5720AState {
     }
 
     pub fn stb_byte(&self) -> u8 {
-        if self.faults.is_empty() {
-            0
-        } else {
-            0x08
+        let mut stb = 0;
+        if !self.faults.is_empty() {
+            stb |= 0x08;
         }
+        if !self.tx_queue.is_empty() {
+            stb |= 0x10;
+        }
+        if (self.esr & self.ese) != 0 {
+            stb |= 0x20;
+        }
+        stb
     }
 
     pub fn isr_word(&self) -> u16 {
@@ -879,7 +885,10 @@ impl Sim5720AState {
                 self.tx_queue
                     .push_back(SimReply::Message("0\n".to_string()));
             }
-            "*OPC" | "*WAI" => {}
+            "*WAI" => {}
+            "*OPC" => {
+                self.esr |= 0x01;
+            }
             "*CLS" => {
                 self.faults.clear();
                 self.esr = 0;

@@ -186,7 +186,7 @@ fn check_single_subcommand(
                 "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC",
                 "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM",
                 "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET",
-                "REFAVG", "REFCLR", "DUNIT", "*RST",
+                "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -291,7 +291,7 @@ fn check_single_subcommand(
                 "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC",
                 "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM",
                 "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET",
-                "REFAVG", "REFCLR", "DUNIT", "*RST",
+                "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -511,6 +511,9 @@ fn check_single_subcommand(
                 "REFCLR",
                 "DUNIT",
                 "*RST",
+                "*ESE",
+                "*OPC",
+                "*TST",
             ];
             let exact_ro = [
                 "*IDN?",

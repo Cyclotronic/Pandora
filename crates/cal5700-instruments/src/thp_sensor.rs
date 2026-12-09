@@ -222,7 +222,115 @@ impl EnvCampaignTracker {
 /// 4. If `"READ?3\r\n"` returns an empty/error string or fails on a strict 2-channel
 ///    Fluke 1620A DewK, reconnects and sends `"READ?1\r\n"` (`ch1_temp,ch1_rh`), returning
 ///    `pressure_hpa: None`.
+pub fn poll_thp_reading_monitored(
+    cfg: &ThpSensorConfig,
+    monitor: Option<&cal5700_transport::BusMonitor>,
+    simulated: bool,
+) -> Result<ThpReading, String> {
+    let target = format!("THP Sensor [{}|tcp:{}|0]", cfg.host.trim(), cfg.port);
+
+    let record_event = |dir: cal5700_transport::BusDirection, payload: &str, elapsed_us: u64| {
+        if let Some(m) = monitor {
+            m.broadcast(cal5700_transport::BusEvent {
+                seq: 0,
+                timestamp: chrono::Utc::now(),
+                backend: "tcp-thp".to_string(),
+                target: target.clone(),
+                direction: dir,
+                payload: payload.to_string(),
+                eoi: true,
+                stb: None,
+                elapsed_us,
+            });
+        }
+    };
+
+    if simulated {
+        record_event(cal5700_transport::BusDirection::Tx, "READ?3\\r\\n", 0);
+        let r = _old_query_thp_reading(cfg, true)?;
+        let rx_str = match r.pressure_hpa {
+            Some(p) => format!("{:.3},{:.2},{:.2}", r.temp_c, r.rh_pct, p),
+            None => format!("{:.3},{:.2}", r.temp_c, r.rh_pct),
+        };
+        record_event(cal5700_transport::BusDirection::Rx, &rx_str, 42);
+        return Ok(r);
+    }
+
+    let timeout = Duration::from_millis(cfg.timeout_ms.max(100));
+    let addr = match resolve_first_addr(&cfg.host, cfg.port) {
+        Ok(a) => a,
+        Err(e) => {
+            record_event(cal5700_transport::BusDirection::Error, &e, 0);
+            return Err(e);
+        }
+    };
+
+    // Attempt 1: READ?3
+    let t_start = std::time::Instant::now();
+    record_event(cal5700_transport::BusDirection::Tx, "READ?3\r\n", 0);
+    match send_and_read_cr_or_lf(&addr, timeout, b"READ?3\r\n") {
+        Ok(raw3) => {
+            let el = t_start.elapsed().as_micros() as u64;
+            record_event(cal5700_transport::BusDirection::Rx, &raw3, el);
+            if let Some((temp_c, rh_pct, pressure_hpa)) = parse_thp_csv(&raw3) {
+                return Ok(ThpReading {
+                    timestamp: Utc::now(),
+                    temp_c,
+                    rh_pct,
+                    pressure_hpa,
+                });
+            }
+        }
+        Err(e) => {
+            let el = t_start.elapsed().as_micros() as u64;
+            record_event(cal5700_transport::BusDirection::Error, &e, el);
+        }
+    }
+
+    // Attempt 2: READ?1
+    let t_start2 = std::time::Instant::now();
+    record_event(cal5700_transport::BusDirection::Tx, "READ?1\r\n", 0);
+    let raw1 = match send_and_read_cr_or_lf(&addr, timeout, b"READ?1\r\n") {
+        Ok(s) => {
+            let el = t_start2.elapsed().as_micros() as u64;
+            record_event(cal5700_transport::BusDirection::Rx, &s, el);
+            s
+        }
+        Err(e) => {
+            let el = t_start2.elapsed().as_micros() as u64;
+            let err_msg = format!(
+                "THP sensor {}:{} failed READ?3 and READ?1 fallback: {}",
+                cfg.host, cfg.port, e
+            );
+            record_event(cal5700_transport::BusDirection::Error, &err_msg, el);
+            return Err(err_msg);
+        }
+    };
+
+    if let Some((temp_c, rh_pct, _)) = parse_thp_csv(&raw1) {
+        Ok(ThpReading {
+            timestamp: Utc::now(),
+            temp_c,
+            rh_pct,
+            pressure_hpa: None,
+        })
+    } else {
+        let err_msg = format!(
+            "THP sensor {}:{} returned unparseable READ?1 response: {:?}",
+            cfg.host,
+            cfg.port,
+            raw1.trim()
+        );
+        record_event(cal5700_transport::BusDirection::Error, &err_msg, 0);
+        Err(err_msg)
+    }
+}
+
 pub fn query_thp_reading(cfg: &ThpSensorConfig, simulated: bool) -> Result<ThpReading, String> {
+    poll_thp_reading_monitored(cfg, None, simulated)
+}
+
+fn _old_query_thp_reading(cfg: &ThpSensorConfig, simulated: bool) -> Result<ThpReading, String> {
     if simulated {
         let step = SIM_THP_STEP.fetch_add(1, Ordering::Relaxed);
         let phase = (step as f64) * 0.17;

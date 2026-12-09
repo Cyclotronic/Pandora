@@ -14,7 +14,7 @@ use crate::theme::{
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{
-    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon,
+    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon, VLine,
 };
 
 pub struct PlotsPanel;
@@ -22,11 +22,17 @@ pub struct PlotsPanel;
 impl PlotsPanel {
     pub const OVERVIEW: usize = 3;
     pub const SAMPLES: usize = 4;
+    pub const THP_ENV: usize = 5;
 
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
+
+            let uncert_bar_id = egui::Id::new("cal5700_show_total_uncert_bars");
+            let mut show_uncert_bars = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(uncert_bar_id).unwrap_or(true));
 
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
@@ -39,16 +45,96 @@ impl PlotsPanel {
                     format!("% Total Uncert ({} pts)", app.completed_results.len()),
                 );
                 ui.selectable_value(&mut app.plot_tab, 2, "Constant Shifts");
+                ui.selectable_value(&mut app.plot_tab, Self::THP_ENV, "Environment (THP)");
 
-                if app.plot_tab == Self::SAMPLES {
+                if app.plot_tab == Self::OVERVIEW {
+                    ui.separator();
+                    ui.selectable_value(&mut app.gum_view_mode, 1, "GUM + Monte Carlo");
+                    ui.selectable_value(&mut app.gum_view_mode, 0, "Tolerance Gauge");
+                    if app.gum_view_mode == 1 {
+                        ui.separator();
+                        ui.selectable_value(&mut app.gum_hist_in_ppm, true, "ppm");
+                        ui.selectable_value(&mut app.gum_hist_in_ppm, false, "SI Units");
+                        ui.checkbox(&mut app.show_spec_lines, "±Spec");
+                        if let Some(sel_pt) = app
+                            .selected_result_idx
+                            .and_then(|i| app.completed_results.get(i))
+                            .or_else(|| app.completed_results.last())
+                            .cloned()
+                        {
+                            if ui
+                                .small_button("Export Suncal (.yaml)")
+                                .on_hover_text(
+                                    "Exports this test point's Type A + Type B uncertainty budget to a Sandia PSL Suncal-compatible .yaml project file",
+                                )
+                                .clicked()
+                            {
+                                app.sync_config_from_forms();
+                                let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+                                let yaml_path = app
+                                    .config
+                                    .output_dir
+                                    .join(format!("suncal_pt{:02}_{ts}.yaml", sel_pt.index + 1));
+                                match cal5700_core::gum_mc::export_suncal_yaml(&sel_pt, &yaml_path)
+                                {
+                                    Ok(written) => {
+                                        app.push_log(
+                                            cal5700_core::LogLevel::Success,
+                                            format!(
+                                                "Exported Suncal YAML -> {}",
+                                                written.display()
+                                            ),
+                                        );
+                                        app.last_export_banner = Some((
+                                            true,
+                                            format!(
+                                                "Exported Suncal YAML -> {}",
+                                                written.display()
+                                            ),
+                                            vec![written],
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        app.last_export_banner = Some((
+                                            false,
+                                            format!("Suncal YAML export failed: {e}"),
+                                            Vec::new(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if app.plot_tab == Self::SAMPLES {
                     ui.separator();
                     ui.selectable_value(&mut app.sample_detail_stage_mode, 0, "Active Stage");
                     ui.selectable_value(&mut app.sample_detail_stage_mode, 1, "As-Found + As-Left");
                     ui.selectable_value(&mut app.sample_detail_stage_mode, 2, "As-Found Only");
+                    ui.separator();
+                    if ui
+                        .checkbox(&mut show_uncert_bars, "±Total Uncert")
+                        .on_hover_text(
+                            "Plot per-datapoint error bars using RSS Total Uncertainty sqrt(UUT_Spec² + DMM_Uncert²)",
+                        )
+                        .changed()
+                    {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(uncert_bar_id, show_uncert_bars));
+                    }
                 } else if app.plot_tab == 0 {
                     ui.separator();
                     ui.checkbox(&mut app.plot_y_ppm, "ppm");
                     ui.checkbox(&mut app.plot_x_elapsed, "Time (s)");
+                    if ui
+                        .checkbox(&mut show_uncert_bars, "±Total Uncert")
+                        .on_hover_text(
+                            "Plot per-datapoint error bars using RSS Total Uncertainty sqrt(UUT_Spec² + DMM_Uncert²)",
+                        )
+                        .changed()
+                    {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(uncert_bar_id, show_uncert_bars));
+                    }
                     ui.checkbox(&mut app.show_spec_lines, "±Spec");
                     ui.checkbox(&mut app.show_sigma_band, "±1σ");
                     ui.checkbox(&mut app.show_drift_line, "Drift");
@@ -80,6 +166,7 @@ impl PlotsPanel {
                 0 => Self::show_strip_chart(app, ui, pal),
                 1 => Self::show_pct_spec_bars(app, ui, pal),
                 2 => Self::show_vault_shift_plot(app, ui, pal),
+                Self::THP_ENV => Self::show_thp_env_plot(app, ui, pal),
                 _ => Self::show_point(app, ui, pal),
             }
         });
@@ -110,6 +197,20 @@ impl PlotsPanel {
         let after = r.post_stats.as_ref();
         let active = after.unwrap_or(before);
 
+        let is_datron = app.config.calibrator_family.is_datron();
+        let cal_fn = match r.function.to_ascii_uppercase().as_str() {
+            "ACV" => cal5700_instruments::CalFunction::AcVolts,
+            "OHM" | "OHM4W" => cal5700_instruments::CalFunction::Resistance4W,
+            "OHM2W" => cal5700_instruments::CalFunction::Resistance2W,
+            "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+            "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+            _ => cal5700_instruments::CalFunction::DcVolts,
+        };
+        let human_range = if is_datron {
+            cal5700_instruments::units::human_datron_range_label(cal_fn, &r.range_token)
+        } else {
+            cal5700_instruments::units::human_calibrator_range_label(&r.range_token)
+        };
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -122,7 +223,7 @@ impl PlotsPanel {
             );
             draw_pill(
                 ui,
-                &format!("Point #{} • {}", r.index + 1, r.range_token),
+                &format!("Point #{} • {}", r.index + 1, human_range),
                 pal.accent_fg(),
                 pal.accent_soft_bg,
             );
@@ -180,6 +281,20 @@ impl PlotsPanel {
                 _ => false,
             };
 
+            let show_uncert_bars = ui.ctx().data(|d| {
+                d.get_temp::<bool>(egui::Id::new("cal5700_show_total_uncert_bars"))
+                    .unwrap_or(true)
+            });
+            let pre_tot_u = if show_uncert_bars {
+                r.total_uncertainty_ppm(before).abs()
+            } else {
+                0.0
+            };
+            let post_tot_u = if show_uncert_bars {
+                after.map_or(0.0, |ps| r.total_uncertainty_ppm(ps).abs())
+            } else {
+                0.0
+            };
             let n_total = (before.discarded_errors_ppm.len() + before.errors_ppm.len())
                 .max(after.map_or(0, |ps| ps.discarded_errors_ppm.len() + ps.errors_ppm.len()))
                 .max(4) as f64;
@@ -190,17 +305,18 @@ impl PlotsPanel {
                 .iter()
                 .chain(before.discarded_errors_ppm.iter())
             {
-                y_lo = y_lo.min(v - 0.15 * y_hi.abs());
-                y_hi = y_hi.max(v + 0.15 * y_hi.abs());
+                y_lo = y_lo.min(v - pre_tot_u - 0.12 * y_hi.abs());
+                y_hi = y_hi.max(v + pre_tot_u + 0.12 * y_hi.abs());
             }
             if let Some(ps) = after {
                 for &v in ps.errors_ppm.iter().chain(ps.discarded_errors_ppm.iter()) {
-                    y_lo = y_lo.min(v - 0.15 * y_hi.abs());
-                    y_hi = y_hi.max(v + 0.15 * y_hi.abs());
+                    y_lo = y_lo.min(v - post_tot_u - 0.12 * y_hi.abs());
+                    y_hi = y_hi.max(v + post_tot_u + 0.12 * y_hi.abs());
                 }
             }
             let detail_nonce = ((r.index as u64) << 8)
                 ^ (app.sample_detail_stage_mode as u64)
+                ^ ((show_uncert_bars as u64) << 20)
                 ^ app.cal72_plot_bounds_nonce;
 
             with_subtle_plot_grid(ui, pal, |ui| {
@@ -213,7 +329,7 @@ impl PlotsPanel {
                     .grid_spacing(18.0..=44.0)
                     .y_axis_min_width(52.0)
                     .x_axis_label("Reading Index")
-                    .y_axis_label("Deviation from Nominal (ppm)")
+                    .y_axis_label("Error (ppm)")
                     .show(ui, |p| {
                         apply_time_plot_zoom_and_bounds(
                             p,
@@ -282,6 +398,16 @@ impl PlotsPanel {
                                 .enumerate()
                                 .map(|(i, &v)| [(rej + i + 1) as f64, v])
                                 .collect();
+                            if pre_tot_u > 0.0 {
+                                Self::draw_vertical_error_bars(
+                                    p,
+                                    &pts,
+                                    pre_tot_u,
+                                    0.14,
+                                    pal.pass.gamma_multiply(0.58),
+                                    Some(&format!("±Total Uncert (±{pre_tot_u:.2} ppm)")),
+                                );
+                            }
                             p.points(
                                 Points::new(pts)
                                     .name(format!(
@@ -347,6 +473,20 @@ impl PlotsPanel {
                                     .enumerate()
                                     .map(|(i, &v)| [(rej + i + 1) as f64, v])
                                     .collect();
+                                if post_tot_u > 0.0 {
+                                    Self::draw_vertical_error_bars(
+                                        p,
+                                        &pts,
+                                        post_tot_u,
+                                        0.14,
+                                        pal.good.gamma_multiply(0.58),
+                                        (!show_pre)
+                                            .then(|| {
+                                                format!("±Total Uncert (±{post_tot_u:.2} ppm)")
+                                            })
+                                            .as_deref(),
+                                    );
+                                }
                                 p.points(
                                     Points::new(pts)
                                         .name(format!("As-Returned Readings (n={n})"))
@@ -358,6 +498,9 @@ impl PlotsPanel {
                         }
                     });
             });
+        } else if app.gum_view_mode == 1 {
+            let use_post = after.is_some_and(|s| !s.readings.is_empty());
+            Self::show_gum_mc_plot(app, r, use_post, ui, pal);
         } else {
             // KPI Row + Cleveland Dot-and-Interval Tolerance Gauge
             ui.add_space(4.0);
@@ -563,15 +706,20 @@ impl PlotsPanel {
             "Sample Number"
         };
         let y_lbl = if app.plot_y_ppm {
-            "Error from Nominal (ppm)"
+            "Error (ppm)"
         } else {
             "Measured Value"
         };
 
+        let show_uncert_bars = ui.ctx().data(|d| {
+            d.get_temp::<bool>(egui::Id::new("cal5700_show_total_uncert_bars"))
+                .unwrap_or(true)
+        });
         let mut cursor_readout: Option<String> = None;
         let strip_nonce = app.cal72_plot_bounds_nonce
             ^ (app.selected_result_idx.unwrap_or(usize::MAX) as u64)
-            ^ ((app.plot_y_ppm as u64) << 16);
+            ^ ((app.plot_y_ppm as u64) << 16)
+            ^ ((show_uncert_bars as u64) << 20);
 
         with_subtle_plot_grid(ui, pal, |ui| {
             let plot = interactive_plot("cal5700_strip_chart", strip_nonce)
@@ -592,12 +740,22 @@ impl PlotsPanel {
                             &r.pre_stats.readings
                         };
                         x_max = (vals.len().max(2) as f64) + 1.0;
+                        let tot_bar = if show_uncert_bars {
+                            let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
+                            if app.plot_y_ppm {
+                                u_ppm
+                            } else {
+                                (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                            }
+                        } else {
+                            0.0
+                        };
                         if let Some(&v0) = vals.first() {
-                            y_min = v0;
-                            y_max = v0;
+                            y_min = v0 - tot_bar;
+                            y_max = v0 + tot_bar;
                             for &v in vals {
-                                y_min = y_min.min(v);
-                                y_max = y_max.max(v);
+                                y_min = y_min.min(v - tot_bar);
+                                y_max = y_max.max(v + tot_bar);
                             }
                         }
                         if app.plot_y_ppm && r.spec_ppm > 0.0 && app.show_spec_lines {
@@ -624,13 +782,28 @@ impl PlotsPanel {
                         } else {
                             s.raw_reading
                         };
+                        let live_tot_bar = if show_uncert_bars {
+                            let ref_u = s
+                                .tur
+                                .filter(|&t| t > 0.0)
+                                .map(|t| s.spec_ppm.abs() / t)
+                                .unwrap_or(0.0);
+                            let u_ppm = s.spec_ppm.abs().hypot(ref_u);
+                            if app.plot_y_ppm {
+                                u_ppm
+                            } else {
+                                (u_ppm * 1e-6) * s.nominal.abs().max(1e-12)
+                            }
+                        } else {
+                            0.0
+                        };
                         if first {
-                            y_min = v;
-                            y_max = v;
+                            y_min = v - live_tot_bar;
+                            y_max = v + live_tot_bar;
                             first = false;
                         } else {
-                            y_min = y_min.min(v);
-                            y_max = y_max.max(v);
+                            y_min = y_min.min(v - live_tot_bar);
+                            y_max = y_max.max(v + live_tot_bar);
                         }
                     }
                 }
@@ -661,6 +834,26 @@ impl PlotsPanel {
                                 .map(|(i, &y)| [i as f64 + 1.0, y])
                                 .collect()
                         };
+                        let pre_bar = if show_uncert_bars {
+                            let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
+                            if app.plot_y_ppm {
+                                u_ppm
+                            } else {
+                                (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                            }
+                        } else {
+                            0.0
+                        };
+                        if pre_bar > 0.0 {
+                            Self::draw_vertical_error_bars(
+                                plot_ui,
+                                &pre_series,
+                                pre_bar,
+                                0.14,
+                                pal.pass.gamma_multiply(0.55),
+                                Some("±Total Uncert"),
+                            );
+                        }
                         plot_ui.line(
                             Line::new(pre_series.clone())
                                 .name(format!("{} As-Found", r.point_label))
@@ -719,6 +912,26 @@ impl PlotsPanel {
                                     .map(|(i, &y)| [i as f64 + 1.0, y])
                                     .collect()
                             };
+                            let post_bar = if show_uncert_bars {
+                                let u_ppm = r.total_uncertainty_ppm(ps).abs();
+                                if app.plot_y_ppm {
+                                    u_ppm
+                                } else {
+                                    (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                                }
+                            } else {
+                                0.0
+                            };
+                            if post_bar > 0.0 {
+                                Self::draw_vertical_error_bars(
+                                    plot_ui,
+                                    &post_series,
+                                    post_bar,
+                                    0.14,
+                                    pal.good.gamma_multiply(0.55),
+                                    None,
+                                );
+                            }
                             plot_ui.line(
                                 Line::new(post_series.clone())
                                     .name(format!("{} As-Left", r.point_label))
@@ -815,6 +1028,32 @@ impl PlotsPanel {
                             [x, y]
                         })
                         .collect();
+                    if show_uncert_bars {
+                        if let Some(s0) = app.live_pre_samples.first() {
+                            let ref_u = s0
+                                .tur
+                                .filter(|&t| t > 0.0)
+                                .map(|t| s0.spec_ppm.abs() / t)
+                                .unwrap_or(0.0);
+                            let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
+                            let live_bar = if app.plot_y_ppm {
+                                u_ppm
+                            } else {
+                                (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
+                            };
+                            let cap_w = (x_max * 0.012).max(0.08);
+                            if live_bar > 0.0 {
+                                Self::draw_vertical_error_bars(
+                                    plot_ui,
+                                    &pre_pts,
+                                    live_bar,
+                                    cap_w,
+                                    pal.pass.gamma_multiply(0.55),
+                                    Some("±Total Uncert"),
+                                );
+                            }
+                        }
+                    }
                     plot_ui.line(
                         Line::new(pre_pts.clone())
                             .name(format!("Live Pre ({})", app.active_point_label))
@@ -891,6 +1130,32 @@ impl PlotsPanel {
                             [x, y]
                         })
                         .collect();
+                    if show_uncert_bars {
+                        if let Some(s0) = app.live_post_samples.first() {
+                            let ref_u = s0
+                                .tur
+                                .filter(|&t| t > 0.0)
+                                .map(|t| s0.spec_ppm.abs() / t)
+                                .unwrap_or(0.0);
+                            let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
+                            let live_bar = if app.plot_y_ppm {
+                                u_ppm
+                            } else {
+                                (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
+                            };
+                            let cap_w = (x_max * 0.012).max(0.08);
+                            if live_bar > 0.0 {
+                                Self::draw_vertical_error_bars(
+                                    plot_ui,
+                                    &post_pts,
+                                    live_bar,
+                                    cap_w,
+                                    pal.good.gamma_multiply(0.55),
+                                    None,
+                                );
+                            }
+                        }
+                    }
                     plot_ui.line(
                         Line::new(post_pts.clone())
                             .name(format!("Live Post ({})", app.active_point_label))
@@ -938,7 +1203,7 @@ impl PlotsPanel {
                 .legend(Legend::default())
                 .grid_spacing(34.0..=84.0)
                 .x_axis_label("Test Point #")
-                .y_axis_label("% of RSS Total Uncertainty")
+                .y_axis_label("% Total Uncert")
                 .show(ui, |plot_ui| {
                     apply_time_plot_zoom_and_bounds(
                         plot_ui,
@@ -1035,5 +1300,345 @@ impl PlotsPanel {
                 .color(pal.text_muted),
             );
         }
+    }
+
+    fn draw_vertical_error_bars(
+        plot_ui: &mut egui_plot::PlotUi,
+        pts: &[[f64; 2]],
+        half_bar: f64,
+        cap_half_dx: f64,
+        color: Color32,
+        legend_name: Option<&str>,
+    ) {
+        if half_bar <= 0.0 || pts.is_empty() {
+            return;
+        }
+        // Stride-decimate error bars when > 200 samples so dense bursts stay clean
+        let stride = (pts.len() / 200).max(1);
+        for (idx, &[x, y]) in pts.iter().enumerate().step_by(stride) {
+            let mut stem = Line::new(vec![[x, y - half_bar], [x, y + half_bar]])
+                .color(color)
+                .width(1.25_f32);
+            if idx == 0 {
+                if let Some(lbl) = legend_name {
+                    stem = stem.name(lbl);
+                }
+            }
+            plot_ui.line(stem);
+            plot_ui.line(
+                Line::new(vec![
+                    [x - cap_half_dx, y - half_bar],
+                    [x + cap_half_dx, y - half_bar],
+                ])
+                .color(color)
+                .width(1.15_f32),
+            );
+            plot_ui.line(
+                Line::new(vec![
+                    [x - cap_half_dx, y + half_bar],
+                    [x + cap_half_dx, y + half_bar],
+                ])
+                .color(color)
+                .width(1.15_f32),
+            );
+        }
+    }
+
+    fn show_gum_mc_plot(
+        app: &Cal5700App,
+        r: &cal5700_core::RangePointResult,
+        use_post: bool,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+    ) {
+        type GumCacheEntry = (
+            (usize, bool, bool, i64),
+            cal5700_core::gum_mc::GumMcDistribution,
+        );
+        let cache_id = egui::Id::new("cal5700_gum_mc_cache");
+        let key = (
+            r.index,
+            use_post,
+            app.gum_hist_in_ppm,
+            r.completed_at.timestamp_millis(),
+        );
+        let dist = ui
+            .ctx()
+            .data(|d| d.get_temp::<GumCacheEntry>(cache_id))
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| {
+                let computed = cal5700_core::gum_mc::compute_point_gum_mc(
+                    r,
+                    use_post,
+                    app.gum_hist_in_ppm,
+                    25_000,
+                );
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(cache_id, (key, computed.clone())));
+                computed
+            });
+
+        let prec = if app.gum_hist_in_ppm { 3 } else { 6 };
+        ui.label(
+            RichText::new(format!(
+                "μ = {:+.*} {u}  •  u_c = {:.*} {u}  •  95% MC: [{:+.*}, {:+.*}] {u}  •  99% MC: [{:+.*}, {:+.*}] {u}  •  ν_eff = {:.0}",
+                prec,
+                dist.mean_value,
+                prec,
+                dist.combined_std_uncert,
+                prec,
+                dist.interval_95.0,
+                prec,
+                dist.interval_95.1,
+                prec,
+                dist.interval_99.0,
+                prec,
+                dist.interval_99.1,
+                dist.effective_dof.min(9999.0),
+                u = dist.unit_label
+            ))
+            .monospace()
+            .size(11.6)
+            .color(pal.text_secondary),
+        );
+
+        let x_lo_mc = dist
+            .bin_centers
+            .first()
+            .copied()
+            .unwrap_or(dist.mean_value - 1.0)
+            - dist.bin_width;
+        let x_hi_mc = dist
+            .bin_centers
+            .last()
+            .copied()
+            .unwrap_or(dist.mean_value + 1.0)
+            + dist.bin_width;
+        let mc_span = (x_hi_mc - x_lo_mc).abs().max(1e-12);
+        let y_peak = dist
+            .mc_density
+            .iter()
+            .copied()
+            .chain(dist.gum_curve_points.iter().map(|p| p[1]))
+            .fold(0.0_f64, f64::max)
+            .max(1e-9);
+
+        let gum_nonce = ((r.index as u64) << 12)
+            ^ ((use_post as u64) << 4)
+            ^ (app.gum_hist_in_ppm as u64)
+            ^ app.cal72_plot_bounds_nonce;
+        let x_lbl = if app.gum_hist_in_ppm {
+            "Deviation from Nominal (ppm)".to_string()
+        } else {
+            format!("Measured Value ({})", dist.unit_label)
+        };
+
+        let bars: Vec<Bar> = dist
+            .bin_centers
+            .iter()
+            .zip(dist.mc_density.iter())
+            .map(|(&cx, &dens)| {
+                Bar::new(cx, dens)
+                    .width(dist.bin_width * 0.92)
+                    .fill(pal.accent.gamma_multiply(0.42))
+                    .stroke(egui::Stroke::new(0.6_f32, pal.accent.gamma_multiply(0.75)))
+            })
+            .collect();
+
+        with_subtle_plot_grid(ui, pal, |ui| {
+            interactive_plot("cal5700_gum_mc_plot", gum_nonce)
+                .legend(
+                    Legend::default()
+                        .position(egui_plot::Corner::LeftTop)
+                        .background_alpha(0.72),
+                )
+                .grid_spacing(22.0..=52.0)
+                .y_axis_min_width(48.0)
+                .x_axis_label(x_lbl)
+                .y_axis_label("Density")
+                .show(ui, |plot_ui| {
+                    apply_time_plot_zoom_and_bounds(
+                        plot_ui,
+                        "cal5700_gum_mc_plot",
+                        gum_nonce,
+                        (x_lo_mc - 0.12 * mc_span, x_hi_mc + 0.12 * mc_span),
+                        (0.0, y_peak * 1.18),
+                        None,
+                        None,
+                    );
+                    plot_ui.bar_chart(
+                        BarChart::new(bars)
+                            .name("Monte Carlo (JCGM 101, M=25k)")
+                            .color(pal.accent),
+                    );
+                    plot_ui.line(
+                        Line::new(dist.gum_curve_points.clone())
+                            .name(format!(
+                                "GUM PDF (ν_eff={:.0})",
+                                dist.effective_dof.min(999.0)
+                            ))
+                            .width(2.2_f32)
+                            .color(pal.cyan),
+                    );
+                    plot_ui.vline(
+                        VLine::new(dist.interval_68.0)
+                            .name("68% Coverage")
+                            .style(LineStyle::Dashed { length: 4.0 })
+                            .width(1.3_f32)
+                            .color(pal.pass),
+                    );
+                    plot_ui.vline(
+                        VLine::new(dist.interval_68.1)
+                            .style(LineStyle::Dashed { length: 4.0 })
+                            .width(1.3_f32)
+                            .color(pal.pass),
+                    );
+                    plot_ui.vline(
+                        VLine::new(dist.interval_95.0)
+                            .name("95% Coverage")
+                            .style(LineStyle::Dashed { length: 6.0 })
+                            .width(1.5_f32)
+                            .color(pal.good),
+                    );
+                    plot_ui.vline(
+                        VLine::new(dist.interval_95.1)
+                            .style(LineStyle::Dashed { length: 6.0 })
+                            .width(1.5_f32)
+                            .color(pal.good),
+                    );
+                    plot_ui.vline(
+                        VLine::new(dist.interval_99.0)
+                            .name("99% Coverage")
+                            .style(LineStyle::Dotted { spacing: 4.0 })
+                            .width(1.3_f32)
+                            .color(pal.weak),
+                    );
+                    plot_ui.vline(
+                        VLine::new(dist.interval_99.1)
+                            .style(LineStyle::Dotted { spacing: 4.0 })
+                            .width(1.3_f32)
+                            .color(pal.weak),
+                    );
+                    if app.show_spec_lines && r.spec_ppm > 0.0 {
+                        plot_ui.vline(
+                            VLine::new(dist.uut_spec_limits.0)
+                                .name("±UUT Spec")
+                                .style(LineStyle::Dashed { length: 8.0 })
+                                .width(1.4_f32)
+                                .color(pal.bad),
+                        );
+                        plot_ui.vline(
+                            VLine::new(dist.uut_spec_limits.1)
+                                .style(LineStyle::Dashed { length: 8.0 })
+                                .width(1.4_f32)
+                                .color(pal.bad),
+                        );
+                    }
+                });
+        });
+    }
+
+    fn show_thp_env_plot(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let Some(env) = cal5700_core::LabEnvSummary::from_results(&app.completed_results) else {
+            ui.add_space(18.0);
+            ui.label(
+                RichText::new(
+                    "No ambient THP telemetry recorded in the current results. Enable the external Temperature / Humidity / Pressure sensor in '1. Connect & Setup' to log ambient conditions per test point.",
+                )
+                .color(pal.text_muted),
+            );
+            return;
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            draw_pill(
+                ui,
+                &format!("Mean Temp: {:+.2} °C", env.mean_temp_c),
+                pal.accent_fg(),
+                pal.accent_soft_bg,
+            );
+            draw_pill(
+                ui,
+                &format!("Mean RH: {:.1}%", env.mean_rh_pct),
+                pal.text_primary,
+                pal.card_alt_bg,
+            );
+            if env.mean_pressure_hpa > 0.0 {
+                draw_pill(
+                    ui,
+                    &format!("Mean Pressure: {:.1} hPa", env.mean_pressure_hpa),
+                    pal.text_primary,
+                    pal.card_alt_bg,
+                );
+            }
+        });
+        ui.add_space(3.0);
+
+        let temp_pts: Vec<[f64; 2]> = app
+            .completed_results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_temp_c?]))
+            .collect();
+        let rh_delta_pts: Vec<[f64; 2]> = app
+            .completed_results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let rh = r.env_rh_pct?;
+                Some([
+                    (i + 1) as f64,
+                    env.mean_temp_c + (rh - env.mean_rh_pct) * 0.1,
+                ])
+            })
+            .collect();
+
+        let mut y_min = env.mean_temp_c - 0.5;
+        let mut y_max = env.mean_temp_c + 0.5;
+        for &[_, y] in temp_pts.iter().chain(rh_delta_pts.iter()) {
+            y_min = y_min.min(y - 0.15);
+            y_max = y_max.max(y + 0.15);
+        }
+        let x_max = (app.completed_results.len().max(4) as f64) + 1.0;
+
+        with_subtle_plot_grid(ui, pal, |ui| {
+            interactive_plot("cal5700_thp_env_plot", app.cal72_plot_bounds_nonce)
+                .legend(
+                    Legend::default()
+                        .position(egui_plot::Corner::LeftTop)
+                        .background_alpha(0.72),
+                )
+                .grid_spacing(24.0..=56.0)
+                .x_axis_label("Test Point #")
+                .y_axis_label("Temp (°C)")
+                .show(ui, |plot_ui| {
+                    apply_time_plot_zoom_and_bounds(
+                        plot_ui,
+                        "cal5700_thp_env_plot",
+                        app.cal72_plot_bounds_nonce,
+                        (0.0, x_max),
+                        (y_min, y_max),
+                        None,
+                        None,
+                    );
+                    plot_ui.line(
+                        Line::new(temp_pts.clone())
+                            .name("Ambient Temp (°C)")
+                            .width(2.0_f32)
+                            .color(pal.cyan),
+                    );
+                    plot_ui.points(Points::new(temp_pts).radius(4.5_f32).color(pal.cyan));
+                    if !rh_delta_pts.is_empty() {
+                        plot_ui.line(
+                            Line::new(rh_delta_pts)
+                                .name("ΔRH Overlay (0.1 °C / %RH)")
+                                .style(LineStyle::Dashed { length: 6.0 })
+                                .width(1.6_f32)
+                                .color(pal.pass),
+                        );
+                    }
+                });
+        });
     }
 }

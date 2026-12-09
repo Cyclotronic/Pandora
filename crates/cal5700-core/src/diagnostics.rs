@@ -43,14 +43,44 @@ pub fn write_debug_capture_bundle(
     abort_reason: Option<&str>,
     bus_events: &[BusEvent],
 ) -> Result<SavedDebugBundle, String> {
+    write_debug_capture_bundle_in_dir(
+        None,
+        app_flavor,
+        version,
+        git_hash,
+        os_arch,
+        calibrator,
+        meter,
+        fluke_5790a,
+        abort_reason,
+        bus_events,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_debug_capture_bundle_in_dir(
+    base_dir: Option<&Path>,
+    app_flavor: &str,
+    version: &str,
+    git_hash: &str,
+    os_arch: &str,
+    calibrator: Option<&CalibratorLiveState>,
+    meter: Option<&Meter3458ALiveState>,
+    fluke_5790a: Option<&Fluke5790ALiveState>,
+    abort_reason: Option<&str>,
+    bus_events: &[BusEvent],
+) -> Result<SavedDebugBundle, String> {
     let now = Utc::now();
     let tag = if abort_reason.is_some() {
         "auto_fault"
     } else {
         "debug"
     };
-    let file_prefix = format!("{app_flavor}_{tag}_{}", now.format("%Y%m%d_%H%M%SZ"));
-    let diag_dir = resolve_app_path(Path::new("diagnostics"));
+    let file_prefix = format!("{app_flavor}_{tag}_{}", now.format("%Y%m%d_%H%M%S_%3fZ"));
+    let diag_dir = match base_dir {
+        Some(dir) => resolve_app_path(&dir.join("diagnostics")),
+        None => resolve_app_path(Path::new("diagnostics")),
+    };
     std::fs::create_dir_all(&diag_dir).map_err(|e| e.to_string())?;
 
     let json_path = diag_dir.join(format!("{file_prefix}.diag.json"));
@@ -114,7 +144,7 @@ pub fn write_debug_capture_bundle(
     let mut full_log = clipboard.clone();
     let _ = writeln!(
         full_log,
-        "\n--- Recent GPIB Bus Frames ({} recorded) ---",
+        "\n--- Recent I/O Stream Frames ({} recorded) ---",
         recent_slice.len()
     );
     let human_tail = recent_slice.len().saturating_sub(250);
@@ -136,7 +166,7 @@ pub fn write_debug_capture_bundle(
     if !recent_slice[tail_clip..].is_empty() {
         let _ = writeln!(
             clipboard,
-            "Last {} GPIB frames:",
+            "Last {} I/O frames:",
             recent_slice[tail_clip..].len()
         );
         for ev in &recent_slice[tail_clip..] {

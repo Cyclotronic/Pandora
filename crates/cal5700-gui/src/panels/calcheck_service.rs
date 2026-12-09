@@ -382,71 +382,74 @@ impl ServiceFunctionsPanel {
             ui.add_space(4.0);
 
             let filt = self.constant_filter.trim().to_ascii_uppercase();
-            Plot::new("service_calcheck_drift_plot")
-                .height(210.0)
-                .legend(Legend::default())
-                .show_grid([true, true])
-                .x_axis_label("CalCheck Run / Constant Index")
-                .y_axis_label("Shift (ppm / % Spec)")
-                .show(ui, |plot_ui| {
-                    plot_ui.hline(
-                        HLine::new(0.0)
-                            .color(pal.border_strong)
-                            .style(LineStyle::Dashed { length: 5.0 }),
-                    );
-                    if !self.history_rows.is_empty() {
-                        let mut timestamps: Vec<String> = Vec::new();
-                        for r in &self.history_rows {
-                            if !timestamps.contains(&r.captured_at_utc) {
-                                timestamps.push(r.captured_at_utc.clone());
-                            }
-                        }
-                        if timestamps.len() >= 2 {
-                            let mut by_const: BTreeMap<String, Vec<[f64; 2]>> = BTreeMap::new();
+            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                Plot::new("service_calcheck_drift_plot")
+                    .height(210.0)
+                    .legend(Legend::default())
+                    .show_grid([false, false])
+                    .x_axis_label("CalCheck Run / Constant Index")
+                    .y_axis_label("Shift (ppm / % Spec)")
+                    .show(ui, |plot_ui| {
+                        draw_subtle_grid_marks(plot_ui);
+                        plot_ui.hline(
+                            HLine::new(0.0)
+                                .color(pal.border_strong)
+                                .style(LineStyle::Dashed { length: 5.0 }),
+                        );
+                        if !self.history_rows.is_empty() {
+                            let mut timestamps: Vec<String> = Vec::new();
                             for r in &self.history_rows {
-                                if !filt.is_empty()
-                                    && !r.constant_or_range.to_ascii_uppercase().contains(&filt)
-                                {
-                                    continue;
-                                }
-                                if let Some(ti) =
-                                    timestamps.iter().position(|t| t == &r.captured_at_utc)
-                                {
-                                    by_const
-                                        .entry(r.constant_or_range.clone())
-                                        .or_default()
-                                        .push([(ti + 1) as f64, r.shift_ppm_or_val]);
+                                if !timestamps.contains(&r.captured_at_utc) {
+                                    timestamps.push(r.captured_at_utc.clone());
                                 }
                             }
-                            for (name, pts) in by_const.into_iter().take(16) {
-                                plot_ui.line(Line::new(pts.clone()).name(&name).width(2.0_f32));
-                                plot_ui.points(Points::new(pts).name(name).radius(4.2_f32));
+                            if timestamps.len() >= 2 {
+                                let mut by_const: BTreeMap<String, Vec<[f64; 2]>> = BTreeMap::new();
+                                for r in &self.history_rows {
+                                    if !filt.is_empty()
+                                        && !r.constant_or_range.to_ascii_uppercase().contains(&filt)
+                                    {
+                                        continue;
+                                    }
+                                    if let Some(ti) =
+                                        timestamps.iter().position(|t| t == &r.captured_at_utc)
+                                    {
+                                        by_const
+                                            .entry(r.constant_or_range.clone())
+                                            .or_default()
+                                            .push([(ti + 1) as f64, r.shift_ppm_or_val]);
+                                    }
+                                }
+                                for (name, pts) in by_const.into_iter().take(16) {
+                                    plot_ui.line(Line::new(pts.clone()).name(&name).width(2.0_f32));
+                                    plot_ui.points(Points::new(pts).name(name).radius(4.2_f32));
+                                }
+                                return;
                             }
-                            return;
                         }
-                    }
 
-                    if let Some(ref cc) = self.last_calcheck {
-                        let bars: Vec<Bar> = cc
-                            .shifts
-                            .iter()
-                            .filter(|s| {
-                                filt.is_empty()
-                                    || s.constant_or_range.to_ascii_uppercase().contains(&filt)
-                            })
-                            .enumerate()
-                            .map(|(i, s)| {
-                                Bar::new((i + 1) as f64, s.shift_ppm_or_val)
-                                    .width(0.62)
-                                    .name(&s.constant_or_range)
-                                    .fill(pal.accent)
-                            })
-                            .collect();
-                        if !bars.is_empty() {
-                            plot_ui.bar_chart(BarChart::new(bars).name("CAL_CHK Shift"));
+                        if let Some(ref cc) = self.last_calcheck {
+                            let bars: Vec<Bar> = cc
+                                .shifts
+                                .iter()
+                                .filter(|s| {
+                                    filt.is_empty()
+                                        || s.constant_or_range.to_ascii_uppercase().contains(&filt)
+                                })
+                                .enumerate()
+                                .map(|(i, s)| {
+                                    Bar::new((i + 1) as f64, s.shift_ppm_or_val)
+                                        .width(0.62)
+                                        .name(&s.constant_or_range)
+                                        .fill(pal.accent)
+                                })
+                                .collect();
+                            if !bars.is_empty() {
+                                plot_ui.bar_chart(BarChart::new(bars).name("CAL_CHK Shift"));
+                            }
                         }
-                    }
-                });
+                    });
+            });
         });
 
         ui.add_space(10.0);
@@ -684,11 +687,14 @@ fn range_presets_for(
             ("2.2 A (1 A FS)", "AC2.2A", 1.0, "A"),
         ],
         (true, "DCV") => &[
-            ("100 mV (R4)", "R4", 0.1, "V"),
-            ("1 V (R5)", "R5", 1.0, "V"),
-            ("10 V (R6)", "R6", 10.0, "V"),
-            ("100 V (R7)", "R7", 100.0, "V"),
-            ("1000 V (R8)", "R8", 1000.0, "V"),
+            ("100 µV", "R1", 100e-6, "V"),
+            ("1 mV", "R2", 1e-3, "V"),
+            ("10 mV", "R3", 10e-3, "V"),
+            ("100 mV", "R4", 0.1, "V"),
+            ("1 V", "R5", 1.0, "V"),
+            ("10 V", "R6", 10.0, "V"),
+            ("100 V", "R7", 100.0, "V"),
+            ("1000 V", "R8", 1000.0, "V"),
         ],
         (true, "ACV") => &[
             ("10 mV (R3)", "R3", 0.01, "V"),
@@ -793,6 +799,30 @@ impl LinearitySweepPanel {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn show_linearity_only(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
+        is_busy: bool,
+        campaign_paused: bool,
+    ) {
+        self.show(
+            ui,
+            pal,
+            config,
+            channels,
+            calibrator_state,
+            meter_state,
+            is_busy,
+            campaign_paused,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -802,6 +832,7 @@ impl LinearitySweepPanel {
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
         is_busy: bool,
+        campaign_paused: bool,
     ) {
         let is_datron = config.calibrator_family.is_datron();
         if is_datron && self.sweep.range_token == "DC11V" {
@@ -851,6 +882,18 @@ impl LinearitySweepPanel {
                     let active = self.sweep.function.eq_ignore_ascii_case(f);
                     if ui.selectable_label(active, f).clicked() {
                         self.apply_function_defaults(f, is_datron);
+                        let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
+                            "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                            "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                            "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                            _ => cal5700_instruments::CalFunction::DcVolts,
+                        };
+                        self.sweep.source_digits =
+                            cal5700_instruments::units::default_source_digits(
+                                is_datron,
+                                cal_fn,
+                                &self.sweep.range_token,
+                            );
                     }
                 }
                 ui.separator();
@@ -871,6 +914,18 @@ impl LinearitySweepPanel {
                                 self.sweep.range_token = tok.to_string();
                                 self.sweep.full_scale_value = fs_v;
                                 self.sweep.unit = u_str.to_string();
+                                let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
+                                    "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                    "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                    "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                    _ => cal5700_instruments::CalFunction::DcVolts,
+                                };
+                                self.sweep.source_digits =
+                                    cal5700_instruments::units::default_source_digits(
+                                        is_datron,
+                                        cal_fn,
+                                        &self.sweep.range_token,
+                                    );
                                 self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
                             }
                         }
@@ -880,11 +935,51 @@ impl LinearitySweepPanel {
                     if is_datron { "Fixed Range" } else { "Range Lock" },
                 );
                 ui.separator();
+                ui.label("DMM Range (Locked):");
+                let cur_dmm = self.sweep.dmm_range_override.map(|v| format!("{v} {}", self.sweep.unit)).unwrap_or_else(|| "Auto-lock from FS".to_string());
+                egui::ComboBox::from_id_salt("lin_dmm_rng_ovr")
+                    .selected_text(cur_dmm)
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.sweep.dmm_range_override, None, "Auto-lock from FS");
+                        if self.sweep.function == "DCV" {
+                            for v in [0.1, 1.0, 10.0, 100.0, 1000.0] {
+                                ui.selectable_value(&mut self.sweep.dmm_range_override, Some(v), format!("{v} V"));
+                            }
+                        } else if self.sweep.function == "ACV" {
+                            for v in [0.1, 1.0, 10.0, 100.0, 700.0] {
+                                ui.selectable_value(&mut self.sweep.dmm_range_override, Some(v), format!("{v} V"));
+                            }
+                        } else {
+                            for v in [1e-4, 1e-3, 0.01, 0.1, 1.0] {
+                                ui.selectable_value(&mut self.sweep.dmm_range_override, Some(v), format!("{v} A"));
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.label("Source Digits:");
+                egui::ComboBox::from_id_salt("lin_src_dig")
+                    .selected_text(format!("{:.1}", self.sweep.source_digits))
+                    .width(55.0)
+                    .show_ui(ui, |ui| {
+                        for d in [4.5_f32, 5.5, 6.5, 7.5, 8.5] {
+                            ui.selectable_value(&mut self.sweep.source_digits, d, format!("{d:.1}"));
+                        }
+                    });
+                ui.separator();
                 ui.label("FS:");
+                let max_fs = match self.sweep.function.as_str() {
+                    "ACV" => 700.0,
+                    "DCI" | "ACI" => 1.05,
+                    _ => 1000.0,
+                };
+                if self.sweep.full_scale_value > max_fs {
+                    self.sweep.full_scale_value = max_fs;
+                }
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.full_scale_value)
                         .speed(0.1)
-                        .range(1e-6..=1100.0)
+                        .range(1e-6..=max_fs)
                         .max_decimals(6),
                 );
                 ui.monospace(&self.sweep.unit);
@@ -1094,6 +1189,9 @@ impl LinearitySweepPanel {
                 if ui.add(stby_btn).clicked() {
                     self.running = false;
                     channels.trigger_emergency_standby();
+                }
+                if ui.button(if campaign_paused { "▶ RESUME" } else { "⏸ PAUSE" }).clicked() {
+                    channels.set_paused(!campaign_paused);
                 }
             });
 
@@ -1486,10 +1584,15 @@ impl LinearitySweepPanel {
                 Color32::from_rgb(244, 114, 182), // Pink (Aux 7)
             ];
 
+            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
             Plot::new(("linearity_inl_sweep_plot", self.reset_bounds_nonce))
                 .height(plot_h)
-                .legend(Legend::default())
-                .show_grid([true, true])
+                .legend(
+                    Legend::default()
+                        .position(egui_plot::Corner::LeftTop)
+                        .background_alpha(0.72),
+                )
+                .show_grid([false, false])
                 .grid_spacing(28.0..=52.0)
                 .include_y(fit_y0)
                 .include_y(fit_y1)
@@ -1498,9 +1601,9 @@ impl LinearitySweepPanel {
                 .allow_boxed_zoom(true)
                 .x_axis_label(x_lbl)
                 .y_axis_label(if self.plot_raw_error_instead_of_inl {
-                    "Raw Error (ppm of FS)"
+                    "Error (ppm FS)"
                 } else {
-                    "Best-Fit INL Residual (ppm of FS)"
+                    "INL (ppm FS)"
                 })
                 .show(ui, |plot_ui| {
                     if plot_ui.response().double_clicked() {
@@ -1648,6 +1751,7 @@ impl LinearitySweepPanel {
                         }
                     }
                 });
+            });
         });
     }
 
@@ -1791,6 +1895,7 @@ impl CalCheckAndLinearityWorkspace {
         meter_state: Option<&Meter3458ALiveState>,
         completed_results: &[RangePointResult],
         is_busy: bool,
+        campaign_paused: bool,
     ) {
         let is_datron = config.calibrator_family.is_datron();
         if is_datron {
@@ -1850,7 +1955,40 @@ impl CalCheckAndLinearityWorkspace {
                 calibrator_state,
                 meter_state,
                 is_busy,
+                campaign_paused,
             );
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_linearity_only(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
+        is_busy: bool,
+        campaign_paused: bool,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("DUT Linearity & AC Flatness Sweep")
+                    .size(21.0)
+                    .strong(),
+            );
+        });
+        ui.add_space(6.0);
+        self.linearity.show(
+            ui,
+            pal,
+            config,
+            channels,
+            calibrator_state,
+            meter_state,
+            is_busy,
+            campaign_paused,
+        );
     }
 }

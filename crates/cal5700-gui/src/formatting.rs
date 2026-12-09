@@ -113,8 +113,8 @@ pub fn format_setpoint(value: f64, base_unit: &str) -> String {
         (value * 1e6, "µ")
     };
 
-    // Trim unnecessary trailing zeros while preserving clean decimals like `1.9 kΩ`
-    let s = format!("{scaled:.4}");
+    // Trim unnecessary trailing zeros while preserving exact non-zero digits (e.g. `10 V` vs `10.000001 V`)
+    let s = format!("{scaled:.8}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
     format!("{trimmed} {prefix}{u}")
 }

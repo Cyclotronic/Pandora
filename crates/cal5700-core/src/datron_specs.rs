@@ -253,7 +253,7 @@ fn dcv_spec(model: DatronModel, mag_v: f64) -> Option<ThreeIntervalSpec> {
             if mag_v <= 0.200_001 {
                 // R1..R4: 100 µV .. 100 mV (up to 200 mV overrange)
                 Some(ThreeIntervalSpec::new(
-                    2.0, 0.3e-6, 3.0, 0.4e-6, 6.0, 0.5e-6,
+                    0.4, 0.3e-6, 3.0, 0.4e-6, 7.0, 0.5e-6,
                 ))
             } else if mag_v <= 2.000_001 {
                 // R5: 1 V range
@@ -580,11 +580,14 @@ pub fn generate_datron_verification_table(
     // ------------------------------------------------------------------------
     if has_dcv {
         let dcv_ranges: &[(u8, &str, f64, bool)] = &[
-            (4, "100 mV (R4)", 100.0e-3, false),
-            (5, "1 V (R5)", 1.0, true),
-            (6, "10 V (R6)", 10.0, true),
-            (7, "100 V (R7)", 100.0, true),
-            (8, "1000 V (R8)", 1000.0, true),
+            (1, "100 µV", 100.0e-6, false),
+            (2, "1 mV", 1.0e-3, false),
+            (3, "10 mV", 10.0e-3, false),
+            (4, "100 mV", 100.0e-3, false),
+            (5, "1 V", 1.0, true),
+            (6, "10 V", 10.0, true),
+            (7, "100 V", 100.0, true),
+            (8, "1000 V", 1000.0, true),
         ];
         for &(r, label, fs, rem_sense) in dcv_ranges {
             if r == 8 && !has_hv {
@@ -696,17 +699,17 @@ pub fn generate_datron_verification_table(
     // ------------------------------------------------------------------------
     if has_acv {
         let acv_matrix: &[(u8, &str, f64, &[f64])] = &[
-            (3, "10 mV (R3)", 10.0e-3, &[40.0, 1_000.0, 50_000.0]),
-            (4, "100 mV (R4)", 100.0e-3, &[40.0, 1_000.0, 100_000.0]),
+            (3, "10 mV", 10.0e-3, &[40.0, 1_000.0, 50_000.0]),
+            (4, "100 mV", 100.0e-3, &[40.0, 1_000.0, 100_000.0]),
             (
                 5,
-                "1 V (R5)",
+                "1 V",
                 1.0,
                 &[40.0, 1_000.0, 20_000.0, 100_000.0, 1_000_000.0],
             ),
             (
                 6,
-                "10 V (R6)",
+                "10 V",
                 10.0,
                 &[
                     40.0,
@@ -718,14 +721,9 @@ pub fn generate_datron_verification_table(
                     1_000_000.0,
                 ],
             ),
-            (
-                7,
-                "100 V (R7)",
-                100.0,
-                &[40.0, 1_000.0, 20_000.0, 100_000.0],
-            ),
-            (8, "1000 V (R8)", 700.0, &[40.0, 1_000.0]),
-            (8, "1000 V (R8)", 1000.0, &[1_000.0]),
+            (7, "100 V", 100.0, &[40.0, 1_000.0, 20_000.0, 100_000.0]),
+            (8, "1000 V", 700.0, &[40.0, 1_000.0]),
+            (8, "1000 V", 1000.0, &[1_000.0]),
         ];
 
         for &(r, label, volts, freqs) in acv_matrix {
@@ -771,14 +769,14 @@ pub fn generate_datron_verification_table(
     // ------------------------------------------------------------------------
     if has_curr {
         let mut curr_ranges: Vec<(u8, &str, f64)> = vec![
-            (1, "100 µA (R1)", 100.0e-6),
-            (2, "1 mA (R2)", 1.0e-3),
-            (3, "10 mA (R3)", 10.0e-3),
-            (4, "100 mA (R4)", 100.0e-3),
-            (5, "1 A (R5)", 1.0),
+            (1, "100 µA", 100.0e-6),
+            (2, "1 mA", 1.0e-3),
+            (3, "10 mA", 10.0e-3),
+            (4, "100 mA", 100.0e-3),
+            (5, "1 A", 1.0),
         ];
         if has_10a {
-            curr_ranges.push((6, "10 A (R6)", 10.0));
+            curr_ranges.push((6, "10 A", 10.0));
         }
 
         // DCI ascending: 100 µA -> 1 A (-> 10 A)
@@ -1237,6 +1235,22 @@ mod tests {
         assert!(ver
             .iter()
             .any(|p| p.lead_setup == DatronLeadSetup::Rs3CurrentTerminals));
+
+        // Verify low-voltage DCV ranges R1 (100 µV), R2 (1 mV), R3 (10 mV), R4 (100 mV) use S0 local sense
+        for (rc, expected_v) in [(1u8, 100.0e-6), (2, 1.0e-3), (3, 10.0e-3), (4, 100.0e-3)] {
+            let low_pt = ver
+                .iter()
+                .find(|p| {
+                    p.cal_function == CalFunction::DcVolts
+                        && p.range_code == rc
+                        && (p.nominal_value - expected_v).abs() < 1e-12
+                })
+                .unwrap_or_else(|| panic!("Missing Datron DCV range R{rc} ({expected_v} V)"));
+            assert!(
+                !low_pt.remote_sense,
+                "Datron DCV R{rc} must enforce S0= local sense"
+            );
+        }
 
         // Verify strictly ascending DCI (`100 µA -> 1 A`) and ACI (`100 µA -> 1 A`) order
         let dci_amps: Vec<f64> = ver

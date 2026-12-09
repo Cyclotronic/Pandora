@@ -62,6 +62,8 @@ pub enum CalibratorModel {
     Fluke5700A,
     Fluke5720A,
     Fluke5730A,
+    Datron4808,
+    Datron4708,
 }
 
 /// Primary electrical function active on the calibrator or reference DMM.
@@ -131,6 +133,14 @@ pub struct Meter3458ALiveState {
     pub rolling_mean: Option<f64>,
     pub rolling_stdev: Option<f64>,
     pub spread_ppm: Option<f64>,
+    #[serde(default)]
+    pub rolling_median: Option<f64>,
+    #[serde(default)]
+    pub rolling_min: Option<f64>,
+    #[serde(default)]
+    pub rolling_max: Option<f64>,
+    #[serde(default)]
+    pub measured_sample_ms: Option<f64>,
     pub internal_temp_c: Option<f64>,
     pub last_acal_temp_c: Option<f64>,
 }

@@ -77,15 +77,14 @@ impl Palette {
             },
             ThemeMode::Light => Self {
                 is_dark: false,
-                // Deep slate-navy command bar even in Light Mode so top chrome never washes out!
-                top_bar_bg: Color32::from_rgb(15, 23, 42),
-                top_bar_border: Color32::from_rgb(51, 65, 85),
+                top_bar_bg: Color32::from_rgb(241, 245, 249),
+                top_bar_border: Color32::from_rgb(148, 163, 184),
                 // Cool steel-slate canvas (#CFD8E4) so bordered white (#FFFFFF) cards stand out sharply!
                 app_bg: Color32::from_rgb(207, 216, 228),
                 rail_bg: Color32::from_rgb(222, 230, 241),
                 card_bg: Color32::from_rgb(255, 255, 255),
                 card_alt_bg: Color32::from_rgb(238, 243, 249),
-                readout_bg: Color32::from_rgb(13, 19, 31),
+                readout_bg: Color32::from_rgb(248, 250, 252),
                 plot_bg: Color32::from_rgb(255, 255, 255),
                 plot_grid: Color32::from_rgb(233, 237, 244), // Subtle grid ~10% step below white plot_bg
                 cyan: Color32::from_rgb(2, 132, 199),
@@ -96,8 +95,8 @@ impl Palette {
                 text_muted: Color32::from_rgb(71, 85, 105),
                 accent: Color32::from_rgb(2, 106, 199),
                 accent_soft_bg: Color32::from_rgb(214, 234, 253),
-                source_digits: Color32::from_rgb(251, 191, 36),
-                meter_digits: Color32::from_rgb(74, 232, 248),
+                source_digits: Color32::from_rgb(180, 83, 9),
+                meter_digits: Color32::from_rgb(3, 105, 161),
                 good: Color32::from_rgb(5, 122, 85), // Deep emerald
                 pass: Color32::from_rgb(2, 106, 199), // Deep sapphire blue (CVD-distinct from emerald!)
                 weak: Color32::from_rgb(180, 83, 9),  // Ochre amber
@@ -147,7 +146,7 @@ impl Palette {
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
-    ctx.set_zoom_factor(zoom.clamp(0.85, 1.50));
+    ctx.set_zoom_factor(zoom.clamp(0.75, 2.25));
     let pal = Palette::for_mode(mode);
 
     let mut style = (*ctx.style()).clone();
@@ -174,7 +173,14 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.spacing.scroll.floating = false;
     style.spacing.scroll.bar_width = 14.0;
-    style.spacing.scroll.handle_min_length = 38.0;
+    style.spacing.scroll.handle_min_length = 40.0;
+    style.spacing.scroll.foreground_color = true;
+    style.spacing.scroll.dormant_background_opacity = 0.55;
+    style.spacing.scroll.active_background_opacity = 0.75;
+    style.spacing.scroll.interact_background_opacity = 0.85;
+    style.spacing.scroll.dormant_handle_opacity = 0.82;
+    style.spacing.scroll.active_handle_opacity = 0.95;
+    style.spacing.scroll.interact_handle_opacity = 1.0;
 
     style.spacing.item_spacing = egui::vec2(9.0, 7.0);
     style.spacing.button_padding = egui::vec2(11.0, 6.0);
@@ -375,15 +381,18 @@ pub fn time_gradient_color(frac_0_to_1: f32, is_dark: bool) -> Color32 {
     }
 }
 
-/// Pill badge helper for crisp status chips.
+/// Pill badge helper for crisp atomic status chips (never wraps mid-pill inside `horizontal_wrapped`).
 pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::NONE
-        .fill(bg)
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(12.0).strong().color(fg));
-        });
+    let font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let pad = egui::vec2(8.0, 3.0);
+    let desired = galley.size() + pad * 2.0;
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(5), bg);
+        p.galley(rect.min + pad, galley, fg);
+    }
 }
 
 /// Vector glyph styles for external chart legends (rendered outside active plot areas).

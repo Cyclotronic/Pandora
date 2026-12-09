@@ -12,7 +12,10 @@
 //! - Tab 4: Full Log-Log Allan Deviation, Persistent Step-Jump Detector & Expert Metrology Notes.
 
 use crate::app::{Cal5700App, DriftLabSubView};
-use crate::panels::cal72_monitor::Cal72MonitorPanel;
+use crate::panels::cal72_monitor::{
+    constant_unit_suffix, format_abs_value_with_unit, format_abs_y_tick, load_y_mode_state,
+    save_y_mode_state, Cal72MonitorPanel,
+};
 use crate::theme::{
     apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
     begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
@@ -511,24 +514,118 @@ impl Cal72AnalyzerPanel {
 
             ui.add_space(4.0);
 
-            // Row 3: Independent X & Y Scale Presets + Custom X/Y Bounds + Mouse-Wheel Guide
+            // Row 3: Y Mode + Independent X & Y Scale Presets + Fixed Y Span + Custom X/Y Bounds
+            let mut y_mode = load_y_mode_state(ui.ctx());
+            let unit_suffix = constant_unit_suffix(&deep.active_constant_key);
+            let ref_c0 = deep
+                .points
+                .first()
+                .map(|p| {
+                    let denom = 1.0 + p.raw_ppm * 1e-6;
+                    if denom.abs() > 1e-12 {
+                        p.cal72 / denom
+                    } else {
+                        p.cal72
+                    }
+                })
+                .filter(|v| v.abs() > 1e-15)
+                .unwrap_or(1.0);
+            if y_mode.last_abs_key != deep.active_constant_key {
+                y_mode.last_abs_key = deep.active_constant_key.clone();
+                y_mode.fixed_span_abs = (ref_c0.abs() * 2e-6).max(1e-9);
+            }
+
             ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Y Mode:").strong());
+                if ui
+                    .selectable_value(&mut y_mode.absolute_mode, false, "Δ ppm")
+                    .changed()
+                {
+                    app.cal72_custom_y_enabled = false;
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+                if ui
+                    .selectable_value(&mut y_mode.absolute_mode, true, "Absolute Value")
+                    .changed()
+                {
+                    app.cal72_custom_y_enabled = false;
+                    app.cal72_y_scale_preset = None;
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+
+                ui.separator();
                 ui.label(RichText::new("X / Y Scale:").strong());
                 let is_auto = app.cal72_y_scale_preset.is_none()
                     && !app.cal72_custom_y_enabled
-                    && !app.cal72_custom_x_enabled;
+                    && !app.cal72_custom_x_enabled
+                    && !y_mode.fixed_span_enabled;
                 if ui.selectable_label(is_auto, "Auto-Fit").clicked() {
+                    y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
 
-                for &sp in &[0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0] {
-                    let active = !app.cal72_custom_y_enabled
-                        && app.cal72_y_scale_preset.is_some_and(|v| (v - sp).abs() < 1e-4);
-                    if ui.selectable_label(active, format!("±{sp} ppm")).clicked() {
+                if !y_mode.absolute_mode {
+                    for &sp in &[0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0] {
+                        let active = !app.cal72_custom_y_enabled
+                            && !y_mode.fixed_span_enabled
+                            && app.cal72_y_scale_preset.is_some_and(|v| (v - sp).abs() < 1e-4);
+                        if ui.selectable_label(active, format!("±{sp} ppm")).clicked() {
+                            y_mode.fixed_span_enabled = false;
+                            app.cal72_custom_y_enabled = false;
+                            app.cal72_y_scale_preset = Some(sp);
+                            app.cal72_plot_bounds_nonce =
+                                app.cal72_plot_bounds_nonce.wrapping_add(1);
+                        }
+                    }
+                }
+
+                if ui
+                    .checkbox(&mut y_mode.fixed_span_enabled, "Fixed Y Span:")
+                    .changed()
+                {
+                    if y_mode.fixed_span_enabled {
                         app.cal72_custom_y_enabled = false;
-                        app.cal72_y_scale_preset = Some(sp);
+                        app.cal72_y_scale_preset = None;
+                    }
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+                if y_mode.absolute_mode {
+                    let abs_suffix = if unit_suffix.is_empty() {
+                        " ±abs".to_string()
+                    } else {
+                        format!(" ±{}", unit_suffix.trim())
+                    };
+                    let abs_speed = (ref_c0.abs() * 1e-7).max(1e-9);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut y_mode.fixed_span_abs)
+                                .speed(abs_speed)
+                                .range(1e-12..=1e12)
+                                .max_decimals(9)
+                                .prefix("±")
+                                .suffix(abs_suffix),
+                        )
+                        .changed()
+                    {
+                        y_mode.fixed_span_enabled = true;
+                        app.cal72_custom_y_enabled = false;
                         app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
                     }
+                } else if ui
+                    .add(
+                        egui::DragValue::new(&mut y_mode.fixed_span_ppm)
+                            .speed(0.05)
+                            .range(0.001..=10000.0)
+                            .fixed_decimals(3)
+                            .prefix("±")
+                            .suffix(" ppm"),
+                    )
+                    .changed()
+                {
+                    y_mode.fixed_span_enabled = true;
+                    app.cal72_custom_y_enabled = false;
+                    app.cal72_y_scale_preset = None;
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
                 }
 
                 if ui
@@ -537,20 +634,27 @@ impl Cal72AnalyzerPanel {
                 {
                     if app.cal72_custom_y_enabled {
                         app.cal72_y_scale_preset = None;
+                        y_mode.fixed_span_enabled = false;
                     }
                     app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
                 }
                 if app.cal72_custom_y_enabled {
+                    let y_speed = if y_mode.absolute_mode {
+                        (ref_c0.abs() * 1e-7).max(1e-9)
+                    } else {
+                        0.05
+                    };
+                    let y_decs = if y_mode.absolute_mode { 8 } else { 2 };
                     let y1 = ui.add(
                         egui::DragValue::new(&mut app.cal72_custom_y_min)
-                            .speed(0.05)
-                            .fixed_decimals(2)
+                            .speed(y_speed)
+                            .fixed_decimals(y_decs)
                             .prefix("min "),
                     );
                     let y2 = ui.add(
                         egui::DragValue::new(&mut app.cal72_custom_y_max)
-                            .speed(0.05)
-                            .fixed_decimals(2)
+                            .speed(y_speed)
+                            .fixed_decimals(y_decs)
                             .prefix("max "),
                     );
                     if y1.changed() || y2.changed() {
@@ -588,6 +692,7 @@ impl Cal72AnalyzerPanel {
                 }
 
                 if ui.small_button("Reset Zoom").clicked() {
+                    y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
                 ui.label(
@@ -598,6 +703,7 @@ impl Cal72AnalyzerPanel {
                     .color(pal.text_muted),
                 );
             });
+            save_y_mode_state(ui.ctx(), y_mode);
         });
     }
 
@@ -805,15 +911,77 @@ impl Cal72AnalyzerPanel {
             .max(x0 + 0.05);
         let x1_padded = x1 + (x1 - x0).max(0.05) * 0.02;
 
-        let mut min_y = -0.25_f64;
-        let mut max_y = 0.25_f64;
+        let y_mode = load_y_mode_state(ui.ctx());
+        let unit_suffix = constant_unit_suffix(&deep.active_constant_key);
+        let c0_base = deep
+            .points
+            .first()
+            .map(|p| {
+                let denom = 1.0 + p.raw_ppm * 1e-6;
+                if denom.abs() > 1e-12 {
+                    p.cal72 / denom
+                } else {
+                    p.cal72
+                }
+            })
+            .filter(|v| v.abs() > 1e-15)
+            .unwrap_or(1.0);
+        let show_ltz_on_tl = !y_mode.absolute_mode || deep.active_constant_key == "CAL2";
+
+        let mut min_y = if y_mode.absolute_mode {
+            f64::INFINITY
+        } else {
+            -0.25_f64
+        };
+        let mut max_y = if y_mode.absolute_mode {
+            f64::NEG_INFINITY
+        } else {
+            0.25_f64
+        };
         for p in &deep.points {
-            let ltz_v = p.ltz_shift_ppm.unwrap_or(0.0);
-            min_y = min_y.min(p.raw_ppm).min(p.temp_normalized_ppm).min(ltz_v);
-            max_y = max_y.max(p.raw_ppm).max(p.temp_normalized_ppm).max(ltz_v);
+            let y_raw = if y_mode.absolute_mode {
+                p.cal72
+            } else {
+                p.raw_ppm
+            };
+            let y_norm = if y_mode.absolute_mode {
+                c0_base * (1.0 + p.temp_normalized_ppm * 1e-6)
+            } else {
+                p.temp_normalized_ppm
+            };
+            min_y = min_y.min(y_raw).min(y_norm);
+            max_y = max_y.max(y_raw).max(y_norm);
+            if show_ltz_on_tl && !y_mode.absolute_mode {
+                let ltz_v = p.ltz_shift_ppm.unwrap_or(0.0);
+                min_y = min_y.min(ltz_v);
+                max_y = max_y.max(ltz_v);
+            }
         }
-        let pad_y = ((max_y - min_y) * 0.14).max(0.08);
+        if !min_y.is_finite() || !max_y.is_finite() {
+            min_y = c0_base * (1.0 - 0.25e-6);
+            max_y = c0_base * (1.0 + 0.25e-6);
+        }
+        let pad_y = if y_mode.absolute_mode {
+            ((max_y - min_y) * 0.14).max(c0_base.abs() * 0.08e-6)
+        } else {
+            ((max_y - min_y) * 0.14).max(0.08)
+        };
         let fallback_y = (min_y - pad_y, max_y + pad_y);
+        let center_y = (min_y + max_y) * 0.5;
+        let tl_preset_y = if app.cal72_custom_y_enabled {
+            Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
+        } else if y_mode.fixed_span_enabled {
+            let sp = if y_mode.absolute_mode {
+                y_mode.fixed_span_abs.max(1e-12)
+            } else {
+                y_mode.fixed_span_ppm.max(1e-6)
+            };
+            Some((center_y - sp, center_y + sp))
+        } else if !y_mode.absolute_mode {
+            preset_y
+        } else {
+            None
+        };
 
         // Dynamic full-viewport chart sizing across both rows of the 2x2 grid (or 1x4 stack below 1000 px)
         let avail_h = (ui.clip_rect().bottom() - ui.cursor().top())
@@ -858,11 +1026,12 @@ impl Cal72AnalyzerPanel {
                         (LegendGlyph::OpenCircle(raw_col), "Uncorrected Raw".into()),
                         (LegendGlyph::FilledTriangle(green_tri), corr_leg),
                     ];
-                    let has_ltz_trace = deep
-                        .points
-                        .iter()
-                        .any(|p| p.ltz_shift_ppm.unwrap_or(0.0).abs() > 1e-6)
-                        || !deep.ltz_ext_cal_points.is_empty();
+                    let has_ltz_trace = show_ltz_on_tl
+                        && (deep
+                            .points
+                            .iter()
+                            .any(|p| p.ltz_shift_ppm.unwrap_or(0.0).abs() > 1e-6)
+                            || !deep.ltz_ext_cal_points.is_empty());
                     if has_ltz_trace {
                         let ltz_s = deep
                             .ltz_drift_ppm_per_year
@@ -877,196 +1046,251 @@ impl Cal72AnalyzerPanel {
                     let raw_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .map(|p| [(p.hours / 24.0).max(0.0), p.raw_ppm])
+                        .map(|p| {
+                            let y = if y_mode.absolute_mode {
+                                p.cal72
+                            } else {
+                                p.raw_ppm
+                            };
+                            [(p.hours / 24.0).max(0.0), y]
+                        })
                         .collect();
                     let corr_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .map(|p| [(p.hours / 24.0).max(0.0), p.temp_normalized_ppm])
+                        .map(|p| {
+                            let y = if y_mode.absolute_mode {
+                                c0_base * (1.0 + p.temp_normalized_ppm * 1e-6)
+                            } else {
+                                p.temp_normalized_ppm
+                            };
+                            [(p.hours / 24.0).max(0.0), y]
+                        })
                         .collect();
-                    let ltz_pts: Vec<[f64; 2]> = deep
-                        .points
-                        .iter()
-                        .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.ltz_shift_ppm?]))
-                        .collect();
+                    let ltz_pts: Vec<[f64; 2]> = if show_ltz_on_tl {
+                        deep.points
+                            .iter()
+                            .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.ltz_shift_ppm?]))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     let iso_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
                         .filter(|p| p.is_iso_matched)
-                        .map(|p| [(p.hours / 24.0).max(0.0), p.temp_normalized_ppm])
+                        .map(|p| {
+                            let y = if y_mode.absolute_mode {
+                                c0_base * (1.0 + p.temp_normalized_ppm * 1e-6)
+                            } else {
+                                p.temp_normalized_ppm
+                            };
+                            [(p.hours / 24.0).max(0.0), y]
+                        })
                         .collect();
 
+                    let tl_y_lbl = if y_mode.absolute_mode {
+                        if unit_suffix.is_empty() {
+                            format!("{const_short} Value")
+                        } else {
+                            format!("{const_short} ({})", unit_suffix.trim())
+                        }
+                    } else {
+                        format!("{const_short} Δ (ppm)")
+                    };
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                        interactive_plot("xdevs_2x2_tl_stability", nonce)
+                        let mut plt = interactive_plot("xdevs_2x2_tl_stability", nonce)
                             .height(row_plot_h)
                             .grid_spacing(18.0..=42.0)
-                            .y_axis_min_width(52.0)
+                            .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
                             .link_axis(x_link, [true, false])
                             .x_axis_label("Elapsed Time (Days)")
-                            .y_axis_label(format!("{const_short} Δ (ppm)"))
-                            .show(ui, |plot_ui| {
-                                apply_time_plot_zoom_and_bounds(
-                                    plot_ui,
-                                    "xdevs_2x2_tl_stability",
-                                    nonce,
-                                    (x0, x1_padded),
-                                    fallback_y,
-                                    preset_x,
-                                    preset_y,
+                            .y_axis_label(tl_y_lbl);
+                        if y_mode.absolute_mode {
+                            plt = plt.y_axis_formatter(format_abs_y_tick);
+                        }
+                        plt.show(ui, |plot_ui| {
+                            apply_time_plot_zoom_and_bounds(
+                                plot_ui,
+                                "xdevs_2x2_tl_stability",
+                                nonce,
+                                (x0, x1_padded),
+                                fallback_y,
+                                preset_x,
+                                tl_preset_y,
+                            );
+                            let baseline_y = if y_mode.absolute_mode { c0_base } else { 0.0 };
+                            plot_ui.hline(
+                                HLine::new(baseline_y)
+                                    .color(pal.border_strong)
+                                    .style(LineStyle::Dashed { length: 4.0 }),
+                            );
+
+                            if show_sn18a_cone && x1 > x0 {
+                                let y0 = corr_pts.first().map(|p| p[1]).unwrap_or(baseline_y);
+                                let bound_ppm = drift_limit_ppm_day * (x1 - x0);
+                                let bound = if y_mode.absolute_mode {
+                                    c0_base.abs() * (bound_ppm * 1e-6)
+                                } else {
+                                    bound_ppm
+                                };
+                                plot_ui.polygon(
+                                    Polygon::new(PlotPoints::from(vec![
+                                        [x0, y0],
+                                        [x1, y0 + bound],
+                                        [x1, y0 - bound],
+                                    ]))
+                                    .fill_color(pal.bad.gamma_multiply(if pal.is_dark {
+                                        0.08
+                                    } else {
+                                        0.06
+                                    }))
+                                    .stroke(egui::Stroke::NONE),
                                 );
-                                plot_ui.hline(
-                                    HLine::new(0.0)
-                                        .color(pal.border_strong)
-                                        .style(LineStyle::Dashed { length: 4.0 }),
+                                plot_ui.line(
+                                    Line::new(vec![[x0, y0], [x1, y0 + bound]])
+                                        .color(pal.bad)
+                                        .width(1.2_f32)
+                                        .style(LineStyle::Dotted { spacing: 5.0 }),
                                 );
+                                plot_ui.line(
+                                    Line::new(vec![[x0, y0], [x1, y0 - bound]])
+                                        .color(pal.bad)
+                                        .width(1.2_f32)
+                                        .style(LineStyle::Dotted { spacing: 5.0 }),
+                                );
+                            }
 
-                                if show_sn18a_cone && x1 > x0 {
-                                    let y0 = corr_pts.first().map(|p| p[1]).unwrap_or(0.0);
-                                    let bound = drift_limit_ppm_day * (x1 - x0);
-                                    plot_ui.polygon(
-                                        Polygon::new(PlotPoints::from(vec![
-                                            [x0, y0],
-                                            [x1, y0 + bound],
-                                            [x1, y0 - bound],
-                                        ]))
-                                        .fill_color(pal.bad.gamma_multiply(if pal.is_dark {
-                                            0.08
-                                        } else {
-                                            0.06
-                                        }))
-                                        .stroke(egui::Stroke::NONE),
-                                    );
+                            // 1. Uncorrected Raw (open circles + subtle connecting line)
+                            if !raw_pts.is_empty() {
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(&raw_pts, 400))
+                                        .name("Uncorrected Raw")
+                                        .color(raw_col.gamma_multiply(0.55))
+                                        .width(1.2_f32),
+                                );
+                                let stride = (raw_pts.len() / 160).max(1);
+                                let raw_markers: Vec<[f64; 2]> =
+                                    raw_pts.iter().step_by(stride).copied().collect();
+                                plot_ui.points(
+                                    Points::new(raw_markers)
+                                        .name("Uncorrected Raw")
+                                        .color(raw_col)
+                                        .filled(false)
+                                        .radius(3.8_f32)
+                                        .shape(MarkerShape::Circle),
+                                );
+                            }
+
+                            // 2. Temp + LTZ-Corrected (green triangles + connecting trace; TC corr line omitted per #575)
+                            if !corr_pts.is_empty() {
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(&corr_pts, 400))
+                                        .name("Temp-Corrected")
+                                        .color(green_tri.gamma_multiply(0.75))
+                                        .width(1.5_f32),
+                                );
+                                let stride = (corr_pts.len() / 160).max(1);
+                                let tri_markers: Vec<[f64; 2]> =
+                                    corr_pts.iter().step_by(stride).copied().collect();
+                                plot_ui.points(
+                                    Points::new(tri_markers)
+                                        .name("Temp-Corrected")
+                                        .color(green_tri)
+                                        .radius(4.6_f32)
+                                        .shape(MarkerShape::Up),
+                                );
+                            }
+
+                            // 3. LTZ1000 A9 Reference Stability (red diamonds + dotted linear trend)
+                            if has_ltz_trace {
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(&ltz_pts, 300))
+                                        .name("LTZ1000 CAL? 2,1")
+                                        .color(red_ltz.gamma_multiply(0.55))
+                                        .width(1.2_f32),
+                                );
+                                let ext_diamonds: Vec<[f64; 2]> =
+                                    if !deep.ltz_ext_cal_points.is_empty() {
+                                        deep.ltz_ext_cal_points
+                                            .iter()
+                                            .map(|&(h, v)| [(h / 24.0).max(0.0), v])
+                                            .collect()
+                                    } else {
+                                        let st = (ltz_pts.len() / 40).max(1);
+                                        ltz_pts.iter().step_by(st).copied().collect()
+                                    };
+                                plot_ui.points(
+                                    Points::new(ext_diamonds)
+                                        .name("LTZ1000 Ext Cal")
+                                        .color(red_ltz)
+                                        .radius(5.0_f32)
+                                        .shape(MarkerShape::Diamond),
+                                );
+                                if let (Some(ltz_d), Some(ltz_ic)) =
+                                    (deep.ltz_drift_ppm_per_day, deep.ltz_intercept_ppm)
+                                {
                                     plot_ui.line(
-                                        Line::new(vec![[x0, y0], [x1, y0 + bound]])
-                                            .color(pal.bad)
-                                            .width(1.2_f32)
-                                            .style(LineStyle::Dotted { spacing: 5.0 }),
-                                    );
-                                    plot_ui.line(
-                                        Line::new(vec![[x0, y0], [x1, y0 - bound]])
-                                            .color(pal.bad)
-                                            .width(1.2_f32)
-                                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                                        Line::new(vec![
+                                            [x0, ltz_ic + ltz_d * x0],
+                                            [x1, ltz_ic + ltz_d * x1],
+                                        ])
+                                        .name("LTZ1000 Trend")
+                                        .color(red_ltz)
+                                        .width(1.8_f32)
+                                        .style(LineStyle::Dotted { spacing: 4.5 }),
                                     );
                                 }
+                            }
 
-                                // 1. Uncorrected Raw (open circles + subtle connecting line)
-                                if !raw_pts.is_empty() {
-                                    plot_ui.line(
-                                        Line::new(decimate_minmax_pts(&raw_pts, 400))
-                                            .name("Uncorrected Raw")
-                                            .color(raw_col.gamma_multiply(0.55))
-                                            .width(1.2_f32),
-                                    );
-                                    let stride = (raw_pts.len() / 160).max(1);
-                                    let raw_markers: Vec<[f64; 2]> =
-                                        raw_pts.iter().step_by(stride).copied().collect();
-                                    plot_ui.points(
-                                        Points::new(raw_markers)
-                                            .name("Uncorrected Raw")
-                                            .color(raw_col)
-                                            .filled(false)
-                                            .radius(3.8_f32)
-                                            .shape(MarkerShape::Circle),
-                                    );
-                                }
+                            if !iso_pts.is_empty() && iso_pts.len() <= 200 {
+                                plot_ui.points(
+                                    Points::new(iso_pts.clone())
+                                        .name("Same-TEMP? Match")
+                                        .color(gold_iso)
+                                        .filled(false)
+                                        .radius(5.4_f32)
+                                        .shape(MarkerShape::Circle),
+                                );
+                            }
 
-                                // 2. Temp + LTZ-Corrected (green triangles + connecting trace; TC corr line omitted per #575)
-                                if !corr_pts.is_empty() {
-                                    plot_ui.line(
-                                        Line::new(decimate_minmax_pts(&corr_pts, 400))
-                                            .name("Temp-Corrected")
-                                            .color(green_tri.gamma_multiply(0.75))
-                                            .width(1.5_f32),
-                                    );
-                                    let stride = (corr_pts.len() / 160).max(1);
-                                    let tri_markers: Vec<[f64; 2]> =
-                                        corr_pts.iter().step_by(stride).copied().collect();
-                                    plot_ui.points(
-                                        Points::new(tri_markers)
-                                            .name("Temp-Corrected")
-                                            .color(green_tri)
-                                            .radius(4.6_f32)
-                                            .shape(MarkerShape::Up),
-                                    );
-                                }
-
-                                // 3. LTZ1000 A9 Reference Stability (red diamonds + dotted linear trend)
-                                if has_ltz_trace {
-                                    plot_ui.line(
-                                        Line::new(decimate_minmax_pts(&ltz_pts, 300))
-                                            .name("LTZ1000 CAL? 2,1")
-                                            .color(red_ltz.gamma_multiply(0.55))
-                                            .width(1.2_f32),
-                                    );
-                                    let ext_diamonds: Vec<[f64; 2]> =
-                                        if !deep.ltz_ext_cal_points.is_empty() {
-                                            deep.ltz_ext_cal_points
-                                                .iter()
-                                                .map(|&(h, v)| [(h / 24.0).max(0.0), v])
-                                                .collect()
-                                        } else {
-                                            let st = (ltz_pts.len() / 40).max(1);
-                                            ltz_pts.iter().step_by(st).copied().collect()
-                                        };
-                                    plot_ui.points(
-                                        Points::new(ext_diamonds)
-                                            .name("LTZ1000 Ext Cal")
-                                            .color(red_ltz)
-                                            .radius(5.0_f32)
-                                            .shape(MarkerShape::Diamond),
-                                    );
-                                    if let (Some(ltz_d), Some(ltz_ic)) =
-                                        (deep.ltz_drift_ppm_per_day, deep.ltz_intercept_ppm)
-                                    {
-                                        plot_ui.line(
-                                            Line::new(vec![
-                                                [x0, ltz_ic + ltz_d * x0],
-                                                [x1, ltz_ic + ltz_d * x1],
-                                            ])
-                                            .name("LTZ1000 Trend")
-                                            .color(red_ltz)
-                                            .width(1.8_f32)
-                                            .style(LineStyle::Dotted { spacing: 4.5 }),
-                                        );
-                                    }
-                                }
-
-                                if !iso_pts.is_empty() && iso_pts.len() <= 200 {
-                                    plot_ui.points(
-                                        Points::new(iso_pts.clone())
-                                            .name("Same-TEMP? Match")
-                                            .color(gold_iso)
-                                            .filled(false)
-                                            .radius(5.4_f32)
-                                            .shape(MarkerShape::Circle),
-                                    );
-                                }
-
-                                let mut snap_list = vec![
-                                    SnapSeries {
-                                        name: "Temp-Corrected",
-                                        points: &corr_pts,
-                                        color: green_tri,
-                                    },
-                                    SnapSeries {
-                                        name: "Uncorrected Raw",
-                                        points: &raw_pts,
-                                        color: raw_col,
-                                    },
-                                ];
-                                if has_ltz_trace && !ltz_pts.is_empty() {
-                                    snap_list.push(SnapSeries {
-                                        name: "LTZ1000 Ref (CAL? 2,1)",
-                                        points: &ltz_pts,
-                                        color: red_ltz,
-                                    });
-                                }
-                                snap_plot_cursor(plot_ui, pal, &snap_list)
-                            })
+                            let mut snap_list = vec![
+                                SnapSeries {
+                                    name: "Temp-Corrected",
+                                    points: &corr_pts,
+                                    color: green_tri,
+                                },
+                                SnapSeries {
+                                    name: "Uncorrected Raw",
+                                    points: &raw_pts,
+                                    color: raw_col,
+                                },
+                            ];
+                            if has_ltz_trace && !ltz_pts.is_empty() {
+                                snap_list.push(SnapSeries {
+                                    name: "LTZ1000 Ref (CAL? 2,1)",
+                                    points: &ltz_pts,
+                                    color: red_ltz,
+                                });
+                            }
+                            snap_plot_cursor(plot_ui, pal, &snap_list)
+                        })
                     });
                     show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
-                        format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0)
+                        if y_mode.absolute_mode {
+                            let delta_ppm = if c0_base.abs() > 1e-15 {
+                                ((y - c0_base) / c0_base) * 1e6
+                            } else {
+                                0.0
+                            };
+                            format!(
+                                "Day {x:.3} d ({:.1} h)\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
+                                x * 24.0,
+                                format_abs_value_with_unit(y, unit_suffix)
+                            )
+                        } else {
+                            format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0)
+                        }
                     });
                 });
         };

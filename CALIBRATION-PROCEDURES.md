@@ -29,18 +29,20 @@ flowchart TD
 
 ## 2. Phase details
 
-### Phase 0: Warm-up, preflight, and backup
+### Unlocking adjustments and explicit backups (`5. Service & Backups`)
 
 1. Allow both the calibrator and HP 3458A to warm up for at least 2 hours (4
    hours for sub-ppm DCV transfer).
-2. Run read-only preflight queries: `*IDN?`, `*OPT?`, `ISR?`, `FAULT?` /
-   `EXPLAIN?` drain, `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_TEMP? CAL`,
-   `CAL_INTV?`, and `CAL_CONF?`.
-3. Query `TEMP?` on the 3458A. If internal temperature has drifted by `1.0 °C`
-   or more since the last `ACAL`, verify open-terminal wiring first and run
-   `ACAL ALL` (~11–14 min hardware execution; `1200 s` / `20 min` driver
-   timeout) with inputs open.
-4. Capture `CAL_CLST? CAL` and `CAL_CLST? PREV` along with verified setup state (`CAL_INTV?`, `CAL_CONF?`, `EXTSENSE?`, `EXTGUARD?`, `CUR_POST?`) to a SHA-256 verified `.cal5700.json` archive before unlocking calibration writes. (`CAL_SLST?` is only valid after an active calibration shift and is not queried during preflight backup.)
+2. Measurement and verification runs (`Basic Calibration` and `Extended
+   Calibration`) never execute hidden `CAL_CLST?` or `X0..X8` backup dumps and
+   never switch the reference DMM to another electrical function (`OHMF`)
+   mid-protocol.
+3. Capture a `.cal5700.json` EEPROM backup (or Datron `X0..X8` store backup)
+   explicitly from `5. Service & Backups` before performing adjustments.
+4. Adjustment modes in `2. Calibrate & Verify` remain locked in read-only mode
+   until either a verification run completes in the active session or you enter
+   the case-sensitive password `I_am_expert_PPM` in `Adjustment Unlock` (the UI
+   masks this field and does not hint the password on screen).
 
 ### Operation modes in `57xxCal`
 
@@ -126,15 +128,12 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
 
 [1] With `5-Wire Pentahose` (`OUTPUT HI/LO`, `SENSE HI/LO`, and `MFC AUX ->
 3458A AMPS I`) or `6-Wire Hexahose` (adding `MFC V-GUARD` / shield ground to
-`3458A GUARD`) selected, all points up to `200 V` peak (`DCV <= 200 V`, `ACV <=
-140 V` RMS), all 17 `OHM` ranges, and all `DCI`/`ACI` points up to `1.05 A` run
-without changing leads. Setpoints above `100 V` require high-voltage unlock and
-must remain attended by the operator (drop-time `STBY` covers software errors
-and panics, not a killed process or a dead bus link), and
-before any step exceeding `200 V` peak (`AC220V` at `200 V` RMS = `283 V` pk or
-`DC1100V` at `1,000 V` DC) `57xxCal` pauses in `STBY` so you can unplug `3458A
-HI SENSE` and `LO SENSE` (`±200 V` pk rated / `±350 V` pk non-destructive, as
-`5700/5720A SENSE HI` tracks `OUTPUT HI` when `EXTSENSE` is `OFF`).
+`3458A GUARD`) selected, `DCV` points up to `1,000 V` (where `EXTSENSE OFF`
+disconnects sense internally on the calibrator), `ACV <= 140 V` RMS, all 17
+`OHM` ranges, and all `DCI`/`ACI` points up to `1.05 A` run without changing
+leads and without switching the DMM away from the active test function.
+Setpoints above `100 V` require high-voltage unlock and must remain attended by
+the operator.
 [2] Direct 3458A current input (`AMPS I` connected to `MFC AUX`) is limited to
 `1.05 A`; `2 A` verification points require an external precision shunt (`<=
 100 V` burden) read on `DCV` or `ACV`, with an automatic `STBY` lead-transfer

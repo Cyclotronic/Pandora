@@ -179,15 +179,34 @@ impl ResultsPanel {
                 if let Some(env) =
                     cal5700_core::LabEnvSummary::from_results(&app.completed_results)
                 {
-                    draw_pill(
-                        ui,
-                        &format!(
-                            "THP: {:+.2} °C • {:.1}% RH • {:.1} hPa",
-                            env.mean_temp_c, env.mean_rh_pct, env.mean_pressure_hpa
-                        ),
-                        pal.text_primary,
-                        pal.card_alt_bg,
+                    let thp_txt = format!(
+                        "THP {:+.1}°C • {:.0}%RH",
+                        env.mean_temp_c, env.mean_rh_pct
                     );
+                    let font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+                    let galley =
+                        ui.painter()
+                            .layout_no_wrap(thp_txt, font_id, pal.text_primary);
+                    let pad = egui::vec2(8.0, 3.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(galley.size() + pad * 2.0, egui::Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        ui.painter()
+                            .rect_filled(rect, egui::CornerRadius::same(5), pal.card_alt_bg);
+                        ui.painter()
+                            .galley(rect.min + pad, galley, pal.text_primary);
+                    }
+                    let p_note = if env.mean_pressure_hpa > 0.0 {
+                        format!(" • {:.1} hPa", env.mean_pressure_hpa)
+                    } else {
+                        String::new()
+                    };
+                    resp.on_hover_text(format!(
+                        "Mean Ambient THP across {} points: {:+.2} °C • {:.1}% RH{p_note}",
+                        app.completed_results.len(),
+                        env.mean_temp_c,
+                        env.mean_rh_pct,
+                    ));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let pdf_lbl = if any_post {
@@ -322,6 +341,9 @@ impl ResultsPanel {
                 .column(Column::initial(64.0))
                 .column(Column::initial(58.0))
                 .column(Column::initial(64.0))
+                .column(Column::initial(60.0))
+                .column(Column::initial(60.0))
+                .column(Column::initial(70.0))
                 .column(Column::remainder())
                 .header(26.0, |mut header| {
                     for (title, tip) in [
@@ -355,6 +377,9 @@ impl ResultsPanel {
                             "Verdict",
                             "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict (PASS, PASS*, INDET, FAIL*, FAIL, SKIP)",
                         ),
+                        ("Temp (°C)", "Lab ambient temperature"),
+                        ("RH (%)", "Lab relative humidity"),
+                        ("Press (hPa)", "Lab barometric pressure"),
                         ("Flags / Notes", "Settling drift, outliers, rejected samples, and notes"),
                     ] {
                         header.col(|ui| {
@@ -439,6 +464,9 @@ impl ResultsPanel {
                             let _ = grade;
                             draw_pill(ui, verdict.short_label(), Color32::WHITE, pill_col);
                         });
+                        row.col(|ui| { ui.monospace(if let Some(v) = r.env_temp_c { format!("{:.1}", v) } else { "—".to_string() }); });
+                        row.col(|ui| { ui.monospace(if let Some(v) = r.env_rh_pct { format!("{:.1}", v) } else { "—".to_string() }); });
+                        row.col(|ui| { ui.monospace(if let Some(v) = r.env_pressure_hpa { format!("{:.1}", v) } else { "—".to_string() }); });
                         row.col(|ui| {
                             let mut flg = String::new();
                             if stage_stats.is_trending {
@@ -457,7 +485,7 @@ impl ResultsPanel {
                                 ));
                             }
                             if !r.notes.is_empty() {
-                                flg.push_str(&r.notes);
+                                flg.push_str(&r.notes.replace("DC22V", "22 V"));
                             }
                             if flg.is_empty() {
                                 if let Some(t) = tur.filter(|&t| t < 4.0) {

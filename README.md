@@ -9,11 +9,12 @@ standalone tools:
   `SHA-256` calibration EEPROM vault, vector PDF certificates, and GPIB bus
   monitoring for Fluke 5700A, 5720A, and 5730A calibrators (plus 5725A, 5790A,
   and 752A) against an HP, Agilent, or Keysight 3458A (Std / Opt 002 / HFL).
-- `DatronCal`: non-SCPI IEEE-488 ("R2D2") Section 7 multi-range verification,
-  Section 8 range-by-range autocalibration (`W1`, `C0..C5`, `I`), `X0..X8`
-  calibration store vault, two-step high-voltage (`O1=`) sequencing, and DAC
-  linearity sweeps for Datron / Wavetek 4708 and 4808 Autocal Multifunction
-  Standards.
+- `DatronCal`: non-SCPI IEEE-488 ("R2D2") Section 7 multi-range verification
+  (including `100 µV`, `1 mV`, and `10 mV` low DCV ranges `R1..R3`), Section 8
+  range-by-range autocalibration (`W1`, `C0..C5`, `I`), `X0..X8` calibration
+  store vault, two-step high-voltage (`O1=`) sequencing, and source-digit
+  truncated DAC linearity sweeps for Datron / Wavetek 4708 and 4808 Autocal
+  Multifunction Standards.
 - `3458aStudy`: continuous multi-unit HP, Agilent, and Keysight 3458A `CAL? 72`
   and `U180` stability, full `CAL? 1,1..253,1` constant snapshots, temperature
   coefficient, short-term noise, `NPLC` aperture linearity, external log
@@ -93,18 +94,15 @@ manual right inside the application (no external files required; also served in
 printable form at `/help` and documented in
 [docs/WIRING-AND-PROCEDURES-HELP.md](docs/WIRING-AND-PROCEDURES-HELP.md)):
 
-- Hands-free coverage up to `200 V` peak: all `DCV` points up to `200 V`, `ACV`
-  points up to `140 V` RMS (`200 V` peak), all 17 `OHM` ranges (`1 Ω` to
-  `100 MΩ`), and all `DCI` and `ACI` ranges up to `1 A` run continuously with no
-  manual lead swaps.
-- High-voltage steps above `200 V` peak (`200 V` to `600 V` RMS AC and `220 V`
-  to `1,000 V` DC): when `EXTSENSE` is `OFF` on a 5700A or 5720A, `SENSE HI` is
-  internally tied to `OUTPUT HI`, while the 3458A `HI/LO SENSE` terminals are
-  rated to `±200 V` peak (`±350 V` peak non-destructive). `57xxCal`
-  automatically pauses in verified `STBY` before any `> 200 V` peak step,
-  prompts you to unplug `HI SENSE` and `LO SENSE` at the 3458A, and runs a
-  passive `10 kΩ` `OHMF` 4-wire open-sense check plus a low-energy `10 V`
-  continuity check before energizing high voltage.
+- Hands-free `DCV` coverage through `1,000 V`: when `EXTSENSE` is `OFF` on a
+  Fluke 57xx (or `S0=` local sense on a Datron 4708/4808), the calibrator
+  disconnects its sense terminals internally, so `DCV` sequences run
+  continuously through `1,000 V` without unplugging 4-wire sense leads and
+  without switching the 3458A away from `DCV`.
+- `ACV` steps above `200 V` peak (`200 V` to `600 V` RMS AC): `57xxCal` pauses
+  in verified `STBY` before `> 200 V` peak AC steps so you can confirm 2-wire
+  high-voltage routing, without ever switching the DMM to another electrical
+  function mid-protocol.
 - Current above `1.05 A` (`2 A` range): exceeds the 3458A `1 A` fused `AMPS (I)`
   input. Route `MFC AUX` and `OUTPUT LO` through an external 4-terminal current
   shunt (`<= 10 V` burden drop) and connect the shunt potential sense leads to
@@ -338,14 +336,34 @@ linearity methodology.
 
 ## Capabilities
 
-- Obsidian Dark default theme and a High-Contrast Light theme, `90%` to
-  `125%` UI scaling, dual live instrument bezels with grouped engineering or
-  scientific readouts (`+10.000 001 4 V`, `19.000 12 kΩ`, `+100.000 4 µA`),
-  one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
+- Obsidian Dark default theme and a complete High-Contrast Light theme
+  (matching top bar, instrument bezels, and charts), `75%` to `225%` global UI
+  scaling via `Ctrl + Mouse Wheel` (or top-bar `%` preset button), equal-height
+  live instrument bezels showing live programmed calibrator modes (`OPERATE` /
+  `STANDBY`, `2W` / `4W` sense, `INT` / `EXT` guard) and single-line DMM
+  readouts with live `Mean`, `Median`, `Minimum`, `Maximum` statistics and
+  measured per-sample bus timing (`ms/sa`), `PAUSE` / `RESUME` execution
+  control, one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
   disconnect, and an `Esc` / Emergency Standby (`STBY`) control.
-- Dedicated standalone workflows in `57xxCal` (5700A / 5720A / 5730A
-  Calibration, Cal Data Vault, and GPIB monitor) and `3458aStudy` (multi-unit
-  3458A Drift & U180 Lab), each with its own left-rail navigation menu.
+- Dedicated standalone workspaces in `57xxCal` and `DatronCal` (`1. Bench
+  Connection`, `2. Calibrate & Verify`, `3. Results & Plots`, `4. DUT
+  Linearity`, `5. Service & Backups`, `6. I/O Stream Log`, and `7. Web & OS
+  Service`) and `3458aStudy` (`1. Stacked Monitor`, `2. Meters & Schedule`,
+  `3. Tempco & CSV Logs`, `4. I/O Stream Log`, and `5. Web & OS Service`).
+  Adjustment modes that write NVM/EEPROM constants stay locked until a
+  measure-only calibration run completes in the session or the operator enters
+  the case-sensitive unlock password `I_am_expert_PPM` in `Adjustment Unlock`.
+  Constant backups and internal `CAL_CHK` / `*TST?` service runs execute only
+  when explicitly launched from `5. Service & Backups` (never automatically
+  during measurement protocols), with non-invasive IEEE-488 `SPOLL` countdown
+  monitoring (`3600 s` standalone / `5400 s` with `5725A`).
+- JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) uncertainty histogram
+  and probability density curves (`68%`, `95%`, and `99%` coverage intervals)
+  in `3. Results & Plots -> Error vs Spec`, with `.yaml` model export
+  compatible with Sandia Suncal (`https://pypi.org/project/suncal/`, Copyright
+  National Technology & Engineering Solutions of Sandia, LLC (NTESS), GNU
+  GPLv3; external YAML file export only, with no GPLv3 code linked into the MIT
+  binaries).
 - Top-bar `Configuration` menu supporting live System, Web, and PIN settings,
   one-click `Save Configuration Now`, and portable JSON `Export Config Bundle`
   / `Import Config Bundle` files covering bench gateways, 3458A monitor slots
@@ -431,7 +449,7 @@ Cargo writes the compiled release executables to `target/release/57xxCal`,
 
 ## Verification status
 
-Version 0.5.1 passes 140+ automated unit and integration tests covering positive
+Version 0.5.2 passes automated unit and integration tests covering positive
 allowlist write gates across both SCPI/HPL and unchained Datron R2D2 token
 parsers, out-of-band mid-burst Emergency `STBY` / `O0=` cancellation, VXI-11
 15-second post-relay timeout recovery, HP 3458A input-protection envelopes

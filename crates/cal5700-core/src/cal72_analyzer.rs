@@ -2365,6 +2365,9 @@ mod tests {
                 nplc1_vs_100_ppm: Some(0.02),
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -2458,6 +2461,9 @@ mod tests {
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -2539,6 +2545,9 @@ mod tests {
                 nplc1_vs_100_ppm: None,
                 err_codes: "1140:NON_A3_INFO".into(), // Must NOT false-match A3 fault 114!
                 extra_constants: BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -2564,14 +2573,14 @@ mod tests {
     #[test]
     fn wingpib_imported_session_analyzes_iso_thermal_and_projections() {
         let wingpib_csv = "\
-SerialNumber,TESTUNIT01,,,,,,,,,,,,,,,,,
-,,,,,,,,,,,,,,,,,,
+SerialNumber,TESTUNIT01,,,,,,,,,
+,,,,,,,,,
 Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,Days From Day 1,Days From Last,Drift ppm Day 1,Avg ppm/day,Drift ppm Last,Notes
-1,11/25/26,8:00,39.6,1.00168400,39.9994224E+03,7.19786417E+00,0,0,0,0,0,0,0,[AUTO] ACAL DCV,,,,
-2,11/26/26,8:00,40.2,1.00168150,39.9994224E+03,7.19786417E+00,0,0,1.0,1.0,-2.50,2.50,-2.50,[AUTO] ACAL DCV,,,,
-3,11/27/26,8:00,39.6,1.00168000,39.9994224E+03,7.19786417E+00,0,0,2.0,1.0,-3.99,2.00,-1.50,[AUTO] ACAL DCV,,,,
-4,11/28/26,8:00,39.0,1.00167850,39.9994224E+03,7.19786417E+00,0,0,3.0,1.0,-5.49,1.83,-1.50,[AUTO] ACAL DCV,,,,
-5,11/29/26,8:00,39.6,1.00167600,39.9994224E+03,7.19786417E+00,0,0,0,0,0,0,0,[AUTO] ACAL DCV,,,,
+1,11/25/26,8:00,39.6,1.00168400,39.9994224E+03,7.19786417E+00,0,0,0,0,0,0,0,[AUTO] ACAL DCV,,
+2,11/26/26,8:00,40.2,1.00168150,39.9994224E+03,7.19786417E+00,0,0,1.0,1.0,-2.50,2.50,-2.50,[AUTO] ACAL DCV,,
+3,11/27/26,8:00,39.6,1.00168000,39.9994224E+03,7.19786417E+00,0,0,2.0,1.0,-3.99,2.00,-1.50,[AUTO] ACAL DCV,,
+4,11/28/26,8:00,39.0,1.00167850,39.9994224E+03,7.19786417E+00,0,0,3.0,1.0,-5.49,1.83,-1.50,[AUTO] ACAL DCV,,
+5,11/29/26,8:00,39.6,1.00167600,39.9994224E+03,7.19786417E+00,0,0,0,0,0,0,0,[AUTO] ACAL DCV,,
 ";
         let samples = ingest_external_log_str(wingpib_csv, "slot_1").unwrap();
         assert_eq!(samples.len(), 5);
@@ -2661,6 +2670,9 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
+                env_pressure_hpa: None,
+                env_rh_pct: None,
+                env_temp_c: None,
             });
         }
         renormalize_samples(&mut step_samples);
@@ -2731,6 +2743,9 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
                 extra_constants: BTreeMap::from([("CAL78_R10k".to_string(), 1.003_345)]),
+                env_pressure_hpa: None,
+                env_rh_pct: None,
+                env_temp_c: None,
             });
         }
         renormalize_samples(&mut samples);

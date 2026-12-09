@@ -21,10 +21,97 @@ use cal5700_core::{
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon};
+use egui_plot::{GridMark, HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 pub struct Cal72MonitorPanel;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Cal72YModeUiState {
+    pub absolute_mode: bool,
+    pub fixed_span_enabled: bool,
+    pub fixed_span_ppm: f64,
+    pub fixed_span_abs: f64,
+    pub last_abs_key: String,
+    pub thp_submode: usize,
+}
+
+impl Default for Cal72YModeUiState {
+    fn default() -> Self {
+        Self {
+            absolute_mode: false,
+            fixed_span_enabled: false,
+            fixed_span_ppm: 1.0,
+            fixed_span_abs: 0.000_010,
+            last_abs_key: String::new(),
+            thp_submode: 0,
+        }
+    }
+}
+
+pub(crate) fn load_y_mode_state(ctx: &egui::Context) -> Cal72YModeUiState {
+    ctx.data(|d| {
+        d.get_temp::<Cal72YModeUiState>(egui::Id::new("cal72_y_mode_ui_state"))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn save_y_mode_state(ctx: &egui::Context, st: Cal72YModeUiState) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::new("cal72_y_mode_ui_state"), st);
+    });
+}
+
+pub(crate) fn constant_unit_suffix(key: &str) -> &'static str {
+    let trimmed = key.trim();
+    if matches!(trimmed, "CAL2" | "CAL_7V") || trimmed == "CAL2_LTZ" {
+        return " V";
+    }
+    if matches!(trimmed, "CAL1" | "CAL_40K") {
+        return " Ω";
+    }
+    if matches!(
+        trimmed,
+        "CAL176_ACAL_TEMP" | "CAL59_CAL10V_TEMP" | "CAL59_EXT_TEMP"
+    ) {
+        return " °C";
+    }
+    if let Some(rest) = trimmed.strip_prefix("CAL") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(idx) = digits.parse::<u16>() {
+            return match idx {
+                1 => " Ω",
+                2 => " V",
+                59 | 176 => " °C",
+                _ => "",
+            };
+        }
+    }
+    ""
+}
+
+pub(crate) fn format_abs_y_tick(mark: GridMark, range: &RangeInclusive<f64>) -> String {
+    let v = mark.value;
+    let span = (range.end() - range.start()).abs().max(1e-15);
+    if v != 0.0 && (v.abs() >= 1e7 || v.abs() < 1e-4) {
+        return format!("{v:.6E}");
+    }
+    let decimals = ((-span.log10()).ceil() as i32 + 2).clamp(2, 10) as usize;
+    format!("{v:.decimals$}")
+}
+
+pub(crate) fn format_abs_value_with_unit(val: f64, unit_suffix: &str) -> String {
+    if val != 0.0 && (val.abs() >= 1e7 || val.abs() < 1e-4) {
+        format!("{val:.8E}{unit_suffix}")
+    } else if val.abs() >= 1000.0 {
+        format!("{val:.4}{unit_suffix}")
+    } else if val.abs() >= 10.0 {
+        format!("{val:.6}{unit_suffix}")
+    } else {
+        format!("{val:.8}{unit_suffix}")
+    }
+}
 
 const SIM_PROFILES: [(&str, &str); 4] = [
     (
@@ -165,11 +252,6 @@ impl Cal72MonitorPanel {
                 } else {
                     draw_pill(ui, "IDLE", pal.text_secondary, pal.card_alt_bg);
                 }
-                ui.label(
-                    RichText::new(format!("•  {}", app.cal72_status_text))
-                        .size(12.3)
-                        .color(pal.text_secondary),
-                );
             });
             ui.add_space(6.0);
 
@@ -372,33 +454,26 @@ impl Cal72MonitorPanel {
                 );
             });
 
-            ui.add_space(5.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                draw_pill(
-                    ui,
-                    "ALWAYS SAVES ALL 253 CONSTANTS (CAL? 1,1 .. CAL? 253,1)",
-                    Color32::WHITE,
-                    pal.good,
+                ui.label(RichText::new("LAN THP Sensor (Fluke 1620A / DewK / BME280 TCP):").strong());
+                ui.checkbox(&mut app.cal72_thp_sensor.enabled, "Enable");
+                ui.label("Host:");
+                ui.add_enabled(
+                    app.cal72_thp_sensor.enabled,
+                    egui::TextEdit::singleline(&mut app.cal72_thp_sensor.host)
+                        .hint_text("192.0.2.11")
+                        .desired_width(120.0),
+                );
+                ui.label("Port:");
+                ui.add_enabled(
+                    app.cal72_thp_sensor.enabled,
+                    egui::DragValue::new(&mut app.cal72_thp_sensor.port).range(1..=65535),
                 );
                 Self::draw_help_badge(
                     ui,
                     pal,
-                    "After each ACAL batch (and initial baseline), 3458aStudy unconditionally sweeps CAL? 1,1 through CAL? 253,1 and saves both an individual per-ACAL snapshot DSV and a rolling 253-constant time-series history DSV per meter.",
-                );
-                let resolved_dir = cal5700_transport::resolve_app_path(std::path::Path::new(
-                    if app.cal72_log_dir_text.trim().is_empty() {
-                        "cal72_logs"
-                    } else {
-                        app.cal72_log_dir_text.trim()
-                    },
-                ));
-                ui.label(
-                    RichText::new(format!(
-                        "•  Saved in `{}` (`<meter>_cal_dump_*.dsv` & `<meter>_cal_dump_history.dsv`)",
-                        resolved_dir.display()
-                    ))
-                    .size(12.2)
-                    .color(pal.text_secondary),
+                    "Polls a LAN THP server or Fluke 1620A DewK (TCP port 10001) on each ACAL cycle to record ambient lab °C, %RH, and hPa alongside each 3458A sample.",
                 );
             });
 
@@ -1024,30 +1099,122 @@ impl Cal72MonitorPanel {
                 });
             });
 
-            // Independent X & Y Scale Bar
+            // Independent X & Y Scale Bar + Y Mode (Δ ppm vs Absolute Value) + Fixed Y Span
+            let mut y_mode = load_y_mode_state(ui.ctx());
+            let unit_suffix = constant_unit_suffix(&app.cal72_monitor_constant_key);
+            let ref_c0 = app
+                .cal72_slots
+                .iter()
+                .filter(|s| s.visible_on_plot && !s.samples.is_empty())
+                .find_map(|s| {
+                    s.samples
+                        .iter()
+                        .find_map(|p| p.constant_value(&app.cal72_monitor_constant_key))
+                        .filter(|v| v.abs() > 1e-15)
+                })
+                .unwrap_or(1.0);
+            if y_mode.last_abs_key != app.cal72_monitor_constant_key {
+                y_mode.last_abs_key = app.cal72_monitor_constant_key.clone();
+                y_mode.fixed_span_abs = (ref_c0.abs() * 2e-6).max(1e-9);
+            }
+
             ui.add_space(3.0);
             ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Y Mode:").size(12.0).strong().color(pal.text_secondary));
+                if ui
+                    .selectable_value(&mut y_mode.absolute_mode, false, "Δ ppm")
+                    .changed()
+                {
+                    app.cal72_custom_y_enabled = false;
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+                if ui
+                    .selectable_value(&mut y_mode.absolute_mode, true, "Absolute Value")
+                    .changed()
+                {
+                    app.cal72_custom_y_enabled = false;
+                    app.cal72_y_scale_preset = None;
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+
+                ui.separator();
                 ui.label(RichText::new("Plot Scale:").size(12.0).strong().color(pal.text_secondary));
                 let is_auto = app.cal72_y_scale_preset.is_none()
                     && !app.cal72_custom_y_enabled
-                    && !app.cal72_custom_x_enabled;
+                    && !app.cal72_custom_x_enabled
+                    && !y_mode.fixed_span_enabled;
                 if ui.selectable_label(is_auto, "Auto-Fit").clicked() {
+                    y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
-                for &span_ppm in &[0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0] {
-                    let active = app
-                        .cal72_y_scale_preset
-                        .is_some_and(|v| (v - span_ppm).abs() < 1e-4)
-                        && !app.cal72_custom_y_enabled;
-                    if ui
-                        .selectable_label(active, format!("±{span_ppm} ppm"))
-                        .clicked()
-                    {
-                        app.cal72_custom_y_enabled = false;
-                        app.cal72_y_scale_preset = Some(span_ppm);
-                        app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                if !y_mode.absolute_mode {
+                    for &span_ppm in &[0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0] {
+                        let active = app
+                            .cal72_y_scale_preset
+                            .is_some_and(|v| (v - span_ppm).abs() < 1e-4)
+                            && !app.cal72_custom_y_enabled
+                            && !y_mode.fixed_span_enabled;
+                        if ui
+                            .selectable_label(active, format!("±{span_ppm} ppm"))
+                            .clicked()
+                        {
+                            y_mode.fixed_span_enabled = false;
+                            app.cal72_custom_y_enabled = false;
+                            app.cal72_y_scale_preset = Some(span_ppm);
+                            app.cal72_plot_bounds_nonce =
+                                app.cal72_plot_bounds_nonce.wrapping_add(1);
+                        }
                     }
                 }
+                if ui
+                    .checkbox(&mut y_mode.fixed_span_enabled, "Fixed Y Span:")
+                    .changed()
+                {
+                    if y_mode.fixed_span_enabled {
+                        app.cal72_custom_y_enabled = false;
+                        app.cal72_y_scale_preset = None;
+                    }
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+                if y_mode.absolute_mode {
+                    let abs_suffix = if unit_suffix.is_empty() {
+                        " ±abs".to_string()
+                    } else {
+                        format!(" ±{}", unit_suffix.trim())
+                    };
+                    let abs_speed = (ref_c0.abs() * 1e-7).max(1e-9);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut y_mode.fixed_span_abs)
+                                .speed(abs_speed)
+                                .range(1e-12..=1e12)
+                                .max_decimals(9)
+                                .prefix("±")
+                                .suffix(abs_suffix),
+                        )
+                        .changed()
+                    {
+                        y_mode.fixed_span_enabled = true;
+                        app.cal72_custom_y_enabled = false;
+                        app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                    }
+                } else if ui
+                    .add(
+                        egui::DragValue::new(&mut y_mode.fixed_span_ppm)
+                            .speed(0.05)
+                            .range(0.001..=10000.0)
+                            .fixed_decimals(3)
+                            .prefix("±")
+                            .suffix(" ppm"),
+                    )
+                    .changed()
+                {
+                    y_mode.fixed_span_enabled = true;
+                    app.cal72_custom_y_enabled = false;
+                    app.cal72_y_scale_preset = None;
+                    app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                }
+
                 if ui
                     .small_button("Reset Zoom")
                     .on_hover_text(
@@ -1055,6 +1222,7 @@ impl Cal72MonitorPanel {
                     )
                     .clicked()
                 {
+                    y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
                 ui.label(
@@ -1065,6 +1233,7 @@ impl Cal72MonitorPanel {
                     .color(pal.text_muted),
                 );
             });
+            save_y_mode_state(ui.ctx(), y_mode.clone());
 
             if let Some(u_idx) = open_unit_btn {
                 app.open_deep_analyzer(u_idx);
@@ -1101,8 +1270,16 @@ impl Cal72MonitorPanel {
 
             // Build external legend entries outside the plot canvas!
             let mut ext_legend_owned: Vec<(LegendGlyph, String)> = Vec::new();
-            let mut min_y_obs = -0.15_f64;
-            let mut max_y_obs = 0.15_f64;
+            let mut min_y_obs = if y_mode.absolute_mode {
+                f64::INFINITY
+            } else {
+                -0.15_f64
+            };
+            let mut max_y_obs = if y_mode.absolute_mode {
+                f64::NEG_INFINITY
+            } else {
+                0.15_f64
+            };
             let mut min_temp_obs = f64::INFINITY;
             let mut max_temp_obs = f64::NEG_INFINITY;
             for (i, slot) in app.cal72_slots.iter().enumerate() {
@@ -1129,20 +1306,37 @@ impl Cal72MonitorPanel {
                         min_temp_obs = min_temp_obs.min(s.temp_c);
                         max_temp_obs = max_temp_obs.max(s.temp_c);
                         if let Some(cv) = s.constant_value(&app.cal72_monitor_constant_key) {
-                            let y = ((cv - c0) / c0) * 1e6;
+                            let y = if y_mode.absolute_mode {
+                                cv
+                            } else {
+                                ((cv - c0) / c0) * 1e6
+                            };
+                            min_y_obs = min_y_obs.min(y);
+                            max_y_obs = max_y_obs.max(y);
+                        }
+                    }
+                    if is_cal72_key && app.cal72_show_temp_decoupled {
+                        for &(_, cp) in &slot.analysis.temp_compensated_trace {
+                            let y = if y_mode.absolute_mode {
+                                c0 * (1.0 + cp * 1e-6)
+                            } else {
+                                cp
+                            };
                             min_y_obs = min_y_obs.min(y);
                             max_y_obs = max_y_obs.max(y);
                         }
                     }
                 }
-                if is_cal72_key && app.cal72_show_temp_decoupled {
-                    for &(_, cp) in &slot.analysis.temp_compensated_trace {
-                        min_y_obs = min_y_obs.min(cp);
-                        max_y_obs = max_y_obs.max(cp);
-                    }
-                }
             }
-            let y_pad_obs = ((max_y_obs - min_y_obs) * 0.14).max(0.06);
+            if !min_y_obs.is_finite() || !max_y_obs.is_finite() {
+                min_y_obs = ref_c0 * (1.0 - 0.15e-6);
+                max_y_obs = ref_c0 * (1.0 + 0.15e-6);
+            }
+            let y_pad_obs = if y_mode.absolute_mode {
+                ((max_y_obs - min_y_obs) * 0.14).max(ref_c0.abs() * 0.06e-6)
+            } else {
+                ((max_y_obs - min_y_obs) * 0.14).max(0.06)
+            };
             if !min_temp_obs.is_finite() || !max_temp_obs.is_finite() {
                 min_temp_obs = 34.0;
                 max_temp_obs = 36.0;
@@ -1170,15 +1364,37 @@ impl Cal72MonitorPanel {
                             || p.allan_dev_ppm.is_some()
                     })
             });
+            let any_thp_data = app.cal72_slots.iter().any(|s| {
+                s.visible_on_plot
+                    && s.samples.iter().any(|p| {
+                        p.env_temp_c.is_some()
+                            || p.env_rh_pct.is_some()
+                            || p.env_pressure_hpa.is_some()
+                    })
+            });
 
-            // --- STACK 1: Selected Constant Relative Change (ppm) ---
-            ui.label(
-                RichText::new(format!(
+            // --- STACK 1: Selected Constant Relative Change (ppm) or Absolute Value ---
+            let stack1_title = if y_mode.absolute_mode {
+                let u = if unit_suffix.is_empty() {
+                    ""
+                } else {
+                    unit_suffix.trim()
+                };
+                if u.is_empty() {
+                    format!("1. {meters_summary} — {active_const_title} Absolute Value")
+                } else {
+                    format!("1. {meters_summary} — {active_const_title} Absolute Value ({u})")
+                }
+            } else {
+                format!(
                     "1. {meters_summary} — {active_const_title} Relative Change from Day-0 Baseline (ppm)"
-                ))
-                .size(12.6)
-                .strong()
-                .color(pal.text_primary),
+                )
+            };
+            ui.label(
+                RichText::new(stack1_title)
+                    .size(12.6)
+                    .strong()
+                    .color(pal.text_primary),
             );
             let ext_refs: Vec<(LegendGlyph, &str)> = ext_legend_owned
                 .iter()
@@ -1228,10 +1444,20 @@ impl Cal72MonitorPanel {
                     ),
                 };
 
+            let y_center_obs = (min_y_obs + max_y_obs) * 0.5;
             let preset_y = if app.cal72_custom_y_enabled {
                 Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
-            } else {
+            } else if y_mode.fixed_span_enabled {
+                let sp = if y_mode.absolute_mode {
+                    y_mode.fixed_span_abs.max(1e-12)
+                } else {
+                    y_mode.fixed_span_ppm.max(1e-6)
+                };
+                Some((y_center_obs - sp, y_center_obs + sp))
+            } else if !y_mode.absolute_mode {
                 app.cal72_y_scale_preset.map(|sp| (-sp, sp))
+            } else {
+                None
             };
             let preset_x = app
                 .cal72_custom_x_enabled
@@ -1258,7 +1484,12 @@ impl Cal72MonitorPanel {
                     .iter()
                     .filter_map(|s| {
                         let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
-                        Some([(s.elapsed_hours * x_scale).max(0.0), ((cv - c0) / c0) * 1e6])
+                        let y = if y_mode.absolute_mode {
+                            cv
+                        } else {
+                            ((cv - c0) / c0) * 1e6
+                        };
+                        Some([(s.elapsed_hours * x_scale).max(0.0), y])
                     })
                     .collect();
                 stack1_traces.push((format!("{} Raw", slot.label), raw_pts, col, false));
@@ -1271,20 +1502,39 @@ impl Cal72MonitorPanel {
                         .analysis
                         .temp_compensated_trace
                         .iter()
-                        .map(|&(eh, c_ppm)| [(eh * x_scale).max(0.0), c_ppm])
+                        .map(|&(eh, c_ppm)| {
+                            let y = if y_mode.absolute_mode {
+                                c0 * (1.0 + c_ppm * 1e-6)
+                            } else {
+                                c_ppm
+                            };
+                            [(eh * x_scale).max(0.0), y]
+                        })
                         .collect();
                     stack1_traces.push((format!("{} Temp-Norm", slot.label), comp_pts, col, true));
                 }
             }
 
+            let y1_label = if y_mode.absolute_mode {
+                if unit_suffix.is_empty() {
+                    "Value".to_string()
+                } else {
+                    format!("Value ({})", unit_suffix.trim())
+                }
+            } else {
+                "Δ ppm".to_string()
+            };
             let drift_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                interactive_plot("cal72_stack_drift", nonce)
+                let mut plt = interactive_plot("cal72_stack_drift", nonce)
                     .height(h_drift)
                     .grid_spacing(18.0..=42.0)
-                    .y_axis_min_width(54.0)
+                    .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
                     .link_axis(time_link, [true, false])
-                    .y_axis_label("Δ ppm")
-                    .show(ui, |plot_ui| {
+                    .y_axis_label(y1_label);
+                if y_mode.absolute_mode {
+                    plt = plt.y_axis_formatter(format_abs_y_tick);
+                }
+                plt.show(ui, |plot_ui| {
                         apply_time_plot_zoom_and_bounds(
                             plot_ui,
                             "cal72_stack_drift",
@@ -1294,8 +1544,9 @@ impl Cal72MonitorPanel {
                             preset_x,
                             preset_y,
                         );
+                        let baseline_y = if y_mode.absolute_mode { ref_c0 } else { 0.0 };
                         plot_ui.hline(
-                            HLine::new(0.0)
+                            HLine::new(baseline_y)
                                 .color(pal.border_strong)
                                 .style(LineStyle::Dashed { length: 4.0 }),
                         );
@@ -1305,12 +1556,17 @@ impl Cal72MonitorPanel {
                             } else {
                                 max_x / 24.0
                             };
-                            let bound = app.cal72_drift_limit_ppm_day * max_days;
+                            let bound_ppm = app.cal72_drift_limit_ppm_day * max_days;
+                            let bound_y = if y_mode.absolute_mode {
+                                ref_c0.abs() * (bound_ppm * 1e-6)
+                            } else {
+                                bound_ppm
+                            };
                             plot_ui.polygon(
                                 Polygon::new(PlotPoints::from(vec![
-                                    [0.0, 0.0],
-                                    [max_x, bound],
-                                    [max_x, -bound],
+                                    [0.0, baseline_y],
+                                    [max_x, baseline_y + bound_y],
+                                    [max_x, baseline_y - bound_y],
                                 ]))
                                 .fill_color(
                                     pal.bad.gamma_multiply(if pal.is_dark { 0.09 } else { 0.07 }),
@@ -1318,13 +1574,13 @@ impl Cal72MonitorPanel {
                                 .stroke(egui::Stroke::NONE),
                             );
                             plot_ui.line(
-                                Line::new(vec![[0.0, 0.0], [max_x, bound]])
+                                Line::new(vec![[0.0, baseline_y], [max_x, baseline_y + bound_y]])
                                     .color(pal.bad)
                                     .width(1.3_f32)
                                     .style(LineStyle::Dotted { spacing: 5.0 }),
                             );
                             plot_ui.line(
-                                Line::new(vec![[0.0, 0.0], [max_x, -bound]])
+                                Line::new(vec![[0.0, baseline_y], [max_x, baseline_y - bound_y]])
                                     .color(pal.bad)
                                     .width(1.3_f32)
                                     .style(LineStyle::Dotted { spacing: 5.0 }),
@@ -1376,7 +1632,19 @@ impl Cal72MonitorPanel {
                     })
             });
             show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
-                format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                if y_mode.absolute_mode {
+                    let delta_ppm = if ref_c0.abs() > 1e-15 {
+                        ((y - ref_c0) / ref_c0) * 1e6
+                    } else {
+                        0.0
+                    };
+                    format!(
+                        "Elapsed = {x:.3} {x_unit_lbl}\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
+                        format_abs_value_with_unit(y, unit_suffix)
+                    )
+                } else {
+                    format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                }
             });
 
             ui.add_space(5.0);
@@ -1419,7 +1687,7 @@ impl Cal72MonitorPanel {
                     .y_axis_min_width(54.0)
                     .link_axis(time_link, [true, false])
                     .y_axis_label("°C");
-                if !any_noise_data {
+                if !any_noise_data && !any_thp_data {
                     plt = plt.x_axis_label(x_label);
                 }
                 plt.show(ui, |plot_ui| {
@@ -1472,6 +1740,118 @@ impl Cal72MonitorPanel {
             show_snapped_hover_tooltip(temp_resp.response, pal, temp_resp.inner, |x, y| {
                 format!("Elapsed = {x:.3} {x_unit_lbl}\nTEMP? = {y:.2} °C")
             });
+
+            if any_thp_data {
+                ui.add_space(5.0);
+                let mut thp_submode = y_mode.thp_submode;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Lab Ambient THP Sensor")
+                            .size(12.5)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                    ui.selectable_value(&mut thp_submode, 0, "Temp (°C)");
+                    ui.selectable_value(&mut thp_submode, 1, "Humidity (%RH)");
+                    ui.selectable_value(&mut thp_submode, 2, "Pressure (hPa)");
+                });
+                if thp_submode != y_mode.thp_submode {
+                    y_mode.thp_submode = thp_submode;
+                    save_y_mode_state(ui.ctx(), y_mode.clone());
+                }
+
+                let thp_y_lbl = match thp_submode {
+                    0 => "°C",
+                    1 => "%RH",
+                    _ => "hPa",
+                };
+                let mut thp_traces: Vec<(String, Vec<[f64; 2]>, Color32)> = Vec::new();
+                let mut min_thp = f64::INFINITY;
+                let mut max_thp = f64::NEG_INFINITY;
+                for (i, slot) in app.cal72_slots.iter().enumerate() {
+                    if !slot.visible_on_plot || slot.samples.is_empty() {
+                        continue;
+                    }
+                    let col = Self::slot_color(i, pal.is_dark);
+                    let pts: Vec<[f64; 2]> = slot
+                        .samples
+                        .iter()
+                        .filter_map(|s| {
+                            let y = match thp_submode {
+                                0 => s.env_temp_c?,
+                                1 => s.env_rh_pct?,
+                                _ => s.env_pressure_hpa?,
+                            };
+                            if !y.is_finite() {
+                                return None;
+                            }
+                            min_thp = min_thp.min(y);
+                            max_thp = max_thp.max(y);
+                            Some([(s.elapsed_hours * x_scale).max(0.0), y])
+                        })
+                        .collect();
+                    if !pts.is_empty() {
+                        thp_traces.push((format!("{} Lab THP", slot.label), pts, col));
+                    }
+                }
+                if !min_thp.is_finite() || !max_thp.is_finite() {
+                    min_thp = 20.0;
+                    max_thp = 25.0;
+                }
+                let thp_pad = ((max_thp - min_thp) * 0.18).max(0.2);
+                let h_thp = (h_temp * 0.85).max(125.0);
+
+                let thp_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                    let mut plt = interactive_plot("cal72_stack_thp", nonce)
+                        .height(h_thp)
+                        .grid_spacing(18.0..=40.0)
+                        .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
+                        .link_axis(time_link, [true, false])
+                        .y_axis_label(thp_y_lbl);
+                    if !any_noise_data {
+                        plt = plt.x_axis_label(x_label);
+                    }
+                    plt.show(ui, |plot_ui| {
+                        apply_time_plot_zoom_and_bounds(
+                            plot_ui,
+                            "cal72_stack_thp",
+                            nonce,
+                            (0.0, max_x_padded),
+                            (min_thp - thp_pad, max_thp + thp_pad),
+                            preset_x,
+                            None,
+                        );
+                        for (lbl, pts, col) in &thp_traces {
+                            plot_ui.line(
+                                Line::new(decimate_minmax_pts(pts, 450))
+                                    .name(lbl.clone())
+                                    .color(*col)
+                                    .width(1.8_f32),
+                            );
+                            if pts.len() <= 120 {
+                                plot_ui.points(
+                                    Points::new(pts.clone())
+                                        .color(*col)
+                                        .radius(2.6_f32)
+                                        .shape(MarkerShape::Circle),
+                                );
+                            }
+                        }
+                        let snap_refs: Vec<SnapSeries<'_>> = thp_traces
+                            .iter()
+                            .map(|(lbl, pts, col)| SnapSeries {
+                                name: lbl.as_str(),
+                                points: pts.as_slice(),
+                                color: *col,
+                            })
+                            .collect();
+                        snap_plot_cursor(plot_ui, pal, &snap_refs)
+                    })
+                });
+                show_snapped_hover_tooltip(thp_resp.response, pal, thp_resp.inner, |x, y| {
+                    format!("Elapsed = {x:.3} {x_unit_lbl}\nLab {thp_y_lbl} = {y:.2} {thp_y_lbl}")
+                });
+            }
 
             // Only show Stack 3 when at least one slot actually recorded front-short noise/linearity data!
             if any_noise_data {
@@ -1724,12 +2104,9 @@ impl Cal72MonitorPanel {
         } else {
             "Elapsed Time (Hours)"
         };
+        let y_mode = load_y_mode_state(ui.ctx());
+        let unit_suffix = constant_unit_suffix(&app.cal72_monitor_constant_key);
         let x_unit_lbl = if app.cal72_plot_x_days { "d" } else { "h" };
-        let preset_y = if app.cal72_custom_y_enabled {
-            Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
-        } else {
-            app.cal72_y_scale_preset.map(|sp| (-sp, sp))
-        };
         let preset_x = app
             .cal72_custom_x_enabled
             .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
@@ -1820,7 +2197,12 @@ impl Cal72MonitorPanel {
                         .iter()
                         .filter_map(|s| {
                             let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
-                            Some([(s.elapsed_hours * x_scale).max(0.0), ((cv - c0) / c0) * 1e6])
+                            let y = if y_mode.absolute_mode {
+                                cv
+                            } else {
+                                ((cv - c0) / c0) * 1e6
+                            };
+                            Some([(s.elapsed_hours * x_scale).max(0.0), y])
                         })
                         .collect();
                     let comp_pts: Vec<[f64; 2]> =
@@ -1830,16 +2212,60 @@ impl Cal72MonitorPanel {
                         {
                             a.temp_compensated_trace
                                 .iter()
-                                .map(|&(eh, cp)| [(eh * x_scale).max(0.0), cp])
+                                .map(|&(eh, cp)| {
+                                    let y = if y_mode.absolute_mode {
+                                        c0 * (1.0 + cp * 1e-6)
+                                    } else {
+                                        cp
+                                    };
+                                    [(eh * x_scale).max(0.0), y]
+                                })
                                 .collect()
                         } else {
                             Vec::new()
                         };
                     let max_x = raw_pts.last().map(|p| p[0]).unwrap_or(0.0).max(0.1);
+                    let mut min_card_y = f64::INFINITY;
+                    let mut max_card_y = f64::NEG_INFINITY;
+                    for p in raw_pts.iter().chain(comp_pts.iter()) {
+                        min_card_y = min_card_y.min(p[1]);
+                        max_card_y = max_card_y.max(p[1]);
+                    }
+                    if !min_card_y.is_finite() || !max_card_y.is_finite() {
+                        min_card_y = if y_mode.absolute_mode { c0 - 1e-6 } else { -0.1 };
+                        max_card_y = if y_mode.absolute_mode { c0 + 1e-6 } else { 0.1 };
+                    }
+                    let card_pad_y = if y_mode.absolute_mode {
+                        ((max_card_y - min_card_y) * 0.15).max(c0.abs() * 0.1e-6)
+                    } else {
+                        ((max_card_y - min_card_y) * 0.15).max(0.06)
+                    };
+                    let card_center_y = (min_card_y + max_card_y) * 0.5;
+                    let card_preset_y = if app.cal72_custom_y_enabled {
+                        Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
+                    } else if y_mode.fixed_span_enabled {
+                        let sp = if y_mode.absolute_mode {
+                            y_mode.fixed_span_abs.max(1e-12)
+                        } else {
+                            y_mode.fixed_span_ppm.max(1e-6)
+                        };
+                        Some((card_center_y - sp, card_center_y + sp))
+                    } else if !y_mode.absolute_mode {
+                        app.cal72_y_scale_preset.map(|sp| (-sp, sp))
+                    } else {
+                        None
+                    };
                     let max_abs_y = raw_pts
                         .iter()
                         .chain(comp_pts.iter())
-                        .map(|p| p[1].abs())
+                        .map(|p| {
+                            if y_mode.absolute_mode {
+                                ((p[1] - c0) / c0) * 1e6
+                            } else {
+                                p[1]
+                            }
+                            .abs()
+                        })
                         .fold(0.1_f64, f64::max);
 
                     let unit_plot_ids = [
@@ -1855,27 +2281,40 @@ impl Cal72MonitorPanel {
                     let pid = unit_plot_ids[i % unit_plot_ids.len()];
                     let raw_lbl = format!("{} Raw", slot.label);
                     let comp_lbl = format!("{} Temp-Norm", slot.label);
+                    let card_y_lbl = if y_mode.absolute_mode {
+                        if unit_suffix.is_empty() {
+                            "Value".to_string()
+                        } else {
+                            format!("Value ({})", unit_suffix.trim())
+                        }
+                    } else {
+                        "Δ ppm".to_string()
+                    };
 
                     let card_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                        interactive_plot(pid, nonce)
+                        let mut plt = interactive_plot(pid, nonce)
                             .height(per_card_plot_h)
                             .grid_spacing(18.0..=38.0)
-                            .y_axis_min_width(52.0)
+                            .y_axis_min_width(if y_mode.absolute_mode { 74.0 } else { 52.0 })
                             .link_axis(time_link, [true, false])
                             .x_axis_label(x_lbl)
-                            .y_axis_label("Δ ppm")
-                            .show(ui, |plot_ui| {
+                            .y_axis_label(card_y_lbl);
+                        if y_mode.absolute_mode {
+                            plt = plt.y_axis_formatter(format_abs_y_tick);
+                        }
+                        plt.show(ui, |plot_ui| {
                                 apply_time_plot_zoom_and_bounds(
                                     plot_ui,
                                     pid,
                                     nonce,
                                     (0.0, max_x * 1.02),
-                                    (-max_abs_y * 1.15, max_abs_y * 1.15),
+                                    (min_card_y - card_pad_y, max_card_y + card_pad_y),
                                     preset_x,
-                                    preset_y,
+                                    card_preset_y,
                                 );
+                                let baseline_y = if y_mode.absolute_mode { c0 } else { 0.0 };
                                 plot_ui.hline(
-                                    HLine::new(0.0)
+                                    HLine::new(baseline_y)
                                         .color(pal.border_strong)
                                         .style(LineStyle::Dashed { length: 4.0 }),
                                 );
@@ -1884,28 +2323,33 @@ impl Cal72MonitorPanel {
                                 } else {
                                     max_x / 24.0
                                 };
-                                let bound = app.cal72_drift_limit_ppm_day * max_d;
+                                let bound_ppm = app.cal72_drift_limit_ppm_day * max_d;
+                                let bound_y = if y_mode.absolute_mode {
+                                    c0.abs() * (bound_ppm * 1e-6)
+                                } else {
+                                    bound_ppm
+                                };
                                 if app.cal72_show_sn18a_cone
                                     && max_x > 0.0
-                                    && max_abs_y >= 0.25 * bound
+                                    && max_abs_y >= 0.25 * bound_ppm
                                 {
                                     plot_ui.polygon(
                                         Polygon::new(PlotPoints::from(vec![
-                                            [0.0, 0.0],
-                                            [max_x, bound],
-                                            [max_x, -bound],
+                                            [0.0, baseline_y],
+                                            [max_x, baseline_y + bound_y],
+                                            [max_x, baseline_y - bound_y],
                                         ]))
                                         .fill_color(pal.bad.gamma_multiply(0.07))
                                         .stroke(egui::Stroke::NONE),
                                     );
                                     plot_ui.line(
-                                        Line::new(vec![[0.0, 0.0], [max_x, bound]])
+                                        Line::new(vec![[0.0, baseline_y], [max_x, baseline_y + bound_y]])
                                             .color(pal.bad.gamma_multiply(0.75))
                                             .width(1.1_f32)
                                             .style(LineStyle::Dotted { spacing: 5.0 }),
                                     );
                                     plot_ui.line(
-                                        Line::new(vec![[0.0, 0.0], [max_x, -bound]])
+                                        Line::new(vec![[0.0, baseline_y], [max_x, baseline_y - bound_y]])
                                             .color(pal.bad.gamma_multiply(0.75))
                                             .width(1.1_f32)
                                             .style(LineStyle::Dotted { spacing: 5.0 }),
@@ -1948,7 +2392,19 @@ impl Cal72MonitorPanel {
                             })
                     });
                     show_snapped_hover_tooltip(card_resp.response, pal, card_resp.inner, |x, y| {
-                        format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                        if y_mode.absolute_mode {
+                            let delta_ppm = if c0.abs() > 1e-15 {
+                                ((y - c0) / c0) * 1e6
+                            } else {
+                                0.0
+                            };
+                            format!(
+                                "Elapsed = {x:.3} {x_unit_lbl}\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
+                                format_abs_value_with_unit(y, unit_suffix)
+                            )
+                        } else {
+                            format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                        }
                     });
                 });
             ui.add_space(5.0);
@@ -2393,6 +2849,43 @@ impl Cal72MonitorPanel {
                     .color(pal.text_muted),
             );
         });
+        let env_temps: Vec<f64> = slot
+            .samples
+            .iter()
+            .filter_map(|s| s.env_temp_c.filter(|v| v.is_finite()))
+            .collect();
+        let env_rhs: Vec<f64> = slot
+            .samples
+            .iter()
+            .filter_map(|s| s.env_rh_pct.filter(|v| v.is_finite()))
+            .collect();
+        let env_ps: Vec<f64> = slot
+            .samples
+            .iter()
+            .filter_map(|s| s.env_pressure_hpa.filter(|v| v.is_finite()))
+            .collect();
+        if !env_temps.is_empty() || !env_rhs.is_empty() || !env_ps.is_empty() {
+            let mut thp_parts = Vec::new();
+            if !env_temps.is_empty() {
+                let mean_t = env_temps.iter().sum::<f64>() / env_temps.len() as f64;
+                let min_t = env_temps.iter().copied().fold(f64::INFINITY, f64::min);
+                let max_t = env_temps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                thp_parts.push(format!("{mean_t:.2} °C ({min_t:.2}..{max_t:.2})"));
+            }
+            if !env_rhs.is_empty() {
+                let mean_rh = env_rhs.iter().sum::<f64>() / env_rhs.len() as f64;
+                thp_parts.push(format!("{mean_rh:.1} %RH"));
+            }
+            if !env_ps.is_empty() {
+                let mean_p = env_ps.iter().sum::<f64>() / env_ps.len() as f64;
+                thp_parts.push(format!("{mean_p:.1} hPa"));
+            }
+            ui.label(
+                RichText::new(format!("Lab Ambient THP: {}", thp_parts.join(" • ")))
+                    .size(12.2)
+                    .color(pal.text_secondary),
+            );
+        }
         ui.add_space(6.0);
 
         let n = slot.samples.len();
@@ -2405,6 +2898,7 @@ impl Cal72MonitorPanel {
             .column(Column::initial(68.0))
             .column(Column::initial(84.0))
             .column(Column::initial(68.0))
+            .column(Column::initial(155.0))
             .column(Column::initial(114.0))
             .column(Column::initial(84.0))
             .column(Column::initial(104.0))
@@ -2418,6 +2912,7 @@ impl Cal72MonitorPanel {
                     "Hours",
                     "Event",
                     "TEMP?",
+                    "Lab THP",
                     "CAL? 72",
                     "Δ (ppm)",
                     "CAL? 1,1 (40kΩ)",
@@ -2450,6 +2945,17 @@ impl Cal72MonitorPanel {
                     });
                     row.col(|ui| {
                         ui.monospace(format!("{:.2} °C", s.temp_c));
+                    });
+                    row.col(|ui| {
+                        let thp_txt = match (s.env_temp_c, s.env_rh_pct, s.env_pressure_hpa) {
+                            (Some(t), Some(rh), Some(p)) => {
+                                format!("{t:.2}°C {rh:.1}% {p:.1}hPa")
+                            }
+                            (Some(t), Some(rh), None) => format!("{t:.2}°C {rh:.1}%"),
+                            (Some(t), None, _) => format!("{t:.2}°C"),
+                            _ => "—".to_string(),
+                        };
+                        ui.monospace(thp_txt);
                     });
                     row.col(|ui| {
                         ui.monospace(format!("{:.8}", s.cal72));

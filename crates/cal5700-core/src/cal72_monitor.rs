@@ -201,6 +201,9 @@ pub struct Cal72MonitorConfig {
     /// into per-meter `.dsv` snapshot and rolling history files after each `ACAL` batch.
     #[serde(default = "default_true")]
     pub save_all_253_constants: bool,
+    /// Optional LAN THP environmental sensor (Fluke 1620A / DewK / BME280 TCP) for lab ambient T/RH/P logging.
+    #[serde(default)]
+    pub thp_sensor: cal5700_instruments::thp_sensor::ThpSensorConfig,
 }
 
 impl Default for Cal72MonitorConfig {
@@ -235,6 +238,7 @@ impl Cal72MonitorConfig {
             acal_all_wait_secs: default_acal_all_wait_secs(),
             drift_limit_ppm_per_day: default_drift_limit_ppm_per_day(),
             save_all_253_constants: true,
+            thp_sensor: Default::default(),
         }
     }
 
@@ -341,9 +345,18 @@ pub struct Cal72Sample {
     /// `CAL97_DCI1mA`, `CAL176_ACAL_TEMP`, `CAL59_CAL10V_TEMP`, etc.).
     #[serde(default)]
     pub extra_constants: BTreeMap<String, f64>,
+    /// Recorded ambient lab temperature (`°C`) from LAN THP sensor, when enabled.
+    #[serde(default)]
+    pub env_temp_c: Option<f64>,
+    /// Recorded ambient lab relative humidity (`%RH`) from LAN THP sensor, when enabled.
+    #[serde(default)]
+    pub env_rh_pct: Option<f64>,
+    /// Recorded ambient lab barometric pressure (`hPa`) from LAN THP sensor, when enabled.
+    #[serde(default)]
+    pub env_pressure_hpa: Option<f64>,
 }
 
-pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants";
+pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa";
 
 fn csv_escape(s: &str) -> String {
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -380,7 +393,7 @@ impl Cal72Sample {
                 .join(";")
         };
         format!(
-            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{},{}",
+            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             self.timestamp_utc.to_rfc3339(),
             self.elapsed_hours,
             csv_escape(&self.slot_id),
@@ -399,6 +412,9 @@ impl Cal72Sample {
             fmt_opt_f64(self.nplc1_vs_100_ppm, 4),
             csv_escape(&self.err_codes),
             csv_escape(&extra_str),
+            fmt_opt_f64(self.env_temp_c, 3),
+            fmt_opt_f64(self.env_rh_pct, 2),
+            fmt_opt_f64(self.env_pressure_hpa, 2),
         )
     }
 
@@ -900,14 +916,14 @@ pub fn constant_display_label(key: &str) -> String {
     match key {
         "" | "CAL72" => "CAL? 72 (10 V DCV A3 Gain)".to_string(),
         "CAL2" | "CAL_7V" => "CAL? 2,1 (7 V LTZ1000 Ref)".to_string(),
-        "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kOhm Internal Ref)".to_string(),
+        "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kΩ Internal Ref)".to_string(),
         "CAL73" => "CAL? 73 (100 V / HV Divider Gain)".to_string(),
         "CAL71_DCV1V" => "CAL? 71 (1 V DCV Gain)".to_string(),
         "CAL70_DCV100mV" => "CAL? 70 (100 mV DCV Gain)".to_string(),
-        "CAL78_R10k" => "CAL? 78 (10 kOhm 2W Ohms Gain)".to_string(),
-        "CAL79_R100k" => "CAL? 79 (100 kOhm 2W Ohms Gain)".to_string(),
-        "CAL86_R1kO" => "CAL? 86 (1 kOhm OCOMP Ohms Gain)".to_string(),
-        "CAL87_R10kO" => "CAL? 87 (10 kOhm OCOMP Ohms Gain)".to_string(),
+        "CAL78_R10k" => "CAL? 78 (10 kΩ 2W Ohms Gain)".to_string(),
+        "CAL79_R100k" => "CAL? 79 (100 kΩ 2W Ohms Gain)".to_string(),
+        "CAL86_R1kO" => "CAL? 86 (1 kΩ OCOMP Ohms Gain)".to_string(),
+        "CAL87_R10kO" => "CAL? 87 (10 kΩ OCOMP Ohms Gain)".to_string(),
         "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI Gain)".to_string(),
         "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Internal Temp C)".to_string(),
         "CAL59_CAL10V_TEMP" => "CAL? 59 (Ext 10 V Cal Temp C)".to_string(),
@@ -929,14 +945,14 @@ pub fn constant_short_title(key: &str) -> String {
     match key {
         "" | "CAL72" => "CAL? 72 (10 V Gain)".to_string(),
         "CAL2" | "CAL_7V" => "CAL? 2,1 (LTZ1000 7V)".to_string(),
-        "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kOhm Ref)".to_string(),
+        "CAL1" | "CAL_40K" => "CAL? 1,1 (40 kΩ Ref)".to_string(),
         "CAL73" => "CAL? 73 (100 V DCV)".to_string(),
         "CAL71_DCV1V" => "CAL? 71 (1 V DCV)".to_string(),
         "CAL70_DCV100mV" => "CAL? 70 (100 mV DCV)".to_string(),
-        "CAL78_R10k" => "CAL? 78 (10 kOhm)".to_string(),
-        "CAL79_R100k" => "CAL? 79 (100 kOhm)".to_string(),
-        "CAL86_R1kO" => "CAL? 86 (1 kOhm OCOMP)".to_string(),
-        "CAL87_R10kO" => "CAL? 87 (10 kOhm OCOMP)".to_string(),
+        "CAL78_R10k" => "CAL? 78 (10 kΩ)".to_string(),
+        "CAL79_R100k" => "CAL? 79 (100 kΩ)".to_string(),
+        "CAL86_R1kO" => "CAL? 86 (1 kΩ OCOMP)".to_string(),
+        "CAL87_R10kO" => "CAL? 87 (10 kΩ OCOMP)".to_string(),
         "CAL97_DCI1mA" => "CAL? 97 (1 mA DCI)".to_string(),
         "CAL176_ACAL_TEMP" => "CAL? 176 (ACAL Temp)".to_string(),
         "CAL59_CAL10V_TEMP" => "CAL? 59 (Cal 10V Temp)".to_string(),
@@ -1330,6 +1346,9 @@ pub fn load_slot_csv(
                 nplc1_vs_100_ppm: parse_opt(15),
                 err_codes: cols.get(16).cloned().unwrap_or_default(),
                 extra_constants,
+                env_temp_c: parse_opt(18),
+                env_rh_pct: parse_opt(19),
+                env_pressure_hpa: parse_opt(20),
             });
         }
         renormalize_samples(&mut out);
@@ -1891,6 +1910,9 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                 nplc1_vs_100_ppm: None,
                                 err_codes: std::mem::take(&mut cur_errs).join("|"),
                                 extra_constants: cur_extra.clone(),
+                                env_temp_c: None,
+                                env_rh_pct: None,
+                                env_pressure_hpa: None,
                             });
                         }
                     }
@@ -1944,6 +1966,9 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                         nplc1_vs_100_ppm: None,
                                         err_codes: String::new(),
                                         extra_constants: BTreeMap::new(),
+                                        env_temp_c: None,
+                                        env_rh_pct: None,
+                                        env_pressure_hpa: None,
                                     });
                                 }
                             }
@@ -2048,6 +2073,9 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
                 extra_constants: dump_extra,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             }]);
         }
     }
@@ -2283,6 +2311,9 @@ fn try_parse_xdevs_tagged_dsv_row(
         nplc1_vs_100_ppm: None,
         err_codes: String::new(),
         extra_constants: extra,
+        env_temp_c: None,
+        env_rh_pct: None,
+        env_pressure_hpa: None,
     })
 }
 
@@ -2678,6 +2709,9 @@ pub fn ingest_external_log_str_with_format(
             nplc1_vs_100_ppm: None,
             err_codes: String::new(),
             extra_constants,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
         });
     }
 
@@ -3981,6 +4015,9 @@ mod tests {
             nplc1_vs_100_ppm: None,
             err_codes: String::new(),
             extra_constants: std::collections::BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
         });
         samples.push(Cal72Sample {
             timestamp_utc: t0 + chrono::Duration::hours(24),
@@ -4002,6 +4039,9 @@ mod tests {
             nplc1_vs_100_ppm: None,
             err_codes: String::new(),
             extra_constants: std::collections::BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
         });
         renormalize_samples(&mut samples);
         let (shifts, epochs, _) = compute_ltz_step_shifts_ppm(&samples);
@@ -4049,6 +4089,9 @@ mod tests {
                 nplc1_vs_100_ppm: Some(0.38),
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -4095,6 +4138,9 @@ mod tests {
                 nplc1_vs_100_ppm: Some(0.03),
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -4144,6 +4190,9 @@ mod tests {
             nplc1_vs_100_ppm: Some(0.025),
             err_codes: String::new(),
             extra_constants: BTreeMap::from([("CAL78_R10k".to_string(), 1.003_344_96)]),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
         };
         let s2 = Cal72Sample {
             timestamp_utc: t0 + chrono::Duration::hours(12),
@@ -4361,6 +4410,9 @@ CAL? 176 = 39.56
                 nplc1_vs_100_ppm: None,
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
             });
         }
         renormalize_samples(&mut ltz_samples);
@@ -4399,6 +4451,9 @@ CAL? 176 = 39.56
             nplc1_vs_100_ppm: None,
             err_codes: String::new(),
             extra_constants: extra,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
         };
         let avail = available_constants_in_samples(std::slice::from_ref(&s));
         assert_eq!(avail.len(), 253);
@@ -4411,5 +4466,88 @@ CAL? 176 = 39.56
         }
         assert_eq!(s.constant_value("CAL253"), Some(253.0));
         assert_eq!(s.constant_value("CAL78_R10k"), Some(78.0));
+    }
+
+    #[test]
+    fn csv_loads_legacy_18_col_rows_and_roundtrips_thp_columns() {
+        let dir = std::env::temp_dir().join(format!(
+            "cal5700_cal72_thp_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Legacy 18-column CSV without env_temp_c, env_rh_pct, env_pressure_hpa
+        let legacy_csv = dir.join("legacy_cal72.csv");
+        let legacy_body = concat!(
+            "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants\n",
+            "2026-12-01T12:00:00+00:00,0.000000,slot_1,HP3458A,ACAL_DCV,35.200,+9.977110000E-01,+0.0000,,,,,,,,,\"\",\"\"\n"
+        );
+        fs::write(&legacy_csv, legacy_body).unwrap();
+        let loaded_legacy = load_slot_csv(&legacy_csv, "slot_1").unwrap();
+        assert_eq!(loaded_legacy.len(), 1);
+        assert_eq!(loaded_legacy[0].env_temp_c, None);
+        assert_eq!(loaded_legacy[0].env_rh_pct, None);
+        assert_eq!(loaded_legacy[0].env_pressure_hpa, None);
+
+        // 2. New 21-column CSV roundtrip with THP readings + None pressure
+        let thp_csv = dir.join("thp_cal72.csv");
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+        let s_full = Cal72Sample {
+            timestamp_utc: t0,
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 35.1,
+            temp_imputed: false,
+            cal72: 0.997_711_00,
+            cal72_ppm: 0.0,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: Some(42),
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: Some(23.145),
+            env_rh_pct: Some(44.25),
+            env_pressure_hpa: Some(1013.25),
+        };
+        let s_no_p = Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::hours(4),
+            elapsed_hours: 4.0,
+            env_temp_c: Some(23.210),
+            env_rh_pct: Some(43.80),
+            env_pressure_hpa: None,
+            ..s_full.clone()
+        };
+        append_sample_csv(&thp_csv, &s_full).unwrap();
+        append_sample_csv(&thp_csv, &s_no_p).unwrap();
+
+        let reloaded = load_slot_csv(&thp_csv, "slot_1").unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert!((reloaded[0].env_temp_c.unwrap() - 23.145).abs() < 1e-3);
+        assert!((reloaded[0].env_rh_pct.unwrap() - 44.25).abs() < 1e-2);
+        assert!((reloaded[0].env_pressure_hpa.unwrap() - 1013.25).abs() < 1e-2);
+        assert!((reloaded[1].env_temp_c.unwrap() - 23.210).abs() < 1e-3);
+        assert!((reloaded[1].env_rh_pct.unwrap() - 43.80).abs() < 1e-2);
+        assert_eq!(reloaded[1].env_pressure_hpa, None);
+
+        // 3. Config backward compatibility: old JSON without `thp_sensor` deserializes cleanly
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.thp_sensor =
+            cal5700_instruments::thp_sensor::ThpSensorConfig::new_enabled("192.0.2.11", 10001);
+        let json_val = serde_json::to_value(&cfg).unwrap();
+        let mut map = json_val.as_object().unwrap().clone();
+        map.remove("thp_sensor");
+        let old_cfg: Cal72MonitorConfig =
+            serde_json::from_value(serde_json::Value::Object(map)).unwrap();
+        assert!(!old_cfg.thp_sensor.enabled);
+        assert_eq!(old_cfg.thp_sensor.port, 10001);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

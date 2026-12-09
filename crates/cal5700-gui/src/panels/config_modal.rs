@@ -656,6 +656,11 @@ impl ConfigModal {
             .default_width(660.0)
             .min_width(600.0)
             .show(ctx, |ui| {
+                ui.heading("Uncertainty Engine & Sandia Suncal Attribution");
+                ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively under the MIT license, with .yaml model export compatible with Sandia Suncal (https://pypi.org/project/suncal/, https://github.com/SandiaLabs/Suncal).");
+                ui.label("Sandia Suncal — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed under the GNU General Public License v3.0 (GPLv3). External YAML interoperability only; no GPLv3 code is linked into this MIT binary.");
+                ui.add_space(10.0);
+
                 // 1. Installed Build Identity Card
                 Frame::NONE
                     .fill(pal.card_alt_bg)

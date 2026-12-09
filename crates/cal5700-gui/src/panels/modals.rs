@@ -1417,6 +1417,41 @@ impl Modals {
         if app.wiring_guide_modal_open {
             Self::show_wiring_guide_modal(app, ctx, pal);
         }
+
+        if let Some((ref op_name, elapsed_s, est_total_s)) = app.service_op_progress.clone() {
+            let screen_rect = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("cal5700_service_scrim"))
+                .order(Order::Middle)
+                .fixed_pos(screen_rect.min)
+                .show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+                    ui.painter()
+                        .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(125));
+                });
+
+            egui::Window::new("Hardware Service Operation in Progress")
+                .order(Order::Foreground)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(format!("Wait for {op_name} to finish")).strong().size(18.0));
+                    ui.add_space(8.0);
+                    let rem_s = est_total_s.saturating_sub(elapsed_s);
+                    ui.label(format!("Elapsed: {:02}:{:02}  •  Estimated Remaining: {:02}:{:02} (up to {} s)", elapsed_s / 60, elapsed_s % 60, rem_s / 60, rem_s % 60, est_total_s));
+                    ui.add_space(4.0);
+                    let frac = (elapsed_s as f32 / est_total_s.max(1) as f32).clamp(0.02, 0.99);
+                    ui.add(egui::ProgressBar::new(frac).animate(true));
+                    ui.add_space(8.0);
+                    ui.label("Calibrator internal check/self-test is running in STBY and polled non-invasively via IEEE-488 SPOLL. All other hardware actions are locked until completion.");
+                    ui.add_space(14.0);
+                    let abort_btn = egui::Button::new(RichText::new("Abort & Return to Standby (Esc)").strong().color(Color32::WHITE)).fill(pal.hv_danger);
+                    if ui.add(abort_btn).clicked() {
+                        app.channels.trigger_emergency_standby();
+                    }
+                });
+        }
+
         let Some((gate_id, gate)) = app.pending_gate.clone() else {
             return;
         };

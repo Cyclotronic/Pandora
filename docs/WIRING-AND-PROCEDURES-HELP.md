@@ -18,8 +18,8 @@ on the 3458A set to `FRONT`):
 
 | Option | Conductors connected | Hands-free coverage | Manual lead steps |
 | :--- | :--- | :--- | :--- |
-| `5-Wire Pentahose (AUX -> 3458A I)` | `OUTPUT HI/LO`, `SENSE HI/LO`, plus `MFC AUX -> 3458A AMPS (I)` | `DCV <= 200 V`, `ACV <= 140 V RMS`, all 17 `OHM` ranges (`1 Ω .. 100 MΩ`), `DCI/ACI <= 1.05 A` | Unplug `3458A HI/LO SENSE` before `> 200 V` peak HV; external shunt above `1.05 A` |
-| `6-Wire Hexahose (+ Guard / Shield)` | Pentahose 5 wires + `MFC V-GUARD / Shield -> 3458A GUARD` | Same as Pentahose, with guarded shielding for `10 MΩ` / `100 MΩ` and sub-mV ranges | Unplug `3458A HI/LO SENSE` before `> 200 V` peak HV; external shunt above `1.05 A` |
+| `5-Wire Pentahose (AUX -> 3458A I)` | `OUTPUT HI/LO`, `SENSE HI/LO`, plus `MFC AUX -> 3458A AMPS (I)` | `DCV <= 1,000 V` (`EXTSENSE OFF` above `200 V`), `ACV <= 140 V RMS`, all 17 `OHM` ranges (`1 Ω .. 100 MΩ`), `DCI/ACI <= 1.05 A` | Unplug `3458A HI/LO SENSE` before `> 140 V RMS` (`> 200 V` peak) AC; external shunt above `1.05 A` |
+| `6-Wire Hexahose (+ Guard / Shield)` | Pentahose 5 wires + `MFC V-GUARD / Shield -> 3458A GUARD` | Same as Pentahose, with guarded shielding for `10 MΩ` / `100 MΩ` and sub-mV ranges | Unplug `3458A HI/LO SENSE` before `> 140 V RMS` (`> 200 V` peak) AC; external shunt above `1.05 A` |
 | `Individual Leads (2W / 4W / AUX)` | Separate 2W pair, 4W Kelvin set, or `MFC AUX + LO` pair per function | One function family at a time | `57xxCal` pauses in `STBY` between Voltage, 4W Ohms, Direct Current, HV, and Shunt |
 
 ## 2. HP 3458A terminal limits enforced by `57xxCal`
@@ -29,11 +29,12 @@ on the 3458A set to `FRONT`):
   limits (`AC1100V` at `750 V` RMS = `1,061 V` peak and `1,000 V` AC verification
   rows = `1,414 V` peak) are refused across `WriteGate`, both instrument
   drivers, and the campaign engine.
-- `HI SENSE` and `LO SENSE` to `INPUT LO`: rated to `±200 V` peak (`±350 V` peak
-  non-destructive). On a Fluke 5700A or 5720A, when `EXTSENSE` is `OFF`, `SENSE
-  HI` is internally connected to `OUTPUT HI` and carries the full output
-  voltage. Always unplug `HI SENSE` and `LO SENSE` at the 3458A before any step
-  above `200 V` peak (`220 V` / `1,000 V` DC or `200 V .. 600 V` RMS AC).
+- `DCV` high-voltage steps (`220 V` / `1,000 V` DC): with `EXTSENSE OFF` on a
+  Fluke 57xx (or `S0=` on a Datron 4708/4808), the calibrator disconnects its
+  sense terminals internally, so `DCV` sequences run continuously without
+  requiring 4-wire sense leads to be unplugged and without ever switching the
+  3458A to `OHMF` mid-protocol. Always verify lead voltage ratings before
+  enabling `Unlock High-Voltage Output (> 100 V)`.
 - `INPUT LO` to `GUARD`: rated to `±200 V` peak (`±350 V` peak non-destructive).
   Remove any front-panel `LO`-to-`GUARD` jumper on the 3458A when driving
   `GUARD` from `MFC V-GUARD`, and terminate an outer cable shield at the `MFC`

@@ -5,6 +5,7 @@ pub mod cal72_monitor;
 pub mod datron_specs;
 pub mod diagnostics;
 pub mod engine;
+pub mod gum_mc;
 pub mod manual_specs;
 pub mod protocol;
 pub mod report;
@@ -22,7 +23,7 @@ pub fn spawn_engine() -> EngineChannels {
     engine::spawn_engine()
 }
 
-use cal5700_instruments::CalibratorModel;
+pub use cal5700_instruments::CalibratorModel;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -258,7 +258,7 @@ impl SequencerPanel {
                         .fill(pal.good)
                         .min_size(egui::vec2(240.0, 40.0));
 
-                        if ui.add_enabled(!is_running, start_btn).clicked() {
+                        if ui.add_enabled(!is_running && app.service_op_progress.is_none(), start_btn).clicked() {
                             app.sync_config_from_forms();
                             app.persist_local_state();
                             let phases = app.selected_phases();
@@ -295,6 +295,12 @@ impl SequencerPanel {
 
                         if ui.add(stop_btn).clicked() {
                             app.channels.trigger_emergency_standby();
+                        }
+
+                        if ui.add_enabled(is_running, egui::Button::new(if app.campaign_paused { "▶ RESUME" } else { "⏸ PAUSE" })).on_hover_text("Finishes the ongoing hardware measurement point cleanly and waits until you click RESUME").clicked() {
+                            let next = !app.campaign_paused;
+                            app.campaign_paused = next;
+                            app.channels.set_paused(next);
                         }
 
                         let log_btn = egui::Button::new(
@@ -565,7 +571,7 @@ impl SequencerPanel {
                             if is_datron {
                                 ui.checkbox(
                                     &mut app.fn_dcv,
-                                    "DC Voltage (DCV)  —  100 mV to 1000 V (R4..R8)",
+                                    "DC Voltage (DCV)  —  100 µV to 1000 V",
                                 );
                                 ui.checkbox(
                                     &mut app.fn_acv,
@@ -573,7 +579,7 @@ impl SequencerPanel {
                                 );
                                 ui.checkbox(
                                     &mut app.fn_ohm,
-                                    "Cardinal Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ (R2..R9)",
+                                    "Cardinal Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ",
                                 );
                                 ui.checkbox(
                                     &mut app.fn_dci,
@@ -804,7 +810,7 @@ impl SequencerPanel {
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.label("Adjustment Unlock:");
-                                        ui.add_enabled(!app.config.adjustments_unlocked, egui::TextEdit::singleline(&mut app.adj_password_input).hint_text("Password: I_am_expert_PPM").desired_width(170.0).password(true));
+                                        ui.add_enabled(!app.config.adjustments_unlocked, egui::TextEdit::singleline(&mut app.adj_password_input).hint_text("Enter unlock password").desired_width(170.0).password(true));
                                         if ui
                                             .add_enabled(
                                                 !app.config.adjustments_unlocked,
@@ -1228,122 +1234,18 @@ impl SequencerPanel {
                 ui.add_space(10.0);
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    if is_datron {
-                        let d_model = match app.config.calibrator_family {
-                            CalibratorFamily::Datron4708 => {
-                                cal5700_instruments::datron4708::DatronModel::Datron4708
-                            }
-                            _ => cal5700_instruments::datron4708::DatronModel::Datron4808,
-                        };
-                        let d_intv = match app.config.ref_spec_interval {
-                            CalInterval::Hours24 => {
-                                cal5700_core::datron_specs::DatronSpecInterval::Hours24
-                            }
-                            CalInterval::Days90 => {
-                                cal5700_core::datron_specs::DatronSpecInterval::Days90
-                            }
-                            CalInterval::Year1 | CalInterval::Years2 => {
-                                cal5700_core::datron_specs::DatronSpecInterval::Year1
-                            }
-                        };
-                        let opts = d_model.default_options();
-                        let dat_pts = cal5700_core::datron_specs::generate_datron_verification_table(
-                            d_model,
-                            d_intv,
-                            &opts,
-                            cal5700_instruments::datron4708::DatronResistanceRangeBase::R2ToR9,
-                            app.config.allow_hv_above_100v,
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} Section 7 Verification Tables ({} points • ≤ 1 A 3458A direct)",
-                                    d_model.display_name(),
-                                    dat_pts.len()
-                                ))
-                                .size(14.5)
-                                .strong(),
-                            );
-                        });
-                        egui::CollapsingHeader::new(
-                            RichText::new(format!(
-                                "Inspect {} Section 7 Verification Point Schedule",
-                                d_model.display_name()
-                            ))
-                            .size(13.2)
-                            .strong(),
-                        )
-                        .id_salt("seq_datron_point_schedule")
-                        .show(ui, |ui| {
-                            TableBuilder::new(ui)
-                                .striped(true)
-                                .resizable(true)
-                                .max_scroll_height(220.0)
-                                .column(Column::initial(40.0))
-                                .column(Column::initial(64.0))
-                                .column(Column::initial(120.0))
-                                .column(Column::initial(125.0))
-                                .column(Column::initial(56.0))
-                                .column(Column::initial(92.0))
-                                .column(Column::initial(100.0))
-                                .column(Column::remainder())
-                                .header(22.0, |mut h| {
-                                    for col_lbl in [
-                                        "#",
-                                        "Func",
-                                        "Datron Range",
-                                        "Nominal",
-                                        "Unit",
-                                        "Freq (Hz)",
-                                        "Spec (ppm)",
-                                        "Lead Group",
-                                    ] {
-                                        h.col(|ui| {
-                                            ui.label(RichText::new(col_lbl).strong());
-                                        });
-                                    }
-                                })
-                                .body(|body| {
-                                    body.rows(21.0, dat_pts.len(), |mut row| {
-                                        let i = row.index();
-                                        let pt = &dat_pts[i];
-                                        row.col(|ui| {
-                                            ui.label((i + 1).to_string());
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(cal5700_core::protocol::function_code_str(
-                                                pt.cal_function,
-                                            ));
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(&pt.range_label);
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(format!("{:+.6}", pt.nominal_value));
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(pt.unit);
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(format!(
-                                                "{:.1}",
-                                                pt.frequency_hz.unwrap_or(0.0)
-                                            ));
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(format!(
-                                                "±{:.1}",
-                                                pt.spec.total_ppm.unwrap_or(0.0)
-                                            ));
-                                        });
-                                        row.col(|ui| {
-                                            ui.label(pt.lead_setup.code());
-                                        });
-                                    });
-                                });
-                        });
-                        return;
-                    }
+
+                    let d_model = match app.config.calibrator_family {
+                        CalibratorFamily::Datron4708 => {
+                            cal5700_instruments::datron4708::DatronModel::Datron4708
+                        }
+                        _ => cal5700_instruments::datron4708::DatronModel::Datron4808,
+                    };
+                    let d_intv = match app.config.ref_spec_interval {
+                        CalInterval::Hours24 => cal5700_core::datron_specs::DatronSpecInterval::Hours24,
+                        CalInterval::Days90 => cal5700_core::datron_specs::DatronSpecInterval::Days90,
+                        CalInterval::Year1 | CalInterval::Years2 => cal5700_core::datron_specs::DatronSpecInterval::Year1,
+                    };
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Test Point Protocol:").size(14.5).strong());
                         let prev_prof = app.config.point_profile;
@@ -1355,42 +1257,65 @@ impl SequencerPanel {
                             );
                         }
                         if app.config.point_profile == VerificationPointProfile::CustomTable
-                            && prev_prof != VerificationPointProfile::CustomTable
                             && app.config.custom_points.is_empty()
                         {
-                            app.config.custom_points = default_editable_points_for_profile(prev_prof);
+                            if is_datron {
+                                app.config.custom_points =
+                                    cal5700_core::protocol::default_editable_points_for_datron(
+                                        d_model,
+                                        d_intv,
+                                        app.config.operation_mode
+                                            == OperationMode::ExtendedCalibration
+                                            || app.config.use_5790a_for_acv,
+                                    );
+                            } else {
+                                app.config.custom_points =
+                                    default_editable_points_for_profile(prev_prof);
+                            }
                         }
                     });
 
-                    egui::CollapsingHeader::new(
-                        RichText::new(format!(
-                            "Inspect / Customize Test Point Protocol Table ({})",
-                            app.config.point_profile.short_label()
-                        ))
-                        .size(13.2)
-                        .strong(),
-                    )
-                    .id_salt("seq_test_point_protocol_table")
-                    .show(ui, |ui| {
+                    ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("Load Service Manual -> Custom").clicked() {
-                                app.config.custom_points = default_editable_points_for_profile(
-                                    VerificationPointProfile::ServiceManual,
-                                );
-                                app.config.point_profile = VerificationPointProfile::CustomTable;
-                            }
-                            if ui.button("Load 3458A 10%/50%/100% -> Custom").clicked() {
-                                app.config.custom_points = default_editable_points_for_profile(
-                                    VerificationPointProfile::Dmm3458AAligned,
-                                );
-                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            if is_datron {
+                                if ui.button("Load Datron 4708/4808 -> Custom").clicked() {
+                                    app.config.custom_points =
+                                        cal5700_core::protocol::default_editable_points_for_datron(
+                                            d_model,
+                                            d_intv,
+                                            app.config.operation_mode
+                                                == OperationMode::ExtendedCalibration
+                                                || app.config.use_5790a_for_acv,
+                                        );
+                                    app.config.point_profile =
+                                        VerificationPointProfile::CustomTable;
+                                }
+                            } else {
+                                if ui.button("Load Service Manual -> Custom").clicked() {
+                                    app.config.custom_points = default_editable_points_for_profile(
+                                        VerificationPointProfile::ServiceManual,
+                                    );
+                                    app.config.point_profile =
+                                        VerificationPointProfile::CustomTable;
+                                }
+                                if ui.button("Load 3458A 10%/50%/100% -> Custom").clicked() {
+                                    app.config.custom_points = default_editable_points_for_profile(
+                                        VerificationPointProfile::Dmm3458AAligned,
+                                    );
+                                    app.config.point_profile =
+                                        VerificationPointProfile::CustomTable;
+                                }
                             }
                             if app.config.point_profile == VerificationPointProfile::CustomTable {
                                 if ui.button("+ Add Point").clicked() {
                                     app.config.custom_points.push(EditableTestPoint {
                                         enabled: true,
                                         function: "DCV".to_string(),
-                                        range_token: "DC11V".to_string(),
+                                        range_token: if is_datron {
+                                            "R6".to_string()
+                                        } else {
+                                            "DC11V".to_string()
+                                        },
                                         value: 10.0,
                                         unit: "V".to_string(),
                                         freq_hz: 0.0,
@@ -1489,10 +1414,11 @@ impl SequencerPanel {
                             ui.add_space(4.0);
                             let mut remove_idx: Option<usize> = None;
                             let n_rows = app.config.custom_points.len();
+                            let table_h = (crate::theme::remaining_viewport_height(ui) - 110.0).max(280.0);
                             TableBuilder::new(ui)
                                 .striped(true)
                                 .resizable(true)
-                                .max_scroll_height(240.0)
+                                .max_scroll_height(table_h)
                                 .column(Column::initial(42.0))
                                 .column(Column::initial(76.0))
                                 .column(Column::initial(96.0))
@@ -1552,20 +1478,38 @@ impl SequencerPanel {
                                                 });
                                         });
                                         row.col(|ui| {
+                                            let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
+                                                "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                                "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                                "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                                "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                                _ => cal5700_instruments::CalFunction::DcVolts,
+                                            };
+                                            let human_rng = if is_datron {
+                                                cal5700_instruments::units::human_datron_range_label(
+                                                    cal_fn,
+                                                    &pt.range_token,
+                                                )
+                                            } else {
+                                                cal5700_instruments::units::human_calibrator_range_label(
+                                                    &pt.range_token,
+                                                )
+                                            };
                                             ui.add(
                                                 egui::TextEdit::singleline(&mut pt.range_token)
                                                     .desired_width(86.0),
-                                            );
+                                            )
+                                            .on_hover_text(format!("Range: {human_rng}"));
                                         });
                                         row.col(|ui| {
                                             ui.add(
-                                                egui::DragValue::new(&mut pt.value)
+                                                egui::DragValue::new(&mut pt.value).custom_formatter(|v, _| cal5700_instruments::units::format_trimmed_value(v, 8))
                                                     .speed(0.01)
                                                     .max_decimals(8),
                                             );
                                         });
                                         row.col(|ui| {
-                                            ui.monospace(&pt.unit);
+                                            ui.monospace(cal5700_instruments::units::display_unit_symbol(&pt.unit));
                                         });
                                         row.col(|ui| {
                                             ui.add(
@@ -1644,11 +1588,21 @@ impl SequencerPanel {
                                 }
                             }
                         } else {
-                            let preview = default_editable_points_for_profile(app.config.point_profile);
+                            let preview = if is_datron {
+                                cal5700_core::protocol::default_editable_points_for_datron(
+                                    d_model,
+                                    d_intv,
+                                    app.config.operation_mode == OperationMode::ExtendedCalibration
+                                        || app.config.use_5790a_for_acv,
+                                )
+                            } else {
+                                default_editable_points_for_profile(app.config.point_profile)
+                            };
+                            let table_h = (crate::theme::remaining_viewport_height(ui) - 110.0).max(280.0);
                             TableBuilder::new(ui)
                                 .striped(true)
                                 .resizable(true)
-                                .max_scroll_height(210.0)
+                                .max_scroll_height(table_h)
                                 .column(Column::initial(42.0))
                                 .column(Column::initial(70.0))
                                 .column(Column::initial(96.0))
@@ -1674,13 +1628,38 @@ impl SequencerPanel {
                                             ui.monospace(&pt.function);
                                         });
                                         row.col(|ui| {
-                                            ui.monospace(&pt.range_token);
+                                            let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
+                                                "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                                "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                                "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                                "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                                _ => cal5700_instruments::CalFunction::DcVolts,
+                                            };
+                                            let rng_lbl = if is_datron {
+                                                cal5700_instruments::units::human_datron_range_label(
+                                                    cal_fn,
+                                                    &pt.range_token,
+                                                )
+                                            } else {
+                                                cal5700_instruments::units::human_calibrator_range_label(
+                                                    &pt.range_token,
+                                                )
+                                            };
+                                            ui.monospace(rng_lbl);
                                         });
                                         row.col(|ui| {
-                                            ui.monospace(format!("{:+.6}", pt.value));
+                                            ui.monospace(
+                                                cal5700_instruments::units::format_trimmed_value(
+                                                    pt.value, 8,
+                                                ),
+                                            );
                                         });
                                         row.col(|ui| {
-                                            ui.monospace(&pt.unit);
+                                            ui.monospace(
+                                                cal5700_instruments::units::display_unit_symbol(
+                                                    &pt.unit,
+                                                ),
+                                            );
                                         });
                                         row.col(|ui| {
                                             ui.monospace(format!("{:.1}", pt.freq_hz));
@@ -1729,11 +1708,13 @@ impl SequencerPanel {
                             }
                         });
 
+                            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                         Plot::new("seq_inline_live_plot")
                             .height(145.0)
                             .legend(Legend::default())
                             .allow_scroll(false)
                             .show(ui, |plot_ui| {
+                                crate::theme::draw_subtle_grid_marks(plot_ui);
                                 if !app.live_pre_samples.is_empty() {
                                     let rej_pts: Vec<[f64; 2]> = app
                                         .live_pre_samples
@@ -1802,6 +1783,7 @@ impl SequencerPanel {
                                     );
                                 }
                             });
+                    });
                     });
                 }
             });

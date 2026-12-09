@@ -86,7 +86,7 @@ impl Hp3458ADriver {
     }
 
     pub fn reset_safe_after_fault(&mut self) -> Result<(), MeterError> {
-        let t = self.io_timeout.max(Duration::from_secs(3));
+        let t = self.io_timeout.max(Duration::from_secs(15));
         let _ = self.session.write(
             "INBUF OFF; END ALWAYS; TARM HOLD; TRIG HOLD; OCOMP OFF; DELAY -1; DCV 1000",
             t,
@@ -133,6 +133,10 @@ impl Hp3458ADriver {
                 rolling_mean: None,
                 rolling_stdev: None,
                 spread_ppm: None,
+                rolling_median: None,
+                rolling_min: None,
+                rolling_max: None,
+                measured_sample_ms: None,
                 internal_temp_c: None,
                 last_acal_temp_c: None,
             },
@@ -154,12 +158,12 @@ impl Hp3458ADriver {
     }
 
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
-        self.io_timeout = timeout.max(Duration::from_secs(3));
+        self.io_timeout = timeout.max(self.io_timeout.max(Duration::from_secs(15)));
         self
     }
 
     pub fn set_io_timeout(&mut self, timeout: Duration) {
-        self.io_timeout = timeout.max(Duration::from_secs(3));
+        self.io_timeout = timeout.max(self.io_timeout.max(Duration::from_secs(15)));
     }
 
     pub fn live_state(&self) -> &Meter3458ALiveState {
@@ -220,7 +224,9 @@ impl Hp3458ADriver {
     /// session finishes cleanly; skipped if the link is desynchronized or unresponsive.
     pub fn release_to_free_run(&mut self) {
         if !self.session.is_desync_suspected() {
-            let _ = self.session.write("TARM AUTO", Duration::from_secs(3));
+            let _ = self
+                .session
+                .write("TARM AUTO", self.io_timeout.max(Duration::from_secs(15)));
         }
         self.bus_prepared = false;
     }
@@ -238,7 +244,7 @@ impl Hp3458ADriver {
     /// integration), and rejecting non-3458A instruments immediately.
     pub fn query_id_only(&mut self) -> Result<String, MeterError> {
         self.prepare_for_queries()?;
-        let t = Duration::from_secs(5);
+        let t = self.io_timeout.max(Duration::from_secs(15));
         self.session.write("ID?", t)?;
         for _ in 0..4 {
             let raw = self.session.read_to_eoi(t)?;
@@ -262,7 +268,7 @@ impl Hp3458ADriver {
 
     /// Queries `ID?` and `REV?` using authentic HP 3458A HPL commands (never `*IDN?`!).
     pub fn identify(&mut self) -> Result<(String, String), MeterError> {
-        self.identify_with_timeout(Duration::from_secs(5))
+        self.identify_with_timeout(self.io_timeout.max(Duration::from_secs(15)))
     }
 
     pub fn identify_with_timeout(
@@ -287,7 +293,9 @@ impl Hp3458ADriver {
         self.prepare_for_queries()?;
         let mut errors = Vec::new();
         for _ in 0..32 {
-            let errstr = self.session.query("ERRSTR?", Duration::from_secs(3))?;
+            let errstr = self
+                .session
+                .query("ERRSTR?", self.io_timeout.max(Duration::from_secs(15)))?;
             let cleaned = errstr
                 .trim()
                 .strip_prefix("ERRSTR ")
@@ -312,7 +320,7 @@ impl Hp3458ADriver {
         if !is_sim {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let t = Duration::from_secs(5);
+        let t = self.io_timeout.max(Duration::from_secs(15));
         self.session.write("PRESET NORM", t)?;
         if !is_sim {
             std::thread::sleep(Duration::from_millis(100));
@@ -343,7 +351,9 @@ impl Hp3458ADriver {
 
     pub fn query_temp_c(&mut self) -> Result<f64, MeterError> {
         self.prepare_for_queries()?;
-        let raw = self.session.query("TEMP?", Duration::from_secs(5))?;
+        let raw = self
+            .session
+            .query("TEMP?", self.io_timeout.max(Duration::from_secs(15)))?;
         let cleaned = raw
             .trim()
             .strip_prefix("TEMP ")
@@ -360,7 +370,9 @@ impl Hp3458ADriver {
 
     pub fn query_terminals_front(&mut self) -> Result<bool, MeterError> {
         self.prepare_for_queries()?;
-        let raw = self.session.query("TERM?", Duration::from_secs(5))?;
+        let raw = self
+            .session
+            .query("TERM?", self.io_timeout.max(Duration::from_secs(15)))?;
         let cleaned = raw
             .trim()
             .strip_prefix("TERM ")
@@ -380,7 +392,9 @@ impl Hp3458ADriver {
 
     pub fn query_opt(&mut self) -> Result<String, MeterError> {
         self.prepare_for_queries()?;
-        let raw = self.session.query("OPT?", Duration::from_secs(5))?;
+        let raw = self
+            .session
+            .query("OPT?", self.io_timeout.max(Duration::from_secs(15)))?;
         Ok(raw
             .trim()
             .strip_prefix("OPT ")
@@ -391,7 +405,9 @@ impl Hp3458ADriver {
 
     pub fn query_calnum(&mut self) -> Result<u32, MeterError> {
         self.prepare_for_queries()?;
-        let raw = self.session.query("CALNUM?", Duration::from_secs(5))?;
+        let raw = self
+            .session
+            .query("CALNUM?", self.io_timeout.max(Duration::from_secs(15)))?;
         let cleaned = raw
             .trim()
             .strip_prefix("CALNUM ")
@@ -410,7 +426,11 @@ impl Hp3458ADriver {
         item: u16,
         sub_sel: Option<u8>,
     ) -> Result<f64, MeterError> {
-        self.query_cal_constant_with_timeout(item, sub_sel, Duration::from_secs(5))
+        self.query_cal_constant_with_timeout(
+            item,
+            sub_sel,
+            self.io_timeout.max(Duration::from_secs(15)),
+        )
     }
 
     pub fn query_cal_constant_with_timeout(
@@ -447,7 +467,7 @@ impl Hp3458ADriver {
         check_aperture_linearity: bool,
     ) -> Result<DcvStabilityProbe, MeterError> {
         self.prepare_for_queries()?;
-        let t = Duration::from_secs(5);
+        let t = self.io_timeout.max(Duration::from_secs(15));
         let abs_r = range_v.abs().max(0.1);
         let n = samples.clamp(3, 200);
         let nplc = primary_nplc.clamp(0.1, 1000.0);
@@ -458,6 +478,8 @@ impl Hp3458ADriver {
         self.session.write("TRIG AUTO", t)?;
         self.session.write("NRDGS 1,AUTO", t)?;
         self.session.write(&format!("DCV {abs_r}"), t)?;
+        self.session.write("TARM HOLD", t)?;
+
         self.session.write("NDIG 9", t)?;
         self.live_state.active_function = "DCV".to_string();
         self.live_state.meter_range = abs_r;
@@ -537,7 +559,7 @@ impl Hp3458ADriver {
             AcalKind::All => HP3458A_ACAL_ALL_TIMEOUT_SECS,
             _ => HP3458A_ACAL_PARTIAL_TIMEOUT_SECS,
         };
-        self.start_acal_nonblocking(kind, Duration::from_secs(5))?;
+        self.start_acal_nonblocking(kind, self.io_timeout.max(Duration::from_secs(15)))?;
 
         let start = std::time::Instant::now();
         let timeout = Duration::from_secs(timeout_secs);
@@ -828,7 +850,7 @@ impl Hp3458ADriver {
         }
 
         self.prepare_for_queries()?;
-        let t = Duration::from_secs(5);
+        let t = self.io_timeout.max(Duration::from_secs(15));
         let lfilter_cmd = if f_hz <= 50_000.0 {
             "LFILTER ON"
         } else {
@@ -848,6 +870,8 @@ impl Hp3458ADriver {
                     self.ocomp_active_now = false;
                 }
                 self.session.write(&format!("DCV {abs_r}"), t)?;
+                self.session.write("TARM HOLD", t)?;
+
                 "DCV"
             }
             CalFunction::AcVolts | CalFunction::WidebandAc => {
@@ -856,6 +880,8 @@ impl Hp3458ADriver {
                     self.ocomp_active_now = false;
                 }
                 self.session.write(&format!("ACV {abs_r}"), t)?;
+                self.session.write("TARM HOLD", t)?;
+
                 self.session.write(lfilter_cmd, t)?;
                 self.session.write(&acband_cmd, t)?;
                 self.session.write("SETACV SYNC", t)?;
@@ -867,6 +893,8 @@ impl Hp3458ADriver {
                     self.ocomp_active_now = false;
                 }
                 self.session.write(&format!("DCI {abs_r}"), t)?;
+                self.session.write("TARM HOLD", t)?;
+
                 "DCI"
             }
             CalFunction::AcCurrent => {
@@ -875,6 +903,8 @@ impl Hp3458ADriver {
                     self.ocomp_active_now = false;
                 }
                 self.session.write(&format!("ACI {abs_r}"), t)?;
+                self.session.write("TARM HOLD", t)?;
+
                 self.session.write(lfilter_cmd, t)?;
                 self.session.write(&acband_cmd, t)?;
                 self.session.write("SETACV SYNC", t)?;
@@ -883,6 +913,8 @@ impl Hp3458ADriver {
             CalFunction::Resistance2W | CalFunction::Resistance4W => {
                 if abs_r >= 1e7 || matches!(func, CalFunction::Resistance2W) {
                     self.session.write(&format!("OHM {abs_r}"), t)?;
+                    self.session.write("TARM HOLD", t)?;
+
                     self.session.write("OCOMP OFF", t)?;
                     if self.ocomp_active_now {
                         self.session.write("DELAY -1", t)?;
@@ -891,6 +923,8 @@ impl Hp3458ADriver {
                     "OHM"
                 } else {
                     self.session.write(&format!("OHMF {abs_r}"), t)?;
+                    self.session.write("TARM HOLD", t)?;
+
                     let use_ocomp = matches!(self.ocomp_mode, MeterOcompMode::On) && abs_r <= 1.2e6;
                     if use_ocomp {
                         self.session.write("OCOMP ON", t)?;
@@ -1049,7 +1083,7 @@ impl Hp3458ADriver {
         S: FnMut() -> bool,
         F: FnMut(usize, f64, &Meter3458ALiveState) -> std::ops::ControlFlow<()>,
     {
-        let t_cmd = Duration::from_secs(3);
+        let t_cmd = self.io_timeout.max(Duration::from_secs(15));
         self.session.write(&format!("NPLC {nplc}"), t_cmd)?;
         self.session.write("NDIG 9", t_cmd)?;
         self.live_state.nplc = nplc;
@@ -1071,6 +1105,7 @@ impl Hp3458ADriver {
             }
 
             let mut valid_sample = None;
+            let sample_start = std::time::Instant::now();
             for _attempt in 0..3 {
                 self.session.write("TARM SGL", t_cmd)?;
                 let raw = self.session.read_to_eoi(per_read_timeout)?;
@@ -1082,6 +1117,7 @@ impl Hp3458ADriver {
                     break;
                 }
             }
+            let sample_ms = sample_start.elapsed().as_secs_f64() * 1000.0;
             let val = valid_sample.ok_or(MeterError::Overload)?;
             readings.push(val);
 
@@ -1101,11 +1137,25 @@ impl Hp3458ADriver {
                 (None, None)
             };
 
+            let mut sorted = readings.clone();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let median = if sorted.is_empty() {
+                0.0
+            } else if sorted.len() % 2 == 0 {
+                (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
+            } else {
+                sorted[sorted.len() / 2]
+            };
+
             self.live_state.current_read_index = i + 1;
             self.live_state.latest_reading = Some(val);
             self.live_state.rolling_mean = Some(mean);
             self.live_state.rolling_stdev = stdev;
             self.live_state.spread_ppm = spread_ppm;
+            self.live_state.rolling_median = Some(median);
+            self.live_state.rolling_min = Some(sorted.first().copied().unwrap_or(val));
+            self.live_state.rolling_max = Some(sorted.last().copied().unwrap_or(val));
+            self.live_state.measured_sample_ms = Some(sample_ms);
             self.live_state.updated_at = Utc::now();
 
             if on_sample(i, val, &self.live_state).is_break() {
@@ -1121,7 +1171,7 @@ impl Hp3458ADriver {
         indices: &[u16],
     ) -> Result<Meter3458ABackup, MeterError> {
         let (id_string, firmware_rev) = self.identify()?;
-        let t = Duration::from_secs(5);
+        let t = self.io_timeout.max(Duration::from_secs(15));
         let calnum_raw = self.session.query("CALNUM?", t)?;
         let calnum = calnum_raw
             .trim()
@@ -1175,7 +1225,7 @@ impl Hp3458ADriver {
         self.prepare_for_queries()?;
         let total = 2048usize;
         let mut image = Vec::with_capacity(total);
-        let t = Duration::from_secs(3);
+        let t = self.io_timeout.max(Duration::from_secs(15));
 
         for i in 0..total {
             let addr = 0x60000 + (i * 2);

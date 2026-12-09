@@ -477,7 +477,7 @@ impl GpibSession for Vxi11Session {
     }
 
     fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError> {
-        let is_emergency_stby = cmd.trim().eq_ignore_ascii_case("STBY");
+        let is_emergency_stby = matches!(cmd.trim().to_ascii_uppercase().as_str(), "STBY" | "O0=");
         if self.desync_suspected && !is_emergency_stby {
             return Err(TransportError::DesyncSuspected);
         }
@@ -655,9 +655,10 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&self.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        args.extend_from_slice(&5000u32.to_be_bytes()); // io_timeout
+        let stb_io_ms = 15_000u32;
+        args.extend_from_slice(&stb_io_ms.to_be_bytes()); // io_timeout (>= 15s for 4808 R8 HV engage)
 
-        let reply = self.rpc_call(DEVICE_READSTB, &args, Duration::from_secs(7))?;
+        let reply = self.rpc_call(DEVICE_READSTB, &args, Duration::from_secs(18))?;
         if reply.len() < 8 {
             self.emit(BusDirection::Error, "read_stb", start.elapsed());
             return Err(TransportError::Io("device_readstb reply too short".into()));
@@ -667,7 +668,7 @@ impl GpibSession for Vxi11Session {
             if error == 15 {
                 self.desync_suspected = true;
                 self.emit(BusDirection::Error, "read_stb", start.elapsed());
-                return Err(TransportError::Timeout(Duration::from_millis(10000)));
+                return Err(TransportError::Timeout(Duration::from_secs(15)));
             }
             self.emit(BusDirection::Error, "read_stb", start.elapsed());
             return Err(TransportError::Io(format!(

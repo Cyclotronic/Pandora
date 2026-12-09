@@ -25,7 +25,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 fn default_io_timeout_secs() -> u64 {
-    12
+    15
 }
 
 fn default_ocomp_delay_secs() -> f64 {
@@ -822,20 +822,15 @@ fn format_si_nominal(val: f64, unit: &str, ascii_units: bool) -> String {
         } else {
             (1.0, "", "A")
         }
+    } else if (u_up == "V") && abs < 1e-3 && abs > 0.0 {
+        (1e-6, if ascii_units { "u" } else { "µ" }, "V")
     } else if abs < 1.0 && abs > 0.0 {
         (1e-3, "m", "V")
     } else {
         (1.0, "", "V")
     };
     let scaled = val / scale;
-    let rounded = (scaled * 1e6).round() / 1e6;
-    let mut s = format!("{rounded:.4}");
-    while s.contains('.') && s.ends_with('0') {
-        s.pop();
-    }
-    if s.ends_with('.') {
-        s.pop();
-    }
+    let s = cal5700_instruments::units::format_trimmed_value(scaled, 8);
     format!("{s} {prefix}{base_u}")
 }
 
@@ -894,7 +889,15 @@ impl RangePointResult {
         if self.freq_hz > 0.0 {
             format!("{base} @ {}", format_freq_compact(self.freq_hz))
         } else if self.point_label.contains("Locked") {
-            format!("{base} ({})", self.range_token)
+            let label = if self.range_token.starts_with('R') {
+                cal5700_instruments::units::human_datron_range_label(
+                    cal5700_instruments::CalFunction::DcVolts,
+                    &self.range_token,
+                )
+            } else {
+                cal5700_instruments::units::human_calibrator_range_label(&self.range_token)
+            };
+            format!("{base} ({label})")
         } else {
             base
         }
@@ -939,7 +942,10 @@ impl RangePointResult {
             }
         } else {
             let is_dc = self.freq_hz <= 0.0;
-            if ref_abs < 1.0 && ref_abs > 0.0 {
+            if ref_abs < 1e-3 && ref_abs > 0.0 {
+                let mu = if ascii_units { "uV" } else { "µV" };
+                (1e-6, mu.to_string(), 4, is_dc)
+            } else if ref_abs < 1.0 && ref_abs > 0.0 {
                 (1e-3, "mV".to_string(), 5, is_dc)
             } else if ref_abs >= 500.0 {
                 (1.0, "V".to_string(), 4, is_dc)
@@ -952,14 +958,17 @@ impl RangePointResult {
 
         let uut_s = uut_nom / scale;
         let std_s = stats.mean / scale;
+        let uut_formatted = cal5700_instruments::units::format_trimmed_value(uut_s.abs(), decimals);
         if signed {
+            let sign = if uut_s >= 0.0 { "+" } else { "-" };
             (
-                format!("{uut_s:+.decimals$} {u_lbl}"),
+                format!("{sign}{uut_formatted} {u_lbl}"),
                 format!("{std_s:+.decimals$} {u_lbl}"),
             )
         } else {
+            let sign = if uut_s < 0.0 { "-" } else { "" };
             (
-                format!("{uut_s:.decimals$} {u_lbl}"),
+                format!("{sign}{uut_formatted} {u_lbl}"),
                 format!("{std_s:.decimals$} {u_lbl}"),
             )
         }
@@ -1203,6 +1212,10 @@ pub enum ManualBusOp {
     Query,
 }
 
+fn default_linearity_source_digits() -> f32 {
+    7.5
+}
+
 /// Configuration for DAC / Amplifier INL Linearity & AC Flatness Sweeps (`-FS..+FS` or `10%..100%`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearitySweepConfig {
@@ -1224,6 +1237,10 @@ pub struct LinearitySweepConfig {
     pub pre_acal: LinearityPreAcal,
     #[serde(default)]
     pub smoothing_window: usize,
+    #[serde(default = "default_linearity_source_digits")]
+    pub source_digits: f32,
+    #[serde(default)]
+    pub dmm_range_override: Option<f64>,
     #[serde(default)]
     pub aux_meters: Vec<LinearityAuxMeter>,
 }
@@ -1247,6 +1264,8 @@ impl Default for LinearitySweepConfig {
             nplc: 10.0,
             pre_acal: LinearityPreAcal::Off,
             smoothing_window: 1,
+            source_digits: 7.5,
+            dmm_range_override: None,
             aux_meters: Vec::new(),
         }
     }
@@ -1569,6 +1588,10 @@ pub enum EngineCommand {
     PrecheckBench {
         config: RunConfiguration,
     },
+    /// Pause or resume an active campaign or linearity sweep between points.
+    SetPaused {
+        paused: bool,
+    },
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
@@ -1687,6 +1710,15 @@ pub enum EngineEvent {
         target: String,
         reason: String,
     },
+    PausedStateChanged {
+        paused: bool,
+    },
+    ServiceOperationProgress {
+        operation: String,
+        elapsed_secs: u64,
+        estimated_total_secs: u64,
+        active: bool,
+    },
 }
 
 /// Asynchronous handle linking `cal5700-gui` (or headless test harnesses) to the background engine thread.
@@ -1695,6 +1727,7 @@ pub struct EngineChannels {
     pub cmd_tx: crossbeam_channel::Sender<EngineCommand>,
     pub event_rx: crossbeam_channel::Receiver<EngineEvent>,
     pub emergency_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EngineChannels {
@@ -1726,6 +1759,7 @@ impl EngineChannels {
                 cmd_tx,
                 event_rx,
                 emergency_stop,
+                paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
             cmd_rx,
             ev_tx,
@@ -1736,7 +1770,16 @@ impl EngineChannels {
     pub fn trigger_emergency_standby(&self) {
         self.emergency_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.paused
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         let _ = self.cmd_tx.send(EngineCommand::EmergencyStandby);
+    }
+
+    /// Updates the atomic pause flag AND notifies the engine router (`EngineCommand::SetPaused`).
+    pub fn set_paused(&self, paused: bool) {
+        self.paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.cmd_tx.send(EngineCommand::SetPaused { paused });
     }
 }
 
@@ -1767,7 +1810,39 @@ pub fn model_display_str(model: CalibratorModel) -> &'static str {
         CalibratorModel::Fluke5700Aep => "Fluke 5700A/EP",
         CalibratorModel::Fluke5720A => "Fluke 5720A",
         CalibratorModel::Fluke5730A => "Fluke 5730A",
+        CalibratorModel::Datron4808 => "Datron 4808",
+        CalibratorModel::Datron4708 => "Datron 4708",
     }
+}
+
+pub fn default_editable_points_for_datron(
+    model: cal5700_instruments::DatronModel,
+    interval: crate::datron_specs::DatronSpecInterval,
+    allow_extended_5790a: bool,
+) -> Vec<EditableTestPoint> {
+    let opts = model.default_options();
+    let table = crate::datron_specs::generate_datron_verification_table(
+        model,
+        interval,
+        &opts,
+        cal5700_instruments::datron4708::DatronResistanceRangeBase::R2ToR9,
+        allow_extended_5790a,
+    );
+    table
+        .into_iter()
+        .map(|p| EditableTestPoint {
+            enabled: true,
+            function: function_code_str(p.cal_function).to_string(),
+            range_token: format!("R{}", p.range_code),
+            value: p.nominal_value,
+            unit: p.unit.to_string(),
+            freq_hz: p.frequency_hz.unwrap_or(0.0),
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1789,7 +1864,7 @@ mod tests {
             reject_override: None,
         }];
 
-        let path = std::path::PathBuf::from("test_editable_points.csv");
+        let path = std::env::temp_dir().join("cal5700_test_editable_points.csv");
         let out_path = export_editable_points_csv(&pts, &path).unwrap();
         let imported = import_editable_points_csv(&out_path).unwrap();
 

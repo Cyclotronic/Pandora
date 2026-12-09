@@ -26,7 +26,7 @@ fn format_elapsed_us(us: u64) -> String {
 impl GpibMonitor {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
-            ui.heading("GPIB Bus Monitor & Diagnostic Console");
+            ui.heading("I/O Stream Log & Diagnostic Console");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_log_btn = egui::Button::new(
                     RichText::new("Save Debug Log (.log)")
@@ -56,7 +56,7 @@ impl GpibMonitor {
                 ui.selectable_value(
                     &mut app.monitor_subtab,
                     0,
-                    format!("Live GPIB Bus Trace ({})", app.bus_events.len()),
+                    format!("Live I/O Stream ({})", app.bus_events.len()),
                 );
             });
         });
@@ -329,14 +329,14 @@ impl GpibMonitor {
                 );
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui
-                    .button(RichText::new("Write").strong())
+                    .add_enabled(!app.phase_status.3 && app.service_op_progress.is_none(), egui::Button::new(RichText::new("Write").strong()))
                     .on_hover_text("Send command without reading a response (e.g. O0=, STBY, TARM HOLD)")
                     .clicked()
                 {
                     Self::dispatch_console_op(app, ManualBusOp::Write);
                 }
                 if ui
-                    .button(RichText::new("Read").strong())
+                    .add_enabled(!app.phase_status.3 && app.service_op_progress.is_none(), egui::Button::new(RichText::new("Read").strong()))
                     .on_hover_text("Read pending reply bytes to EOI from the selected instrument")
                     .clicked()
                 {
@@ -345,11 +345,11 @@ impl GpibMonitor {
                 let send_btn =
                     egui::Button::new(RichText::new("Send Query").strong().color(Color32::WHITE))
                         .fill(pal.accent);
-                if ui
-                    .add(send_btn)
+                if (ui
+                    .add_enabled(!app.phase_status.3 && app.service_op_progress.is_none(), send_btn)
                     .on_hover_text("Write command and read reply to EOI")
                     .clicked()
-                    || enter
+                    || enter) && !app.phase_status.3 && app.service_op_progress.is_none()
                 {
                     Self::dispatch_console_op(app, ManualBusOp::Query);
                 }
@@ -741,7 +741,7 @@ impl GpibMonitor {
                     "Timestamp",
                     "Instrument",
                     "Gateway / Host",
-                    "GPIB / Bus",
+                    "Interface / Bus",
                     "PAD",
                     "Direction",
                     "Duration",

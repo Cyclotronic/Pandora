@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
 
-const DEFAULT_DATRON_TIMEOUT: Duration = Duration::from_millis(2500);
+const DEFAULT_DATRON_TIMEOUT: Duration = Duration::from_secs(15);
 const DATRON_OHM_DECADES: [f64; 8] = [10.0, 100.0, 1.0e3, 10.0e3, 100.0e3, 1.0e6, 10.0e6, 100.0e6];
 
 /// Supported Datron / Wavetek multifunction standard models.
@@ -151,7 +151,7 @@ impl DatronFunction {
     }
 
     /// Formats a Datron `(function, range_code)` pair into a human-readable metrology range label
-    /// such as `"10 V (R6)"`, `"100 mA (R4)"`, or `"10 kΩ (R5)"`.
+    /// such as `"10 V"`, `"100 mA"`, or `"10 kΩ"`.
     pub fn format_range_human(
         self,
         range_code: u8,
@@ -195,14 +195,14 @@ impl DatronFunction {
                 _ => None,
             },
             Self::Resistance => match res_base.nominal_ohms_for_range_code(range_code) {
-                Some(v) if v < 999.0 => return format!("{v:.0} Ω ({r_tag})"),
-                Some(v) if v < 999_000.0 => return format!("{:.0} kΩ ({r_tag})", v / 1.0e3),
-                Some(v) => return format!("{:.0} MΩ ({r_tag})", v / 1.0e6),
+                Some(v) if v < 999.0 => return format!("{v:.0} Ω"),
+                Some(v) if v < 999_000.0 => return format!("{:.0} kΩ", v / 1.0e3),
+                Some(v) => return format!("{:.0} MΩ", v / 1.0e6),
                 None => None,
             },
         };
         match nom {
-            Some(lbl) => format!("{lbl} ({r_tag})"),
+            Some(lbl) => lbl.to_string(),
             None => r_tag,
         }
     }
@@ -763,7 +763,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     pub fn with_timeout(session: &'a mut S, timeout: Duration) -> Self {
         Self {
             session,
-            timeout,
+            timeout: timeout.max(DEFAULT_DATRON_TIMEOUT),
             detected_model: None,
             resistance_base: None,
         }

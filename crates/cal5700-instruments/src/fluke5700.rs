@@ -27,6 +27,8 @@ pub enum FlukeError {
     Safety(String),
     #[error("Driver session already extracted")]
     SessionClosed,
+    #[error("Operation cancelled")]
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -921,6 +923,195 @@ impl Fluke5700Driver {
     /// Drains the 5700/5720/5730A fault queue (`FAULT?` LIFO pop until `0`) using `post_switch_timeout()`
     /// so slow internal relay/guard-crossing transitions after `OUT`, `OPER; *WAI`, or `CAL_RNG` never
     /// trip a premature 2-second VXI-11 read timeout.
+    pub fn execute_cal_check_monitored<S, P>(
+        &mut self,
+        has_5725a: bool,
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<CalCheckExecution, FlukeError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(u64, u64),
+    {
+        self.standby()?;
+        if self.live_state.is_none() {
+            let _ = self.identify();
+        }
+        let max_secs: u64 = if has_5725a { 5400 } else { 3600 };
+        let is_sim = self.is_simulated_endpoint();
+        let poll_interval = if is_sim {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(1000)
+        };
+
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
+        self.sess_mut()?.write("*CLS", t)?;
+        self.sess_mut()?.write("*ESE 1", t)?;
+        self.sess_mut()?.write("CAL_CHK; *OPC", t)?;
+
+        let start = std::time::Instant::now();
+        loop {
+            if should_abort() {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                return Err(FlukeError::Cancelled);
+            }
+
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > max_secs {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                return Err(FlukeError::Transport(
+                    cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                ));
+            }
+            on_progress(elapsed, max_secs);
+
+            // Out-of-band IEEE-488.1 Serial Poll (`SPOLL`): never interrupts `CAL_CHK`.
+            // Wait specifically for `ESB` (`0x20`, latched by `*OPC` -> `ESR` bit 0 via `*ESE 1`)
+            // so mid-run range shift faults (`EAV` `0x08`) do not terminate polling prematurely.
+            let stb = self.sess_mut()?.read_stb()?;
+            if (stb & 0x20) != 0 {
+                break;
+            }
+            std::thread::sleep(poll_interval);
+        }
+
+        let _ = self.sess_mut()?.query("*ESR?", t);
+        let faults = self.drain_faults()?;
+
+        let cal_date = self
+            .sess_mut()?
+            .query("CAL_DATE? CAL", t)?
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        let zero_date = self
+            .sess_mut()?
+            .query("CAL_DATE? ZERO", t)?
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        let cal_days = self
+            .sess_mut()?
+            .query("CAL_DAYS? CAL", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let cal_temp_c = self
+            .sess_mut()?
+            .query("CAL_TEMP? CAL", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .unwrap_or(f64::NAN);
+
+        let rpt_check = self
+            .sess_mut()?
+            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(20)))
+            .unwrap_or_default();
+        let cal_shift_extra = self
+            .sess_mut()?
+            .query("CAL_SHIFT?", t)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let _ = self.drain_faults();
+
+        let mut combined_report = rpt_check.trim().to_string();
+        if !cal_shift_extra.is_empty() && !combined_report.contains(&cal_shift_extra) {
+            if !combined_report.is_empty() {
+                combined_report.push('\n');
+            }
+            combined_report.push_str(&cal_shift_extra);
+        }
+        let shifts = parse_calcheck_shifts(&combined_report);
+
+        let (model_str, serial, firmware) = match self.live_state.as_ref() {
+            Some(st) => (
+                format!("{:?}", st.model),
+                st.serial.clone(),
+                st.firmware.clone(),
+            ),
+            None => (
+                "Fluke5720A".to_string(),
+                "UNKNOWN".to_string(),
+                String::new(),
+            ),
+        };
+
+        Ok(CalCheckExecution {
+            captured_at_utc: Utc::now().to_rfc3339(),
+            model: model_str,
+            serial,
+            firmware,
+            cal_date,
+            zero_date,
+            cal_days,
+            cal_temp_c,
+            raw_report: combined_report,
+            shifts,
+            faults,
+        })
+    }
+
+    pub fn execute_self_test_monitored<S, P>(
+        &mut self,
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<(i32, Vec<(u16, String)>), FlukeError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(u64, u64),
+    {
+        self.standby()?;
+        let max_secs: u64 = 300;
+        let is_sim = self.is_simulated_endpoint();
+        let poll_interval = if is_sim {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(1000)
+        };
+
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
+        self.sess_mut()?.write("*CLS", t)?;
+        // `*TST?` is a sequential query that places `"0"` (pass) or `"1"` (fail) in the output
+        // buffer when self-test finishes, asserting IEEE-488.2 `MAV` (`0x10`) in `STB`.
+        self.sess_mut()?.write("*TST?", t)?;
+
+        let start = std::time::Instant::now();
+        loop {
+            if should_abort() {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                return Err(FlukeError::Cancelled);
+            }
+
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > max_secs {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                return Err(FlukeError::Transport(
+                    cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                ));
+            }
+            on_progress(elapsed, max_secs);
+
+            let stb = self.sess_mut()?.read_stb()?;
+            if (stb & 0x10) != 0 {
+                break;
+            }
+            std::thread::sleep(poll_interval);
+        }
+
+        let reply = self.sess_mut()?.read_to_eoi(t_sw)?;
+        let status_code = reply.trim().parse::<i32>().unwrap_or(0);
+        let faults = self.drain_faults()?;
+        Ok((status_code, faults))
+    }
+
     pub fn drain_faults(&mut self) -> Result<Vec<(u16, String)>, FlukeError> {
         let t = self.post_switch_timeout();
         let mut faults = Vec::new();

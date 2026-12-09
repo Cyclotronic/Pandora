@@ -173,3 +173,202 @@ mod tests {
         assert_eq!(parse_opt("\"WIDEBAND\",\"0\""), vec!["WIDEBAND"]);
     }
 }
+
+use crate::CalFunction;
+
+pub fn display_unit_symbol(unit: &str) -> &str {
+    match unit.to_uppercase().as_str() {
+        "OHM" | "OHMS" => "Ω",
+        "KOHM" | "KOHMS" => "kΩ",
+        "MOHM" | "MOHMS" => "MΩ",
+        "GOHM" | "GOHMS" => "GΩ",
+        "UOHM" | "UOHMS" => "µΩ",
+        "UA" => "µA",
+        "UV" => "µV",
+        _ => unit,
+    }
+}
+
+pub fn human_datron_range_label(func: CalFunction, r_code: &str) -> String {
+    let mapped = match func {
+        CalFunction::DcVolts => match r_code {
+            "R1" => Some("100 µV"),
+            "R2" => Some("1 mV"),
+            "R3" => Some("10 mV"),
+            "R4" => Some("100 mV"),
+            "R5" => Some("1 V"),
+            "R6" => Some("10 V"),
+            "R7" => Some("100 V"),
+            "R8" => Some("1000 V"),
+            _ => None,
+        },
+        CalFunction::AcVolts => match r_code {
+            "R2" => Some("1 mV"),
+            "R3" => Some("10 mV"),
+            "R4" => Some("100 mV"),
+            "R5" => Some("1 V"),
+            "R6" => Some("10 V"),
+            "R7" => Some("100 V"),
+            "R8" => Some("1000 V"),
+            _ => None,
+        },
+        CalFunction::DcCurrent | CalFunction::AcCurrent => match r_code {
+            "R1" => Some("100 µA"),
+            "R2" => Some("1 mA"),
+            "R3" => Some("10 mA"),
+            "R4" => Some("100 mA"),
+            "R5" => Some("1 A"),
+            "R6" => Some("10 A"),
+            _ => None,
+        },
+        CalFunction::Resistance2W | CalFunction::Resistance4W => match r_code {
+            "R1" => Some("10 Ω"),
+            "R2" => Some("100 Ω"),
+            "R3" => Some("1 kΩ"),
+            "R4" => Some("10 kΩ"),
+            "R5" => Some("100 kΩ"),
+            "R6" => Some("1 MΩ"),
+            "R7" => Some("10 MΩ"),
+            "R8" | "R9" => Some("100 MΩ"),
+            _ => None,
+        },
+        _ => None,
+    };
+    match mapped {
+        Some(lbl) => lbl.to_string(),
+        None => human_calibrator_range_label(r_code),
+    }
+}
+
+pub fn human_calibrator_range_label(token: &str) -> String {
+    let up = token.to_uppercase();
+    if up.starts_with("R") && up.len() == 2 {
+        return up;
+    }
+    let res = match up.as_str() {
+        "DC220MV" | "AC220MV" => "220 mV",
+        "DC2_2V" | "AC2_2V" => "2.2 V",
+        "DC11V" => "11 V",
+        "DC22V" | "AC22V" => "22 V",
+        "DC220V" | "AC220V" => "220 V",
+        "DC1100V" | "AC1100V" => "1100 V",
+        "AC2_2MV" => "2.2 mV",
+        "AC22MV" => "22 mV",
+        "DC220UA" | "AC220UA" => "220 µA",
+        "DC2_2MA" | "AC2_2MA" => "2.2 mA",
+        "DC22MA" | "AC22MA" => "22 mA",
+        "DC220MA" | "AC220MA" => "220 mA",
+        "DC2_2A" | "AC2_2A" => "2.2 A",
+        "OHM0" => "0 Ω",
+        "OHM1" => "1 Ω",
+        "OHM1_9" => "1.9 Ω",
+        "OHM10" => "10 Ω",
+        "OHM19" => "19 Ω",
+        "OHM100" => "100 Ω",
+        "OHM190" => "190 Ω",
+        "OHM1K" => "1 kΩ",
+        "OHM1_9K" => "1.9 kΩ",
+        "OHM10K" => "10 kΩ",
+        "OHM19K" => "19 kΩ",
+        "OHM100K" => "100 kΩ",
+        "OHM190K" => "190 kΩ",
+        "OHM1M" => "1 MΩ",
+        "OHM1_9M" => "1.9 MΩ",
+        "OHM10M" => "10 MΩ",
+        "OHM19M" => "19 MΩ",
+        "OHM100M" => "100 MΩ",
+        _ => return up,
+    };
+    res.to_string()
+}
+
+pub fn format_trimmed_value(val: f64, max_decimals: usize) -> String {
+    let s = format!("{:.*}", max_decimals, val);
+    if s.contains('.') {
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed.is_empty() || trimmed == "-" {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        s
+    }
+}
+
+pub fn default_source_digits(is_datron: bool, func: CalFunction, range_token: &str) -> f32 {
+    if !is_datron {
+        return 6.5;
+    }
+    match func {
+        CalFunction::DcVolts => match range_token {
+            "R1" => 4.5,
+            "R2" => 5.5,
+            "R3" => 6.5,
+            _ => 7.5,
+        },
+        CalFunction::AcVolts => match range_token {
+            "R2" => 4.5,
+            "R3" => 5.5,
+            _ => 6.5,
+        },
+        CalFunction::Resistance2W | CalFunction::Resistance4W => match range_token {
+            "R1" => 4.5,
+            "R2" => 5.5,
+            "R3" => 6.5,
+            _ => 7.5,
+        },
+        _ => 6.5,
+    }
+}
+
+pub fn truncate_to_source_digits(val: f64, range_nominal: f64, digits: f32) -> f64 {
+    if !val.is_finite()
+        || !range_nominal.is_finite()
+        || !digits.is_finite()
+        || range_nominal == 0.0
+        || digits <= 0.0
+    {
+        return val;
+    }
+    if val == 0.0 {
+        return 0.0;
+    }
+    let decade = 10f64.powi(range_nominal.abs().log10().floor() as i32);
+    let lsb = decade * 10f64.powi(-(digits.floor() as i32));
+    if !lsb.is_finite() || lsb <= 0.0 {
+        return val;
+    }
+    let sign = val.signum();
+    let steps = (val / lsb + sign * 1e-9).trunc();
+    let raw = steps * lsb;
+    format!("{raw:.12e}").parse::<f64>().unwrap_or(raw)
+}
+
+#[cfg(test)]
+mod truncate_tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate() {
+        assert_eq!(truncate_to_source_digits(19.999999, 10.0, 7.5), 19.999999);
+        assert_eq!(truncate_to_source_digits(10.99999, 10.0, 6.5), 10.99999);
+        assert_eq!(truncate_to_source_digits(199.99e-6, 100e-6, 4.5), 199.99e-6);
+        assert_eq!(truncate_to_source_digits(1.99999e-3, 1e-3, 5.5), 1.99999e-3);
+        assert_eq!(
+            truncate_to_source_digits(19.99999e-3, 10e-3, 6.5),
+            19.99999e-3
+        );
+        // 8.5 digits on 100 uV range (1 pV = 1e-12 V LSB must NOT be coarsened to 1e-11)
+        assert_eq!(
+            truncate_to_source_digits(199.999_999e-6, 100e-6, 8.5),
+            199.999_999e-6
+        );
+        // 7.5 digits on 100 MOhm range (must NOT overflow f64 2^53 integer mantissa)
+        assert_eq!(
+            truncate_to_source_digits(199_999_990.0, 100.0e6, 7.5),
+            199_999_990.0
+        );
+        assert!(truncate_to_source_digits(f64::NAN, 10.0, 6.5).is_nan());
+    }
+}
