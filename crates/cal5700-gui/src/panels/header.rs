@@ -713,15 +713,15 @@ impl HeaderPanel {
         let spacing = ui.spacing().item_spacing.x;
         let ctrl_w = 270.0_f32;
         let inst_w = ((total_w - ctrl_w - spacing * 2.0) * 0.5).max(260.0);
-        let sync_id = egui::Id::new("cal_deck_card_h");
-        let deck_h = ui
-            .ctx()
-            .data(|d| d.get_temp::<f32>(sync_id))
-            .unwrap_or(116.0_f32)
-            .max(112.0_f32);
-        let inner_min_h = (deck_h - 14.0).max(98.0);
-        let mut measured_mfc_h = deck_h;
-        let mut measured_dmm_h = deck_h;
+        // Pure stateless height: never feed measured outer Frame rect height back into min_height!
+        let has_5790a_section = app.meter_5790a_enabled && app.meter_5790a_state.is_some();
+        let deck_h = if has_5790a_section {
+            184.0_f32
+        } else {
+            112.0_f32
+        };
+        // Exact vertical Frame overhead = inner_margin (7 + 7 = 14.0) + stroke (1.2 + 1.2 = 2.4) = 16.4 px
+        let inner_min_h = (deck_h - 16.4_f32).max(92.0);
 
         ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
             // 1. Source Instrument Card — Fluke 5700 / 5720 / 5730A or Datron 4708 / 4808
@@ -730,7 +730,7 @@ impl HeaderPanel {
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
                     ui.set_max_width(inst_w);
-                    let mfc_frame = Frame::NONE
+                    Frame::NONE
                         .fill(pal.readout_bg)
                         .stroke(Stroke::new(1.2_f32, pal.border_strong))
                         .corner_radius(CornerRadius::same(8))
@@ -977,7 +977,6 @@ impl HeaderPanel {
                                 );
                             }
                         });
-                    measured_mfc_h = mfc_frame.response.rect.height();
                 },
             );
 
@@ -987,7 +986,7 @@ impl HeaderPanel {
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
                     ui.set_max_width(inst_w);
-                    let dmm_frame = Frame::NONE
+                    Frame::NONE
                         .fill(pal.readout_bg)
                         .stroke(Stroke::new(1.2_f32, pal.border_strong))
                         .corner_radius(CornerRadius::same(8))
@@ -1488,7 +1487,6 @@ impl HeaderPanel {
                                 );
                             }
                         });
-                    measured_dmm_h = dmm_frame.response.rect.height();
                 },
             );
 
@@ -1542,11 +1540,5 @@ impl HeaderPanel {
                 },
             );
         });
-
-        let synced_h = measured_mfc_h.max(measured_dmm_h).max(112.0);
-        if (synced_h - deck_h).abs() > 0.5 {
-            ui.ctx().data_mut(|d| d.insert_temp(sync_id, synced_h));
-            ui.ctx().request_repaint();
-        }
     }
 }

@@ -114,6 +114,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
     app.seed_demo_data();
 
     let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         app.theme_mode = mode;
         app.style_dirty = true;
@@ -131,9 +132,27 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                     app.active_workspace = ws;
                     for p_tab in 0..5 {
                         app.plot_tab = p_tab;
-                        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                            app.update_ui(ctx);
-                        });
+                        let mut base_rect: Option<egui::Rect> = None;
+                        for f_idx in 0..12 {
+                            let raw = egui::RawInput {
+                                screen_rect: Some(screen),
+                                ..Default::default()
+                            };
+                            let _ = ctx.run(raw, |ctx| {
+                                app.update_ui(ctx);
+                            });
+                            if f_idx == 2 {
+                                base_rect = app.last_central_panel_rect;
+                            } else if f_idx >= 3 {
+                                let b = base_rect.expect("CentralPanel rect");
+                                let c = app.last_central_panel_rect.expect("CentralPanel rect");
+                                assert!(
+                                    (c.min.y - b.min.y).abs() < 0.05
+                                        && (c.max.y - b.max.y).abs() < 0.05,
+                                    "Multi-frame layout drift detected on {flavor:?} {ws:?}: {b:?} -> {c:?}"
+                                );
+                            }
+                        }
                     }
                 }
             }

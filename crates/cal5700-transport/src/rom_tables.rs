@@ -8277,7 +8277,7 @@ pub fn lookup_object_by_name(name: &str) -> Option<&'static CalConstantDescripto
 }
 
 /// Returns `true` when `id` lies within the 436 double-precision calibration constants
-/// (`39..=474`, `0x27..=0x1DA`; outside this span `sub_02FA6A` raises fault 400).
+/// (`39..=474`, `0x27..=0x1DA`; outside this span fault 400 is raised).
 pub fn is_cal_constant_id(id: u16) -> bool {
     (39..=474).contains(&id)
 }

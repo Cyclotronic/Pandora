@@ -635,6 +635,7 @@ pub struct LinearitySweepPanel {
     pub selected_record_idx: Option<usize>,
     pub suncal_reports: std::collections::BTreeMap<usize, (PathBuf, PathBuf)>,
     pub suncal_pending: Option<(usize, SuncalPendingSlot)>,
+    pub last_table_panel_rect: Option<egui::Rect>,
 }
 
 impl Default for LinearitySweepPanel {
@@ -656,6 +657,7 @@ impl Default for LinearitySweepPanel {
             selected_record_idx: None,
             suncal_reports: std::collections::BTreeMap::new(),
             suncal_pending: None,
+            last_table_panel_rect: None,
         }
     }
 }
@@ -1363,6 +1365,7 @@ impl LinearitySweepPanel {
                 bottom: 0,
             }))
             .show_inside(ui, |ui| {
+                self.last_table_panel_rect = Some(ui.max_rect());
                 self.show_records_table_card(ui, pal, config);
             });
     }

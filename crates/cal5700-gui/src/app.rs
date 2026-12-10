@@ -513,6 +513,8 @@ pub struct Cal5700App {
     // Automated Visual QA Tour & Service/Linearity Workspace
     pub service_linearity_ws: CalCheckAndLinearityWorkspace,
     pub screenshot_tour: Option<ScreenshotTour>,
+    pub last_central_panel_rect: Option<egui::Rect>,
+    pub last_inner_split_bottom_rect: Option<egui::Rect>,
 }
 
 impl eframe::App for Cal5700App {
@@ -919,6 +921,8 @@ impl Cal5700App {
             service_preview_tab: 0,
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
             screenshot_tour: None,
+            last_central_panel_rect: None,
+            last_inner_split_bottom_rect: None,
         }
     }
 
@@ -3072,7 +3076,7 @@ impl Cal5700App {
         }
 
         tour.frames_waited += 1;
-        if tour.frames_waited >= 3 && !tour.requested_this_step {
+        if tour.frames_waited >= 25 && !tour.requested_this_step {
             tour.requested_this_step = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -3561,10 +3565,12 @@ impl Cal5700App {
 
         // 2. Calibration Instrument Bezels Deck (57xxCal & DatronCal)
         if self.flavor.is_calibrator_suite() {
-            egui::TopBottomPanel::top("cal_readout_deck")
+            let has_5790a_section = self.meter_5790a_enabled && self.meter_5790a_state.is_some();
+            let default_deck_h = if has_5790a_section { 202.0 } else { 130.0 };
+            egui::TopBottomPanel::top(egui::Id::new(("cal_readout_deck", has_5790a_section)))
                 .resizable(true)
-                .default_height(126.0)
-                .height_range(108.0..=280.0)
+                .default_height(default_deck_h)
+                .height_range(116.0..=300.0)
                 .frame(
                     Frame::NONE
                         .fill(pal.rail_bg)
@@ -3739,6 +3745,7 @@ impl Cal5700App {
         }
 
         // 4. Active Full-Screen Functional Page Content
+        self.last_inner_split_bottom_rect = None;
         egui::CentralPanel::default()
             .frame(
                 Frame::NONE
@@ -3746,6 +3753,7 @@ impl Cal5700App {
                     .inner_margin(Margin::symmetric(18, 12)),
             )
             .show(ctx, |ui| {
+                self.last_central_panel_rect = Some(ui.max_rect());
                 // STATUS BANNER
                 if let Some((reason, path)) = self.aborted_banner.clone() {
                     ui.add_space(4.0);
@@ -3891,6 +3899,7 @@ impl Cal5700App {
                                     bottom: 0,
                                 }))
                                 .show_inside(ui, |ui| {
+                                    self.last_inner_split_bottom_rect = Some(ui.max_rect());
                                     ResultsPanel::show(self, ui, &pal);
                                 });
                         }
@@ -3906,6 +3915,8 @@ impl Cal5700App {
                                 self.phase_status.3 || self.service_op_progress.is_some(),
                                 self.campaign_paused,
                             );
+                            self.last_inner_split_bottom_rect =
+                                self.service_linearity_ws.linearity.last_table_panel_rect;
                         }
                         WorkspaceTab::Vault => {
                             self.sync_config_from_forms();
@@ -4469,5 +4480,87 @@ mod tests {
         assert!(text.contains("CAL? 72"));
 
         let _ = std::fs::remove_dir_all(&log_dir);
+    }
+
+    #[test]
+    fn multi_frame_layout_and_idle_repaint_converge_without_sliding() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        for flavor in [
+            AppFlavor::Cal57xx,
+            AppFlavor::Datron4708,
+            AppFlavor::Study3458a,
+        ] {
+            let ctx = egui::Context::default();
+            let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
+            app.seed_demo_data();
+            // Ensure idle state so we also verify zero runaway 60-FPS repaint loops!
+            app.phase_status.3 = false;
+            app.cal72_active = false;
+            app.show_signal_path_strip = true;
+            app.show_pyvisa_drawer = true;
+
+            let tabs: Vec<WorkspaceTab> = match flavor {
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => vec![
+                    WorkspaceTab::Connect,
+                    WorkspaceTab::Workflow,
+                    WorkspaceTab::GraphAndResults,
+                    WorkspaceTab::ServiceAndLinearity,
+                    WorkspaceTab::Vault,
+                    WorkspaceTab::GpibMonitor,
+                    WorkspaceTab::WebAndService,
+                ],
+                AppFlavor::Study3458a => vec![WorkspaceTab::Connect],
+            };
+
+            for ws in tabs {
+                app.active_workspace = ws;
+                let mut baseline_central: Option<egui::Rect> = None;
+                let mut baseline_split: Option<egui::Rect> = None;
+                for frame_idx in 0..40 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let out = ctx.run(raw, |ctx| {
+                        app.update_ui(ctx);
+                    });
+                    if frame_idx == 3 {
+                        baseline_central = app.last_central_panel_rect;
+                        baseline_split = app.last_inner_split_bottom_rect;
+                    }
+                    if frame_idx == 39 {
+                        if let Some(vp) = out.viewport_output.get(&egui::ViewportId::ROOT) {
+                            assert!(
+                                vp.repaint_delay > std::time::Duration::ZERO,
+                                "Idle UI must not spin in an immediate 0ms request_repaint() loop on {flavor:?} {ws:?}"
+                            );
+                        }
+                    }
+                    if frame_idx >= 4 {
+                        let cur_c = app
+                            .last_central_panel_rect
+                            .expect("CentralPanel rect must be recorded");
+                        let base_c = baseline_central.expect("baseline CentralPanel rect");
+                        assert!(
+                            (cur_c.min.y - base_c.min.y).abs() < 0.05
+                                && (cur_c.max.y - base_c.max.y).abs() < 0.05
+                                && (cur_c.min.x - base_c.min.x).abs() < 0.05
+                                && (cur_c.max.x - base_c.max.x).abs() < 0.05,
+                            "Layout drifted on {flavor:?} {ws:?} at frame {frame_idx}: baseline={base_c:?} vs current={cur_c:?}"
+                        );
+                        if let (Some(base_s), Some(cur_s)) =
+                            (baseline_split, app.last_inner_split_bottom_rect)
+                        {
+                            assert!(
+                                (cur_s.min.y - base_s.min.y).abs() < 0.05
+                                    && (cur_s.max.y - base_s.max.y).abs() < 0.05,
+                                "Inner split drifted on {flavor:?} {ws:?} at frame {frame_idx}: baseline={base_s:?} vs current={cur_s:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
