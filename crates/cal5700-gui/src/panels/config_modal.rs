@@ -46,14 +46,20 @@ impl ConfigModal {
             }
         };
 
-        egui::Window::new(win_title)
+        const FRESH_W: f32 = 640.0;
+        let win_resp = egui::Window::new(win_title)
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(640.0)
-            .show(ctx, |ui| match app.flavor {
+            .default_width(FRESH_W)
+            .min_width(FRESH_W)
+            .max_width(FRESH_W)
+            .show(ctx, |ui| {
+                ui.set_min_width(FRESH_W);
+                ui.set_max_width(FRESH_W);
+                match app.flavor {
                 AppFlavor::Study3458a => {
                     let total_pts: usize = app.cal72_slots.iter().map(|s| s.samples.len()).sum();
                     let max_days = app
@@ -74,7 +80,7 @@ impl ConfigModal {
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width(FRESH_W - 26.0);
                             ui.label(
                                 RichText::new(format!(
                                     "Current session on disk: {total_pts} recorded samples across {:.2} days",
@@ -139,7 +145,7 @@ impl ConfigModal {
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width(FRESH_W - 26.0);
                             ui.label(
                                 RichText::new(format!(
                                     "Current run in memory: {pt_cnt} completed verification / adjustment point(s)"
@@ -184,7 +190,12 @@ impl ConfigModal {
                         }
                     });
                 }
+            }
             });
+        if let Some(r) = win_resp {
+            app.last_modal_rects
+                .insert("fresh_session", r.response.rect);
+        }
 
         if close_now {
             open = false;
@@ -200,13 +211,19 @@ impl ConfigModal {
         let mut open = app.config_modal_open;
         let mut save_and_close = false;
 
-        egui::Window::new("System, Web Interface & Security Configuration")
+        const CFG_W: f32 = 760.0;
+        let win_resp = egui::Window::new("System, Web Interface & Security Configuration")
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
-            .default_width(760.0)
-            .min_width(720.0)
+            .resizable(false)
+            .default_width(CFG_W)
+            .min_width(CFG_W)
+            .max_width(CFG_W)
             .show(ctx, |ui| {
+                ui.set_min_width(CFG_W);
+                ui.set_max_width(CFG_W);
                 // 1. Appearance & Readout Defaults
                 ui.label(RichText::new("1. Appearance & Display Defaults").size(15.0).strong());
                 ui.add_space(4.0);
@@ -463,6 +480,10 @@ impl ConfigModal {
                     }
                 });
             });
+        if let Some(r) = win_resp {
+            app.last_modal_rects
+                .insert("system_settings", r.response.rect);
+        }
 
         if save_and_close {
             open = false;
@@ -489,12 +510,19 @@ impl ConfigModal {
             )
         };
 
-        egui::Window::new(title)
+        const BUNDLE_W: f32 = 640.0;
+        let win_resp = egui::Window::new(title)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
-            .default_width(640.0)
+            .resizable(false)
+            .default_width(BUNDLE_W)
+            .min_width(BUNDLE_W)
+            .max_width(BUNDLE_W)
             .show(ctx, |ui| {
+                ui.set_min_width(BUNDLE_W);
+                ui.set_max_width(BUNDLE_W);
                 ui.label(
                     RichText::new(if app.config_bundle_is_import {
                         "Select a previously exported .json configuration bundle to restore bench gateways, 3458A CAL? 72 slots, presets, theme, and Web/PIN settings."
@@ -631,6 +659,10 @@ impl ConfigModal {
                     }
                 });
             });
+        if let Some(r) = win_resp {
+            app.last_modal_rects
+                .insert("config_bundle", r.response.rect);
+        }
 
         if close_now {
             open = false;
@@ -647,15 +679,19 @@ impl ConfigModal {
         let mut close_now = false;
         let win_title = format!("About {} & Software Updates", app.flavor.bin_name());
 
-        egui::Window::new(win_title)
+        const ABOUT_W: f32 = 660.0;
+        let win_resp = egui::Window::new(win_title)
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
-            .default_width(660.0)
-            .min_width(600.0)
+            .resizable(false)
+            .default_width(ABOUT_W)
+            .min_width(ABOUT_W)
+            .max_width(ABOUT_W)
             .show(ctx, |ui| {
+                ui.set_min_width(ABOUT_W);
+                ui.set_max_width(ABOUT_W);
                 ui.heading("Uncertainty Engine & Sandia Suncal Attribution");
                 ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively under the MIT license, with .yaml model export compatible with Sandia Suncal (https://pypi.org/project/suncal/, https://github.com/SandiaLabs/Suncal).");
                 ui.label("Sandia Suncal — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed under the GNU General Public License v3.0 (GPLv3). External YAML interoperability only; no GPLv3 code is linked into this MIT binary.");
@@ -668,7 +704,7 @@ impl ConfigModal {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(14, 12))
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        ui.set_width(ABOUT_W - 30.0);
                         ui.horizontal_wrapped(|ui| {
                             draw_pill(
                                 ui,
@@ -759,7 +795,7 @@ impl ConfigModal {
                             .corner_radius(CornerRadius::same(7))
                             .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.set_width(ABOUT_W - 26.0);
                                 ui.label(
                                     RichText::new(
                                         "On-demand update check (no background telemetry). Click 'Check GitHub for Updates' to compare this build against the latest published release on GitHub.",
@@ -776,7 +812,7 @@ impl ConfigModal {
                             .corner_radius(CornerRadius::same(7))
                             .inner_margin(Margin::symmetric(12, 12))
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.set_width(ABOUT_W - 26.0);
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(
@@ -831,7 +867,7 @@ impl ConfigModal {
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.set_width(ABOUT_W - 26.6);
                                 ui.horizontal_wrapped(|ui| {
                                     draw_pill(ui, badge_txt, badge_fg, badge_bg);
                                     ui.label(
@@ -924,7 +960,7 @@ impl ConfigModal {
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.set_width(ABOUT_W - 26.4);
                                 ui.horizontal_wrapped(|ui| {
                                     draw_pill(
                                         ui,
@@ -963,6 +999,9 @@ impl ConfigModal {
                     }
                 });
             });
+        if let Some(r) = win_resp {
+            app.last_modal_rects.insert("about", r.response.rect);
+        }
 
         if close_now {
             open = false;

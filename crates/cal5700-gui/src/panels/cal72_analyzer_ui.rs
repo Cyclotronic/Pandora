@@ -3046,13 +3046,21 @@ impl Cal72AnalyzerPanel {
         let mut open = app.cal72_file_browser_open;
         let mut close_now = false;
 
-        egui::Window::new("Import External 3458A Log (WinGPIB / 3458a_diag / xDevs / CSV)")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(740.0)
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
+        const IMP_W: f32 = 740.0;
+        let imp_resp =
+            egui::Window::new("Import External 3458A Log (WinGPIB / 3458a_diag / xDevs / CSV)")
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(IMP_W)
+                .min_width(IMP_W)
+                .max_width(IMP_W)
+                .show(ctx, |ui| {
+                    ui.set_min_width(IMP_W);
+                    ui.set_max_width(IMP_W);
+                    ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Source Log Format:").strong());
                     egui::ComboBox::from_id_salt("modal_imp_fmt")
                         .selected_text(app.cal72_import_format.menu_label())
@@ -3229,6 +3237,9 @@ impl Cal72AnalyzerPanel {
                     }
                 });
             });
+        if let Some(r) = imp_resp {
+            app.last_modal_rects.insert("file_browser", r.response.rect);
+        }
 
         if close_now {
             open = false;

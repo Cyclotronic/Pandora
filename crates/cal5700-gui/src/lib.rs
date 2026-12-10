@@ -178,6 +178,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
             }
         }
         // Exercise Fresh Session modal + System/Web/PIN Configuration + Export/Import + About/Updates + Wiring Guide
+        // across 12 consecutive frames to guarantee zero horizontal or vertical modal creep!
         app.fresh_session_modal_open = true;
         app.config_modal_open = true;
         app.config_bundle_modal_open = true;
@@ -185,9 +186,29 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.wiring_guide_modal_open = true;
         for w_tab in 0..4 {
             app.wiring_guide_tab = w_tab;
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                app.update_ui(ctx);
-            });
+            let mut base_about: Option<egui::Rect> = None;
+            for f_idx in 0..12 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| {
+                    app.update_ui(ctx);
+                });
+                if f_idx == 2 {
+                    base_about = app.last_modal_rects.get("about").copied();
+                } else if f_idx >= 3 {
+                    let b = base_about.expect("About modal rect");
+                    let c = *app.last_modal_rects.get("about").expect("About modal rect");
+                    assert!(
+                        (c.min.x - b.min.x).abs() < 0.05
+                            && (c.max.x - b.max.x).abs() < 0.05
+                            && (c.min.y - b.min.y).abs() < 0.05
+                            && (c.max.y - b.max.y).abs() < 0.05,
+                        "About modal crept on {flavor:?}: {b:?} -> {c:?}"
+                    );
+                }
+            }
         }
         app.fresh_session_modal_open = false;
         app.config_modal_open = false;

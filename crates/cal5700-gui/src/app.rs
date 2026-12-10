@@ -515,6 +515,7 @@ pub struct Cal5700App {
     pub screenshot_tour: Option<ScreenshotTour>,
     pub last_central_panel_rect: Option<egui::Rect>,
     pub last_inner_split_bottom_rect: Option<egui::Rect>,
+    pub last_modal_rects: BTreeMap<&'static str, egui::Rect>,
 }
 
 impl eframe::App for Cal5700App {
@@ -923,6 +924,7 @@ impl Cal5700App {
             screenshot_tour: None,
             last_central_panel_rect: None,
             last_inner_split_bottom_rect: None,
+            last_modal_rects: BTreeMap::new(),
         }
     }
 
@@ -3746,6 +3748,7 @@ impl Cal5700App {
 
         // 4. Active Full-Screen Functional Page Content
         self.last_inner_split_bottom_rect = None;
+        self.last_modal_rects.clear();
         egui::CentralPanel::default()
             .frame(
                 Frame::NONE
@@ -4560,6 +4563,75 @@ mod tests {
                         }
                     }
                 }
+            }
+
+            // Also verify EVERY floating modal window (About, Fresh Session, System Settings,
+            // Config Bundle, Integrated Help, Safety Gate, File Browser) has ZERO horizontal or
+            // vertical creep across 40 consecutive frames at both 100% and 115% fractional zoom!
+            for zoom in [1.0_f32, 1.15_f32] {
+                app.ui_zoom = zoom;
+                app.style_dirty = true;
+                app.about_modal_open = true;
+                app.fresh_session_modal_open = true;
+                app.config_modal_open = true;
+                app.config_bundle_modal_open = true;
+                app.wiring_guide_modal_open = true;
+                app.cal72_file_browser_open = true;
+                app.drift_subview = DriftLabSubView::TempcoAndTables;
+
+                let mut base_modals: BTreeMap<&'static str, egui::Rect> = BTreeMap::new();
+                for frame_idx in 0..40 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw, |ctx| {
+                        app.update_ui(ctx);
+                    });
+                    if frame_idx == 3 {
+                        base_modals = app.last_modal_rects.clone();
+                        assert!(
+                            base_modals.contains_key("about"),
+                            "About modal rect must be recorded"
+                        );
+                        assert!(
+                            base_modals.contains_key("fresh_session"),
+                            "Fresh session modal rect must be recorded"
+                        );
+                        assert!(
+                            base_modals.contains_key("system_settings"),
+                            "System settings modal rect must be recorded"
+                        );
+                        assert!(
+                            base_modals.contains_key("config_bundle"),
+                            "Config bundle modal rect must be recorded"
+                        );
+                        assert!(
+                            base_modals.contains_key("wiring_help"),
+                            "Wiring help modal rect must be recorded"
+                        );
+                    } else if frame_idx >= 4 {
+                        for (name, base_r) in &base_modals {
+                            let cur_r = app
+                                .last_modal_rects
+                                .get(name)
+                                .unwrap_or_else(|| panic!("Missing modal rect {name}"));
+                            assert!(
+                                (cur_r.min.x - base_r.min.x).abs() < 0.05
+                                    && (cur_r.max.x - base_r.max.x).abs() < 0.05
+                                    && (cur_r.min.y - base_r.min.y).abs() < 0.05
+                                    && (cur_r.max.y - base_r.max.y).abs() < 0.05,
+                                "Modal '{name}' crept on {flavor:?} zoom={zoom} at frame {frame_idx}: baseline={base_r:?} vs current={cur_r:?}"
+                            );
+                        }
+                    }
+                }
+                app.about_modal_open = false;
+                app.fresh_session_modal_open = false;
+                app.config_modal_open = false;
+                app.config_bundle_modal_open = false;
+                app.wiring_guide_modal_open = false;
+                app.cal72_file_browser_open = false;
             }
         }
     }

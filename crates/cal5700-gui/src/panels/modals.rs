@@ -1098,13 +1098,16 @@ impl Modals {
                     .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(145));
             });
 
-        egui::Window::new("Integrated Help & Metrology Reference")
+        const HELP_W: f32 = 820.0;
+        let help_resp = egui::Window::new("Integrated Help & Metrology Reference")
             .order(Order::Tooltip)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(820.0)
+            .default_width(HELP_W)
+            .min_width(HELP_W)
+            .max_width(HELP_W)
             .frame(
                 Frame::NONE
                     .fill(pal.card_bg)
@@ -1112,7 +1115,10 @@ impl Modals {
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::symmetric(22, 18)),
             )
-            .show(ctx, |ui| match app.flavor {
+            .show(ctx, |ui| {
+                ui.set_min_width(HELP_W);
+                ui.set_max_width(HELP_W);
+                match app.flavor {
                 AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     ui.horizontal_wrapped(|ui| {
                         draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
@@ -1277,7 +1283,7 @@ impl Modals {
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width(HELP_W - 30.0);
                             for line in notes {
                                 ui.label(RichText::new(*line).size(13.0).color(pal.text_primary));
                             }
@@ -1393,7 +1399,7 @@ impl Modals {
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::symmetric(16, 12))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width(HELP_W - 34.0);
                             for line in lines {
                                 ui.label(RichText::new(*line).size(13.2).color(pal.text_primary));
                                 ui.add_space(5.0);
@@ -1410,7 +1416,11 @@ impl Modals {
                         }
                     });
                 }
+            }
             });
+        if let Some(r) = help_resp {
+            app.last_modal_rects.insert("wiring_help", r.response.rect);
+        }
     }
 
     pub fn show(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
@@ -1429,19 +1439,25 @@ impl Modals {
                         .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(125));
                 });
 
-            egui::Window::new("Hardware Service Operation in Progress")
+            const SVC_W: f32 = 560.0;
+            let svc_resp = egui::Window::new("Hardware Service Operation in Progress")
                 .order(Order::Foreground)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .collapsible(false)
                 .resizable(false)
+                .default_width(SVC_W)
+                .min_width(SVC_W)
+                .max_width(SVC_W)
                 .show(ctx, |ui| {
+                    ui.set_min_width(SVC_W);
+                    ui.set_max_width(SVC_W);
                     ui.label(RichText::new(format!("Wait for {op_name} to finish")).strong().size(18.0));
                     ui.add_space(8.0);
                     let rem_s = est_total_s.saturating_sub(elapsed_s);
                     ui.label(format!("Elapsed: {:02}:{:02}  •  Estimated Remaining: {:02}:{:02} (up to {} s)", elapsed_s / 60, elapsed_s % 60, rem_s / 60, rem_s % 60, est_total_s));
                     ui.add_space(4.0);
                     let frac = (elapsed_s as f32 / est_total_s.max(1) as f32).clamp(0.02, 0.99);
-                    ui.add(egui::ProgressBar::new(frac).animate(true));
+                    ui.add(egui::ProgressBar::new(frac).desired_width(SVC_W).animate(true));
                     ui.add_space(8.0);
                     ui.label("Calibrator internal check/self-test is running in STBY and polled non-invasively via IEEE-488 SPOLL. All other hardware actions are locked until completion.");
                     ui.add_space(14.0);
@@ -1450,6 +1466,10 @@ impl Modals {
                         app.channels.trigger_emergency_standby();
                     }
                 });
+            if let Some(r) = svc_resp {
+                app.last_modal_rects
+                    .insert("service_progress", r.response.rect);
+            }
         }
 
         let Some((gate_id, gate)) = app.pending_gate.clone() else {
@@ -1467,13 +1487,16 @@ impl Modals {
                     .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(125));
             });
 
-        egui::Window::new("Operator Safety Gate")
+        const GATE_W: f32 = 820.0;
+        let gate_resp = egui::Window::new("Operator Safety Gate")
             .order(Order::Foreground)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(820.0)
+            .default_width(GATE_W)
+            .min_width(GATE_W)
+            .max_width(GATE_W)
             .frame(
                 Frame::NONE
                     .fill(pal.card_bg)
@@ -1481,7 +1504,10 @@ impl Modals {
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::symmetric(24, 20)),
             )
-            .show(ctx, |ui| match gate {
+            .show(ctx, |ui| {
+                ui.set_min_width(GATE_W);
+                ui.set_max_width(GATE_W);
+                match gate {
                 OperatorGate::WiringChange {
                     group,
                     title,
@@ -1539,7 +1565,7 @@ impl Modals {
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width(GATE_W - 30.0);
                             for line in eff_instructions.lines() {
                                 ui.label(RichText::new(line).size(14.0).color(pal.text_primary));
                             }
@@ -1720,6 +1746,10 @@ impl Modals {
                         }
                     });
                 }
+            }
             });
+        if let Some(r) = gate_resp {
+            app.last_modal_rects.insert("safety_gate", r.response.rect);
+        }
     }
 }
