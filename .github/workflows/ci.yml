@@ -35,13 +35,24 @@ jobs:
       - name: Select Rust toolchain
         run: rustup default stable
 
+      - name: Set up Python and Sandia SunCAL CLI
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Sandia SunCAL
+        run: python -m pip install --upgrade pip suncal
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run tests
+      - name: Run tests (including real suncalf CLI)
+        env:
+          PANDORA_SUNCAL_BIN: suncalf
+          PANDORA_REQUIRE_SUNCAL: "1"
         run: cargo test --workspace --locked
 
       - name: Run headless UI smoke check

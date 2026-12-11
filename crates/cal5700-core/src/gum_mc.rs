@@ -1375,21 +1375,22 @@ mod tests {
         assert!(lin_txt.contains("expr: x_std - x_setpoint"));
         assert!(lin_txt.contains("dist: uniform\n          a: "));
 
-        if let Ok(bin_str) = std::env::var("PANDORA_SUNCAL_BIN") {
-            let bin_path = PathBuf::from(bin_str.trim());
-            if bin_path.is_file() {
-                for yp in [&y_a, &y_b, &y_c, &y_d] {
-                    let art = run_host_suncal_on_yaml_with_python(yp, Some(&bin_path))
-                        .unwrap_or_else(|e| panic!("real suncalf failed on {}: {e}", yp.display()));
-                    assert!(
-                        art.pdf_path.is_file(),
-                        "report missing: {}",
-                        art.pdf_path.display()
-                    );
-                    let sz = std::fs::metadata(&art.pdf_path).unwrap().len();
-                    assert!(sz > 256, "report unexpectedly small ({sz} B)");
-                    assert_eq!(art.suncal_version, "suncalf CLI");
-                }
+        let require_suncal = std::env::var("PANDORA_REQUIRE_SUNCAL")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+            || std::env::var("PANDORA_SUNCAL_BIN").is_ok_and(|v| !v.trim().is_empty());
+
+        if require_suncal {
+            for yp in [&y_a, &y_b, &y_c, &y_d] {
+                let art = run_host_suncal_on_yaml(yp)
+                    .unwrap_or_else(|e| panic!("real suncalf failed on {}: {e}", yp.display()));
+                assert!(
+                    art.pdf_path.is_file(),
+                    "report missing: {}",
+                    art.pdf_path.display()
+                );
+                let sz = std::fs::metadata(&art.pdf_path).unwrap().len();
+                assert!(sz > 256, "report unexpectedly small ({sz} B)");
+                assert_eq!(art.suncal_version, "suncalf CLI");
             }
         }
 

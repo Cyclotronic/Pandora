@@ -5848,4 +5848,369 @@ mod tests {
         }
         let _ = std::fs::remove_file(&ds_path);
     }
+
+    #[test]
+    fn migrated_legacy_store_ui_transitions_5790a_ohm2w_pause_and_arity() {
+        // 1. Legacy v0.5.x `.local.json` without `meter_3458a_enabled`, `user_tags`, `env_sensor`,
+        //    and with a pre-OHM2W custom point table must backfill `OHM2W` rows on load (#29)
+        //    and keep adjustments strictly locked (#8).
+        let legacy_json = r#"{
+          "bench_presets": [],
+          "workflow_presets": [],
+          "last_session": {
+            "dark_theme": true,
+            "ui_zoom": 1.0,
+            "calibrator": {
+              "backend_idx": 3,
+              "vxi11_host": "192.0.2.12",
+              "vxi11_interface": "gpib0",
+              "vxi11_pad": 20,
+              "sim_profile": "fluke5720a",
+              "sim_pad": 4
+            },
+            "meter": {
+              "backend_idx": 3,
+              "vxi11_host": "192.0.2.12",
+              "vxi11_interface": "gpib0",
+              "vxi11_pad": 11,
+              "sim_profile": "hp3458a",
+              "sim_pad": 22
+            },
+            "fn_dcv": false,
+            "fn_acv": false,
+            "fn_ohm": true,
+            "fn_dci": false,
+            "fn_aci": false,
+            "custom_points": [
+              {
+                "enabled": true,
+                "function": "DCV",
+                "range_token": "DC11V",
+                "point_label": "10 V",
+                "nominal": 10.0,
+                "unit": "V",
+                "freq_hz": 0.0
+              }
+            ]
+          }
+        }"#;
+        let tmp = std::env::temp_dir().join("pandora_legacy_v05x_migration_test.local.json");
+        std::fs::write(&tmp, legacy_json).unwrap();
+        let loaded_store = UserProfilesStore::load_for_flavor(&tmp, AppFlavor::Cal57xx);
+        let _ = std::fs::remove_file(&tmp);
+
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.apply_loaded_store(loaded_store, true, false);
+
+        assert!(!app.config.adjustments_unlocked);
+        assert!(
+            app.config
+                .custom_points
+                .iter()
+                .any(|p| p.function == "OHM2W"),
+            "Legacy custom_points table must auto-backfill OHM2W rows (#29)"
+        );
+
+        // 2. Standalone 5790A mode (#7): disabling 3458A clears OHM & OHM2W, while enabling 5790A ACV
+        //    activates ACV points without requiring 3458A.
+        app.fn_ohm = true;
+        app.fn_ohm_2w = true;
+        app.config.meter_3458a_enabled = false;
+        app.meter_5790a_enabled = true;
+        app.config.use_5790a_for_acv = true;
+        app.fn_acv = true;
+        app.sync_config_from_forms();
+        assert!(!app.fn_ohm && !app.fn_ohm_2w);
+        assert!(app.config.enabled_functions.iter().any(|f| f == "ACV"));
+        assert!(!app.config.enabled_functions.iter().any(|f| f == "OHM"));
+        assert!(!app.config.enabled_functions.iter().any(|f| f == "OHM2W"));
+
+        // 3. Pause -> Resume state transition keeps engine run active while toggling `campaign_paused` (#14).
+        app.phase_status = (
+            Some(CalibrationPhase::PerformanceVerification),
+            "Measuring 10 V".into(),
+            0.25,
+            true,
+        );
+        app.handle_event(EngineEvent::PausedStateChanged { paused: true });
+        assert!(app.campaign_paused);
+        assert!(
+            app.phase_status.3,
+            "phase_status.3 must stay active while paused so Pause/Resume toggles in place"
+        );
+        app.handle_event(EngineEvent::PausedStateChanged { paused: false });
+        assert!(!app.campaign_paused);
+        assert!(app.phase_status.3);
+
+        // 4. Bare `CAL_SHIFT?` on `Sim5720AState` raises Fault 2201 ("Invalid Number Of Parameters") (#26, #27),
+        //    matching real Fluke 5720A hardware, whereas 2-parameter `CAL_SHIFT? CHECK, DC11V` succeeds.
+        let hub = cal5700_transport::TransportHub::new();
+        let mut sim = hub
+            .open_session(
+                "5720a",
+                cal5700_transport::EndpointConfig::Simulated {
+                    profile: "fluke5720a".into(),
+                    pad: 4,
+                },
+                cal5700_transport::WriteGateMode::ReadOnly,
+            )
+            .expect("open simulated 5720a");
+        let t = std::time::Duration::from_millis(50);
+        let err_bare = sim.query("CAL_SHIFT?", t);
+        assert!(
+            err_bare.is_err(),
+            "Bare CAL_SHIFT? must time out silently and queue Fault 2201"
+        );
+        sim.clear().expect("clear desync after timeout");
+        let fault_str = sim.query("FAULT?", t).unwrap();
+        assert_eq!(fault_str.trim(), "2201");
+        let ok_two_arg = sim.query("CAL_SHIFT? CHECK, DC11V", t).unwrap();
+        assert!(ok_two_arg.contains("DC11V") && ok_two_arg.contains("PPM"));
+    }
+
+    #[test]
+    #[ignore = "requires private PANDORA_TEST_CORPUS outside public repo"]
+    fn private_bench_corpus_regression_suite() {
+        let corpus_var = std::env::var("PANDORA_TEST_CORPUS").unwrap_or_else(|_| {
+            panic!("PANDORA_TEST_CORPUS must point to the private Pandora-TestCorpus folder")
+        });
+        let corpus = PathBuf::from(corpus_var.trim());
+        assert!(
+            corpus.is_dir(),
+            "PANDORA_TEST_CORPUS directory does not exist: {}",
+            corpus.display()
+        );
+
+        // 1. Real Fluke 5720A `CAL_RPT? CHECK` and `CAL_RPT? CAL` reports
+        let rpt_check_path =
+            corpus.join("captures/fluke57xx/Fluke5720A_7800202_cal_rpt_check_20261211_060611Z.txt");
+        let rpt_cal_path =
+            corpus.join("captures/fluke57xx/Fluke5720A_7800202_cal_rpt_cal_20261211_061118Z.txt");
+        let raw_check = std::fs::read_to_string(&rpt_check_path).expect("read CAL_RPT? CHECK");
+        let raw_cal = std::fs::read_to_string(&rpt_cal_path).expect("read CAL_RPT? CAL");
+
+        let shifts_check = cal5700_instruments::fluke5700::parse_calcheck_shifts(&raw_check);
+        assert!(
+            shifts_check.len() >= 100,
+            "Expected >= 100 shift rows from real CAL_RPT? CHECK, got {}",
+            shifts_check.len()
+        );
+        for s in &shifts_check {
+            assert!(
+                s.shift_ppm_or_val.abs() < 10_000.0,
+                "Header/serial leaked into CAL_RPT? CHECK shifts: {s:?}"
+            );
+        }
+
+        let shifts_cal = cal5700_instruments::fluke5700::parse_calcheck_shifts(&raw_cal);
+        assert!(
+            shifts_cal.len() >= 105,
+            "Expected >= 105 shift rows (including InternalRefs) from real CAL_RPT? CAL, got {}",
+            shifts_cal.len()
+        );
+        for s in &shifts_cal {
+            assert!(
+                s.shift_ppm_or_val.abs() < 10_000.0,
+                "Header/serial leaked into CAL_RPT? CAL shifts: {s:?}"
+            );
+        }
+        let find_shift = |key: &str| -> f64 {
+            shifts_cal
+                .iter()
+                .find(|e| e.constant_or_range == key)
+                .unwrap_or_else(|| panic!("Missing {key} in parsed CAL_RPT? CAL shifts"))
+                .shift_ppm_or_val
+        };
+        assert!((find_shift("REF_6.5V") - (-1.33)).abs() < 1e-6);
+        assert!((find_shift("REF_13V") - (-0.53)).abs() < 1e-6);
+        assert!((find_shift("REF_10K") - (-1.74)).abs() < 1e-6);
+        assert!((find_shift("REF_1OHM") - (-75.73)).abs() < 1e-6);
+        assert!((find_shift("REF_1.9OHM") - (-64.17)).abs() < 1e-6);
+        assert!((find_shift("DCV 220 mV (+FS)") - 9.04).abs() < 1e-6);
+        assert!((find_shift("DCV 220 mV (-FS)") - (-9.13)).abs() < 1e-6);
+        assert!((find_shift("OHM 1 Ω") - (-75.73)).abs() < 1e-6);
+        assert!((find_shift("OHM 100 MΩ") - 1.11).abs() < 1e-6);
+
+        // 2. Real Datron 4808 + Fluke 5720A debug bus logs: verify real V3=/IDN/ISR/OUT replies parse cleanly
+        let datron_bundle = std::fs::read_to_string(
+            corpus.join("captures/datron/DatronCal_auto_fault_20261209_021600Z.bundle.log"),
+        )
+        .expect("read Datron bundle log");
+        assert!(datron_bundle.contains("890198/8-1.1"));
+        assert_eq!(
+            cal5700_instruments::datron4708::DatronModel::try_from_firmware_v3("890198/8-1.1"),
+            Some(cal5700_instruments::datron4708::DatronModel::Datron4808)
+        );
+        let mut parsed_rx_readings = 0usize;
+        for line in datron_bundle.lines() {
+            if let Some((_, rx_part)) = line.split_once("Rx (") {
+                if let Some((_, payload_raw)) = rx_part.split_once("): ") {
+                    let clean = payload_raw
+                        .trim_end_matches("[EOI]")
+                        .trim()
+                        .replace("\\r\\n", "")
+                        .trim()
+                        .to_string();
+                    if clean.ends_with('V') {
+                        let num = clean.trim_end_matches('V').trim();
+                        assert!(
+                            num.parse::<f64>().is_ok(),
+                            "Unparseable Datron V0= reply: {clean}"
+                        );
+                        parsed_rx_readings += 1;
+                    } else if clean.contains('E') && !clean.contains(',') && !clean.contains('"') {
+                        assert!(
+                            clean.parse::<f64>().is_ok(),
+                            "Unparseable 3458A DMM reading: {clean}"
+                        );
+                        parsed_rx_readings += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            parsed_rx_readings >= 30,
+            "Expected >= 30 real bus readings in Datron bundle, got {parsed_rx_readings}"
+        );
+
+        // 3. Reconstruct tester's exact v0.6.0 failing -19 mV dataset (`typea` of 29 readings) and run real `suncalf`
+        let v060_yaml = std::fs::read_to_string(
+            corpus.join("captures/fluke57xx/suncal_pt08_v060_regression_20261211_054913.yaml"),
+        )
+        .expect("read v0.6.0 regression YAML");
+        let typea_slice = v060_yaml
+            .split("typea: [")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .expect("extract typea array");
+        let real_29_readings: Vec<f64> = typea_slice
+            .split(',')
+            .map(|t| t.trim().parse::<f64>().expect("float reading"))
+            .collect();
+        assert_eq!(real_29_readings.len(), 29);
+
+        let pre_stats =
+            SampleBurstStats::compute_with_discard(-0.019, real_29_readings, 0, Some(9.145));
+        let pt_real = RangePointResult {
+            index: 7,
+            completed_at: Utc::now(),
+            phase: CalibrationPhase::PerformanceVerification,
+            function: "DCV".to_string(),
+            range_token: "DC220MV".to_string(),
+            point_label: "-19 mV".to_string(),
+            nominal_setpoint: Some(-0.019),
+            nominal: -0.019,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            measured_freq_hz: None,
+            spec_ppm: 25.05,
+            ref_uncert_ppm: Some(9.145),
+            tur: Some(2.74),
+            pre_stats,
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: SpecGrade::Good,
+            post_grade: None,
+            pct_of_spec_pre: 21.9,
+            pct_of_spec_post: None,
+            notes: String::new(),
+            spec_source: "24h".to_string(),
+            skipped_reason: None,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            env_temp_std_c: None,
+            env_rh_std_pct: None,
+            env_pressure_std_hpa: None,
+            env_sample_count: 0,
+            env_temp_samples_c: Vec::new(),
+            env_rh_samples_pct: Vec::new(),
+            env_pressure_samples_hpa: Vec::new(),
+        };
+        let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
+        cal5700_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)
+            .expect("export fixed YAML for pt08");
+        let art = cal5700_core::gum_mc::run_host_suncal_on_yaml(&fixed_yaml)
+            .expect("real suncalf must succeed on tester's 29-sample -19 mV dataset");
+        assert!(art.pdf_path.is_file());
+        let _ = std::fs::remove_file(&fixed_yaml);
+        let _ = std::fs::remove_file(&art.pdf_path);
+        if let Some(hp) = art.html_path {
+            let _ = std::fs::remove_file(hp);
+        }
+
+        // 4. Real HP 3458A `CAL? 72` CSV logs (`slot_1_cal72.csv` + `legacy_3458a_bigbin1.csv`)
+        let slot1_samples = cal5700_core::cal72_monitor::load_slot_csv(
+            &corpus.join("captures/hp3458a/slot_1_cal72.csv"),
+            "slot_1",
+        )
+        .expect("load real slot_1_cal72.csv");
+        assert!(!slot1_samples.is_empty());
+        let slot1_analysis = cal5700_core::cal72_monitor::analyze_slot("slot_1", &slot1_samples);
+        assert_eq!(slot1_analysis.sample_count, slot1_samples.len());
+
+        let legacy_samples = cal5700_core::cal72_monitor::ingest_external_log(
+            &corpus.join("captures/hp3458a/legacy_3458a_bigbin1.csv"),
+            "slot_legacy",
+        )
+        .expect("ingest legacy_3458a_bigbin1.csv");
+        assert!(legacy_samples.len() >= 200);
+        let legacy_analysis =
+            cal5700_core::cal72_monitor::analyze_slot("slot_legacy", &legacy_samples);
+        assert!(legacy_analysis
+            .tempco_ppm_per_c
+            .expect("legacy tempco computed")
+            .is_finite());
+
+        // 5. Real `.local.json` state files (`tester_57xxCal_v05x.local.json` & `bench_cal5700.local.json`):
+        //    verify schema migration, `OHM2W` backfill, strict adjustment lock, and multi-frame UI stability.
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        for cfg_rel in [
+            "configs/tester_57xxCal_v05x.local.json",
+            "configs/bench_cal5700.local.json",
+        ] {
+            let cfg_path = corpus.join(cfg_rel);
+            let store = UserProfilesStore::load_for_flavor(&cfg_path, AppFlavor::Cal57xx);
+            let (ch, _rx, _tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, false);
+            app.apply_loaded_store(store, false, false);
+            assert!(
+                !app.config.adjustments_unlocked,
+                "Loaded {cfg_rel} must never unlock adjustments"
+            );
+            assert!(
+                app.config
+                    .custom_points
+                    .iter()
+                    .any(|p| p.function == "OHM2W"),
+                "Loaded {cfg_rel} must contain backfilled OHM2W custom points"
+            );
+
+            for ws in WorkspaceTab::ALL_CALIBRATOR {
+                app.active_workspace = ws;
+                let mut base_rect = None;
+                for f_idx in 0..8 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw, |ctx| {
+                        app.update_ui(ctx);
+                    });
+                    if f_idx == 2 {
+                        base_rect = app.last_central_panel_rect;
+                    } else if f_idx >= 3 {
+                        let b = base_rect.unwrap();
+                        let c = app.last_central_panel_rect.unwrap();
+                        assert!(
+                            (c.min.y - b.min.y).abs() < 0.05 && (c.max.y - b.max.y).abs() < 0.05,
+                            "Layout drift on real profile {cfg_rel} {ws:?}: {b:?} -> {c:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

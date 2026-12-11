@@ -864,13 +864,23 @@ pub fn generate_stage_pdf_report(
         draw_filled_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.95, 0.96, 0.98));
         draw_stroked_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.78, 0.81, 0.86), 0.5);
         l.set_fill_color(rgb(0.10, 0.12, 0.16));
+        let fit_box_pt = |txt: &str, base_pt: f32, bold_factor: f32| -> f32 {
+            let est_mm = (txt.chars().count() as f32) * base_pt * bold_factor;
+            if est_mm > 268.0 {
+                (base_pt * (268.0 / est_mm)).clamp(5.5, base_pt)
+            } else {
+                base_pt
+            }
+        };
+
+        let meta_line1 = format!(
+            "UUT Calibrator: {cal_id_tagged}  |  Reference Standard: {meter_id_tagged} ({ref_tier_lbl}, Spec Interval: {})",
+            config.ref_spec_interval.as_str()
+        );
         draw_pdf_text(
             &l,
-            &format!(
-                "UUT Calibrator: {cal_id_tagged}    |    Reference Standard: {meter_id_tagged} ({ref_tier_lbl}, Spec Interval: {})",
-                config.ref_spec_interval.as_str()
-            ),
-            8.1,
+            &meta_line1,
+            fit_box_pt(&meta_line1, 8.0, 0.195),
             13.0,
             181.5,
             &font_bold,
@@ -881,19 +891,20 @@ pub fn generate_stage_pdf_report(
             .readings_per_point
             .saturating_sub(config.discard_first_readings)
             .max(1);
+        let meta_line2 = format!(
+            "Mode: {} ({}) | Harness: {} | {env_header_str} | NPLC: {:.3} | Samples: {} (Rej {}, Keep {})",
+            config.operation_mode.title(),
+            stage.short_label(),
+            config.cable_harness.label(),
+            config.nplc,
+            config.readings_per_point,
+            config.discard_first_readings,
+            kept_cfg,
+        );
         draw_pdf_text(
             &l,
-            &format!(
-                "Mode: {} ({}) | Harness: {} | {env_header_str} | NPLC: {:.3} | Samples: {} (Rej {}, Keep {})",
-                config.operation_mode.title(),
-                stage.short_label(),
-                config.cable_harness.label(),
-                config.nplc,
-                config.readings_per_point,
-                config.discard_first_readings,
-                kept_cfg,
-            ),
-            6.5,
+            &meta_line2,
+            fit_box_pt(&meta_line2, 6.8, 0.175),
             13.0,
             176.8,
             &font,

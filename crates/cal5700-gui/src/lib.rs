@@ -218,6 +218,241 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
     );
 }
 
+pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> Result<(), String> {
+    run_headless_smoke(flavor);
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed creating {}: {e}", out_dir.display()))?;
+
+    let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+    let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
+    app.seed_demo_data();
+
+    if flavor.is_calibrator_suite() {
+        app.config.user_tags.calibrator = format!("{}-QA", flavor.bin_name());
+        app.config.user_tags.meter_3458a = "REF-3458A-QA".to_string();
+        app.config.user_tags.meter_5790a = "REF-5790A-QA".to_string();
+        app.config.user_tags.thp_sensor = "LAB-THP-QA".to_string();
+
+        // Add edge-case rows to exercise zero-point SI units, negative mV, >500 ppm %, and SKIP:
+        let next_idx = app.completed_results.len();
+        let zero_stats = cal5700_core::SampleBurstStats::compute_with_discard_and_scale(
+            0.0,
+            Some(0.22),
+            vec![0.35e-6, 0.41e-6, 0.38e-6, 0.39e-6],
+            0,
+            Some(2.0),
+        );
+        app.completed_results.push(cal5700_core::RangePointResult {
+            index: next_idx,
+            completed_at: chrono::Utc::now(),
+            phase: cal5700_core::CalibrationPhase::PerformanceVerification,
+            function: "DCV".to_string(),
+            range_token: if flavor == AppFlavor::Datron4708 {
+                "R4".to_string()
+            } else {
+                "DC220MV".to_string()
+            },
+            point_label: "0 V".to_string(),
+            nominal_setpoint: Some(0.0),
+            nominal: 0.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            measured_freq_hz: None,
+            spec_ppm: 15.909,
+            ref_uncert_ppm: Some(2.0),
+            tur: Some(4.2),
+            pre_stats: zero_stats,
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: cal5700_core::SpecGrade::Good,
+            post_grade: None,
+            pct_of_spec_pre: 11.2,
+            pct_of_spec_post: None,
+            notes: "Locked zero offset check".to_string(),
+            spec_source: "90d".to_string(),
+            skipped_reason: None,
+            env_temp_c: Some(23.12),
+            env_rh_pct: Some(44.5),
+            env_pressure_hpa: Some(1013.2),
+            env_temp_std_c: Some(0.03),
+            env_rh_std_pct: Some(0.2),
+            env_pressure_std_hpa: Some(0.08),
+            env_sample_count: 4,
+            env_temp_samples_c: vec![23.10, 23.14, 23.11, 23.13],
+            env_rh_samples_pct: vec![44.3, 44.7, 44.4, 44.6],
+            env_pressure_samples_hpa: vec![1013.1, 1013.3, 1013.2, 1013.2],
+        });
+
+        let neg_stats = cal5700_core::SampleBurstStats::compute_with_discard(
+            -0.019,
+            vec![-0.019_000_04, -0.019_000_02, -0.019_000_05, -0.019_000_03],
+            0,
+            Some(4.5),
+        );
+        app.completed_results.push(cal5700_core::RangePointResult {
+            index: next_idx + 1,
+            completed_at: chrono::Utc::now(),
+            phase: cal5700_core::CalibrationPhase::PerformanceVerification,
+            function: "DCV".to_string(),
+            range_token: if flavor == AppFlavor::Datron4708 {
+                "R4".to_string()
+            } else {
+                "DC220MV".to_string()
+            },
+            point_label: "-19 mV".to_string(),
+            nominal_setpoint: Some(-0.019),
+            nominal: -0.019,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            measured_freq_hz: None,
+            spec_ppm: 25.0,
+            ref_uncert_ppm: Some(4.5),
+            tur: Some(3.8),
+            pre_stats: neg_stats,
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: cal5700_core::SpecGrade::Good,
+            post_grade: None,
+            pct_of_spec_pre: 7.4,
+            pct_of_spec_post: None,
+            notes: String::new(),
+            spec_source: "90d".to_string(),
+            skipped_reason: None,
+            env_temp_c: Some(23.15),
+            env_rh_pct: Some(44.6),
+            env_pressure_hpa: Some(1013.1),
+            env_temp_std_c: Some(0.04),
+            env_rh_std_pct: Some(0.2),
+            env_pressure_std_hpa: Some(0.06),
+            env_sample_count: 4,
+            env_temp_samples_c: vec![23.11, 23.18, 23.14, 23.17],
+            env_rh_samples_pct: vec![44.4, 44.8, 44.5, 44.7],
+            env_pressure_samples_hpa: vec![1013.0, 1013.2, 1013.1, 1013.1],
+        });
+
+        let hf_stats = cal5700_core::SampleBurstStats::compute_with_discard(
+            0.0022,
+            vec![0.002_201_6, 0.002_201_8, 0.002_201_5, 0.002_201_7],
+            0,
+            Some(120.0),
+        );
+        app.completed_results.push(cal5700_core::RangePointResult {
+            index: next_idx + 2,
+            completed_at: chrono::Utc::now(),
+            phase: cal5700_core::CalibrationPhase::PerformanceVerification,
+            function: "ACV".to_string(),
+            range_token: if flavor == AppFlavor::Datron4708 {
+                "R2".to_string()
+            } else {
+                "AC2_2MV".to_string()
+            },
+            point_label: "2.2 mV @ 1 MHz".to_string(),
+            nominal_setpoint: Some(0.0022),
+            nominal: 0.0022,
+            unit: "V".to_string(),
+            freq_hz: 1_000_000.0,
+            measured_freq_hz: Some(1_000_000.0),
+            spec_ppm: 14_300.0,
+            ref_uncert_ppm: Some(620.0),
+            tur: Some(23.0),
+            pre_stats: hf_stats,
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: cal5700_core::SpecGrade::Good,
+            post_grade: None,
+            pct_of_spec_pre: 5.2,
+            pct_of_spec_post: None,
+            notes: "5790A WBV check".to_string(),
+            spec_source: "90d".to_string(),
+            skipped_reason: None,
+            env_temp_c: Some(23.16),
+            env_rh_pct: Some(44.5),
+            env_pressure_hpa: Some(1013.1),
+            env_temp_std_c: Some(0.02),
+            env_rh_std_pct: Some(0.1),
+            env_pressure_std_hpa: Some(0.05),
+            env_sample_count: 4,
+            env_temp_samples_c: vec![23.15, 23.17, 23.16, 23.16],
+            env_rh_samples_pct: vec![44.4, 44.6, 44.5, 44.5],
+            env_pressure_samples_hpa: vec![1013.1, 1013.1, 1013.1, 1013.1],
+        });
+
+        let cert_pdf = out_dir.join(format!("{}_certificate.pdf", flavor.bin_name()));
+        let written_certs = cal5700_core::report::generate_pdf_reports_for_session(
+            &app.completed_results,
+            &app.config,
+            flavor.display_name(),
+            "HP 3458A Opt 002 / Fluke 5790A",
+            &cert_pdf,
+        )
+        .map_err(|e| format!("certificate PDF failed: {e}"))?;
+        for p in &written_certs {
+            println!("  wrote {}", p.display());
+        }
+
+        let flat_cfg = cal5700_core::AcFlatnessSweepConfig::default();
+        let mut flat_recs = Vec::new();
+        for (ai, &amp) in [1.0_f64, 3.0, 10.0].iter().enumerate() {
+            for (fi, &freq) in [100.0_f64, 1_000.0, 10_000.0, 100_000.0].iter().enumerate() {
+                let err_ppm = (fi as f64 - 1.0) * 8.5 + (ai as f64) * 1.2;
+                let meas = amp * (1.0 + err_ppm * 1e-6);
+                flat_recs.push(cal5700_core::AcFlatnessPointRecord {
+                    point_index: flat_recs.len(),
+                    amp_index: ai,
+                    freq_index: fi,
+                    completed_at: chrono::Utc::now(),
+                    function: "ACV".to_string(),
+                    range_token: if flavor == AppFlavor::Datron4708 {
+                        "R6".to_string()
+                    } else {
+                        "AC22V".to_string()
+                    },
+                    programmed_amplitude: amp,
+                    unit: "V".to_string(),
+                    programmed_freq_hz: freq,
+                    measured_freq_hz: Some(freq),
+                    measured_mean: meas,
+                    measured_median: meas,
+                    abs_error: meas - amp,
+                    error_ppm: err_ppm,
+                    error_pct: err_ppm * 1e-4,
+                    error_db: 20.0 * (meas / amp).log10(),
+                    flatness_vs_ref_ppm: None,
+                    stdev_ppm: 1.4,
+                    ref_uncert_ppm: Some(18.0),
+                    uut_spec_ppm: Some(85.0),
+                    pct_of_spec: Some((err_ppm.abs() / 85.0) * 100.0),
+                    kept_samples: 8,
+                    discarded_samples: 2,
+                    meter_temp_c: Some(32.0),
+                    env_temp_c: Some(23.1),
+                    env_rh_pct: Some(44.5),
+                    env_pressure_hpa: Some(1013.1),
+                });
+            }
+        }
+        cal5700_core::recompute_ac_flatness_relative_metrics(&mut flat_recs, flat_cfg.ref_freq_hz);
+        let flat_pdf = out_dir.join(format!("{}_ac_flatness.pdf", flavor.bin_name()));
+        cal5700_core::report::write_ac_flatness_pdf_report(
+            &flat_cfg,
+            &flat_recs,
+            flavor.display_name(),
+            "Fluke 5790A",
+            &flat_pdf,
+        )
+        .map_err(|e| format!("AC flatness PDF failed: {e}"))?;
+        println!("  wrote {}", flat_pdf.display());
+
+        let neg_pt = &app.completed_results[next_idx + 1];
+        let suncal_yaml = out_dir.join(format!("{}_suncal_neg19mv.yaml", flavor.bin_name()));
+        cal5700_core::gum_mc::export_suncal_yaml_stage(neg_pt, Some(false), &suncal_yaml)
+            .map_err(|e| format!("SunCAL YAML export failed: {e}"))?;
+        println!("  wrote {}", suncal_yaml.display());
+    }
+
+    Ok(())
+}
+
 fn print_help(flavor: AppFlavor) {
     println!("{}", flavor.window_title());
     println!();
@@ -253,6 +488,9 @@ fn print_help(flavor: AppFlavor) {
     );
     println!("  --clear-pin                Clear Web Control PIN in config store");
     println!("  --smoke                    Run headless UI & statistical verification self-test");
+    println!(
+        "  --export-qa-pack <DIR>     Run headless smoke + export sample PDFs & SunCAL QA pack"
+    );
     println!("  --capture-screenshots <D>  Render Dark/Light visual QA tour to directory <D>");
     println!("  --capture-size <WxH>       Window size for the visual QA tour (default 1600x960)");
     println!("  --capture-zoom <Z>         App zoom for the visual QA tour (0.75 to 2.25)");
@@ -268,6 +506,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
         .try_init();
 
     let mut is_smoke = false;
+    let mut qa_pack_dir: Option<PathBuf> = None;
     let mut start_in_sim = false;
     let mut cli_fresh_session = false;
     let mut headless_daemon = false;
@@ -303,6 +542,12 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 return Ok(());
             }
             "--smoke" => is_smoke = true,
+            "--export-qa-pack" => {
+                if let Some(dir) = args.get(i + 1) {
+                    qa_pack_dir = Some(PathBuf::from(dir));
+                    i += 1;
+                }
+            }
             "--sim" => start_in_sim = true,
             "--fresh-session" => cli_fresh_session = true,
             "--headless" => {
@@ -376,6 +621,14 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
 
     if is_smoke {
         run_headless_smoke(flavor);
+        return Ok(());
+    }
+
+    if let Some(ref out_dir) = qa_pack_dir {
+        if let Err(e) = export_headless_qa_pack(flavor, out_dir) {
+            eprintln!("{} --export-qa-pack error: {e}", flavor.bin_name());
+            std::process::exit(1);
+        }
         return Ok(());
     }
 
