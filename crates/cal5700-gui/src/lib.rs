@@ -260,6 +260,8 @@ fn print_help(flavor: AppFlavor) {
     println!("  --clear-pin                Clear Web Control PIN in config store");
     println!("  --smoke                    Run headless UI & statistical verification self-test");
     println!("  --capture-screenshots <D>  Render Dark/Light visual QA tour to directory <D>");
+    println!("  --capture-size <WxH>       Window size for the visual QA tour (default 1600x960)");
+    println!("  --capture-zoom <Z>         App zoom for the visual QA tour (0.75 to 2.25)");
     println!("  -V, --version              Print application version, git commit, and platform");
     println!("  -h, --help                 Print this help summary");
 }
@@ -281,6 +283,8 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let mut cli_set_pin: Option<String> = None;
     let mut cli_clear_pin = false;
     let mut screenshot_dir: Option<PathBuf> = None;
+    let mut capture_size = [1600.0_f32, 960.0];
+    let mut capture_zoom = 1.0_f32;
     let mut cli_run_service = false;
     let mut cli_service_action: Option<&'static str> = None;
     let mut cli_write_systemd: Option<PathBuf> = None;
@@ -352,6 +356,21 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             "--capture-screenshots" => {
                 if let Some(dir) = args.get(i + 1) {
                     screenshot_dir = Some(PathBuf::from(dir));
+                    i += 1;
+                }
+            }
+            "--capture-size" => {
+                if let Some((w, h)) = args.get(i + 1).and_then(|v| v.split_once('x')) {
+                    capture_size = [
+                        w.parse().unwrap_or(capture_size[0]),
+                        h.parse().unwrap_or(capture_size[1]),
+                    ];
+                    i += 1;
+                }
+            }
+            "--capture-zoom" => {
+                if let Some(z) = args.get(i + 1).and_then(|v| v.parse::<f32>().ok()) {
+                    capture_zoom = z.clamp(0.75, 2.25);
                     i += 1;
                 }
             }
@@ -466,8 +485,11 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(win_title)
-            .with_inner_size([1600.0, 960.0])
+            .with_inner_size(capture_size)
             .with_min_inner_size([1240.0, 760.0]),
+        // A capture run must neither read nor overwrite the user's saved window state.
+        persistence_path: screenshot_dir.as_ref().map(|d| d.join("capture-state.ron")),
+        persist_window: screenshot_dir.is_none(),
         ..Default::default()
     };
 
@@ -482,6 +504,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             );
             if let Some(out_dir) = screenshot_dir {
                 app.seed_demo_data();
+                app.ui_zoom = capture_zoom;
                 app.screenshot_tour = Some(ScreenshotTour {
                     out_dir,
                     step: 0,

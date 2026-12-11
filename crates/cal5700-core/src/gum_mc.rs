@@ -315,6 +315,16 @@ fn yaml_escape(s: &str) -> String {
 /// Exports a captured [`RangePointResult`] to an authentic Sandia PSL `suncal` project `.yaml`
 /// file compatible with `suncal.project.Project.from_configfile`, `suncalf`, and `suncalui`.
 pub fn export_suncal_yaml(point: &RangePointResult, path: &Path) -> std::io::Result<PathBuf> {
+    export_suncal_yaml_stage(point, None, path)
+}
+
+/// As [`export_suncal_yaml`], for an explicitly chosen stage (`Some(true)` = As-Returned), which
+/// is then named in the project title. `None` keeps the latest recorded burst.
+pub fn export_suncal_yaml_stage(
+    point: &RangePointResult,
+    as_returned: Option<bool>,
+    path: &Path,
+) -> std::io::Result<PathBuf> {
     let p = cal5700_transport::resolve_app_path(path);
     if let Some(parent) = p.parent() {
         if !parent.as_os_str().is_empty() {
@@ -322,7 +332,19 @@ pub fn export_suncal_yaml(point: &RangePointResult, path: &Path) -> std::io::Res
         }
     }
 
-    let stats = point.post_stats.as_ref().unwrap_or(&point.pre_stats);
+    let stats = match as_returned {
+        Some(false) => &point.pre_stats,
+        Some(true) => point
+            .post_stats
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("point has no As-Returned readings"))?,
+        None => point.post_stats.as_ref().unwrap_or(&point.pre_stats),
+    };
+    let stage_suffix = match as_returned {
+        Some(false) => " [As-Found]",
+        Some(true) => " [As-Returned]",
+        None => "",
+    };
     let n = stats.total_kept_count.max(stats.readings.len()) as f64;
     let mean = stats.mean;
     let nom = point.nominal_setpoint.unwrap_or(point.nominal);
@@ -344,7 +366,7 @@ pub fn export_suncal_yaml(point: &RangePointResult, path: &Path) -> std::io::Res
     let uut_abs_k2 = (point.spec_ppm.abs() / 1e6) * nom.abs();
     let pint_u = pint_unit_for(&point.unit);
     let title = yaml_escape(&format!(
-        "Pt #{}: {} ({})",
+        "Pt #{}: {} ({}){stage_suffix}",
         point.index + 1,
         point.clean_test_point(false),
         point.human_function_name()
@@ -360,7 +382,7 @@ pub fn export_suncal_yaml(point: &RangePointResult, path: &Path) -> std::io::Res
             .collect::<Vec<_>>()
             .join(", ");
         x_std_extra.push_str(&format!(
-            "    numnewmeas: {}\n    autocorrelate: false\n    typea: [{r_list}]\n",
+            "      numnewmeas: {}\n      autocorrelate: false\n      typea: [{r_list}]\n",
             stats.readings.len()
         ));
     } else if type_a > 0.0 {
@@ -750,7 +772,8 @@ mod tests {
         assert!(text.contains("- mode: uncertainty"));
         assert!(text.contains("expr: x_std - x_uut"));
         assert!(text.contains("units: ohm"));
-        assert!(text.contains("numnewmeas: 6"));
+        // The repeat readings belong to the x_std input, so they share its indent.
+        assert!(text.contains("\n      numnewmeas: 6\n      autocorrelate: false\n      typea: ["));
         assert!(text.contains("typea: ["));
         // Verify k=2 expanded Type B uncertainty (2.4 ppm of 10,000 Ohm = 0.024 Ohm) is NOT double-divided by 2!
         assert!(

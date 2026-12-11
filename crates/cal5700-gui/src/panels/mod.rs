@@ -10,4 +10,5 @@ pub mod plots;
 pub mod results;
 pub mod sequencer;
 pub mod service_panel;
+pub mod stage;
 pub mod vault;

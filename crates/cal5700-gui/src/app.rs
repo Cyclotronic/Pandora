@@ -284,6 +284,12 @@ pub struct ScreenshotTour {
     pub requested_this_step: bool,
 }
 
+/// A Suncal run in flight: its (result index, As-Returned) key and where the answer arrives.
+pub type SuncalRun = (
+    (usize, bool),
+    std::sync::mpsc::Receiver<Result<cal5700_core::gum_mc::SuncalHostArtifacts, String>>,
+);
+
 pub struct Cal5700App {
     pub flavor: AppFlavor,
     pub channels: EngineChannels,
@@ -297,7 +303,8 @@ pub struct Cal5700App {
     pub active_workspace: WorkspaceTab,
     pub drift_subview: DriftLabSubView,
     pub fresh_session_modal_open: bool,
-    pub sample_detail_stage_mode: usize,
+    /// Plot both stages together instead of only the selected one.
+    pub overlay_both_stages: bool,
 
     // Connection & Run Configuration
     pub config: RunConfiguration,
@@ -343,6 +350,7 @@ pub struct Cal5700App {
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub settling_countdown: Option<(String, f64, f64)>,
     pub pending_gate: Option<(u64, OperatorGate)>,
+    pub pending_gate_context: cal5700_core::GateContext,
     pub campaign_paused: bool,
     pub service_op_progress: Option<(String, u64, u64)>,
 
@@ -356,11 +364,9 @@ pub struct Cal5700App {
     pub results_grade_filter: usize,
     pub results_stage_as_returned: bool,
     pub last_export_banner: Option<(bool, String, Vec<PathBuf>)>,
-    pub suncal_reports: BTreeMap<usize, (PathBuf, PathBuf)>,
-    pub suncal_running_point: Option<(
-        usize,
-        std::sync::mpsc::Receiver<Result<cal5700_core::gum_mc::SuncalHostArtifacts, String>>,
-    )>,
+    /// Generated Suncal (YAML, PDF) pairs keyed by (point index, As-Returned).
+    pub suncal_reports: BTreeMap<(usize, bool), (PathBuf, PathBuf)>,
+    pub suncal_running_point: Option<SuncalRun>,
 
     // Plot Controls
     pub plot_tab: usize,
@@ -730,7 +736,7 @@ impl Cal5700App {
             },
             drift_subview: DriftLabSubView::StackedMonitor,
             fresh_session_modal_open: false,
-            sample_detail_stage_mode: 0,
+            overlay_both_stages: false,
             config,
             cal_ep_form,
             meter_ep_form,
@@ -770,6 +776,7 @@ impl Cal5700App {
             phase_status: (None, "Ready".to_string(), 0.0, false),
             settling_countdown: None,
             pending_gate: None,
+            pending_gate_context: Default::default(),
             campaign_paused: false,
             service_op_progress: None,
             active_point_label: String::new(),
@@ -2018,14 +2025,30 @@ impl Cal5700App {
         }
     }
 
+    /// Index of the point the Results & Plots views describe: the chosen row, else the latest.
+    pub fn focused_result_idx(&self) -> Option<usize> {
+        self.selected_result_idx
+            .filter(|&i| i < self.completed_results.len())
+            .or_else(|| self.completed_results.len().checked_sub(1))
+    }
+
+    fn suncal_yaml_path(&self, pt: &RangePointResult, as_returned: bool) -> PathBuf {
+        let ts = Utc::now().format("%Y%m%d_%H%M%S");
+        let stage = if as_returned {
+            "as_returned"
+        } else {
+            "as_found"
+        };
+        self.config
+            .output_dir
+            .join(format!("suncal_pt{:02}_{stage}_{ts}.yaml", pt.index + 1))
+    }
+
     pub fn export_suncal_yaml_only_for_point(&mut self, pt: &RangePointResult) {
         self.sync_config_from_forms();
-        let ts = Utc::now().format("%Y%m%d_%H%M%S");
-        let yaml_path = self
-            .config
-            .output_dir
-            .join(format!("suncal_pt{:02}_{ts}.yaml", pt.index + 1));
-        match cal5700_core::gum_mc::export_suncal_yaml(pt, &yaml_path) {
+        let as_returned = self.results_stage_as_returned;
+        let yaml_path = self.suncal_yaml_path(pt, as_returned);
+        match cal5700_core::gum_mc::export_suncal_yaml_stage(pt, Some(as_returned), &yaml_path) {
             Ok(written) => {
                 self.push_log(
                     LogLevel::Success,
@@ -2049,24 +2072,32 @@ impl Cal5700App {
             return;
         }
         self.sync_config_from_forms();
-        let out_dir = self.config.output_dir.clone();
+        let as_returned = self.results_stage_as_returned;
+        let yaml_path = self.suncal_yaml_path(pt, as_returned);
         let pt_clone = pt.clone();
-        let pt_idx = pt.index;
+        let key = (pt.index, as_returned);
         let (tx, rx) = std::sync::mpsc::channel();
         self.push_log(
             LogLevel::Info,
             format!(
-                "Running host Sandia Suncal for Pt #{}: {} ({})...",
+                "Running host Sandia Suncal for Pt #{}: {} ({}) {}...",
                 pt.index + 1,
                 pt.clean_test_point(false),
-                pt.human_function_name()
+                pt.human_function_name(),
+                crate::panels::stage::stage_label(as_returned)
             ),
         );
         std::thread::spawn(move || {
-            let res = cal5700_core::gum_mc::run_host_suncal_pdf(&pt_clone, &out_dir);
+            let res = cal5700_core::gum_mc::export_suncal_yaml_stage(
+                &pt_clone,
+                Some(as_returned),
+                &yaml_path,
+            )
+            .map_err(|e| format!("Failed writing Suncal YAML {}: {e}", yaml_path.display()))
+            .and_then(|written| cal5700_core::gum_mc::run_host_suncal_on_yaml(&written));
             let _ = tx.send(res);
         });
-        self.suncal_running_point = Some((pt_idx, rx));
+        self.suncal_running_point = Some((key, rx));
     }
 
     pub fn open_path_in_os_file_manager(path: &Path) {
@@ -2313,11 +2344,12 @@ impl Cal5700App {
                 ref_uncert_ppm: Some(*ref_u),
                 tur,
                 pre_grade: SpecGrade::from_pct_of_spec(pct_pre),
-                post_grade: Some(SpecGrade::from_pct_of_spec(pct_post)),
+                post_grade: (idx != 4).then(|| SpecGrade::from_pct_of_spec(pct_post)),
                 pct_of_spec_pre: pct_pre,
-                pct_of_spec_post: Some(pct_post),
+                pct_of_spec_post: (idx != 4).then_some(pct_post),
                 pre_stats: pre_s,
-                post_stats: Some(post_s),
+                // Point 5 was verified only: exercises the missing As-Returned presentation.
+                post_stats: (idx != 4).then_some(post_s),
                 applied_adjustment: Some(-uut_out * pre_p * 1e-6),
                 notes: String::new(),
                 spec_source: if is_datron_flavor {
@@ -2860,6 +2892,69 @@ impl Cal5700App {
                 5,
                 "57xx_11_gum_mc_jcgm101_dark.png",
             ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                6,
+                "57xx_20_as_returned_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                6,
+                "57xx_21_as_returned_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                7,
+                "57xx_22_missing_as_returned_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                0,
+                "57xx_23_sample_detail_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                8,
+                "57xx_24_empty_results_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                9,
+                "57xx_30_adjust_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                9,
+                "57xx_31_adjust_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                10,
+                "57xx_32_store_approval_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                13,
+                "57xx_30_wiring_gate_dark.png",
+            ),
         ];
 
         let datron_plan: &[(ThemeMode, WorkspaceTab, usize, u8, &str)] = &[
@@ -2897,6 +2992,55 @@ impl Cal5700App {
                 PlotsPanel::OVERVIEW,
                 0,
                 "datron_05_linearity_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                6,
+                "datron_20_as_returned_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                6,
+                "datron_21_as_returned_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                7,
+                "datron_22_missing_as_returned_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                0,
+                "datron_23_sample_detail_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::GraphAndResults,
+                PlotsPanel::SAMPLES,
+                8,
+                "datron_24_empty_results_dark.png",
+            ),
+            (
+                ThemeMode::Dark,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                9,
+                "datron_30_adjust_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                WorkspaceTab::Workflow,
+                PlotsPanel::OVERVIEW,
+                9,
+                "datron_31_adjust_light.png",
             ),
         ];
 
@@ -2997,6 +3141,30 @@ impl Cal5700App {
                 0,
                 "3458a_12_all_253_constants_dark.png",
             ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(0),
+                0,
+                false,
+                11,
+                "3458a_20_cursor_dark.png",
+            ),
+            (
+                ThemeMode::Light,
+                DriftLabSubView::UnitAnalyzer(0),
+                0,
+                false,
+                11,
+                "3458a_21_cursor_light.png",
+            ),
+            (
+                ThemeMode::Dark,
+                DriftLabSubView::UnitAnalyzer(0),
+                0,
+                false,
+                12,
+                "3458a_22_empty_history_dark.png",
+            ),
         ];
 
         let total_steps = match self.flavor {
@@ -3056,6 +3224,49 @@ impl Cal5700App {
                     self.wiring_guide_tab = 4; // 2W Guarded High-Resistance (>= 10 MOhm)
                 }
                 self.pending_gate = None;
+                self.results_stage_as_returned = matches!(modal_kind, 6 | 7);
+                match modal_kind {
+                    6 => self.selected_result_idx = Some(2),
+                    7 => self.selected_result_idx = Some(4),
+                    8 => {
+                        self.completed_results.clear();
+                        self.selected_result_idx = None;
+                    }
+                    9 | 10 => {
+                        self.config.adjustments_unlocked = true;
+                        // `tour` borrows part of `self`, so set the mode field directly.
+                        self.config.operation_mode =
+                            cal5700_core::OperationMode::FullRangeAdjustment57xx;
+                        if modal_kind == 10 {
+                            self.config.operation_mode =
+                                cal5700_core::OperationMode::ArtifactAdjustment57xx;
+                            self.pending_gate = Some((
+                                1,
+                                cal5700_core::OperatorGate::ConfirmCalStore {
+                                    shift_report: "Simulated shift report for visual QA".into(),
+                                },
+                            ));
+                        }
+                    }
+                    13 => {
+                        let group = cal5700_core::WiringGroup::DmmVoltageLeads;
+                        let (title, instructions) = cal5700_core::describe_wiring_group(group);
+                        self.pending_gate_context = cal5700_core::GateContext {
+                            calibrator: cal5700_core::GateCalibrator::Fluke57xx,
+                            standby_confirmed: true,
+                            simulated: true,
+                        };
+                        self.pending_gate = Some((
+                            1,
+                            cal5700_core::OperatorGate::WiringChange {
+                                group,
+                                title,
+                                instructions,
+                            },
+                        ));
+                    }
+                    _ => {}
+                }
             }
             AppFlavor::Study3458a => {
                 let (t_mode, d_sub, an_tab, small_mult, modal_kind, _) = study3458a_plan[tour.step];
@@ -3074,6 +3285,17 @@ impl Cal5700App {
                     self.wiring_guide_tab = 1; // 6-Wire Hexahose (+ V-GUARD / Shield + MFC AUX -> 3458A I)
                 }
                 self.pending_gate = None;
+                if modal_kind == 11 {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::new(("study_time_cursor", 0_usize)), 4.25_f64);
+                    });
+                }
+                if modal_kind == 12 {
+                    if let Some(slot) = self.cal72_slots.first_mut() {
+                        slot.samples.clear();
+                    }
+                    self.cal72_plot_bounds_nonce = 999;
+                }
             }
         }
 
@@ -3083,6 +3305,63 @@ impl Cal5700App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         ctx.request_repaint();
+    }
+
+    fn show_graph_and_results(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        const TABLE_MIN_H: f32 = 210.0;
+        let avail = ui.available_height();
+        if avail < 420.0 {
+            egui::ScrollArea::vertical()
+                .id_salt("graph_results_stacked")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let width = ui.available_width();
+                    ui.allocate_ui(egui::vec2(width, 320.0), |ui| {
+                        PlotsPanel::show(self, ui, pal);
+                    });
+                    ui.add_space(8.0);
+                    ui.allocate_ui(egui::vec2(width, 320.0), |ui| {
+                        self.last_inner_split_bottom_rect = Some(ui.max_rect());
+                        ResultsPanel::show(self, ui, pal);
+                    });
+                });
+            return;
+        }
+
+        let plot_max = (avail - TABLE_MIN_H).max(200.0);
+        let default_top = if self.plot_tab == PlotsPanel::OVERVIEW && self.gum_view_mode == 0 {
+            if avail >= 620.0 {
+                360.0_f32
+            } else {
+                300.0_f32
+            }
+        } else {
+            (avail * 0.5).max(262.0)
+        };
+        egui::TopBottomPanel::top("graph_results_plot_split")
+            .resizable(true)
+            .default_height(default_top.min(plot_max))
+            .height_range(170.0..=plot_max)
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 6,
+            }))
+            .show_inside(ui, |ui| {
+                PlotsPanel::show(self, ui, pal);
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 6,
+                bottom: 0,
+            }))
+            .show_inside(ui, |ui| {
+                self.last_inner_split_bottom_rect = Some(ui.max_rect());
+                ResultsPanel::show(self, ui, pal);
+            });
     }
 
     fn show_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -3114,10 +3393,22 @@ impl Cal5700App {
             .fill(fill)
             .stroke(stroke)
             .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::symmetric(11, 8))
+            .inner_margin(Margin::symmetric(
+                11,
+                if ui.ctx().screen_rect().height() < 820.0 {
+                    4
+                } else {
+                    8
+                },
+            ))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                let badge_col = if selected {
+                    pal.accent_fg()
+                } else {
+                    pal.text_secondary
+                };
+                let row = ui.horizontal(|ui| {
                     if let Some(sw) = swatch {
                         let (r, _) =
                             ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
@@ -3134,22 +3425,33 @@ impl Cal5700App {
                     } else {
                         label.to_string()
                     };
+                    // A wide badge (the backend name) goes under the label instead of over it.
+                    let text_width = |text: &str, size: f32| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                text.to_string(),
+                                egui::FontId::proportional(size),
+                                txt_col,
+                            )
+                            .size()
+                            .x
+                    };
+                    let beside = !badge.is_some_and(|b| {
+                        // 22.0 is the pill's padding and the gap before it.
+                        text_width(&short_lbl, 13.5) + text_width(b, 12.0) + 22.0
+                            > ui.available_width()
+                    });
                     ui.label(RichText::new(short_lbl).size(13.5).strong().color(txt_col));
-                    if let Some(b_txt) = badge {
+                    if let Some(b_txt) = badge.filter(|_| beside) {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            draw_pill(
-                                ui,
-                                b_txt,
-                                if selected {
-                                    pal.accent_fg()
-                                } else {
-                                    pal.text_secondary
-                                },
-                                pal.card_bg,
-                            );
+                            draw_pill(ui, b_txt, badge_col, pal.card_bg);
                         });
                     }
+                    badge.filter(|_| !beside)
                 });
+                if let Some(b_txt) = row.inner {
+                    draw_pill(ui, b_txt, badge_col, pal.card_bg);
+                }
             })
             .response
             .interact(egui::Sense::click());
@@ -3502,7 +3804,7 @@ impl Cal5700App {
             self.handle_event(ev);
             received_any = true;
         }
-        if let Some((pt_idx, ref rx)) = self.suncal_running_point {
+        if let Some((key, ref rx)) = self.suncal_running_point {
             match rx.try_recv() {
                 Ok(Ok(art)) => {
                     self.suncal_running_point = None;
@@ -3512,7 +3814,7 @@ impl Cal5700App {
                         art.pdf_path.display()
                     );
                     self.suncal_reports
-                        .insert(pt_idx, (art.yaml_path.clone(), art.pdf_path.clone()));
+                        .insert(key, (art.yaml_path.clone(), art.pdf_path.clone()));
                     self.push_log(LogLevel::Success, msg.clone());
                     self.last_export_banner = Some((true, msg, vec![art.pdf_path, art.yaml_path]));
                     received_any = true;
@@ -3683,7 +3985,22 @@ impl Cal5700App {
             )
             .show(ctx, |ui| {
                 ui.set_max_width(ui.available_width());
-                self.show_left_rail(ui, &pal);
+                let needed = match self.flavor {
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => 545.0,
+                    AppFlavor::Study3458a => 500.0 + 56.0 * self.cal72_slots.len() as f32,
+                };
+                let height = ui.available_height().max(needed);
+                // A floating scrollbar takes no width from the navigation labels.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                egui::ScrollArea::vertical()
+                    .id_salt("left_rail_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                            ui.set_min_height(height);
+                            self.show_left_rail(ui, &pal);
+                        });
+                    });
             });
 
         if self.show_pyvisa_drawer {
@@ -3764,55 +4081,50 @@ impl Cal5700App {
                         .fill(pal.hv_danger.gamma_multiply(0.22))
                         .stroke(Stroke::new(2.0_f32, pal.bad))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(16, 12))
+                        .inner_margin(Margin::symmetric(16, 8))
                         .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
+                            ui.set_width(ui.available_width());
+                            // The reason has its own lines; the buttons wrap beneath it.
+                            ui.add(
+                                egui::Label::new(
                                     RichText::new(format!("⚠ ABORTED due to {reason}"))
                                         .size(15.5)
                                         .strong()
                                         .color(pal.bad),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button(RichText::new("Dismiss").size(12.0)).clicked()
-                                        {
-                                            self.aborted_banner = None;
-                                        }
-                                        if let Some(ref bundle) = self.last_debug_bundle {
-                                            if ui
-                                                .button(
-                                                    RichText::new("Copy Summary for Issue Tracker")
-                                                        .size(12.0),
-                                                )
-                                                .clicked()
-                                            {
-                                                ui.ctx()
-                                                    .copy_text(bundle.clipboard_summary.clone());
-                                            }
-                                        }
-                                        if ui
-                                            .button(
-                                                RichText::new("Capture Debug Bundle").size(12.0),
-                                            )
-                                            .clicked()
-                                        {
-                                            let _ = self.capture_full_debug_bundle();
-                                        }
-                                        if let Some(ref p) = path {
-                                            if ui
-                                                .button(
-                                                    RichText::new("Open Diagnostics Folder")
-                                                        .size(12.0),
-                                                )
-                                                .clicked()
-                                            {
-                                                Cal5700App::open_path_in_os_file_manager(p);
-                                            }
-                                        }
-                                    },
-                                );
+                                )
+                                .wrap(),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(ref p) = path {
+                                    if ui
+                                        .button(
+                                            RichText::new("Open Diagnostics Folder").size(12.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        Cal5700App::open_path_in_os_file_manager(p);
+                                    }
+                                }
+                                if ui
+                                    .button(RichText::new("Capture Debug Bundle").size(12.0))
+                                    .clicked()
+                                {
+                                    let _ = self.capture_full_debug_bundle();
+                                }
+                                if let Some(ref bundle) = self.last_debug_bundle {
+                                    if ui
+                                        .button(
+                                            RichText::new("Copy Summary for Issue Tracker")
+                                                .size(12.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(bundle.clipboard_summary.clone());
+                                    }
+                                }
+                                if ui.button(RichText::new("Dismiss").size(12.0)).clicked() {
+                                    self.aborted_banner = None;
+                                }
                             });
                         });
                     ui.add_space(8.0);
@@ -3852,7 +4164,7 @@ impl Cal5700App {
                         .fill(pal.good.gamma_multiply(0.18))
                         .stroke(Stroke::new(2.0_f32, pal.good))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(16, 12))
+                        .inner_margin(Margin::symmetric(12, 5))
                         .show(ui, |ui| {
                             let detail = if self.phase_status.3 {
                                 &self.phase_status.1
@@ -3860,7 +4172,7 @@ impl Cal5700App {
                                 &self.cal72_status_text
                             };
                             ui.label(
-                                RichText::new(format!("● RUNNING: {detail}"))
+                                RichText::new(format!("⏺ RUNNING: {detail}"))
                                     .size(15.5)
                                     .strong()
                                     .color(pal.good),
@@ -3874,37 +4186,7 @@ impl Cal5700App {
                         WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
                         WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
                         WorkspaceTab::GraphAndResults => {
-                            let default_top =
-                                if self.plot_tab == PlotsPanel::OVERVIEW && self.gum_view_mode == 0
-                                {
-                                    258.0
-                                } else {
-                                    (ui.available_height() * 0.48).max(262.0)
-                                };
-                            egui::TopBottomPanel::top("graph_results_plot_split")
-                                .resizable(true)
-                                .default_height(default_top)
-                                .height_range(170.0..=720.0)
-                                .frame(Frame::NONE.inner_margin(Margin {
-                                    left: 0,
-                                    right: 0,
-                                    top: 0,
-                                    bottom: 6,
-                                }))
-                                .show_inside(ui, |ui| {
-                                    PlotsPanel::show(self, ui, &pal);
-                                });
-                            egui::CentralPanel::default()
-                                .frame(Frame::NONE.inner_margin(Margin {
-                                    left: 0,
-                                    right: 0,
-                                    top: 6,
-                                    bottom: 0,
-                                }))
-                                .show_inside(ui, |ui| {
-                                    self.last_inner_split_bottom_rect = Some(ui.max_rect());
-                                    ResultsPanel::show(self, ui, &pal);
-                                });
+                            self.show_graph_and_results(ui, &pal);
                         }
                         WorkspaceTab::ServiceAndLinearity => {
                             self.sync_config_from_forms();
@@ -4021,6 +4303,9 @@ impl Cal5700App {
                 progress_0_to_1,
                 running,
             } => {
+                if running && !self.phase_status.3 {
+                    self.aborted_banner = None;
+                }
                 self.phase_status = (phase, step_title, progress_0_to_1, running);
                 if !running {
                     self.settling_countdown = None;
@@ -4037,7 +4322,16 @@ impl Cal5700App {
                     self.settling_countdown = Some((point_label, remaining_secs, total_secs));
                 }
             }
-            EngineEvent::GatePending { gate_id, gate } => {
+            EngineEvent::GatePending {
+                gate_id,
+                gate,
+                context,
+            } => {
+                // A pending gate belongs to the live run, never to an aborted one.
+                if self.aborted_banner.take().is_some() {
+                    self.phase_status = (None, "Waiting at a prompt".into(), 0.0, false);
+                }
+                self.pending_gate_context = context;
                 self.pending_gate = Some((gate_id, gate));
             }
             EngineEvent::LiveSample(sample) => {

@@ -720,6 +720,35 @@ pub enum OperatorGate {
     ConfirmCalStore { shift_report: String },
 }
 
+/// Which calibrator a pending gate belongs to, so a front end shows only that instrument's wiring.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GateCalibrator {
+    #[default]
+    Fluke57xx,
+    Datron,
+    /// Meter-only step (3458A artifact adjustment): no calibrator is driven.
+    NotUsed,
+}
+
+/// What the engine knows at the moment it raises an [`OperatorGate`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateContext {
+    pub calibrator: GateCalibrator,
+    /// True only when the calibrator read back standby immediately before this gate.
+    pub standby_confirmed: bool,
+    pub simulated: bool,
+}
+
+impl GateContext {
+    pub const fn standby_label(self) -> &'static str {
+        match (self.calibrator, self.standby_confirmed) {
+            (GateCalibrator::NotUsed, _) => "CALIBRATOR NOT USED IN THIS STEP",
+            (_, true) => "CALIBRATOR VERIFIED IN STANDBY",
+            (_, false) => "STANDBY NOT CONFIRMED: CHECK THE CALIBRATOR",
+        }
+    }
+}
+
 /// Operator response to a pending [`OperatorGate`].
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GateDecision {
@@ -1513,6 +1542,8 @@ pub enum EngineCommand {
         calibrator_id: String,
         meter_id: String,
         output_path: PathBuf,
+        /// One certificate stage, or `None` for As-Found plus As-Returned when present.
+        stage: Option<crate::report::CertificateStage>,
     },
     /// Export completed `RangePointResult` records to CSV and JSON files.
     ExportCsvJson {
@@ -1622,6 +1653,7 @@ pub enum EngineEvent {
     GatePending {
         gate_id: u64,
         gate: OperatorGate,
+        context: GateContext,
     },
     LiveSample(LiveSampleEvent),
     PointCompleted(RangePointResult),

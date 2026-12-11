@@ -106,6 +106,8 @@ on the 3458A set to `FRONT`):
     `OHM`).
   - `DCI / ACI <= 1.05 A`: twisted pair from `MFC AUX` to `3458A AMPS (I)` and
     `MFC OUTPUT LO` to `3458A INPUT LO`.
+  - `> 200 V` peak, direct current, external shunt and 5-wire setups: leave
+    `3458A GUARD` unconnected with the `GUARD` switch `TO LO`.
 - Pentahose (`5-wire`) or Hexahose (`6-wire + Guard`): connect all 5 (or 6)
   posts once at the start of the run; `57xxCal` executes all `<= 200 V` peak,
   `OHM`, and `<= 1.05 A` points continuously and pauses in `STBY` before any

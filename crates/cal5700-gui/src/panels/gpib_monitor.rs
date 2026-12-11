@@ -25,40 +25,35 @@ fn format_elapsed_us(us: u64) -> String {
 
 impl GpibMonitor {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        ui.horizontal(|ui| {
-            ui.heading("I/O Stream Log & Diagnostic Console");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save_log_btn = egui::Button::new(
-                    RichText::new("Save Debug Log (.log)")
-                        .strong()
-                        .color(Color32::WHITE),
+        // The tabs sit on their own wrapping row: sharing the title's row drew them over it.
+        ui.heading("I/O Stream Log & Diagnostic Console");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(
+                &mut app.monitor_subtab,
+                0,
+                format!("Live I/O Stream ({})", app.bus_events.len()),
+            );
+            ui.selectable_value(&mut app.monitor_subtab, 1, "GPIB Bus Scanner".to_string());
+            ui.selectable_value(
+                &mut app.monitor_subtab,
+                2,
+                format!("Activity & Fault Log ({})", app.activity_log.len()),
+            );
+            let save_log_btn = egui::Button::new(
+                RichText::new("Save Debug Log (.log)")
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(pal.accent);
+            if ui
+                .add(save_log_btn)
+                .on_hover_text(
+                    "Exports a complete plain-text diagnostic bundle (.log) with endpoints, instrument state, full Activity Log, and full GPIB Bus Trace",
                 )
-                .fill(pal.accent);
-                if ui
-                    .add(save_log_btn)
-                    .on_hover_text(
-                        "Exports a complete plain-text diagnostic bundle (.log) with endpoints, instrument state, full Activity Log, and full GPIB Bus Trace",
-                    )
-                    .clicked()
-                {
-                    let _ = app.save_diagnostic_log_file();
-                }
-                ui.selectable_value(
-                    &mut app.monitor_subtab,
-                    2,
-                    format!("Activity & Fault Log ({})", app.activity_log.len()),
-                );
-                ui.selectable_value(
-                    &mut app.monitor_subtab,
-                    1,
-                    "GPIB Bus Scanner".to_string(),
-                );
-                ui.selectable_value(
-                    &mut app.monitor_subtab,
-                    0,
-                    format!("Live I/O Stream ({})", app.bus_events.len()),
-                );
-            });
+                .clicked()
+            {
+                let _ = app.save_diagnostic_log_file();
+            }
         });
         ui.label(
             RichText::new(
@@ -500,7 +495,7 @@ impl GpibMonitor {
                 if ui
                     .button(
                         RichText::new(format!(
-                            "● Stop Session Recording (.jsonl) - {frames} frames"
+                            "⏺ Stop Session Recording (.jsonl) - {frames} frames"
                         ))
                         .color(Color32::WHITE),
                     )
@@ -514,7 +509,7 @@ impl GpibMonitor {
                         );
                     }
                 }
-            } else if ui.button("● Start Session Recording (.jsonl)").clicked() {
+            } else if ui.button("⏺ Start Session Recording (.jsonl)").clicked() {
                 let ts_slug = chrono::Utc::now().format("%Y%m%d_%H%M%SZ");
                 let file_name = format!("{}_session_{}.jsonl", app.flavor.bin_name(), ts_slug);
                 let p = cal5700_transport::resolve_app_path(std::path::Path::new("diagnostics"))

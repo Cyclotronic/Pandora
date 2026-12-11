@@ -4,6 +4,7 @@
 use crate::app::Cal5700App;
 use crate::theme::{draw_pill, Palette};
 use crate::AppFlavor;
+use cal5700_core::GateCalibrator;
 use cal5700_core::{
     describe_wiring_group, help_anchor_for_wiring_group, CableHarnessMode, EngineCommand,
     GateDecision, OperatorGate, WiringGroup,
@@ -110,6 +111,34 @@ fn draw_lead_curve(painter: &egui::Painter, p0: Pos2, p3: Pos2, col: Color32) {
     ));
 }
 
+/// A lead from a bottom-row calibrator post (AUX, V-GUARD) leaves through a lane above that row, so
+/// it never crosses another jack and reads as connected to it.
+fn draw_row3_lead(
+    painter: &egui::Painter,
+    from: Pos2,
+    to: Pos2,
+    col: Color32,
+    lane_rise: f32,
+    box_right: f32,
+) {
+    let lane = from.y - lane_rise;
+    let exit = Pos2::new(box_right + 4.0, lane);
+    let mut run = vec![from, Pos2::new(from.x + 14.0, lane), exit];
+    // A target just past the box has no room for a curve.
+    let short = to.x - exit.x < 72.0;
+    if short {
+        run.push(to);
+    }
+    painter.add(egui::Shape::line(
+        run.clone(),
+        Stroke::new(5.0_f32, Color32::from_rgb(15, 23, 36)),
+    ));
+    painter.add(egui::Shape::line(run, Stroke::new(2.8_f32, col)));
+    if !short {
+        draw_lead_curve(painter, exit, to, col);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_dmm_3458a_posts(
     painter: &egui::Painter,
@@ -200,6 +229,8 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     let desired = egui::vec2(ui.available_width().max(760.0), 278.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
+    // The boxes take 564 points; the captions need 236 at full size.
+    let caption_font = FontId::monospace((12.0 * (rect.width() - 564.0) / 236.0).clamp(9.5, 12.0));
 
     let bg = Color32::from_rgb(18, 20, 23);
     let box_bg = Color32::from_rgb(26, 29, 35);
@@ -338,12 +369,12 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 },
                 "4W KELVIN + CASE GUARD",
             ),
-            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "SHIELD -> V-GUARD • NC AT 3458A"),
+            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "V-GUARD -> 3458A GUARD • OPEN"),
             WiringGroup::DmmHighVoltage2WireLeads => {
                 ("HP 3458A FRONT (HV)", "HV > 200 Vpk • SENSE OPEN!")
             }
             WiringGroup::DmmResistance4WLeads => {
-                ("HP 3458A FRONT (OHMF)", "DUAL SHIELDED 4W • V-GUARD ONLY")
+                ("HP 3458A FRONT (OHMF)", "DUAL SHIELDED 4W • GUARDED")
             }
             WiringGroup::DmmHighResistance2WGuarded => {
                 ("HP 3458A FRONT (2W OHM)", "≥10 MΩ COAX 2W GUARDED")
@@ -402,7 +433,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     draw_lead_curve(&painter, l_sns_hi, r_lo, col_shi);
                     draw_lead_curve(&painter, l_sns_lo, r_hi, col_slo);
                 }
-                draw_lead_curve(&painter, l_guard, r_grd, col_grd);
+                draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, left_box.right());
                 draw_binding_post(&painter, r_hi, col_hi, "+10 V HI", false);
                 draw_binding_post(&painter, r_lo, col_lo, "10 V LO", false);
                 draw_binding_post(&painter, r_grd, col_grd, "GUARD / CHASSIS", false);
@@ -422,14 +453,15 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 act_guard = true;
                 let r_ip = Pos2::new(rx, ry(0) - 4.0);
                 let r_vp = Pos2::new(rx, ry(1) - 4.0);
-                let r_vm = Pos2::new(rx, ry(2) - 4.0);
-                let r_im = Pos2::new(rx, ry(3) - 4.0);
+                // I- sits above V- so the OUT LO lead does not cross the SENSE LO jack.
+                let r_im = Pos2::new(rx, ry(2) - 4.0);
+                let r_vm = Pos2::new(rx, ry(3) - 4.0);
                 let r_case = Pos2::new(rx, ry(4) - 4.0);
                 draw_lead_curve(&painter, l_out_hi, r_ip, col_hi);
                 draw_lead_curve(&painter, l_sns_hi, r_vp, col_shi);
                 draw_lead_curve(&painter, l_sns_lo, r_vm, col_slo);
                 draw_lead_curve(&painter, l_out_lo, r_im, col_lo);
-                draw_lead_curve(&painter, l_guard, r_case, col_grd);
+                draw_row3_lead(&painter, l_guard, r_case, col_grd, 14.0, left_box.right());
                 draw_binding_post(&painter, r_ip, col_hi, "I+ (Current HI)", false);
                 draw_binding_post(&painter, r_vp, col_shi, "V+ (Sense HI)", false);
                 draw_binding_post(&painter, r_vm, col_slo, "V- (Sense LO)", false);
@@ -437,7 +469,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_binding_post(&painter, r_case, col_grd, "CASE / GUARD", false);
             }
             WiringGroup::DmmVoltageLeads => {
-                // Fluke SM Fig. 3600: Shielded dual cable; shield tied ONLY to 57xx V-GUARD and NC (open) at 3458A!
+                // Shielded pair; 57xx V-GUARD (shield) runs to 3458A GUARD with the GUARD switch OPEN.
                 act_out_hi = true;
                 act_out_lo = true;
                 act_guard = true;
@@ -456,37 +488,42 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Stroke::new(1.2_f32, col_grd),
                     StrokeKind::Inside,
                 );
-                // Drain wire ONLY on 57xx side (V-GUARD -> cable shield); NC (open) at 3458A end!
-                draw_lead_curve(
+                draw_row3_lead(
                     &painter,
                     l_guard,
                     Pos2::new(shield_rect.left() + 8.0, shield_rect.bottom() - 4.0),
                     col_grd,
+                    14.0,
+                    left_box.right(),
                 );
-                let nc_pos = Pos2::new(shield_rect.right() + 3.0, shield_rect.bottom() - 4.0);
-                painter.circle_stroke(nc_pos, 3.6, Stroke::new(1.4_f32, col_grd));
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 36.0),
                     Align2::CENTER_CENTER,
-                    "SHIELD -> V-GUARD • NC AT 3458A",
-                    FontId::monospace(12.0),
+                    "V-GUARD (SHIELD) -> 3458A GUARD",
+                    caption_font.clone(),
                     col_grd,
                 );
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 18.0),
                     Align2::CENTER_CENTER,
                     "EXTSENSE OFF • EXTGUARD OFF",
-                    FontId::monospace(12.0),
+                    caption_font.clone(),
                     Color32::from_rgb(203, 213, 225),
                 );
-                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
                 );
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_lead_curve(
+                    &painter,
+                    Pos2::new(shield_rect.right() - 8.0, shield_rect.bottom() - 4.0),
+                    r_grd,
+                    col_grd,
+                );
                 draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
                 );
             }
@@ -507,13 +544,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(rect.center().x, rect.bottom() - 22.0),
                     Align2::CENTER_CENTER,
                     "UNPLUG 4W SENSE! (≤ 200 Vpk)",
-                    FontId::monospace(12.0),
+                    caption_font.clone(),
                     Color32::from_rgb(248, 113, 113),
                 );
             }
             WiringGroup::DmmResistance4WLeads => {
-                // Fluke SM Fig. 3601: Two separate shielded pairs (OUTPUT HI/LO + SENSE HI/LO);
-                // BOTH shields tied ONLY to 57xx V-GUARD and NC (open) at 3458A (EXTSENSE ON)!
+                // Two shielded pairs (OUTPUT HI/LO + SENSE HI/LO); 57xx V-GUARD (both shields) runs
+                // to 3458A GUARD with the GUARD switch OPEN (EXTSENSE ON).
                 act_out_hi = true;
                 act_out_lo = true;
                 act_sns_hi = true;
@@ -540,40 +577,47 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                         Stroke::new(1.1_f32, col_grd),
                         StrokeKind::Inside,
                     );
-                    let nc_pt = Pos2::new(sh.right() + 3.0, sh.center().y);
-                    painter.circle_stroke(nc_pt, 3.2, Stroke::new(1.3_f32, col_grd));
                 }
-                // Tie both cable shields ONLY to 57xx V-GUARD
-                draw_lead_curve(
+                draw_row3_lead(
                     &painter,
                     l_guard,
                     Pos2::new(sh_out.left() + 6.0, sh_out.bottom() - 3.0),
                     col_grd,
+                    14.0,
+                    left_box.right(),
                 );
-                draw_lead_curve(
+                draw_row3_lead(
                     &painter,
                     l_guard,
                     Pos2::new(sh_sns.left() + 6.0, sh_sns.bottom() - 3.0),
                     col_grd,
+                    14.0,
+                    left_box.right(),
                 );
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 20.0),
                     Align2::CENTER_CENTER,
-                    "2x SHIELDS -> V-GUARD • NC AT 3458A",
-                    FontId::monospace(12.0),
+                    "2x SHIELDS: V-GUARD -> 3458A GUARD",
+                    caption_font.clone(),
                     col_grd,
                 );
 
-                let (r_hi, r_lo, _, r_shi, r_slo, _) = draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_shi, col_slo, col_dim, false,
+                let (r_hi, r_lo, r_grd, r_shi, r_slo, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
                     false,
                 );
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
                 draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
                 draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
+                draw_lead_curve(
+                    &painter,
+                    Pos2::new(sh_out.right() - 6.0, sh_out.bottom() - 3.0),
+                    r_grd,
+                    col_grd,
+                );
                 draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_shi, col_slo, col_dim, false,
+                    &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
                     false,
                 );
             }
@@ -600,7 +644,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(rect.center().x, rect.bottom() - 20.0),
                     Align2::CENTER_CENTER,
                     "PTFE COAX • 4W SENSE OPEN",
-                    FontId::monospace(12.0),
+                    caption_font.clone(),
                     col_grd,
                 );
                 let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
@@ -609,7 +653,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 );
                 draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_guard, r_grd, col_grd);
+                draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, left_box.right());
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
@@ -624,7 +668,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
                     false, false,
                 );
-                draw_lead_curve(&painter, l_aux_i, r_amps, col_aux);
+                draw_row3_lead(&painter, l_aux_i, r_amps, col_aux, 28.0, left_box.right());
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
@@ -667,9 +711,9 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
                 draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
                 draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
-                draw_lead_curve(&painter, l_aux_i, r_amps, col_aux);
+                draw_row3_lead(&painter, l_aux_i, r_amps, col_aux, 28.0, left_box.right());
                 if is_hex {
-                    draw_lead_curve(&painter, l_guard, r_grd, col_grd);
+                    draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, left_box.right());
                 }
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, dmm_grd, col_shi, col_slo, col_aux,
@@ -688,30 +732,31 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
                 );
-                draw_lead_curve(
+                draw_row3_lead(
                     &painter,
                     l_aux_i,
                     Pos2::new(shunt_rect.left(), shunt_rect.top() + 14.0),
                     col_aux,
+                    28.0,
+                    left_box.right(),
                 );
-                draw_lead_curve(
-                    &painter,
-                    l_out_lo,
-                    Pos2::new(shunt_rect.left(), shunt_rect.bottom() - 14.0),
-                    col_lo,
-                );
-                draw_lead_curve(
-                    &painter,
-                    Pos2::new(shunt_rect.right(), shunt_rect.top() + 14.0),
-                    r_hi,
-                    col_hi,
-                );
-                draw_lead_curve(
-                    &painter,
-                    Pos2::new(shunt_rect.right(), shunt_rect.bottom() - 14.0),
-                    r_lo,
-                    col_lo,
-                );
+                // Level over each column of jacks, bending only in the gap, so no label is crossed.
+                let lead_via = |from: Pos2, bend_from: Pos2, bend_to: Pos2, to: Pos2, col| {
+                    painter.line_segment([from, bend_from], Stroke::new(2.8_f32, col));
+                    draw_lead_curve(&painter, bend_from, bend_to, col);
+                    painter.line_segment([bend_to, to], Stroke::new(2.8_f32, col));
+                };
+                let out_lo_exit = Pos2::new(left_box.right(), l_out_lo.y);
+                let shunt_in = Pos2::new(shunt_rect.left(), shunt_rect.bottom() - 14.0);
+                lead_via(l_out_lo, out_lo_exit, shunt_in, shunt_in, col_lo);
+                for (y, post, col) in [
+                    (shunt_rect.top() + 14.0, r_hi, col_hi),
+                    (shunt_rect.bottom() - 14.0, r_lo, col_lo),
+                ] {
+                    let tap = Pos2::new(shunt_rect.right(), y);
+                    let entry = Pos2::new(right_box.left(), post.y);
+                    lead_via(tap, tap, entry, post, col);
+                }
                 painter.rect_filled(
                     shunt_rect,
                     CornerRadius::same(5),
@@ -758,11 +803,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(div_rect.left(), div_rect.bottom() - 22.0),
                     col_lo,
                 );
-                draw_lead_curve(
+                draw_row3_lead(
                     &painter,
                     l_guard,
                     Pos2::new(div_rect.left(), div_rect.bottom() - 8.0),
                     col_grd,
+                    14.0,
+                    left_box.right(),
                 );
                 draw_lead_curve(
                     &painter,
@@ -844,7 +891,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                         Pos2::new(rect.center().x, rect.bottom() - 20.0),
                         Align2::CENTER_CENTER,
                         "TYPE-N COAX + GND -> GUARD",
-                        FontId::monospace(12.0),
+                        caption_font.clone(),
                         col_slo,
                     );
                     draw_lead_curve(&painter, l_out_hi, p_inp1_hi, col_hi);
@@ -854,7 +901,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                         Pos2::new(rect.center().x, rect.bottom() - 20.0),
                         Align2::CENTER_CENTER,
                         "INPUT 2 (>220V) + GND -> GUARD",
-                        FontId::monospace(12.0),
+                        caption_font.clone(),
                         col_shi,
                     );
                     draw_lead_curve(&painter, l_out_hi, p_inp2_hi, col_hi);
@@ -1086,6 +1133,34 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     }
 }
 
+/// Datron lead setups as written steps. The wiring diagrams are drawn for the Fluke 57xx only.
+fn show_datron_lead_help(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+    use cal5700_core::datron_specs::DatronLeadSetup;
+    for setup in [
+        DatronLeadSetup::Rs1KelvinSense,
+        DatronLeadSetup::Rs2HighVoltage,
+        DatronLeadSetup::Rs3CurrentTerminals,
+    ] {
+        ui.label(
+            RichText::new(setup.operator_prompt())
+                .size(14.0)
+                .color(pal.text_primary),
+        );
+        ui.add_space(6.0);
+    }
+    ui.label(
+        RichText::new("There are no wiring diagrams for the Datron 4708 / 4808 yet.")
+            .color(pal.text_secondary),
+    );
+    ui.add_space(12.0);
+    if ui
+        .add_sized([100.0, 36.0], egui::Button::new("Close"))
+        .clicked()
+    {
+        app.wiring_guide_modal_open = false;
+    }
+}
+
 impl Modals {
     fn show_wiring_guide_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
         let screen_rect = ctx.screen_rect();
@@ -1098,26 +1173,34 @@ impl Modals {
                     .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(145));
             });
 
-        const HELP_W: f32 = 820.0;
+        let help_w = 820.0_f32.min(screen_rect.width() - 40.0);
+        let help_w_side = if screen_rect.width() < 880.0 { 16 } else { 22 };
         let help_resp = egui::Window::new("Integrated Help & Metrology Reference")
             .order(Order::Tooltip)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(HELP_W)
-            .min_width(HELP_W)
-            .max_width(HELP_W)
+            .default_width(help_w)
+            .min_width(help_w)
+            .max_width(help_w)
             .frame(
                 Frame::NONE
                     .fill(pal.card_bg)
                     .stroke(Stroke::new(1.5_f32, pal.border_strong))
                     .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(22, 18)),
+                    .inner_margin(Margin::symmetric(help_w_side, 18)),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(HELP_W);
-                ui.set_max_width(HELP_W);
+                ui.set_min_width(help_w);
+                ui.set_max_width(help_w);
+                let help_h = (screen_rect.height() - 56.0).max(200.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("wiring_help_body")
+                    .max_height(help_h)
+                    .min_scrolled_height(help_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
                 match app.flavor {
                 AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     ui.horizontal_wrapped(|ui| {
@@ -1136,20 +1219,27 @@ impl Modals {
                     });
                     ui.add_space(5.0);
                     ui.label(
-                        RichText::new(
-                            "Bench Wiring Diagrams, Terminal Limits & Calibration Setups",
-                        )
+                        RichText::new(if app.flavor == AppFlavor::Datron4708 {
+                            "Datron Lead Setups & Calibration Steps"
+                        } else {
+                            "Bench Wiring Diagrams, Terminal Limits & Calibration Setups"
+                        })
                         .strong()
                         .size(18.0),
                     );
                     ui.add_space(6.0);
 
+                    if app.flavor == AppFlavor::Datron4708 {
+                        show_datron_lead_help(app, ui, pal);
+                        return;
+                    }
+
                     ui.horizontal_wrapped(|ui| {
                         for (idx, lbl) in [
                             (0usize, "Overview"),
-                            (1, "2W DCV Shielded (SM)"),
+                            (1, "2W DCV Shielded"),
                             (2, "HV > 200 Vpk"),
-                            (3, "4W Ohms Dual-Shield (SM)"),
+                            (3, "4W Ohms Dual-Shield"),
                             (4, "2W High-Ohms (≥ 10 MΩ)"),
                             (5, "Direct Current (AUX->I)"),
                             (6, "> 1 A Ext Shunt"),
@@ -1168,9 +1258,9 @@ impl Modals {
                         1 => (
                             WiringGroup::DmmVoltageLeads,
                             &[
-                                "1. SHIELDED 2-WIRE DCV (Fluke Service Manual): Connect shielded dual low-thermal copper cable from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
-                                "2. SINGLE-ENDED V-GUARD SHIELD: Connect the cable shield drain ONLY to 57xx V-GUARD and leave the shield NC (open / floating) at the 3458A end (EXTSENSE OFF, EXTGUARD OFF).",
-                                "3. Keep 3458A HI SENSE, LO SENSE, and AMPS (1A) open, with 3458A GUARD switch set to TO LO.",
+                                "1. SHIELDED 2-WIRE DCV: Connect shielded dual low-thermal copper cable from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.",
+                                "2. GUARD: Connect 57xx V-GUARD (cable shield) -> 3458A GUARD (EXTSENSE OFF, EXTGUARD OFF).",
+                                "3. Keep 3458A HI SENSE, LO SENSE, and AMPS (1A) open, with the 3458A GUARD switch set to OPEN.",
                             ],
                         ),
                         2 => (
@@ -1184,8 +1274,8 @@ impl Modals {
                         3 => (
                             WiringGroup::DmmResistance4WLeads,
                             &[
-                                "1. DUAL-BUNDLE SHIELDED 4W OHMS (Fluke Service Manual): Run two separate shielded pairs — Pair 1: 57xx OUTPUT HI/LO -> 3458A INPUT HI/LO; Pair 2: 57xx SENSE HI/LO -> 3458A HI/LO SENSE.",
-                                "2. SINGLE-ENDED SHIELDS: Tie BOTH cable shields ONLY to 57xx V-GUARD and leave both shields NC (open) at the 3458A end (EXTSENSE ON, EXTGUARD OFF).",
+                                "1. DUAL-BUNDLE SHIELDED 4W OHMS: Run two separate shielded pairs — Pair 1: 57xx OUTPUT HI/LO -> 3458A INPUT HI/LO; Pair 2: 57xx SENSE HI/LO -> 3458A HI/LO SENSE.",
+                                "2. GUARD: Tie both cable shields to 57xx V-GUARD and connect V-GUARD -> 3458A GUARD with the 3458A GUARD switch OPEN (EXTSENSE ON, EXTGUARD OFF).",
                                 "3. OCOMP + DELAY: 57xxCal enables 3458A OCOMP ON + DELAY 0.20 s up through the 100 kOhm range.",
                             ],
                         ),
@@ -1203,7 +1293,7 @@ impl Modals {
                             },
                             &[
                                 "1. DIRECT CURRENT (<= 1.05 A): Connect twisted pair from 57xx AUX (I) post -> 3458A AMPS (1A fused) post and 57xx OUTPUT LO -> 3458A INPUT LO.",
-                                "2. 57xxCal automatically selects CUR_POST AUX on the calibrator and DCI / ACI on the HP 3458A.",
+                                "2. Leave the 3458A GUARD terminal unconnected (switch TO LO). 57xxCal selects CUR_POST AUX and DCI / ACI automatically.",
                                 "3. For 1 A thermal settling, use 'Reject First' in '2. Calibrate & Verify' (e.g. 600 reads, reject first 500) so self-heating settles before averaging.",
                             ],
                         ),
@@ -1220,7 +1310,7 @@ impl Modals {
                         7 => (
                             WiringGroup::DmmPentahose5Wire,
                             &[
-                                "1. 5-WIRE HARNESS: Connects OUT HI/LO -> INPUT HI/LO, SENSE HI/LO -> HI/LO SENSE, and AUX (I) -> AMPS (1A) simultaneously.",
+                                "1. 5-WIRE HARNESS: Connects OUT HI/LO -> INPUT HI/LO, SENSE HI/LO -> HI/LO SENSE, and AUX (I) -> AMPS (1A) simultaneously; GUARD unconnected, switch TO LO.",
                                 "2. Runs DCV <= 200 V, ACV <= 140 V RMS, OHM, and DCI/ACI <= 1.05 A without manual lead swaps; pauses in STBY before > 200 Vpk HV.",
                                 "3. Note: Unshielded 5-wire bundles exhibit higher settling/leakage on 10 MOhm..100 MOhm than the dedicated 2W Guarded High-Ohms setup (Tab 5).",
                             ],
@@ -1283,7 +1373,7 @@ impl Modals {
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
-                            ui.set_width(HELP_W - 30.0);
+                            ui.set_width(help_w - 30.0);
                             for line in notes {
                                 ui.label(RichText::new(*line).size(13.0).color(pal.text_primary));
                             }
@@ -1399,7 +1489,7 @@ impl Modals {
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::symmetric(16, 12))
                         .show(ui, |ui| {
-                            ui.set_width(HELP_W - 34.0);
+                            ui.set_width(help_w - 34.0);
                             for line in lines {
                                 ui.label(RichText::new(*line).size(13.2).color(pal.text_primary));
                                 ui.add_space(5.0);
@@ -1417,6 +1507,7 @@ impl Modals {
                     });
                 }
             }
+                    });
             });
         if let Some(r) = help_resp {
             app.last_modal_rects.insert("wiring_help", r.response.rect);
@@ -1487,33 +1578,36 @@ impl Modals {
                     .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(125));
             });
 
-        const GATE_W: f32 = 820.0;
+        let gate_w = 820.0_f32.min(screen_rect.width() - 40.0);
+        let gate_w_side = if screen_rect.width() < 880.0 { 16 } else { 24 };
         let gate_resp = egui::Window::new("Operator Safety Gate")
             .order(Order::Foreground)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(GATE_W)
-            .min_width(GATE_W)
-            .max_width(GATE_W)
+            .default_width(gate_w)
+            .min_width(gate_w)
+            .max_width(gate_w)
             .frame(
                 Frame::NONE
                     .fill(pal.card_bg)
                     .stroke(Stroke::new(1.5_f32, pal.border_strong))
                     .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(24, 20)),
+                    .inner_margin(Margin::symmetric(gate_w_side, 20)),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(GATE_W);
-                ui.set_max_width(GATE_W);
+                ui.set_min_width(gate_w);
+                ui.set_max_width(gate_w);
                 match gate {
                 OperatorGate::WiringChange {
                     group,
                     title,
                     instructions,
                 } => {
-                    let is_selectable = group.is_selectable_dmm_harness_group();
+                    let gate_ctx = app.pending_gate_context;
+                    let is_datron = gate_ctx.calibrator == GateCalibrator::Datron;
+                    let is_selectable = !is_datron && group.is_selectable_dmm_harness_group();
                     let eff_group = if is_selectable {
                         group.for_harness_mode(app.config.cable_harness)
                     } else {
@@ -1527,12 +1621,15 @@ impl Modals {
                     let help_anchor = help_anchor_for_wiring_group(eff_group);
 
                     ui.horizontal(|ui| {
-                        draw_pill(
-                            ui,
-                            "CALIBRATOR VERIFIED IN STANDBY",
-                            Color32::WHITE,
-                            pal.good,
-                        );
+                        let standby_color = match (gate_ctx.calibrator, gate_ctx.standby_confirmed) {
+                            (GateCalibrator::NotUsed, _) => pal.accent,
+                            (_, true) => pal.good,
+                            (_, false) => pal.hv_danger,
+                        };
+                        if gate_ctx.simulated {
+                            draw_pill(ui, "SIMULATION", Color32::WHITE, pal.hv_danger);
+                        }
+                        draw_pill(ui, gate_ctx.standby_label(), Color32::WHITE, standby_color);
                         draw_pill(ui, "ACTION REQUIRED", Color32::WHITE, pal.accent);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
@@ -1556,19 +1653,50 @@ impl Modals {
 
                     ui.add_space(8.0);
 
-                    draw_wiring_diagram(ui, eff_group);
-
-                    ui.add_space(10.0);
+                    // Pills, title, buttons and frame take about 220 points.
+                    let body_h = (screen_rect.height() - 220.0).max(100.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("gate_wiring_body")
+                        .max_height(body_h)
+                        .min_scrolled_height(body_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                    let steps = |ui: &mut egui::Ui| {
                     Frame::NONE
                         .fill(pal.card_alt_bg)
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
-                            ui.set_width(GATE_W - 30.0);
+                            ui.set_width(ui.available_width());
                             for line in eff_instructions.lines() {
                                 ui.label(RichText::new(line).size(14.0).color(pal.text_primary));
                             }
+                        });
+                    };
+                    let steps_first = screen_rect.height() < 600.0;
+                    if steps_first {
+                        steps(ui);
+                        ui.add_space(10.0);
+                    }
+                    if is_datron {
+                        ui.label(
+                            RichText::new(
+                                "No wiring diagram for the Datron 4708 / 4808. Follow the written steps.",
+                            )
+                            .color(pal.text_secondary),
+                        );
+                    } else if !(gate_ctx.calibrator == GateCalibrator::NotUsed
+                        && matches!(eff_group, WiringGroup::OpenTerminals))
+                    {
+                        // The open-terminals drawing shows calibrator posts.
+                        draw_wiring_diagram(ui, eff_group);
+                    }
+
+                    if !steps_first {
+                        ui.add_space(10.0);
+                        steps(ui);
+                    }
                         });
 
                     ui.add_space(14.0);

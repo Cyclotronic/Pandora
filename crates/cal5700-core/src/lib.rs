@@ -104,10 +104,10 @@ impl OperationMode {
                 "Verifies 57xx using fixed standards & transfer setups (752A + 3458A / null-meter for DCV, 5790A for ACV, fixed resistors/shunts for DCI/ACI & 5725A)."
             }
             Self::ArtifactAdjustment57xx => {
-                "Backs up 57xx constants, runs CAL_ZERO, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE."
+                "Runs CAL_ZERO, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE. No automatic backup: take one in 5. Service & Backups first."
             }
             Self::FullRangeAdjustment57xx => {
-                "Backs up 57xx constants, runs CAL_ZERO, and adjusts per-range constants (CAL_RNG / INCR / STORE) against the 3458A with As-Found & As-Left records."
+                "Runs CAL_ZERO and adjusts per-range constants (CAL_RNG / INCR / STORE) against the 3458A with As-Found & As-Left records. No automatic backup: take one in 5. Service & Backups first."
             }
             Self::ArtifactAdjustment3458A => {
                 "Backs up 3458A CAL? constants, guides 4-wire zero short (CAL 0), 10 V DC standard (CAL 10), and 10 kΩ standard (CAL 10E3), then logs constant shifts."
@@ -146,7 +146,7 @@ impl CableHarnessMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::IndividualLeads => "Individual Leads (2W / 4W / AUX)",
-            Self::ShieldedServiceManual => "Shielded Service-Manual Leads (V-GUARD / Coax)",
+            Self::ShieldedServiceManual => "Shielded Leads (V-GUARD / Coax)",
             Self::Pentahose5Wire => "5-Wire Harness (Output + Sense + AUX)",
             Self::Hexahose6WireGuard => "6-Wire Guarded Harness (+ Guard)",
         }

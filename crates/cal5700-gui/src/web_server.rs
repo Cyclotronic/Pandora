@@ -72,6 +72,7 @@ pub struct SharedWebSnapshot {
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub settling_countdown: Option<(String, f64, f64)>,
     pub pending_gate: Option<(u64, OperatorGate)>,
+    pub pending_gate_context: cal5700_core::GateContext,
     pub completed_results: Vec<RangePointResult>,
     pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
     pub bus_events: VecDeque<BusEvent>,
@@ -114,6 +115,7 @@ impl SharedWebSnapshot {
             phase_status: (None, "Ready".into(), 0.0, false),
             settling_countdown: None,
             pending_gate: None,
+            pending_gate_context: Default::default(),
             completed_results: Vec::new(),
             activity_log: VecDeque::new(),
             bus_events: VecDeque::new(),
@@ -179,7 +181,12 @@ impl SharedWebSnapshot {
                         Some((point_label.clone(), *remaining_secs, *total_secs));
                 }
             }
-            EngineEvent::GatePending { gate_id, gate } => {
+            EngineEvent::GatePending {
+                gate_id,
+                gate,
+                context,
+            } => {
+                self.pending_gate_context = *context;
                 self.pending_gate = Some((*gate_id, gate.clone()));
             }
             EngineEvent::PointCompleted(r) => {
@@ -519,6 +526,7 @@ struct ApiStateResponse<'a> {
     settling_countdown: &'a Option<(String, f64, f64)>,
     pending_gate_id: Option<u64>,
     pending_gate: Option<&'a OperatorGate>,
+    pending_gate_context: cal5700_core::GateContext,
     cable_harness: CableHarnessMode,
     completed_results: &'a [RangePointResult],
     activity_log: Vec<(String, String, String)>,
@@ -785,6 +793,7 @@ fn handle_http_connection(
                 settling_countdown: &g.settling_countdown,
                 pending_gate_id: g.pending_gate.as_ref().map(|(id, _)| *id),
                 pending_gate: g.pending_gate.as_ref().map(|(_, gate)| gate),
+                pending_gate_context: g.pending_gate_context,
                 cable_harness: g.run_config.cable_harness,
                 completed_results: &g.completed_results,
                 activity_log: log_items,

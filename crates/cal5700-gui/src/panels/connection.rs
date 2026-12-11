@@ -49,19 +49,36 @@ impl ConnectionPanel {
     ) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(title).size(16.5).strong());
-                    ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
+            let (badge, badge_fg, badge_bg) = match &connected_badge {
+                Some(lbl) => (lbl.as_str(), Color32::WHITE, pal.good),
+                None => ("Not Polled", pal.text_muted, pal.card_alt_bg),
+            };
+            let width = |text: &str, size: f32| {
+                ui.painter()
+                    .layout_no_wrap(
+                        text.to_string(),
+                        egui::FontId::proportional(size),
+                        pal.text_muted,
+                    )
+                    .size()
+                    .x
+            };
+            // Beside the title while the title keeps its line; otherwise above it, never
+            // squeezing it into broken words. 24.0 is the pill padding plus the gap.
+            let beside = width(title, 16.5) + width(badge, 12.0) + 24.0 <= ui.available_width();
+            if beside {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    draw_pill(ui, badge, badge_fg, badge_bg);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                        ui.label(RichText::new(title).size(16.5).strong());
+                        ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(lbl) = connected_badge {
-                        draw_pill(ui, &lbl, Color32::WHITE, pal.good);
-                    } else {
-                        draw_pill(ui, "Not Polled", pal.text_muted, pal.card_alt_bg);
-                    }
-                });
-            });
+            } else {
+                draw_pill(ui, badge, badge_fg, badge_bg);
+                ui.label(RichText::new(title).size(16.5).strong());
+                ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
+            }
 
             ui.add_space(10.0);
             ui.label(RichText::new("Transport Backend").strong());

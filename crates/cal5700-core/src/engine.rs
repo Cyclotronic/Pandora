@@ -9,9 +9,9 @@ use crate::{
     manual_specs::{self, ManualVerificationRow, VerificationPointProfile},
     protocol::{
         compute_best_fit_inl_ppm_fs, export_linearity_records, CalCheckSummary, CalibratorFamily,
-        EngineChannels, EngineCommand, EngineEvent, EnvSensorConfig, GateDecision, LabEnvSummary,
-        LinearityPointRecord, LinearitySweepConfig, LiveSampleEvent, LogLevel, ManualBusOp,
-        OperatorGate, RangePointResult, RunConfiguration, SampleStage,
+        EngineChannels, EngineCommand, EngineEvent, EnvSensorConfig, GateCalibrator, GateContext,
+        GateDecision, LabEnvSummary, LinearityPointRecord, LinearitySweepConfig, LiveSampleEvent,
+        LogLevel, ManualBusOp, OperatorGate, RangePointResult, RunConfiguration, SampleStage,
     },
     report, vault, CableHarnessMode, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
 };
@@ -531,6 +531,37 @@ pub fn help_anchor_for_wiring_group(group: WiringGroup) -> &'static str {
     }
 }
 
+/// Bezel state for a Datron that has just read back `O0` standby.
+fn datron_standby_state(model: DatronModel, firmware: &str) -> CalibratorLiveState {
+    let final_model = match model {
+        DatronModel::Datron4808 => CalibratorModel::Datron4808,
+        DatronModel::Datron4708 => CalibratorModel::Datron4708,
+    };
+    CalibratorLiveState {
+        state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
+        live_uncert_ppm: None,
+        cur_post: "FRONT".to_string(),
+        updated_at: Utc::now(),
+        model: final_model,
+        serial: model.display_name().to_string(),
+        firmware: firmware.to_string(),
+        operate: false,
+        high_voltage_active: false,
+        function: None,
+        output_value: 0.0,
+        output_unit: "V".to_string(),
+        frequency_hz: 0.0,
+        active_range: "10 V".to_string(),
+        range_locked: false,
+        ext_sense: false,
+        ext_guard: false,
+        boost_5725a: false,
+        cal_switch_enabled: None,
+        cal_temp_c: None,
+        last_fault: None,
+    }
+}
+
 /// Returns the canonical `(title, step_by_step_instructions)` pair for any [`WiringGroup`].
 pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
     match group {
@@ -562,7 +593,7 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
         ),
         WiringGroup::DmmHighVoltage2WireLeads => (
             "High Voltage (> 200 V pk): Unplug 3458A SENSE HI/LO -> 2-Wire INPUT HI/LO Only".to_string(),
-            "1. UNPLUG HI SENSE and LO SENSE at the HP 3458A! When 5700/5720A EXTSENSE is OFF, SENSE HI carries full OUTPUT HI voltage while 3458A HI/LO SENSE is rated <= 200 V pk (350 V pk non-destructive).\n2. Leave ONLY HV-rated leads from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO (rated 1000 V DC / 700 V RMS AC). Do NOT exceed 200 V pk between LO and GUARD.\n3. Confirm HP 3458A Front/Rear switch is set to FRONT.".to_string(),
+            "1. UNPLUG HI SENSE and LO SENSE at the HP 3458A! When 5700/5720A EXTSENSE is OFF, SENSE HI carries full OUTPUT HI voltage while 3458A HI/LO SENSE is rated <= 200 V pk (350 V pk non-destructive).\n2. Leave ONLY HV-rated leads from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO (rated 1000 V DC / 700 V RMS AC). Do NOT exceed 200 V pk between LO and GUARD.\n3. Remove any V-GUARD -> 3458A GUARD lead, set the 3458A GUARD switch to TO LO, and confirm Front/Rear is FRONT.".to_string(),
         ),
         WiringGroup::DmmResistance4WLeads => (
             "Connect 4-Wire Guarded Kelvin Resistance Leads -> HP 3458A OHMF (1 Ohm .. 1.9 MOhm)".to_string(),
@@ -576,30 +607,30 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             external_shunt_ohms: None,
         } => (
             "Connect 57xx AUX Current + OUTPUT LO -> HP 3458A AMPS (I) + INPUT LO".to_string(),
-            "1. Connect 5700/5720A AUX (current post) -> HP 3458A Front AMPS (I, 1 A fused) post.\n2. Connect 5700/5720A OUTPUT LO -> HP 3458A Front INPUT LO.\n3. Direct 3458A current input is limited to <= 1.05 A (57xxCal selects CUR_POST AUX automatically).".to_string(),
+            "1. Connect 5700/5720A AUX (current post) -> HP 3458A Front AMPS (I, 1 A fused) post.\n2. Connect 5700/5720A OUTPUT LO -> HP 3458A Front INPUT LO.\n3. Direct 3458A current input is limited to <= 1.05 A (57xxCal selects CUR_POST AUX automatically).\n4. Leave the 3458A GUARD terminal unconnected with the GUARD switch TO LO.".to_string(),
         ),
         WiringGroup::DmmCurrentLeads {
             external_shunt_ohms: Some(r),
         } => (
             format!("Connect Current Output Across {r} Ohm Fixed Standard Resistor / Shunt -> 3458A INPUT HI/LO"),
             format!(
-                "1. Connect 5700/5720A current output (AUX or 5725A + OUTPUT LO) across the {r} Ohm 4-terminal current standard / shunt current posts.\n2. Connect the shunt potential sense terminals to HP 3458A Front INPUT HI/LO (unplug 3458A SENSE HI/LO)."
+                "1. Connect 5700/5720A current output (AUX or 5725A + OUTPUT LO) across the {r} Ohm 4-terminal current standard / shunt current posts.\n2. Connect the shunt potential sense terminals to HP 3458A Front INPUT HI/LO (unplug 3458A SENSE HI/LO).\n3. Leave the 3458A GUARD terminal unconnected with the GUARD switch TO LO."
             ),
         ),
         WiringGroup::DmmPentahose5Wire => (
             "Connect 5-Wire Combined Harness (OUTPUT HI/LO + SENSE HI/LO + AUX -> 3458A I)".to_string(),
-            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Covers DCV (<= 200 V), ACV (<= 140 V RMS), 2W/4W OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) without lead swaps. Automatically pauses in STBY before any > 200 V pk step so you can unclip 3458A SENSE HI/LO.".to_string(),
+            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Leave the 3458A GUARD terminal unconnected with the GUARD switch TO LO.\n5. Covers DCV (<= 200 V), ACV (<= 140 V RMS), 2W/4W OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) without lead swaps. Automatically pauses in STBY before any > 200 V pk step so you can unclip 3458A SENSE HI/LO.".to_string(),
         ),
         WiringGroup::DmmHexahose6Wire => (
             "Connect 6-Wire Guarded Harness (5-Wire Harness + V-GUARD -> 3458A GUARD)".to_string(),
-            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Wire 6 (Guard / Shield): 57xx V-GUARD (and cable shield drain at one end) -> 3458A GUARD.\n5. Covers <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI; pauses in STBY before any > 200 V pk step.".to_string(),
+            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Wire 6 (Guard / Shield): 57xx V-GUARD (and cable shield drain at one end) -> 3458A GUARD, with the 3458A GUARD switch OPEN.\n5. Covers <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI; pauses in STBY before any > 200 V pk step.".to_string(),
         ),
         WiringGroup::Extended752ADivider { ratio_100_to_1 } => {
             let ratio_lbl = if ratio_100_to_1 { "100:1 (1000 V -> 10 V)" } else { "10:1 (100 V -> 10 V)" };
             (
                 format!("Extended DCV: Connect Fluke 752A Reference Divider ({ratio_lbl}) + 3458A"),
                 format!(
-                    "1. Ensure 752A self-calibration balance has been performed.\n2. Connect 5700/5720A OUTPUT HI/LO to Fluke 752A {} input.\n3. Connect 752A divided 10 V output to HP 3458A Front INPUT HI/LO (or null detector + 10 V reference) with low-thermal copper leads.",
+                    "1. Ensure 752A self-calibration balance has been performed.\n2. Connect 5700/5720A OUTPUT HI/LO to Fluke 752A {} input.\n3. Connect 752A divided 10 V output to HP 3458A Front INPUT HI/LO (or null detector + 10 V reference) with low-thermal copper leads.\n4. Connect 57xx V-GUARD -> 752A GUARD and 752A GUARD -> 3458A GUARD, with the 3458A GUARD switch OPEN.",
                     if ratio_100_to_1 { "1000 V (100:1)" } else { "100 V (10:1)" }
                 ),
             )
@@ -609,7 +640,7 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             (
                 format!("Extended ACV: Connect 57xx Output -> Fluke 5790A AC Measurement Standard ({in_lbl})"),
                 format!(
-                    "1. Connect 5700/5720A OUTPUT HI/LO via low-loss coaxial / Type-N adapter to Fluke 5790A {in_lbl}.\n2. Do NOT leave HP 3458A connected in parallel on > 700 V RMS AC points.\n3. Allow thermal transfer sensor settling before taking readings."
+                    "1. Connect 5700/5720A OUTPUT HI/LO via low-loss coaxial / Type-N adapter to Fluke 5790A {in_lbl}.\n2. Connect 57xx GND -> 5790A GUARD and select EX GRD on the 5790A (indicator lit).\n3. Do NOT leave HP 3458A connected in parallel on > 700 V RMS AC points.\n4. Allow thermal transfer sensor settling before taking readings."
                 ),
             )
         }
@@ -618,17 +649,17 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             (
                 format!("3458A Zero Offset Adjustment (CAL 0): Connect 4-Wire Short to {side} Terminals"),
                 format!(
-                    "1. Set the HP 3458A Front/Rear terminal switch to {side}.\n2. Connect a low-thermal copper 4-terminal shorting plug across {side} INPUT HI, INPUT LO, HI SENSE, and LO SENSE.\n3. Allow >= 3 minutes for thermal EMFs to decay before proceeding with `CAL 0`."
+                    "1. Set the HP 3458A Front/Rear terminal switch to {side}.\n2. Connect a low-thermal copper 4-terminal shorting plug across {side} INPUT HI, INPUT LO, HI SENSE, and LO SENSE. Leave GUARD unconnected with the GUARD switch TO LO.\n3. Allow >= 3 minutes for thermal EMFs to decay before proceeding with `CAL 0`."
                 ),
             )
         }
         WiringGroup::Meter3458AArtifact10V => (
             "3458A 10 V DC Gain Adjustment (CAL 10): Connect Certified 10 V Reference -> 3458A INPUT HI/LO".to_string(),
-            "1. Remove the 4-wire short and set the 3458A Front/Rear switch to FRONT.\n2. Connect your certified +10 V DC standard (e.g. Fluke 732B / 732C) to HP 3458A INPUT HI and INPUT LO using low-thermal tellurium-copper leads, tying guard to LO at the 732B.\n3. Allow >= 2 minutes thermal stabilization before running `CAL <10V>`.".to_string(),
+            "1. Remove the 4-wire short and set the 3458A Front/Rear switch to FRONT.\n2. Connect your certified +10 V DC standard (e.g. Fluke 732B / 732C) to HP 3458A INPUT HI and INPUT LO using low-thermal tellurium-copper leads. Connect 732B GUARD -> 3458A GUARD with the 3458A GUARD switch OPEN, and tie guard to LO at the 732B.\n3. Allow >= 2 minutes thermal stabilization before running `CAL <10V>`.".to_string(),
         ),
         WiringGroup::Meter3458AArtifact10k => (
             "3458A 10 kOhm Adjustment (CAL 10E3): Connect Certified 10 kOhm Standard (4-Wire Kelvin)".to_string(),
-            "1. Connect your certified 10 kOhm standard (e.g. Fluke 742A-10k or ESI SR104) to HP 3458A Front INPUT HI/LO (current) and HI/LO SENSE (potential).\n2. Connect resistor case guard to 3458A GUARD.\n3. Allow >= 2 minutes settling before running `CAL <10E3>`.".to_string(),
+            "1. Connect your certified 10 kOhm standard (e.g. Fluke 742A-10k or ESI SR104) to HP 3458A Front INPUT HI/LO (current) and HI/LO SENSE (potential).\n2. Connect resistor case guard to 3458A GUARD, with the 3458A GUARD switch OPEN.\n3. Allow >= 2 minutes settling before running `CAL <10E3>`.".to_string(),
         ),
     }
 }
@@ -1343,17 +1374,33 @@ impl EngineWorker {
                 calibrator_id,
                 meter_id,
                 output_path,
+                stage,
             } => {
                 if config.lab_env_summary.is_none() {
                     config.lab_env_summary = LabEnvSummary::from_results(&results);
                 }
-                match report::generate_pdf_reports_for_session(
-                    &results,
-                    &config,
-                    &calibrator_id,
-                    &meter_id,
-                    &output_path,
-                ) {
+                let written = match stage {
+                    Some(stage) => {
+                        let path = cal5700_transport::resolve_app_path(&output_path);
+                        report::generate_stage_pdf_report(
+                            &results,
+                            &config,
+                            &calibrator_id,
+                            &meter_id,
+                            stage,
+                            &path,
+                        )
+                        .map(|()| vec![path])
+                    }
+                    None => report::generate_pdf_reports_for_session(
+                        &results,
+                        &config,
+                        &calibrator_id,
+                        &meter_id,
+                        &output_path,
+                    ),
+                };
+                match written {
                     Ok(paths) => {
                         let primary = paths
                             .first()
@@ -1364,7 +1411,12 @@ impl EngineWorker {
                             self.log(
                                 LogLevel::Success,
                                 format!(
-                                    "Generated As-Found PDF certificate -> {}",
+                                    "Generated {} PDF certificate -> {}",
+                                    if stage == Some(report::CertificateStage::AsReturned) {
+                                        "As-Returned"
+                                    } else {
+                                        "As-Found"
+                                    },
                                     primary.display()
                                 ),
                             );
@@ -4172,6 +4224,18 @@ impl EngineWorker {
         Ok(())
     }
 
+    fn gate_context(&self, calibrator: GateCalibrator, standby_confirmed: bool) -> GateContext {
+        let endpoint = match calibrator {
+            GateCalibrator::NotUsed => &self.last_config.meter_endpoint,
+            _ => &self.last_config.calibrator_endpoint,
+        };
+        GateContext {
+            calibrator,
+            standby_confirmed,
+            simulated: matches!(endpoint, EndpointConfig::Simulated { .. }),
+        }
+    }
+
     fn await_operator_gate(
         &mut self,
         fluke: &mut Fluke5700Driver,
@@ -4214,6 +4278,8 @@ impl EngineWorker {
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
+            // `fluke.standby()?` above is the readback evidence.
+            context: self.gate_context(GateCalibrator::Fluke57xx, true),
         });
         loop {
             if self.emergency_stop.load(Ordering::SeqCst) {
@@ -4247,6 +4313,7 @@ impl EngineWorker {
         &mut self,
         gate: OperatorGate,
         auto_confirm: bool,
+        context: GateContext,
     ) -> Result<GateDecision, CampaignAbort> {
         if auto_confirm {
             return Ok(GateDecision::Proceed);
@@ -4264,6 +4331,7 @@ impl EngineWorker {
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
+            context,
         });
         loop {
             if self.emergency_stop.load(Ordering::SeqCst) {
@@ -4364,6 +4432,7 @@ impl EngineWorker {
                     instructions,
                 },
                 auto_gate,
+                self.gate_context(GateCalibrator::NotUsed, false),
             )? {
                 GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
                 GateDecision::SkipStep => skipped_steps.push("Front CAL 0 (skipped at gate)"),
@@ -4414,6 +4483,7 @@ impl EngineWorker {
                     instructions,
                 },
                 auto_gate,
+                self.gate_context(GateCalibrator::NotUsed, false),
             )? {
                 GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
                 GateDecision::SkipStep => skipped_steps.push("Rear CAL 0 (skipped at gate)"),
@@ -4460,6 +4530,7 @@ impl EngineWorker {
                     instructions,
                 },
                 auto_gate,
+                self.gate_context(GateCalibrator::NotUsed, false),
             )? {
                 GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
                 GateDecision::SkipStep => skipped_steps.push("10 V Gain (skipped at gate)"),
@@ -4514,6 +4585,7 @@ impl EngineWorker {
                     instructions,
                 },
                 auto_gate,
+                self.gate_context(GateCalibrator::NotUsed, false),
             )? {
                 GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
                 GateDecision::SkipStep => skipped_steps.push("10 kOhm Gain (skipped at gate)"),
@@ -4560,7 +4632,9 @@ impl EngineWorker {
         if a3458.run_acal_all_after && steps_done > 0 {
             self.check_abort_no_stby()?;
             let grp = WiringGroup::OpenTerminals;
-            let (title, instructions) = describe_wiring_group(grp);
+            // The shared open-terminals text names calibrator posts; no calibrator is in this run.
+            let (title, _) = describe_wiring_group(grp);
+            let instructions = "1. Disconnect all test leads and standards from the HP 3458A input terminals.\n2. Allow thermal EMF stabilization before proceeding with `ACAL ALL`.".to_string();
             if self.await_meter_only_gate(
                 OperatorGate::WiringChange {
                     group: grp,
@@ -4568,6 +4642,7 @@ impl EngineWorker {
                     instructions,
                 },
                 auto_gate,
+                self.gate_context(GateCalibrator::NotUsed, false),
             )? == GateDecision::Proceed
             {
                 self.emit_phase(
@@ -5953,7 +6028,15 @@ impl EngineWorker {
                     return Err(CampaignAbort::EmergencyStop);
                 }
                 if active_lead != Some(row.lead_setup) || row.external_artifact_prompt.is_some() {
-                    let _ = datron.standby();
+                    let standby_confirmed = datron.standby().is_ok();
+                    if standby_confirmed {
+                        let _ =
+                            self.ev_tx
+                                .send(EngineEvent::CalibratorState(datron_standby_state(
+                                    target_model,
+                                    &id.firmware_v3,
+                                )));
+                    }
                     let grp = match row.lead_setup {
                         DatronLeadSetup::Rs1KelvinSense => WiringGroup::DmmResistance4WLeads,
                         DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
@@ -5961,10 +6044,13 @@ impl EngineWorker {
                             external_shunt_ohms: None,
                         },
                     };
-                    let instructions = row
-                        .external_artifact_prompt
-                        .clone()
-                        .unwrap_or_else(|| row.lead_setup.operator_prompt().to_string());
+                    let instructions = match &row.external_artifact_prompt {
+                        Some(step) if active_lead != Some(row.lead_setup) => {
+                            format!("{}\n{step}", row.lead_setup.operator_prompt())
+                        }
+                        Some(step) => step.clone(),
+                        None => row.lead_setup.operator_prompt().to_string(),
+                    };
                     match self.await_meter_only_gate(
                         OperatorGate::WiringChange {
                             group: grp,
@@ -5972,6 +6058,7 @@ impl EngineWorker {
                             instructions,
                         },
                         auto_gate,
+                        self.gate_context(GateCalibrator::Datron, standby_confirmed),
                     )? {
                         GateDecision::AbortToStandby => {
                             let _ = datron.standby();
@@ -6291,7 +6378,15 @@ impl EngineWorker {
                     skipped_lead = None;
                 }
                 if active_lead != Some(pt.lead_setup) {
-                    let _ = datron.standby();
+                    let standby_confirmed = datron.standby().is_ok();
+                    if standby_confirmed {
+                        let _ =
+                            self.ev_tx
+                                .send(EngineEvent::CalibratorState(datron_standby_state(
+                                    target_model,
+                                    &id.firmware_v3,
+                                )));
+                    }
                     let grp = match pt.lead_setup {
                         DatronLeadSetup::Rs1KelvinSense => WiringGroup::DmmResistance4WLeads,
                         DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
@@ -6310,6 +6405,7 @@ impl EngineWorker {
                             instructions: pt.lead_setup.operator_prompt().to_string(),
                         },
                         auto_gate,
+                        self.gate_context(GateCalibrator::Datron, standby_confirmed),
                     )? {
                         GateDecision::AbortToStandby => {
                             let _ = datron.standby();
@@ -6544,33 +6640,7 @@ impl EngineWorker {
         }
 
         let _ = datron.standby();
-        let final_model = match target_model {
-            DatronModel::Datron4808 => CalibratorModel::Datron4808,
-            DatronModel::Datron4708 => CalibratorModel::Datron4708,
-        };
-        let final_st = CalibratorLiveState {
-            state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
-            live_uncert_ppm: None,
-            cur_post: "FRONT".to_string(),
-            updated_at: Utc::now(),
-            model: final_model,
-            serial: target_model.display_name().to_string(),
-            firmware: id.firmware_v3.clone(),
-            operate: false,
-            high_voltage_active: false,
-            function: None,
-            output_value: 0.0,
-            output_unit: "V".to_string(),
-            frequency_hz: 0.0,
-            active_range: "10 V".to_string(),
-            range_locked: false,
-            ext_sense: false,
-            ext_guard: false,
-            boost_5725a: false,
-            cal_switch_enabled: None,
-            cal_temp_c: None,
-            last_fault: None,
-        };
+        let final_st = datron_standby_state(target_model, &id.firmware_v3);
         let _ = self.ev_tx.send(EngineEvent::CalibratorState(final_st));
         meter.release_to_free_run();
         Ok(format!(
@@ -8570,6 +8640,95 @@ mod tests {
     }
 
     #[test]
+    fn datron_gates_carry_their_own_standby_evidence_and_simulation_flag() {
+        let ch = spawn_engine_with_hub(TransportHub::new());
+        let out_dir = std::env::temp_dir().join(format!(
+            "cal5700_datron_gate_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(105)
+        ));
+        let config = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "datron4808".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            calibrator_family: CalibratorFamily::Datron4808,
+            enabled_functions: vec!["DCV".into()],
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: false,
+            output_dir: out_dir.clone(),
+            ..Default::default()
+        };
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        let mut seen = None;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(10)) {
+            if let EngineEvent::GatePending {
+                gate_id, context, ..
+            } = ev
+            {
+                seen = Some(context);
+                ch.cmd_tx
+                    .send(EngineCommand::ResolveGate {
+                        gate_id,
+                        decision: GateDecision::AbortToStandby,
+                    })
+                    .unwrap();
+            } else if matches!(ev, EngineEvent::CampaignFinished { .. }) {
+                break;
+            }
+        }
+        let context = seen.expect("Datron run raised no wiring gate");
+        assert_eq!(context.calibrator, GateCalibrator::Datron);
+        assert!(context.standby_confirmed);
+        assert!(context.simulated);
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn every_dmm_wiring_step_states_the_guard_connection() {
+        let groups = [
+            WiringGroup::DmmVoltageLeads,
+            WiringGroup::DmmHighVoltage2WireLeads,
+            WiringGroup::DmmResistance4WLeads,
+            WiringGroup::DmmHighResistance2WGuarded,
+            WiringGroup::DmmCurrentLeads {
+                external_shunt_ohms: None,
+            },
+            WiringGroup::DmmCurrentLeads {
+                external_shunt_ohms: Some(0.1),
+            },
+            WiringGroup::DmmPentahose5Wire,
+            WiringGroup::DmmHexahose6Wire,
+            WiringGroup::Extended752ADivider {
+                ratio_100_to_1: false,
+            },
+            WiringGroup::Extended5790AAcv {
+                high_voltage_input: false,
+            },
+            WiringGroup::Meter3458AZeroShort {
+                rear_terminals: false,
+            },
+            WiringGroup::Meter3458AArtifact10V,
+            WiringGroup::Meter3458AArtifact10k,
+        ];
+        for group in groups {
+            let (_, steps) = describe_wiring_group(group);
+            assert!(steps.contains("GUARD"), "{group:?}: {steps}");
+        }
+    }
+
+    #[test]
     fn choosing_pentahose_at_first_live_gate_switches_running_campaign_hands_free() {
         let hub = TransportHub::new();
         let ch = spawn_engine_with_hub(hub);
@@ -8617,7 +8776,10 @@ mod tests {
                     EngineEvent::GatePending {
                         gate_id,
                         gate: OperatorGate::WiringChange { group, .. },
+                        context,
                     } => {
+                        assert_eq!(context.standby_label(), "CALIBRATOR VERIFIED IN STANDBY");
+                        assert!(context.simulated);
                         wiring_gates_seen += 1;
                         assert!(group.is_selectable_dmm_harness_group());
                         // Stale/wrong gate_id must be ignored without resolving the gate!

@@ -82,53 +82,64 @@ impl Cal72AnalyzerPanel {
         app.cal72_analyzer_spec.drift_limit_ppm_per_day = app.cal72_drift_limit_ppm_day;
         let deep = app.get_or_compute_deep_analysis(slot_idx);
 
-        let win_h = ui.ctx().screen_rect().height();
-        let fit_no_scroll = win_h >= 1000.0 && app.cal72_analyzer_subtab == 0;
-
-        let mut render_body = |ui: &mut egui::Ui| {
+        begin_plot_safe_scroll_area(ui).show(ui, |ui| {
             mark_scroll_content_origin(ui);
             Self::show_analyzer_header_card(app, ui, pal, slot_idx, &deep);
             ui.add_space(4.0);
 
+            ui.horizontal_wrapped(|ui| {
+                let names = if ui.available_width() < 1100.0 {
+                    [
+                        "1. Performance",
+                        "2. Same-TEMP?",
+                        "3. Forecast & Spec",
+                        "4. Allan & Steps",
+                        "5. All 253 CAL?",
+                    ]
+                } else {
+                    [
+                        "1. Performance metrics",
+                        "2. Same-TEMP? Strata & Hysteresis",
+                        "3. Forecast Cone & Spec Budgets",
+                        "4. Log-Log Allan & Step Jumps",
+                        "5. All 253 Constants (CAL? 1..253)",
+                    ]
+                };
+                for (idx, name) in names.into_iter().enumerate() {
+                    ui.selectable_value(&mut app.cal72_analyzer_subtab, idx, name);
+                }
+                ui.separator();
+                for (key, name, hint) in [
+                    (
+                        "deep_show_options",
+                        "Options",
+                        "Constant, baseline, overlay and same-TEMP? options",
+                    ),
+                    ("deep_show_scale", "Y scale", "Y mode and axis scale"),
+                ] {
+                    let id = egui::Id::new(key);
+                    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                    if ui
+                        .toggle_value(&mut open, name)
+                        .on_hover_text(hint)
+                        .changed()
+                    {
+                        ui.ctx().data_mut(|d| d.insert_temp(id, open));
+                    }
+                }
+            });
+            ui.add_space(3.0);
+
             Self::show_window_constant_and_zoom_bar(app, ui, pal, slot_idx, &deep);
             ui.add_space(4.0);
 
-            Self::show_normalized_drift_kpi_strip(app, ui, pal, &deep);
-            ui.add_space(4.0);
+            if app.cal72_analyzer_subtab != 0 {
+                Self::show_normalized_drift_kpi_strip(app, ui, pal, &deep);
+                ui.add_space(4.0);
+            }
 
             card_frame(pal).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(
-                        &mut app.cal72_analyzer_subtab,
-                        0,
-                        "1. Performance metrics",
-                    );
-                    ui.selectable_value(
-                        &mut app.cal72_analyzer_subtab,
-                        1,
-                        "2. Same-TEMP? Strata & Hysteresis",
-                    );
-                    ui.selectable_value(
-                        &mut app.cal72_analyzer_subtab,
-                        2,
-                        "3. Forecast Cone & Spec Budgets",
-                    );
-                    ui.selectable_value(
-                        &mut app.cal72_analyzer_subtab,
-                        3,
-                        "4. Log-Log Allan & Step Jumps",
-                    );
-                    ui.selectable_value(
-                        &mut app.cal72_analyzer_subtab,
-                        4,
-                        "5. All 253 Constants (CAL? 1..253)",
-                    );
-                });
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(5.0);
-
                 match app.cal72_analyzer_subtab {
                     0 => Self::show_tab_performance_metrics(app, ui, pal, slot_idx, &deep),
                     1 => Self::show_tab_strata_and_hysteresis(app, ui, pal, slot_idx, &deep),
@@ -137,17 +148,14 @@ impl Cal72AnalyzerPanel {
                     _ => Self::show_tab_all_253_constants(app, ui, pal, slot_idx, &deep),
                 }
             });
-        };
-
-        if fit_no_scroll {
-            render_body(ui);
-        } else {
-            begin_plot_safe_scroll_area(ui).show(ui, |ui| {
-                render_body(ui);
-            });
-        }
+        });
 
         Self::show_file_browser_modal(app, ui.ctx(), pal);
+    }
+
+    /// Short windows drop repeated titles so drift and temperature fit together.
+    fn compact(ctx: &egui::Context) -> bool {
+        ctx.screen_rect().height() < 820.0
     }
 
     fn meter_chart_prefix(slot_label: &str, meter_id: &str) -> String {
@@ -203,31 +211,36 @@ impl Cal72AnalyzerPanel {
                     app.drift_subview = DriftLabSubView::StackedMonitor;
                 }
 
+                if slot_count > 1 {
+                    if ui.small_button("< Prev Unit").clicked() {
+                        let prv = (slot_idx + slot_count - 1) % slot_count;
+                        app.open_deep_analyzer(prv);
+                    }
+                    if ui.small_button("Next Unit >").clicked() {
+                        let nxt = (slot_idx + 1) % slot_count;
+                        app.open_deep_analyzer(nxt);
+                    }
+                }
                 ui.separator();
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 6.0, swatch);
-                ui.heading(format!(
-                    "{} — {}",
-                    Self::meter_chart_prefix(&slot_label, &deep.meter_id),
-                    deep.active_constant_label
-                ));
+                ui.label(
+                    RichText::new(format!(
+                        "{} — {}",
+                        if Self::compact(ui.ctx()) {
+                            slot_label.clone()
+                        } else {
+                            Self::meter_chart_prefix(&slot_label, &deep.meter_id)
+                        },
+                        deep.active_constant_label
+                    ))
+                    .size(15.5)
+                    .strong(),
+                );
 
                 let (v_fg, v_bg) =
                     Cal72MonitorPanel::verdict_colors(deep.drift.window_verdict, pal);
                 draw_pill(ui, deep.drift.window_verdict.badge_text(), v_fg, v_bg);
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if slot_count > 1 {
-                        if ui.small_button("Next Unit >").clicked() {
-                            let nxt = (slot_idx + 1) % slot_count;
-                            app.open_deep_analyzer(nxt);
-                        }
-                        if ui.small_button("< Prev Unit").clicked() {
-                            let prv = (slot_idx + slot_count - 1) % slot_count;
-                            app.open_deep_analyzer(prv);
-                        }
-                    }
-                });
             });
 
             ui.add_space(3.0);
@@ -235,17 +248,24 @@ impl Cal72AnalyzerPanel {
                 .start_timestamp_utc
                 .map(|ts| format!("since {}", ts.format("%Y-%m-%d")))
                 .unwrap_or_else(|| "no samples yet".into());
+            let value = |v: f64| {
+                if deep.points.is_empty() {
+                    "—".to_string()
+                } else {
+                    format!("{v:.8}")
+                }
+            };
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "Meter ID: {}  •  Span: {:.2}d .. {:.2}d ({} / {} ACALs, {since_str})  •  Baseline: {:.8}  •  Latest: {:.8}",
+                        "Meter ID: {}  •  Span: {:.2}d .. {:.2}d ({} / {} ACALs, {since_str})  •  Baseline: {}  •  Latest: {}",
                         deep.meter_id,
                         deep.window_start_hours / 24.0,
                         deep.window_end_hours / 24.0,
                         deep.points.len(),
                         deep.total_session_samples,
-                        deep.baseline_cal72,
-                        deep.latest_cal72,
+                        value(deep.baseline_cal72),
+                        value(deep.latest_cal72),
                     ))
                     .size(12.2)
                     .color(pal.text_secondary),
@@ -293,6 +313,39 @@ impl Cal72AnalyzerPanel {
         }
     }
 
+    fn show_same_temp_choice(app: &mut Cal5700App, ui: &mut egui::Ui, deep: &DeepSlotAnalysis) {
+        ui.label(RichText::new("Same TEMP?:").strong());
+        let auto_iso = app.cal72_analyzer_spec.iso_target_temp_c.is_none();
+        if ui
+            .selectable_label(
+                auto_iso,
+                if deep.points.is_empty() {
+                    "Auto".to_string()
+                } else {
+                    format!("Auto ({:.1} °C)", deep.iso_thermal.target_temp_c)
+                },
+            )
+            .clicked()
+        {
+            app.cal72_analyzer_spec.iso_target_temp_c = None;
+        }
+        for band in deep.iso_thermal.recurring_bands.iter().take(3) {
+            let selected_chip = app
+                .cal72_analyzer_spec
+                .iso_target_temp_c
+                .is_some_and(|t| (t - band.center_temp_c).abs() < 0.04);
+            if ui
+                .selectable_label(
+                    selected_chip,
+                    format!("{:.1}°C ({})", band.center_temp_c, band.sample_count),
+                )
+                .clicked()
+            {
+                app.cal72_analyzer_spec.iso_target_temp_c = Some(band.center_temp_c);
+            }
+        }
+    }
+
     fn show_window_constant_and_zoom_bar(
         app: &mut Cal5700App,
         ui: &mut egui::Ui,
@@ -305,7 +358,12 @@ impl Cal72AnalyzerPanel {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            // Row 1: Monitored Constant Selector + LTZ1000 / 40k Step Rescaling + Baseline Mode
+            let open = |ui: &egui::Ui, key: &str| {
+                ui.ctx()
+                    .data(|d| d.get_temp::<bool>(egui::Id::new(key)))
+                    .unwrap_or(false)
+            };
+            if open(ui, "deep_show_options") {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Constant:").strong());
                 egui::ComboBox::from_id_salt("deep_const_selector")
@@ -396,6 +454,10 @@ impl Cal72AnalyzerPanel {
                     "Overlays the ±drift limit cone. Kept OFF by default so multi-year logs auto-scale tightly to sub-ppm stability data.",
                 );
             });
+            if ui.max_rect().width() < 1100.0 {
+                ui.horizontal_wrapped(|ui| Self::show_same_temp_choice(app, ui, deep));
+            }
+            }
 
             ui.add_space(4.0);
 
@@ -483,37 +545,15 @@ impl Cal72AnalyzerPanel {
                     }
                 }
 
-                ui.separator();
-                ui.label(RichText::new("Same TEMP?:").strong());
-                let auto_iso = app.cal72_analyzer_spec.iso_target_temp_c.is_none();
-                if ui
-                    .selectable_label(
-                        auto_iso,
-                        format!("Auto ({:.1} °C)", deep.iso_thermal.target_temp_c),
-                    )
-                    .clicked()
-                {
-                    app.cal72_analyzer_spec.iso_target_temp_c = None;
-                }
-                for band in deep.iso_thermal.recurring_bands.iter().take(3) {
-                    let selected_chip = app
-                        .cal72_analyzer_spec
-                        .iso_target_temp_c
-                        .is_some_and(|t| (t - band.center_temp_c).abs() < 0.04);
-                    if ui
-                        .selectable_label(
-                            selected_chip,
-                            format!("{:.1}°C ({})", band.center_temp_c, band.sample_count),
-                        )
-                        .clicked()
-                    {
-                        app.cal72_analyzer_spec.iso_target_temp_c = Some(band.center_temp_c);
-                    }
+                if ui.available_width() >= 1100.0 || ui.max_rect().width() >= 1100.0 {
+                    ui.separator();
+                    Self::show_same_temp_choice(app, ui, deep);
                 }
             });
 
             ui.add_space(4.0);
 
+            if open(ui, "deep_show_scale") {
             // Row 3: Y Mode + Independent X & Y Scale Presets + Fixed Y Span + Custom X/Y Bounds
             let mut y_mode = load_y_mode_state(ui.ctx());
             let unit_suffix = constant_unit_suffix(&deep.active_constant_key);
@@ -704,6 +744,7 @@ impl Cal72AnalyzerPanel {
                 );
             });
             save_y_mode_state(ui.ctx(), y_mode);
+            }
         });
     }
 
@@ -826,21 +867,23 @@ impl Cal72AnalyzerPanel {
             .inner_margin(Margin::symmetric(11, 7))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(title)
-                        .size(12.0)
-                        .strong()
-                        .color(pal.text_secondary),
-                );
-                ui.add_space(1.5);
-                ui.label(
-                    RichText::new(big_val)
-                        .monospace()
-                        .size(15.2)
-                        .strong()
-                        .color(val_color),
-                );
-                ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
+                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(12.0)
+                            .strong()
+                            .color(pal.text_secondary),
+                    );
+                    ui.add_space(1.5);
+                    ui.label(
+                        RichText::new(big_val)
+                            .monospace()
+                            .size(15.2)
+                            .strong()
+                            .color(val_color),
+                    );
+                    ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
+                });
             });
     }
 
@@ -983,16 +1026,65 @@ impl Cal72AnalyzerPanel {
             None
         };
 
-        // Dynamic full-viewport chart sizing across both rows of the 2x2 grid (or 1x4 stack below 1000 px)
-        let avail_h = (ui.clip_rect().bottom() - ui.cursor().top())
-            .max(remaining_viewport_height(ui))
-            .max(180.0);
-        let win_h = ui.ctx().screen_rect().height();
-        let is_1x4 = win_h < 1000.0;
-        let row_plot_h = if is_1x4 {
-            265.0
+        // Drift and temperature share the visible height; the other charts keep a fixed one.
+        let visible = ui.clip_rect().bottom() - ui.cursor().top();
+        let compact = Self::compact(ui.ctx());
+        let (chrome, floor) = if compact {
+            (130.0, 95.0)
         } else {
-            ((avail_h - 172.0) * 0.5).max(165.0)
+            (210.0, 170.0)
+        };
+        let row_plot_h = ((visible - chrome) * 0.5).clamp(floor, 340.0);
+        let side_plot_h = 265.0;
+
+        let cursor_id = egui::Id::new(("study_time_cursor", slot_idx));
+        let cursor_day = ui.ctx().data(|d| d.get_temp::<f64>(cursor_id));
+        let day_of = |hours: f64| (hours / 24.0).max(0.0);
+        let at_cursor = match cursor_day {
+            Some(x) => deep.points.iter().min_by(|a, b| {
+                (day_of(a.hours) - x)
+                    .abs()
+                    .total_cmp(&(day_of(b.hours) - x).abs())
+            }),
+            None => deep.points.last(),
+        };
+        let cursor_x = at_cursor.map(|p| day_of(p.hours));
+        match at_cursor {
+            Some(p) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Cursor").strong());
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  •  day {:.3}  •  raw {:+.4} ppm  •  temp-corrected {:+.4} ppm  •  TEMP? {:.2} °C",
+                            p.timestamp_utc.format("%Y-%m-%d %H:%M UTC"),
+                            day_of(p.hours),
+                            p.raw_ppm,
+                            p.temp_normalized_ppm,
+                            p.temp_c,
+                        ))
+                        .monospace()
+                        .size(12.4),
+                    );
+                });
+            }
+            None => {
+                ui.label(RichText::new("No samples in this window yet.").color(pal.text_secondary));
+            }
+        }
+        let cursor_color = pal.cyan;
+        // Draws the shared cursor and follows the pointer over either time plot.
+        let time_cursor = move |plot_ui: &mut egui_plot::PlotUi<'_>| {
+            if let Some(x) = cursor_x {
+                plot_ui.vline(egui_plot::VLine::new(x).color(cursor_color).width(1.3_f32));
+            }
+            if plot_ui.response().hovered() {
+                if let Some(pos) = plot_ui.pointer_coordinate() {
+                    if cursor_day != Some(pos.x) {
+                        plot_ui.ctx().data_mut(|d| d.insert_temp(cursor_id, pos.x));
+                        plot_ui.ctx().request_repaint();
+                    }
+                }
+            }
         };
 
         let show_sn18a_cone = app.cal72_show_sn18a_cone;
@@ -1004,24 +1096,30 @@ impl Cal72AnalyzerPanel {
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(10, 8))
+                .inner_margin(Margin::symmetric(10, if compact { 3 } else { 8 }))
                 .show(ui_tl, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!("{meter_hdr} — {const_short} Stability{since_txt}"))
+                    if !compact {
+                        ui.label(
+                            RichText::new(format!(
+                                "{meter_hdr} — {const_short} Stability{since_txt}"
+                            ))
                             .size(13.0)
                             .strong()
                             .color(pal.text_primary),
-                    );
+                        );
+                    }
 
-                    let corr_slope_d = deep
+                    let corr_leg = match deep
                         .drift
                         .bivariate_ols_ppm_per_day
                         .or(deep.drift.recommended_ppm_per_day)
-                        .unwrap_or(0.0);
-                    let corr_slope_yr = corr_slope_d * 365.25;
-                    let corr_leg =
-                        format!("Temp-Corrected ({corr_slope_d:+.3}/d, {corr_slope_yr:+.2}/yr)");
+                    {
+                        Some(d) => {
+                            format!("Temp-Corrected ({d:+.3}/d, {:+.2}/yr)", d * 365.25)
+                        }
+                        None => "Temp-Corrected (no rate yet)".to_string(),
+                    };
                     let mut tl_leg: Vec<(LegendGlyph, String)> = vec![
                         (LegendGlyph::OpenCircle(raw_col), "Uncorrected Raw".into()),
                         (LegendGlyph::FilledTriangle(green_tri), corr_leg),
@@ -1095,6 +1193,9 @@ impl Cal72AnalyzerPanel {
                         } else {
                             format!("{const_short} ({})", unit_suffix.trim())
                         }
+                    } else if row_plot_h < 240.0 {
+                        // The rotated title must not be taller than the plot it labels.
+                        "Δ (ppm)".to_string()
                     } else {
                         format!("{const_short} Δ (ppm)")
                     };
@@ -1104,7 +1205,6 @@ impl Cal72AnalyzerPanel {
                             .grid_spacing(18.0..=42.0)
                             .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
                             .link_axis(x_link, [true, false])
-                            .x_axis_label("Elapsed Time (Days)")
                             .y_axis_label(tl_y_lbl);
                         if y_mode.absolute_mode {
                             plt = plt.y_axis_formatter(format_abs_y_tick);
@@ -1273,6 +1373,7 @@ impl Cal72AnalyzerPanel {
                                     color: red_ltz,
                                 });
                             }
+                            time_cursor(plot_ui);
                             snap_plot_cursor(plot_ui, pal, &snap_list)
                         })
                     });
@@ -1357,7 +1458,7 @@ impl Cal72AnalyzerPanel {
 
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                         interactive_plot("xdevs_2x2_tr_tempco", nonce)
-                            .height(row_plot_h)
+                            .height(side_plot_h)
                             .grid_spacing(18.0..=42.0)
                             .y_axis_min_width(48.0)
                             .x_axis_label("Internal Temperature TEMP? (°C)")
@@ -1471,15 +1572,17 @@ impl Cal72AnalyzerPanel {
                 .fill(pal.card_alt_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(10, 8))
+                .inner_margin(Margin::symmetric(10, if compact { 3 } else { 8 }))
                 .show(ui_bl, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!("{meter_hdr} — Internal Temperature TEMP? (°C)"))
-                            .size(13.0)
-                            .strong()
-                            .color(pal.text_primary),
-                    );
+                    if !compact {
+                        ui.label(
+                            RichText::new(format!("{meter_hdr} — Internal Temperature TEMP? (°C)"))
+                                .size(13.0)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                    }
 
                     let tt = &deep.temp_trends;
                     let has_acal_temp = deep.points.iter().any(|p| p.acal_temp_176_c.is_some());
@@ -1494,10 +1597,11 @@ impl Cal72AnalyzerPanel {
                         "Modal {:.1}°C ({:.1}..{:.1}°C, {:.2} K p-p)",
                         tt.modal_c, tt.min_c, tt.max_c, tt.pk_to_pk_c
                     );
-                    let mut bl_leg: Vec<(LegendGlyph, String)> = vec![
-                        (LegendGlyph::Cross(purple_temp), "TEMP? (°C)".into()),
-                        (LegendGlyph::DottedLine(purple_temp), modal_s),
-                    ];
+                    let mut bl_leg: Vec<(LegendGlyph, String)> =
+                        vec![(LegendGlyph::Cross(purple_temp), "TEMP? (°C)".into())];
+                    if !deep.points.is_empty() {
+                        bl_leg.push((LegendGlyph::DottedLine(purple_temp), modal_s));
+                    }
                     if has_acal_temp {
                         bl_leg.push((LegendGlyph::SolidLine(pal.pass), acal_temp_lbl.into()));
                     }
@@ -1520,7 +1624,7 @@ impl Cal72AnalyzerPanel {
                         interactive_plot("xdevs_2x2_bl_temp", nonce)
                             .height(row_plot_h)
                             .grid_spacing(18.0..=42.0)
-                            .y_axis_min_width(52.0)
+                            .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
                             .link_axis(x_link, [true, false])
                             .x_axis_label("Elapsed Time (Days)")
                             .y_axis_label("TEMP? (°C)")
@@ -1537,12 +1641,12 @@ impl Cal72AnalyzerPanel {
                                     preset_x,
                                     None,
                                 );
-                                plot_ui.hline(
-                                    HLine::new(tt.modal_c)
-                                        .color(purple_temp.gamma_multiply(0.75))
-                                        .style(LineStyle::Dotted { spacing: 4.5 }),
-                                );
                                 if !temp_pts.is_empty() {
+                                    plot_ui.hline(
+                                        HLine::new(tt.modal_c)
+                                            .color(purple_temp.gamma_multiply(0.75))
+                                            .style(LineStyle::Dotted { spacing: 4.5 }),
+                                    );
                                     plot_ui.line(
                                         Line::new(decimate_minmax_pts(&temp_pts, 400))
                                             .name("TEMP?")
@@ -1581,6 +1685,7 @@ impl Cal72AnalyzerPanel {
                                         color: pal.pass,
                                     });
                                 }
+                                time_cursor(plot_ui);
                                 snap_plot_cursor(plot_ui, pal, &snap_list)
                             })
                     });
@@ -1589,6 +1694,13 @@ impl Cal72AnalyzerPanel {
                     });
                 });
         };
+
+        render_tl(ui);
+        ui.add_space(if compact { 2.0 } else { 7.0 });
+        render_bl(ui);
+        ui.add_space(7.0);
+        Self::show_normalized_drift_kpi_strip(app, ui, pal, deep);
+        ui.add_space(7.0);
 
         let mut render_br = |ui_br: &mut egui::Ui| {
             // [1, 1] Bottom-Right: LTZ1000 & 40 kΩ Reference Stability | Allan σy(τ) | OLS Residuals
@@ -1657,7 +1769,7 @@ impl Cal72AnalyzerPanel {
 
                             let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                                 interactive_plot("xdevs_2x2_br_refs", nonce)
-                                    .height(row_plot_h)
+                                    .height(side_plot_h)
                                     .grid_spacing(18.0..=42.0)
                                     .y_axis_min_width(52.0)
                                     .link_axis(x_link, [true, false])
@@ -1783,7 +1895,7 @@ impl Cal72AnalyzerPanel {
 
                             let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                                 interactive_plot("xdevs_2x2_br_resid", nonce)
-                                    .height(row_plot_h)
+                                    .height(side_plot_h)
                                     .grid_spacing(18.0..=42.0)
                                     .y_axis_min_width(52.0)
                                     .link_axis(x_link, [true, false])
@@ -1854,24 +1966,15 @@ impl Cal72AnalyzerPanel {
                 });
         };
 
-        if is_1x4 {
-            render_tl(ui);
-            ui.add_space(7.0);
+        if ui.available_width() >= 1100.0 {
+            ui.columns(2, |cols| {
+                render_tr(&mut cols[0]);
+                render_br(&mut cols[1]);
+            });
+        } else {
             render_tr(ui);
             ui.add_space(7.0);
-            render_bl(ui);
-            ui.add_space(7.0);
             render_br(ui);
-        } else {
-            ui.columns(2, |top_cols| {
-                render_tl(&mut top_cols[0]);
-                render_tr(&mut top_cols[1]);
-            });
-            ui.add_space(7.0);
-            ui.columns(2, |bot_cols| {
-                render_bl(&mut bot_cols[0]);
-                render_br(&mut bot_cols[1]);
-            });
         }
     }
 

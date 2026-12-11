@@ -174,16 +174,14 @@ impl ServiceFunctionsPanel {
                             border,
                         );
                         ui.label(RichText::new(msg).strong().color(pal.text_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Dismiss").clicked() {
-                                dismiss_banner = true;
+                        if let Some(ref p) = opt_path {
+                            if p.exists() && ui.small_button("Open File").clicked() {
+                                open_file_in_os(p);
                             }
-                            if let Some(ref p) = opt_path {
-                                if p.exists() && ui.small_button("Open File").clicked() {
-                                    open_file_in_os(p);
-                                }
-                            }
-                        });
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            dismiss_banner = true;
+                        }
                     });
                 });
             ui.add_space(8.0);
@@ -307,16 +305,14 @@ impl ServiceFunctionsPanel {
                     }
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let stby_btn = egui::Button::new(
-                        RichText::new("ABORT (STBY)").strong().color(Color32::WHITE),
-                    )
-                    .fill(pal.hv_danger)
-                    .min_size(egui::vec2(125.0, 38.0));
-                    if ui.add(stby_btn).clicked() {
-                        channels.trigger_emergency_standby();
-                    }
-                });
+                let stby_btn = egui::Button::new(
+                    RichText::new("ABORT (STBY)").strong().color(Color32::WHITE),
+                )
+                .fill(pal.hv_danger)
+                .min_size(egui::vec2(125.0, 38.0));
+                if ui.add(stby_btn).clicked() {
+                    channels.trigger_emergency_standby();
+                }
             });
 
             if let Some(ref cc) = self.last_calcheck {
@@ -867,16 +863,14 @@ impl LinearitySweepPanel {
                     ui.horizontal_wrapped(|ui| {
                         draw_pill(ui, "LINEARITY SWEEP", Color32::WHITE, border);
                         ui.label(RichText::new(msg).strong().color(pal.text_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Dismiss").clicked() {
-                                clear_banner = true;
+                        if let Some(ref p) = opt_path {
+                            if p.exists() && ui.small_button("Open File").clicked() {
+                                open_file_in_os(p);
                             }
-                            if let Some(ref p) = opt_path {
-                                if p.exists() && ui.small_button("Open File").clicked() {
-                                    open_file_in_os(p);
-                                }
-                            }
-                        });
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            clear_banner = true;
+                        }
                     });
                 });
             ui.add_space(6.0);

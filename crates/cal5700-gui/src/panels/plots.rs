@@ -8,9 +8,11 @@
 //! - `Constant shifts`: EEPROM calibration constant shift (`ppm Δ`) bar chart.
 
 use crate::app::Cal5700App;
+use crate::panels::results::verdict_color;
+use crate::panels::stage::{stage_label, stage_stats};
 use crate::theme::{
-    apply_time_plot_zoom_and_bounds, card_frame, draw_pill, interactive_plot,
-    update_and_draw_ab_delta_cursors, with_subtle_plot_grid, Palette,
+    apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds, card_frame, draw_pill,
+    interactive_plot, update_and_draw_ab_delta_cursors, with_subtle_plot_grid, Palette,
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{
@@ -35,6 +37,10 @@ impl PlotsPanel {
                 .data(|d| d.get_temp::<bool>(uncert_bar_id).unwrap_or(true));
 
             ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Stage:").strong());
+                ui.selectable_value(&mut app.results_stage_as_returned, false, "As-Found");
+                ui.selectable_value(&mut app.results_stage_as_returned, true, "As-Returned");
+                ui.separator();
                 ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
                 ui.selectable_value(&mut app.plot_tab, Self::SAMPLES, "Sample Detail");
                 ui.separator();
@@ -57,63 +63,28 @@ impl PlotsPanel {
                         ui.selectable_value(&mut app.gum_hist_in_ppm, false, "SI Units");
                         ui.checkbox(&mut app.show_spec_lines, "±Spec");
                         if let Some(sel_pt) = app
-                            .selected_result_idx
-                            .and_then(|i| app.completed_results.get(i))
-                            .or_else(|| app.completed_results.last())
-                            .cloned()
+                            .focused_result_idx()
+                            .map(|i| app.completed_results[i].clone())
                         {
+                            let has_stage =
+                                stage_stats(&sel_pt, app.results_stage_as_returned).is_some();
                             if ui
-                                .small_button("Export Suncal (.yaml)")
+                                .add_enabled(
+                                    has_stage,
+                                    egui::Button::new("Export Suncal (.yaml)").small(),
+                                )
                                 .on_hover_text(
-                                    "Exports this test point's Type A + Type B uncertainty budget to a Sandia PSL Suncal-compatible .yaml project file",
+                                    "Exports the selected point and stage's Type A + Type B uncertainty budget to a Sandia PSL Suncal-compatible .yaml project file",
                                 )
                                 .clicked()
                             {
                                 app.export_suncal_yaml_only_for_point(&sel_pt);
                             }
-                            let is_running_suncal = app.suncal_running_point.is_some();
-                            if ui
-                                .add_enabled(
-                                    !is_running_suncal,
-                                    egui::Button::new("Run Suncal PDF").small(),
-                                )
-                                .on_hover_text(
-                                    "Saves the Sandia Suncal .yaml file, invokes the host 'suncal' Python installation, and links the generated PDF report",
-                                )
-                                .clicked()
-                            {
-                                app.trigger_host_suncal_for_point(&sel_pt);
-                            }
-                            if is_running_suncal {
-                                draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
-                            }
-                            if let Some((yaml_p, pdf_p)) =
-                                app.suncal_reports.get(&sel_pt.index).cloned()
-                            {
-                                if pdf_p.exists()
-                                    && ui
-                                        .add(egui::Link::new(
-                                            RichText::new("📄 Open Suncal PDF")
-                                                .strong()
-                                                .color(pal.accent_fg()),
-                                        ))
-                                        .on_hover_text(format!(
-                                            "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
-                                            pdf_p.display(),
-                                            yaml_p.display()
-                                        ))
-                                        .clicked()
-                                {
-                                    Cal5700App::open_file_with_os_default(&pdf_p);
-                                }
-                            }
                         }
                     }
                 } else if app.plot_tab == Self::SAMPLES {
                     ui.separator();
-                    ui.selectable_value(&mut app.sample_detail_stage_mode, 0, "Active Stage");
-                    ui.selectable_value(&mut app.sample_detail_stage_mode, 1, "As-Found + As-Left");
-                    ui.selectable_value(&mut app.sample_detail_stage_mode, 2, "As-Found Only");
+                    ui.checkbox(&mut app.overlay_both_stages, "Overlay both stages");
                     ui.separator();
                     if ui
                         .checkbox(&mut show_uncert_bars, "±Total Uncert")
@@ -127,6 +98,9 @@ impl PlotsPanel {
                     }
                 } else if app.plot_tab == 0 {
                     ui.separator();
+                    if app.selected_result_idx.is_some() {
+                        ui.checkbox(&mut app.overlay_both_stages, "Overlay both stages");
+                    }
                     ui.checkbox(&mut app.plot_y_ppm, "ppm");
                     ui.checkbox(&mut app.plot_x_elapsed, "Time (s)");
                     if ui
@@ -178,10 +152,8 @@ impl PlotsPanel {
 
     fn show_point(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let Some(r) = app
-            .selected_result_idx
-            .and_then(|i| app.completed_results.get(i))
-            .or_else(|| app.completed_results.last())
-            .cloned()
+            .focused_result_idx()
+            .map(|i| app.completed_results[i].clone())
         else {
             if !app.live_pre_samples.is_empty() {
                 Self::show_strip_chart(app, ui, pal);
@@ -198,9 +170,10 @@ impl PlotsPanel {
         };
 
         let detail = app.plot_tab == Self::SAMPLES;
+        let as_returned = app.results_stage_as_returned;
         let before = &r.pre_stats;
         let after = r.post_stats.as_ref();
-        let active = after.unwrap_or(before);
+        let selected = stage_stats(&r, as_returned);
 
         let is_datron = app.config.calibrator_family.is_datron();
         let cal_fn = match r.function.to_ascii_uppercase().as_str() {
@@ -216,6 +189,7 @@ impl PlotsPanel {
         } else {
             cal5700_instruments::units::human_calibrator_range_label(&r.range_token)
         };
+        // Point, stage, signed error, uncertainty, applicable limit and verdict, together.
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -232,89 +206,69 @@ impl PlotsPanel {
                 pal.accent_fg(),
                 pal.accent_soft_bg,
             );
-            let act_grade = r.stage_grade_by_total_uncert(active);
-            let act_verdict = r.stage_verdict(active);
-            let act_pct = r.stage_pct_of_uut_spec(active);
-            draw_pill(
-                ui,
-                &format!("{} • {act_grade:?} ({act_pct:+.1}% UUT Spec)", act_verdict.short_label()),
-                Color32::WHITE,
-                pal.grade_color(act_grade),
-            );
-            if let Some(tur) = r.stage_tur(active) {
-                draw_pill(
-                    ui,
-                    &format!("TUR {tur:.2}:1"),
-                    pal.text_primary,
-                    pal.card_alt_bg,
-                );
+            draw_pill(ui, stage_label(as_returned), Color32::WHITE, pal.accent);
+            match selected {
+                Some(st) => {
+                    let verdict = r.stage_verdict(st);
+                    draw_pill(
+                        ui,
+                        verdict.short_label(),
+                        Color32::WHITE,
+                        verdict_color(verdict, pal),
+                    );
+                }
+                None => draw_pill(ui, "NO DATA", pal.text_primary, pal.card_alt_bg),
             }
-            let u_meas = r
-                .measurement_uncert_ppm(active)
-                .unwrap_or(active.expanded_u_k2_ppm);
-            let tot_u = r.total_uncertainty_ppm(active);
-            let kept_n = active.effective_kept_count();
-            let rej_n = active.effective_discarded_count();
-            let n_note = if rej_n > 0 {
-                format!("kept {kept_n}, rej {rej_n}")
-            } else {
-                format!("n={kept_n}")
-            };
+        });
+        let Some(selected) = selected else {
+            ui.add_space(14.0);
             ui.label(
                 RichText::new(format!(
-                    "Med: {:+.2}  •  DMM Unc: ±{u_meas:.2}  •  UUT Spec: ±{:.2}  •  Total Unc (RSS): ±{tot_u:.2} ppm ({n_note})",
-                    active.median_ppm,
-                    r.spec_ppm,
+                    "Point #{} has no As-Returned reading. Choose As-Found to see its measurement.",
+                    r.index + 1
                 ))
-                .monospace()
+                .size(14.0)
+                .color(pal.text_secondary),
+            );
+            return;
+        };
+        let u_meas = r
+            .measurement_uncert_ppm(selected)
+            .map(|u| format!("±{u:.2} ppm"))
+            .unwrap_or_else(|| "—".into());
+        let tur = r
+            .stage_tur(selected)
+            .map(|t| format!("  •  TUR {t:.2}:1"))
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            for (name, value) in [
+                ("Error", format!("{:+.2} ppm", selected.mean_ppm)),
+                ("DMM uncert.", u_meas),
+                ("Limit (UUT spec)", format!("±{:.2} ppm", r.spec_ppm)),
+            ] {
+                ui.label(RichText::new(name).color(pal.text_muted));
+                ui.label(RichText::new(value).monospace().size(15.0).strong());
+                ui.add_space(10.0);
+            }
+            ui.label(
+                RichText::new(format!(
+                    "Median {:+.2}  •  Total (RSS) ±{:.2}{tur}  •  kept {}, rejected {}",
+                    selected.median_ppm,
+                    r.total_uncertainty_ppm(selected),
+                    selected.effective_kept_count(),
+                    selected.effective_discarded_count(),
+                ))
                 .size(12.0)
                 .color(pal.text_secondary),
             );
-            if app.plot_tab != Self::OVERVIEW || app.gum_view_mode != 1 {
-                let busy = app.suncal_running_point.is_some();
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Run Suncal PDF").small())
-                    .on_hover_text(
-                        "Saves the Sandia Suncal .yaml file for this point, runs host 'suncal', and links the PDF report",
-                    )
-                    .clicked()
-                {
-                    app.trigger_host_suncal_for_point(&r);
-                }
-                if let Some((yaml_p, pdf_p)) = app.suncal_reports.get(&r.index).cloned() {
-                    if pdf_p.exists()
-                        && ui
-                            .add(egui::Link::new(
-                                RichText::new("📄 Open Suncal PDF")
-                                    .strong()
-                                    .color(pal.accent_fg()),
-                            ))
-                            .on_hover_text(format!(
-                                "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
-                                pdf_p.display(),
-                                yaml_p.display()
-                            ))
-                            .clicked()
-                    {
-                        Cal5700App::open_file_with_os_default(&pdf_p);
-                    }
-                }
-            }
         });
 
         if detail {
             ui.add_space(3.0);
-            let has_post = after.is_some_and(|s| !s.errors_ppm.is_empty());
-            let show_pre = match app.sample_detail_stage_mode {
-                0 => !has_post && !before.errors_ppm.is_empty(),
-                1 => !before.errors_ppm.is_empty(),
-                _ => !before.errors_ppm.is_empty(),
-            };
-            let show_post = match app.sample_detail_stage_mode {
-                0 => has_post,
-                1 => has_post,
-                _ => false,
-            };
+            let overlay = app.overlay_both_stages;
+            let show_pre = (!as_returned || overlay) && !before.errors_ppm.is_empty();
+            let show_post =
+                (as_returned || overlay) && after.is_some_and(|s| !s.errors_ppm.is_empty());
 
             let show_uncert_bars = ui.ctx().data(|d| {
                 d.get_temp::<bool>(egui::Id::new("cal5700_show_total_uncert_bars"))
@@ -350,21 +304,31 @@ impl PlotsPanel {
                 }
             }
             let detail_nonce = ((r.index as u64) << 8)
-                ^ (app.sample_detail_stage_mode as u64)
+                ^ (as_returned as u64)
+                ^ ((app.overlay_both_stages as u64) << 1)
                 ^ ((show_uncert_bars as u64) << 20)
                 ^ app.cal72_plot_bounds_nonce;
 
             with_subtle_plot_grid(ui, pal, |ui| {
-                interactive_plot("point_samples_detail", detail_nonce)
-                    .legend(
+                // The legend is drawn only when the plot is tall enough to keep readings clear.
+                let room_for_legend = ui.available_height() >= 230.0;
+                let mut plot = interactive_plot("point_samples_detail", detail_nonce);
+                if room_for_legend {
+                    plot = plot.legend(
                         Legend::default()
                             .position(egui_plot::Corner::LeftTop)
                             .background_alpha(0.72),
-                    )
-                    .grid_spacing(18.0..=44.0)
+                    );
+                }
+                let y_title = if ui.available_height() >= 130.0 {
+                    "Error (ppm)"
+                } else {
+                    ""
+                };
+                plot.grid_spacing(18.0..=44.0)
                     .y_axis_min_width(52.0)
                     .x_axis_label("Reading Index")
-                    .y_axis_label("Error (ppm)")
+                    .y_axis_label(y_title)
                     .show(ui, |p| {
                         apply_time_plot_zoom_and_bounds(
                             p,
@@ -534,61 +498,63 @@ impl PlotsPanel {
                     });
             });
         } else if app.gum_view_mode == 1 {
-            let use_post = after.is_some_and(|s| !s.readings.is_empty());
-            Self::show_gum_mc_plot(app, &r, use_post, ui, pal);
+            Self::show_gum_mc_plot(app, &r, as_returned, ui, pal);
         } else {
             // KPI Row + Cleveland Dot-and-Interval Tolerance Gauge
             ui.add_space(4.0);
-            ui.columns(3, |cols| {
-                let pre_u = r
-                    .measurement_uncert_ppm(before)
-                    .unwrap_or(before.expanded_u_k2_ppm);
-                cols[0].weak("As-Found (Rel. Dev. ± DMM Uncert., k=2)");
-                let pre_txt = if before.readings.is_empty() {
-                    "—".to_string()
-                } else {
-                    format!("{:+.2} ± {pre_u:.2} ppm", before.mean_ppm)
-                };
-                cols[0].label(
-                    RichText::new(pre_txt)
-                        .monospace()
-                        .size(20.0)
-                        .strong()
-                        .color(pal.pass),
-                );
+            if ui.available_height() >= 175.0 {
+                ui.columns(3, |cols| {
+                    let pre_u = r
+                        .measurement_uncert_ppm(before)
+                        .unwrap_or(before.expanded_u_k2_ppm);
+                    cols[0].weak("As-Found (Rel. Dev. ± DMM Uncert., k=2)");
+                    let pre_txt = if before.readings.is_empty() {
+                        "—".to_string()
+                    } else {
+                        format!("{:+.2} ± {pre_u:.2} ppm", before.mean_ppm)
+                    };
+                    cols[0].label(
+                        RichText::new(pre_txt)
+                            .monospace()
+                            .size(20.0)
+                            .strong()
+                            .color(pal.pass),
+                    );
 
-                cols[1].weak("As-Returned (Rel. Dev. ± DMM Uncert., k=2)");
-                let post_txt = match after.filter(|s| !s.readings.is_empty()) {
-                    Some(ps) => {
-                        let post_u = r.measurement_uncert_ppm(ps).unwrap_or(ps.expanded_u_k2_ppm);
-                        format!("{:+.2} ± {post_u:.2} ppm", ps.mean_ppm)
-                    }
-                    None => "As-Found Only".to_string(),
-                };
-                cols[1].label(
-                    RichText::new(post_txt)
-                        .monospace()
-                        .size(22.0)
-                        .strong()
-                        .color(pal.good),
-                );
+                    cols[1].weak("As-Returned (Rel. Dev. ± DMM Uncert., k=2)");
+                    let post_txt = match after.filter(|s| !s.readings.is_empty()) {
+                        Some(ps) => {
+                            let post_u =
+                                r.measurement_uncert_ppm(ps).unwrap_or(ps.expanded_u_k2_ppm);
+                            format!("{:+.2} ± {post_u:.2} ppm", ps.mean_ppm)
+                        }
+                        None => "No reading".to_string(),
+                    };
+                    cols[1].label(
+                        RichText::new(post_txt)
+                            .monospace()
+                            .size(22.0)
+                            .strong()
+                            .color(pal.good),
+                    );
 
-                let tot_u = r.total_uncertainty_ppm(active);
-                cols[2].weak(format!(
-                    "Total Uncertainty (RSS: UUT ±{:.2} & DMM)",
-                    r.spec_ppm
-                ));
-                cols[2].label(
-                    RichText::new(format!("±{tot_u:.2} ppm"))
-                        .monospace()
-                        .size(20.0)
-                        .strong()
-                        .color(pal.text_primary),
-                );
-            });
+                    let tot_u = r.total_uncertainty_ppm(selected);
+                    cols[2].weak(format!(
+                        "Total Uncertainty (RSS: UUT ±{:.2} & DMM)",
+                        r.spec_ppm
+                    ));
+                    cols[2].label(
+                        RichText::new(format!("±{tot_u:.2} ppm"))
+                            .monospace()
+                            .size(20.0)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                });
+            }
 
             ui.add_space(4.0);
-            let spec = r.total_uncertainty_ppm(active).abs().max(1e-3);
+            let spec = r.total_uncertainty_ppm(selected).abs().max(1e-3);
             let mut lo = -spec * 1.18;
             let mut hi = spec * 1.18;
             for s in std::iter::once(before)
@@ -735,6 +701,25 @@ impl PlotsPanel {
     }
 
     fn show_strip_chart(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let as_returned = app.results_stage_as_returned;
+        let overlay = app.overlay_both_stages;
+        if let Some(r) = app
+            .selected_result_idx
+            .and_then(|i| app.completed_results.get(i))
+        {
+            if !overlay && stage_stats(r, as_returned).is_none() {
+                ui.label(
+                    RichText::new(format!(
+                        "Point #{} has no {} reading.",
+                        r.index + 1,
+                        stage_label(as_returned)
+                    ))
+                    .size(14.0)
+                    .color(pal.text_secondary),
+                );
+                return;
+            }
+        }
         let x_lbl = if app.plot_x_elapsed && app.selected_result_idx.is_none() {
             "Elapsed Time (s)"
         } else {
@@ -754,7 +739,9 @@ impl PlotsPanel {
         let strip_nonce = app.cal72_plot_bounds_nonce
             ^ (app.selected_result_idx.unwrap_or(usize::MAX) as u64)
             ^ ((app.plot_y_ppm as u64) << 16)
-            ^ ((show_uncert_bars as u64) << 20);
+            ^ ((show_uncert_bars as u64) << 20)
+            ^ ((as_returned as u64) << 24)
+            ^ ((overlay as u64) << 25);
 
         with_subtle_plot_grid(ui, pal, |ui| {
             let plot = interactive_plot("cal5700_strip_chart", strip_nonce)
@@ -769,14 +756,15 @@ impl PlotsPanel {
                 let mut y_max = 1.0_f64;
                 if let Some(sel_idx) = app.selected_result_idx {
                     if let Some(r) = app.completed_results.get(sel_idx) {
+                        let shown = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
                         let vals = if app.plot_y_ppm {
-                            &r.pre_stats.errors_ppm
+                            &shown.errors_ppm
                         } else {
-                            &r.pre_stats.readings
+                            &shown.readings
                         };
                         x_max = (vals.len().max(2) as f64) + 1.0;
                         let tot_bar = if show_uncert_bars {
-                            let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
+                            let u_ppm = r.total_uncertainty_ppm(shown).abs();
                             if app.plot_y_ppm {
                                 u_ppm
                             } else {
@@ -854,86 +842,88 @@ impl PlotsPanel {
                 );
                 if let Some(sel_idx) = app.selected_result_idx {
                     if let Some(r) = app.completed_results.get(sel_idx) {
-                        let pre_series: Vec<[f64; 2]> = if app.plot_y_ppm {
-                            r.pre_stats
-                                .errors_ppm
-                                .iter()
-                                .enumerate()
-                                .map(|(i, &y)| [i as f64 + 1.0, y])
-                                .collect()
-                        } else {
-                            r.pre_stats
-                                .readings
-                                .iter()
-                                .enumerate()
-                                .map(|(i, &y)| [i as f64 + 1.0, y])
-                                .collect()
-                        };
-                        let pre_bar = if show_uncert_bars {
-                            let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
-                            if app.plot_y_ppm {
-                                u_ppm
+                        if !as_returned || overlay {
+                            let pre_series: Vec<[f64; 2]> = if app.plot_y_ppm {
+                                r.pre_stats
+                                    .errors_ppm
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &y)| [i as f64 + 1.0, y])
+                                    .collect()
                             } else {
-                                (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                                r.pre_stats
+                                    .readings
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &y)| [i as f64 + 1.0, y])
+                                    .collect()
+                            };
+                            let pre_bar = if show_uncert_bars {
+                                let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
+                                if app.plot_y_ppm {
+                                    u_ppm
+                                } else {
+                                    (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                                }
+                            } else {
+                                0.0
+                            };
+                            if pre_bar > 0.0 {
+                                Self::draw_vertical_error_bars(
+                                    plot_ui,
+                                    &pre_series,
+                                    pre_bar,
+                                    0.14,
+                                    pal.pass.gamma_multiply(0.55),
+                                    Some("±Total Uncert"),
+                                );
                             }
-                        } else {
-                            0.0
-                        };
-                        if pre_bar > 0.0 {
-                            Self::draw_vertical_error_bars(
-                                plot_ui,
-                                &pre_series,
-                                pre_bar,
-                                0.14,
-                                pal.pass.gamma_multiply(0.55),
-                                Some("±Total Uncert"),
+                            plot_ui.line(
+                                Line::new(pre_series.clone())
+                                    .name(format!("{} As-Found", r.point_label))
+                                    .width(2.0_f32)
+                                    .color(pal.pass),
                             );
-                        }
-                        plot_ui.line(
-                            Line::new(pre_series.clone())
-                                .name(format!("{} As-Found", r.point_label))
-                                .width(2.0_f32)
-                                .color(pal.pass),
-                        );
-                        plot_ui.points(
-                            Points::new(pre_series.clone())
-                                .name("As-Found Samples")
-                                .radius(4.4_f32)
-                                .shape(MarkerShape::Diamond)
-                                .color(pal.pass),
-                        );
-                        cursor_readout = update_and_draw_ab_delta_cursors(
-                            plot_ui,
-                            pal,
-                            "cal5700_strip_chart",
-                            if app.plot_y_ppm { "ppm" } else { "unit" },
-                            "rdg",
-                            &pre_series,
-                        );
-
-                        if !r.pre_stats.outlier_indices.is_empty() {
-                            let out_pts: Vec<[f64; 2]> = r
-                                .pre_stats
-                                .outlier_indices
-                                .iter()
-                                .filter_map(|&oi| {
-                                    let y = if app.plot_y_ppm {
-                                        *r.pre_stats.errors_ppm.get(oi)?
-                                    } else {
-                                        *r.pre_stats.readings.get(oi)?
-                                    };
-                                    Some([oi as f64 + 1.0, y])
-                                })
-                                .collect();
                             plot_ui.points(
-                                Points::new(out_pts)
-                                    .name("Hampel/MAD Outlier")
-                                    .radius(7.0_f32)
-                                    .color(pal.bad),
+                                Points::new(pre_series.clone())
+                                    .name("As-Found Samples")
+                                    .radius(4.4_f32)
+                                    .shape(MarkerShape::Diamond)
+                                    .color(pal.pass),
                             );
+                            cursor_readout = update_and_draw_ab_delta_cursors(
+                                plot_ui,
+                                pal,
+                                "cal5700_strip_chart",
+                                if app.plot_y_ppm { "ppm" } else { "unit" },
+                                "rdg",
+                                &pre_series,
+                            );
+
+                            if !r.pre_stats.outlier_indices.is_empty() {
+                                let out_pts: Vec<[f64; 2]> = r
+                                    .pre_stats
+                                    .outlier_indices
+                                    .iter()
+                                    .filter_map(|&oi| {
+                                        let y = if app.plot_y_ppm {
+                                            *r.pre_stats.errors_ppm.get(oi)?
+                                        } else {
+                                            *r.pre_stats.readings.get(oi)?
+                                        };
+                                        Some([oi as f64 + 1.0, y])
+                                    })
+                                    .collect();
+                                plot_ui.points(
+                                    Points::new(out_pts)
+                                        .name("Hampel/MAD Outlier")
+                                        .radius(7.0_f32)
+                                        .color(pal.bad),
+                                );
+                            }
                         }
 
-                        if let Some(ref ps) = r.post_stats {
+                        if let Some(ps) = r.post_stats.as_ref().filter(|_| as_returned || overlay) {
                             let post_series: Vec<[f64; 2]> = if app.plot_y_ppm {
                                 ps.errors_ppm
                                     .iter()
@@ -969,20 +959,20 @@ impl PlotsPanel {
                             }
                             plot_ui.line(
                                 Line::new(post_series.clone())
-                                    .name(format!("{} As-Left", r.point_label))
+                                    .name(format!("{} As-Returned", r.point_label))
                                     .width(2.2_f32)
                                     .color(pal.good),
                             );
                             plot_ui.points(
                                 Points::new(post_series)
-                                    .name("As-Left Samples")
+                                    .name("As-Returned Samples")
                                     .radius(4.4_f32)
                                     .shape(MarkerShape::Circle)
                                     .color(pal.good),
                             );
                         }
 
-                        let active = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
+                        let active = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
                         if app.plot_y_ppm {
                             plot_ui.hline(
                                 HLine::new(active.mean_ppm)
@@ -1494,18 +1484,20 @@ impl PlotsPanel {
             .collect();
 
         with_subtle_plot_grid(ui, pal, |ui| {
-            interactive_plot("cal5700_gum_mc_plot", gum_nonce)
-                .legend(
+            let mut plot = interactive_plot("cal5700_gum_mc_plot", gum_nonce);
+            if ui.available_height() >= 230.0 {
+                plot = plot.legend(
                     Legend::default()
                         .position(egui_plot::Corner::LeftTop)
                         .background_alpha(0.72),
-                )
-                .grid_spacing(22.0..=52.0)
+                );
+            }
+            plot.grid_spacing(22.0..=52.0)
                 .y_axis_min_width(48.0)
                 .x_axis_label(x_lbl)
                 .y_axis_label("Density")
                 .show(ui, |plot_ui| {
-                    apply_time_plot_zoom_and_bounds(
+                    apply_plot_zoom_and_preset_bounds(
                         plot_ui,
                         "cal5700_gum_mc_plot",
                         gum_nonce,

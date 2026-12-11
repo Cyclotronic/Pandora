@@ -288,7 +288,7 @@
         <circle cx="370" cy="154" r="7" fill="#f97316"/><text x="384" y="158" fill="#f1f5f9" font-size="11" font-family="monospace">HI SENSE (≤200Vp)</text>
         <circle cx="370" cy="190" r="7" fill="#38bdf8"/><text x="384" y="194" fill="#f1f5f9" font-size="11" font-family="monospace">LO SENSE</text>
         <circle cx="370" cy="226" r="7" fill="#facc15"/><text x="384" y="230" fill="#f1f5f9" font-size="11" font-family="monospace">AMPS (I, 1A)</text>
-        <circle cx="370" cy="262" r="6" fill="#475569"/><text x="384" y="266" fill="#64748b" font-size="10.5" font-family="monospace">GUARD (open)</text>
+        <circle cx="370" cy="262" r="6" fill="#475569"/><text x="384" y="266" fill="#64748b" font-size="10.5" font-family="monospace">GUARD (TO LO)</text>
       </svg>
     </div>
 
@@ -350,15 +350,17 @@
     <code>57xxCal</code> will pause in verified <code>STANDBY</code> whenever you need to move leads between functions:
   </p>
   <ul>
-    <li><code>DCV &amp; Low-Frequency ACV (&lt;= 10 kHz, &lt;= 200 V pk)</code>: Twisted shielded low-thermal copper pair from <code>MFC OUTPUT HI/LO</code> to <code>3458A INPUT HI/LO</code> (shield to <code>MFC V-GUARD -&gt; 3458A GUARD</code>). Allow 1–2 minutes after handling copper lugs for finger-warmth thermal EMFs to decay.</li>
+    <li><code>DCV &amp; Low-Frequency ACV (&lt;= 10 kHz, &lt;= 200 V pk)</code>: Twisted shielded low-thermal copper pair from <code>MFC OUTPUT HI/LO</code> to <code>3458A INPUT HI/LO</code> (shield to <code>MFC V-GUARD -&gt; 3458A GUARD</code>, 3458A <code>GUARD</code> switch <code>OPEN</code>). Allow 1–2 minutes after handling copper lugs for finger-warmth thermal EMFs to decay.</li>
     <li><code>Higher-Frequency ACV (&gt; 10 kHz)</code>: Low-capacitance coaxial or twinax cable reduces capacitive loading and phase shift on upper ACV frequency points.</li>
-    <li><code>4-Wire Resistance (OHM, 1 Ω .. 100 MΩ)</code>: Connect <code>MFC OUTPUT HI/LO -&gt; 3458A INPUT HI/LO</code> and <code>MFC SENSE HI/LO -&gt; 3458A HI/LO SENSE</code> using shielded PTFE leads, plus <code>V-GUARD -&gt; GUARD</code> for <code>&gt;= 1 MΩ</code>.</li>
-    <li><code>Direct Current (DCI / ACI &lt;= 1.05 A)</code>: Twisted pair from <code>MFC AUX</code> (auxiliary current post) to <code>3458A AMPS (I)</code> and <code>MFC OUTPUT LO</code> to <code>3458A INPUT LO</code>.</li>
+    <li><code>4-Wire Resistance (OHM, 1 Ω .. 1.9 MΩ)</code>: Connect <code>MFC OUTPUT HI/LO -&gt; 3458A INPUT HI/LO</code> and <code>MFC SENSE HI/LO -&gt; 3458A HI/LO SENSE</code> using shielded PTFE leads, plus <code>V-GUARD -&gt; GUARD</code> with the 3458A <code>GUARD</code> switch <code>OPEN</code>.</li>
+    <li><code>High Resistance (10 MΩ .. 100 MΩ)</code>: Two-wire guarded. Unplug both <code>SENSE</code> pairs, connect <code>MFC OUTPUT HI/LO -&gt; 3458A INPUT HI/LO</code> and <code>V-GUARD -&gt; GUARD</code> with the <code>GUARD</code> switch <code>OPEN</code>.</li>
+    <li><code>Direct Current (DCI / ACI &lt;= 1.05 A)</code>: Twisted pair from <code>MFC AUX</code> (auxiliary current post) to <code>3458A AMPS (I)</code> and <code>MFC OUTPUT LO</code> to <code>3458A INPUT LO</code>. <code>GUARD</code> unconnected, switch <code>TO LO</code>.</li>
   </ul>
 </section>
 
 <section id="hv-shunt">
   <h2>4. High Voltage (&gt; 200 V Peak) &amp; High Current (&gt; 1.05 A External Shunt)</h2>
+  <p>For both setups remove any <code>V-GUARD -&gt; 3458A GUARD</code> lead and set the 3458A <code>GUARD</code> switch to <code>TO LO</code>.</p>
   <div class="grid-2">
     <div>
       <h3>High Voltage (&gt; 200 V Peak): Unplug 3458A SENSE!</h3>

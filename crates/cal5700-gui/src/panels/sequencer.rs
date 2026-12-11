@@ -9,7 +9,7 @@ use cal5700_core::{
     default_editable_points_for_profile,
     manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile},
     protocol::{CalibratorFamily, CurrentPostChoice, EditableTestPoint, SampleStage},
-    CableHarnessMode, EngineCommand, LogLevel, OperationMode,
+    CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate,
 };
 use cal5700_instruments::MeterOcompMode;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
@@ -27,7 +27,7 @@ impl SequencerPanel {
             OperationMode::BasicCalibration => "VERIFY • 3458A STD",
             OperationMode::ExtendedCalibration => "VERIFY • 752A / 5790A / SHUNTS",
             OperationMode::ArtifactAdjustment57xx => "ADJUST 4708/4808 • W1 / C2",
-            OperationMode::FullRangeAdjustment57xx => "ADJUST 4708/4808 • SEC 8 AUTOCAL",
+            OperationMode::FullRangeAdjustment57xx => "ADJUST • SEC 8 AUTOCAL",
             OperationMode::ArtifactAdjustment3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
         }
     }
@@ -57,10 +57,10 @@ impl SequencerPanel {
                 "Verifies Datron 4708 / 4808 ranges using external transfer standards (752A divider, 5790A ACV, precision shunts). Read-only."
             }
             OperationMode::ArtifactAdjustment57xx => {
-                "Backs up X0..X8 calibration stores, then executes Datron zero/precal (C3) and master reference (C2) adjustment (requires rear ENABLE key)."
+                "Datron zero/precal (C3) and master reference (C2) adjustment (requires rear ENABLE key). No automatic backup: take one in 5. Service & Backups first."
             }
             OperationMode::FullRangeAdjustment57xx => {
-                "Backs up X0..X8 calibration stores, then executes Datron Section 8 range-by-range autocalibration (W1, C0..C5, I<stamp>)."
+                "Datron Section 8 range-by-range autocalibration (W1, C0..C5, I<stamp>). No automatic backup: take one in 5. Service & Backups first."
             }
             OperationMode::ArtifactAdjustment3458A => mode.summary(),
         }
@@ -110,16 +110,19 @@ impl SequencerPanel {
                     );
                 });
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(Self::mode_title_for(mode, is_datron))
-                        .size(13.8)
-                        .strong()
-                        .color(if selected {
-                            pal.accent_fg()
-                        } else {
-                            pal.text_primary
-                        }),
-                );
+                // `columns` justifies text, which letter-spaces a wrapped title.
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(Self::mode_title_for(mode, is_datron))
+                            .size(13.8)
+                            .strong()
+                            .color(if selected {
+                                pal.accent_fg()
+                            } else {
+                                pal.text_primary
+                            }),
+                    );
+                });
             })
             .response
             .interact(egui::Sense::click());
@@ -128,6 +131,95 @@ impl SequencerPanel {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         resp.clicked()
+    }
+
+    fn show_verify_heading(ui: &mut egui::Ui, pal: &Palette) {
+        ui.label(
+            RichText::new("VERIFY • read-only")
+                .size(13.0)
+                .strong()
+                .color(pal.good),
+        );
+    }
+
+    fn show_adjust_heading(ui: &mut egui::Ui, pal: &Palette, can_adjust: bool) {
+        let text = if can_adjust {
+            "ADJUST • writes memory"
+        } else {
+            "ADJUST • locked"
+        };
+        ui.label(RichText::new(text).size(13.0).strong().color(pal.weak))
+            .on_hover_text(
+                "Adjustment modes unlock after an As-Found run completes, or with 'Unlock Adjustments' below",
+            );
+    }
+
+    fn show_mode_choice(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        mode: OperationMode,
+        is_datron: bool,
+        can_adjust: bool,
+    ) {
+        ui.add_enabled_ui(can_adjust || !mode.writes_nvm(), |ui| {
+            let selected = app.config.operation_mode == mode;
+            if Self::show_mode_card(ui, pal, selected, mode, is_datron) {
+                app.apply_operation_mode(mode);
+            }
+        });
+    }
+
+    /// Wiring, backup and approval state for the selected adjustment mode.
+    fn show_write_readiness(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        is_datron: bool,
+    ) {
+        // Only the 57xx artifact adjustment stops for approval before storing.
+        let gated_store =
+            !is_datron && app.config.operation_mode == OperationMode::ArtifactAdjustment57xx;
+        let wiring = match &app.pending_gate {
+            Some((_, OperatorGate::WiringChange { title, .. })) => {
+                (format!("Waiting for you: {title}"), pal.weak)
+            }
+            _ => (
+                "Prompted before each lead change".to_string(),
+                pal.text_primary,
+            ),
+        };
+        let backup_path = if app.config.operation_mode == OperationMode::ArtifactAdjustment3458A {
+            app.last_meter_backup_path.as_ref()
+        } else {
+            app.last_cal_backup_path.as_ref()
+        };
+        let backup = match backup_path.and_then(|p| p.file_name()) {
+            Some(name) => (format!("Saved: {}", name.to_string_lossy()), pal.good),
+            None => ("None recorded since the app started".to_string(), pal.weak),
+        };
+        let write = match &app.pending_gate {
+            Some((_, OperatorGate::ConfirmCalStore { .. })) => (
+                "APPROVAL PENDING: calibration store".to_string(),
+                pal.hv_danger,
+            ),
+            Some(_) => ("Run is waiting for your answer".to_string(), pal.weak),
+            None if gated_store => (
+                "Stops for your approval before CAL_STORE".to_string(),
+                pal.text_primary,
+            ),
+            None => (
+                "No commit approval in this mode: constants are written as the run proceeds"
+                    .to_string(),
+                pal.weak,
+            ),
+        };
+        for (name, (value, color)) in [("Wiring", wiring), ("Backup", backup), ("Write", write)] {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{name}:")).strong());
+                ui.label(RichText::new(value).color(color));
+            });
+        }
     }
 
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -155,64 +247,51 @@ impl SequencerPanel {
                 });
                 ui.add_space(10.0);
 
-                // 1. Operation mode selector (dropdown + 5 direct cards + active procedure summary)
+                // 1. Operation mode: read-only verification and calibration writes are separate groups
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Operation mode:").size(14.5).strong());
-                        let mut chosen = app.config.operation_mode;
-                        let can_adjust = app.config.adjustments_unlocked || app.calibration_completed_in_session;
-                        egui::ComboBox::from_id_salt("seq_operation_mode_combo")
-                            .selected_text(RichText::new(Self::mode_title_for(chosen, is_datron)).strong())
-                            .width(290.0)
-                            .show_ui(ui, |ui| {
-                                for m in OperationMode::ALL {
-                                    if !can_adjust && m.writes_nvm() {
-                                        ui.add_enabled(false, egui::SelectableLabel::new(chosen == m, Self::mode_title_for(m, is_datron)))
-                                          .on_disabled_hover_text("Unlock Adjustments in the Safety section below first");
-                                    } else {
-                                        ui.selectable_value(&mut chosen, m, Self::mode_title_for(m, is_datron));
+                    let can_adjust = app.config.adjustments_unlocked
+                        || app.calibration_completed_in_session;
+                    if ui.available_width() >= 1300.0 {
+                        ui.columns(5, |cols| {
+                            for (idx, mode) in OperationMode::ALL.into_iter().enumerate() {
+                                let ui = &mut cols[idx];
+                                match idx {
+                                    0 => Self::show_verify_heading(ui, pal),
+                                    2 => Self::show_adjust_heading(ui, pal, can_adjust),
+                                    _ => {
+                                        ui.label(RichText::new(" ").size(13.0));
                                     }
                                 }
-                            });
-                        if chosen != app.config.operation_mode {
-                            app.apply_operation_mode(chosen);
-                        }
-
-                        if app.config.operation_mode.writes_nvm() {
-                            draw_pill(
-                                ui,
-                                "ADJUSTMENT MODE (Pre-Backup + Guarded Store)",
-                                Color32::WHITE,
-                                pal.weak,
-                            );
-                        } else {
-                            draw_pill(
-                                ui,
-                                "READ-ONLY VERIFICATION (Zero NVM Writes)",
-                                Color32::WHITE,
-                                pal.good,
-                            );
-                        }
-                    });
-
-                    ui.add_space(8.0);
-                    ui.columns(5, |cols| {
-                        let can_adjust = app.config.adjustments_unlocked || app.calibration_completed_in_session;
-                        for (idx, mode) in OperationMode::ALL.into_iter().enumerate() {
-                            cols[idx].add_enabled_ui(can_adjust || !mode.writes_nvm(), |ui| {
-                                if Self::show_mode_card(
-                                    ui,
-                                    pal,
-                                    app.config.operation_mode == mode,
-                                    mode,
-                                    is_datron,
-                                ) {
-                                    app.apply_operation_mode(mode);
+                                Self::show_mode_choice(app, ui, pal, mode, is_datron, can_adjust);
+                            }
+                        });
+                    } else {
+                        for writes in [false, true] {
+                            if writes {
+                                ui.add_space(8.0);
+                                Self::show_adjust_heading(ui, pal, can_adjust);
+                            } else {
+                                Self::show_verify_heading(ui, pal);
+                            }
+                            let modes: Vec<OperationMode> = OperationMode::ALL
+                                .into_iter()
+                                .filter(|m| m.writes_nvm() == writes)
+                                .collect();
+                            ui.columns(modes.len(), |cols| {
+                                for (idx, mode) in modes.iter().enumerate() {
+                                    Self::show_mode_choice(
+                                        app,
+                                        &mut cols[idx],
+                                        pal,
+                                        *mode,
+                                        is_datron,
+                                        can_adjust,
+                                    );
                                 }
                             });
                         }
-                    });
+                    }
 
                     ui.add_space(6.0);
                     ui.label(
@@ -220,6 +299,10 @@ impl SequencerPanel {
                             .size(12.5)
                             .color(pal.text_secondary),
                     );
+                    if app.config.operation_mode.writes_nvm() {
+                        ui.add_space(8.0);
+                        Self::show_write_readiness(app, ui, pal, is_datron);
+                    }
                 });
 
                 ui.add_space(10.0);
@@ -269,6 +352,8 @@ impl SequencerPanel {
                                         .to_string(),
                                 );
                             } else {
+                                app.aborted_banner = None;
+                                app.phase_status = (None, "Starting run".into(), 0.0, false);
                                 app.completed_results.clear();
                                 app.suncal_reports.clear();
                                 app.suncal_running_point = None;
@@ -322,20 +407,18 @@ impl SequencerPanel {
                             let _ = app.save_diagnostic_log_file();
                         }
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let view_btn = egui::Button::new(
-                                RichText::new(format!(
-                                    "Open Results & Plots ({} pts)  ->",
-                                    app.completed_results.len()
-                                ))
-                                .strong()
-                                .color(pal.accent_fg()),
-                            )
-                            .min_size(egui::vec2(215.0, 38.0));
-                            if ui.add(view_btn).clicked() {
-                                app.active_workspace = WorkspaceTab::GraphAndResults;
-                            }
-                        });
+                        let view_btn = egui::Button::new(
+                            RichText::new(format!(
+                                "Open Results & Plots ({} pts)  ->",
+                                app.completed_results.len()
+                            ))
+                            .strong()
+                            .color(pal.accent_fg()),
+                        )
+                        .min_size(egui::vec2(215.0, 38.0));
+                        if ui.add(view_btn).clicked() {
+                            app.active_workspace = WorkspaceTab::GraphAndResults;
+                        }
                     });
 
                     ui.add_space(8.0);
@@ -421,7 +504,8 @@ impl SequencerPanel {
                 ui.add_space(12.0);
 
                 // 4. Two-Column Mode-Specific & Environment Configuration Cards
-                ui.columns(2, |cols| {
+                let setup_columns = if ui.available_width() >= 1400.0 { 2 } else { 1 };
+                ui.columns(setup_columns, |cols| {
                     // Left Column: Functions / Standards / Safety Interlocks (or 3458A Artifact Setup)
                     card_frame(pal).show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
@@ -835,7 +919,7 @@ impl SequencerPanel {
                     });
 
                     // Right Column: Reference Measurement, GPIB Timeout & Environment
-                    card_frame(pal).show(&mut cols[1], |ui| {
+                    card_frame(pal).show(&mut cols[setup_columns - 1], |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
                             RichText::new("Reference Measurement & Bus Timing")
