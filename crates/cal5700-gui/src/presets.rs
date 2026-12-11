@@ -153,6 +153,22 @@ pub struct LastSessionSnapshot {
     pub web_security: WebSecurityConfig,
     #[serde(default)]
     pub cable_harness: CableHarnessMode,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_20_acv: bool,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_30_hv_1000v: bool,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_40_current: bool,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_50_resistance: bool,
+    #[serde(default)]
+    pub datron_opt_60_current_10a: bool,
+    #[serde(default)]
+    pub datron_opt_70_wideband: bool,
+}
+
+fn default_datron_installed_opt() -> bool {
+    true
 }
 
 fn default_io_timeout_secs() -> u64 {
@@ -276,13 +292,18 @@ impl UserProfilesStore {
         }
     }
 
-    /// Loads the flavor-specific store (`57xxCal.local.json` or `3458aStudy.local.json`),
-    /// seamlessly migrating from a legacy `cal5700.local.json` in the same folder if present.
+    /// Loads the flavor-specific store (`Pandora-*.local.json`), seamlessly migrating
+    /// from legacy `57xxCal.local.json` / `3458aStudy.local.json` / `DatronCal.local.json`
+    /// or `cal5700.local.json` in the same folder if present.
     pub fn load_for_flavor(path: &Path, flavor: AppFlavor) -> Self {
         if path.exists() {
             return Self::load_from(path);
         }
         if let Some(parent) = path.parent() {
+            let legacy_flavor = parent.join(flavor.legacy_store_filename());
+            if legacy_flavor.exists() {
+                return Self::load_from(&legacy_flavor);
+            }
             let legacy = parent.join("cal5700.local.json");
             if legacy.exists() {
                 let mut migrated = Self::load_from(&legacy);
@@ -367,11 +388,16 @@ impl UserProfilesStore {
 /// 2. `%APPDATA%\cal5700\<bin>.local.json` (Windows) or `$XDG_CONFIG_HOME/cal5700/<bin>.local.json` fallback.
 pub fn resolve_default_store_path(flavor: AppFlavor) -> PathBuf {
     let fname = flavor.default_store_filename();
+    let legacy = flavor.legacy_store_filename();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let portable = dir.join(fname);
             if portable.exists() {
                 return portable;
+            }
+            let legacy_portable = dir.join(legacy);
+            if legacy_portable.exists() {
+                return legacy_portable;
             }
             let dir_str = dir.to_string_lossy();
             if !dir_str.contains("cargo-target") {
@@ -380,16 +406,43 @@ pub fn resolve_default_store_path(flavor: AppFlavor) -> PathBuf {
         }
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        return PathBuf::from(appdata).join("cal5700").join(fname);
+        let p_new = PathBuf::from(&appdata).join("Pandora").join(fname);
+        if p_new.exists() {
+            return p_new;
+        }
+        let p_old = PathBuf::from(&appdata).join("cal5700").join(legacy);
+        if p_old.exists() {
+            return p_old;
+        }
+        return p_new;
     }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg).join("cal5700").join(fname);
+        let p_new = PathBuf::from(&xdg).join("pandora").join(fname);
+        if p_new.exists() {
+            return p_new;
+        }
+        let p_old = PathBuf::from(&xdg).join("cal5700").join(legacy);
+        if p_old.exists() {
+            return p_old;
+        }
+        return p_new;
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home)
+        let p_new = PathBuf::from(&home)
+            .join(".config")
+            .join("pandora")
+            .join(fname);
+        if p_new.exists() {
+            return p_new;
+        }
+        let p_old = PathBuf::from(&home)
             .join(".config")
             .join("cal5700")
-            .join(fname);
+            .join(legacy);
+        if p_old.exists() {
+            return p_old;
+        }
+        return p_new;
     }
     PathBuf::from(fname)
 }

@@ -2221,6 +2221,14 @@ impl EngineWorker {
         )
         .with_io_timeout(tmo);
         fluke.set_extended_standards_mode(is_extended);
+        let effective_5730_passcode = if !config.cal_secure_5730a_passcode.trim().is_empty() {
+            Some(config.cal_secure_5730a_passcode.clone())
+        } else if is_both_sim {
+            Some("5730".to_string())
+        } else {
+            None
+        };
+        fluke.set_5730a_passcode(effective_5730_passcode);
 
         let mut meter_5790a = if config.use_5790a_for_acv || config.use_5790a_for_aci {
             let ep5790 = config.meter_5790a_endpoint.clone().ok_or_else(|| {
@@ -2413,7 +2421,25 @@ impl EngineWorker {
             );
         }
         let _ = fluke.set_ext_guard(config.ext_guard_enabled);
-        let _ = fluke.set_current_post(config.current_post.to_fluke_selection());
+        let dci_or_aci_active = config
+            .enabled_functions
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("DCI") || f.eq_ignore_ascii_case("ACI"));
+        if let Err(e) = fluke.set_current_post(config.current_post.to_fluke_selection()) {
+            if dci_or_aci_active
+                || config.current_post == crate::protocol::CurrentPostChoice::Boost5725A
+            {
+                let _ = fluke.standby();
+                return Err(CampaignAbort::Error(format!(
+                    "Current terminal routing ({}) verification failed: {e}",
+                    config.current_post.label()
+                )));
+            }
+            self.log(
+                LogLevel::Warn,
+                format!("Current post verification note: {e}"),
+            );
+        }
 
         for line in config
             .pre_run_calibrator_cmds
@@ -6263,10 +6289,39 @@ impl EngineWorker {
             .detect_resistance_range_base()
             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
-        let target_model = match config.calibrator_family {
+        let selected_model = match config.calibrator_family {
             CalibratorFamily::Datron4708 => DatronModel::Datron4708,
-            _ => id.model,
+            _ => DatronModel::Datron4808,
         };
+        if id.model_verified && id.model != selected_model {
+            let msg = format!(
+                "Selected model {} disagrees with connected Datron V3='{}' ({})",
+                selected_model.display_name(),
+                id.firmware_v3,
+                id.model.display_name()
+            );
+            if needs_unlock {
+                let _ = datron.standby();
+                return Err(CampaignAbort::Error(format!(
+                    "Refused Datron adjustment: {msg}"
+                )));
+            }
+            self.log(LogLevel::Warn, msg);
+        } else if !id.model_verified {
+            let msg = format!(
+                "Datron V3='{}' is not in the known 4708/4808 firmware table; verify physical chassis and installed options",
+                id.firmware_v3
+            );
+            if needs_unlock && !is_both_sim {
+                let _ = datron.standby();
+                return Err(CampaignAbort::Error(format!(
+                    "Refused automated Datron adjustment on unverified V3='{}': confirm firmware part number first",
+                    id.firmware_v3
+                )));
+            }
+            self.log(LogLevel::Warn, msg);
+        }
+        let target_model = selected_model;
         self.log(
             LogLevel::Info,
             format!(
@@ -6336,7 +6391,7 @@ impl EngineWorker {
                 DatronSpecInterval::Year1
             }
         };
-        let options = target_model.default_options();
+        let options = config.effective_datron_options();
 
         if needs_unlock {
             let stamp_16 = format!("CAL {:<12}", Utc::now().format("%Y-%m-%d"));

@@ -45,7 +45,7 @@ impl CurrentPostSelection {
         match self {
             Self::Normal => "CUR_POST NORMAL",
             Self::Aux => "CUR_POST AUX",
-            Self::Boost5725A => "CUR_POST BOOST",
+            Self::Boost5725A => "CUR_POST IB5725",
         }
     }
 
@@ -53,7 +53,7 @@ impl CurrentPostSelection {
         match self {
             Self::Normal => "NORMAL",
             Self::Aux => "AUX",
-            Self::Boost5725A => "BOOST",
+            Self::Boost5725A => "IB5725",
         }
     }
 
@@ -61,7 +61,7 @@ impl CurrentPostSelection {
         match self {
             Self::Normal => "NORMAL (OUTPUT HI)",
             Self::Aux => "AUX (<= 2.2 A)",
-            Self::Boost5725A => "BOOST (5725A 11 A)",
+            Self::Boost5725A => "IB5725 (5725A 11 A)",
         }
     }
 }
@@ -376,6 +376,7 @@ pub struct Fluke5700Driver {
     active_cal_rng_nominal: Option<(String, f64, f64)>,
     io_timeout: Duration,
     extended_standards_mode: bool,
+    cal_secure_passcode: Option<String>,
 }
 
 impl Fluke5700Driver {
@@ -411,7 +412,14 @@ impl Fluke5700Driver {
             active_cal_rng_nominal: None,
             io_timeout: Duration::from_secs(12),
             extended_standards_mode: false,
+            cal_secure_passcode: None,
         }
+    }
+
+    pub fn set_5730a_passcode(&mut self, passcode: Option<String>) {
+        self.cal_secure_passcode = passcode
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
 
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
@@ -461,13 +469,29 @@ impl Fluke5700Driver {
         Ok(())
     }
 
-    /// Selects the active current output terminal (`CUR_POST NORMAL`, `CUR_POST AUX`, or `CUR_POST BOOST`).
+    /// Selects the active current output terminal (`CUR_POST NORMAL`, `CUR_POST AUX`, or `CUR_POST IB5725`)
+    /// and confirms terminal readback via `CUR_POST?` before energized tests.
     pub fn set_current_post(&mut self, post: CurrentPostSelection) -> Result<(), FlukeError> {
         let t = self.cmd_timeout();
         self.sess_mut()?.write(post.scpi_cmd(), t)?;
         let faults = self.drain_faults()?;
         if !faults.is_empty() {
             return Err(FlukeError::Faults(faults));
+        }
+        let rb = self.sess_mut()?.query("CUR_POST?", t)?;
+        let rb_clean = rb.trim().trim_matches('"');
+        let expected = post.expected_readback();
+        let matches_expected = rb_clean.eq_ignore_ascii_case(expected)
+            || (post == CurrentPostSelection::Boost5725A && rb_clean.eq_ignore_ascii_case("BOOST"));
+        if !matches_expected {
+            return Err(FlukeError::Verification {
+                expected: expected.to_string(),
+                actual: rb_clean.to_string(),
+            });
+        }
+        if let Some(st) = &mut self.live_state {
+            st.cur_post = rb_clean.to_ascii_uppercase();
+            st.updated_at = Utc::now();
         }
         Ok(())
     }
@@ -1505,12 +1529,76 @@ impl Fluke5700Driver {
 
     pub fn unlock_5730a_if_needed(&mut self) -> Result<(), FlukeError> {
         let t = self.cmd_timeout();
-        if self
+        if !self
             .live_state
             .as_ref()
             .is_some_and(|st| st.model == CalibratorModel::Fluke5730A)
         {
-            self.sess_mut()?.write("CAL_SECURE OFF, \"5730\"", t)?;
+            return Ok(());
+        }
+        if let Ok(sec) = self.sess_mut()?.query("CAL_SECURE?", t) {
+            let s = sec.trim().trim_matches('"');
+            if s == "0" || s.eq_ignore_ascii_case("OFF") {
+                return Ok(());
+            }
+        }
+        let Some(code) = self.cal_secure_passcode.clone() else {
+            return Err(FlukeError::Safety(
+                "Fluke 5730A calibration security is active (CAL_SECURE ON); enter the unit's configured 5730A CAL_SECURE passcode in '2. Calibrate & Verify'".to_string(),
+            ));
+        };
+        let sanitized: String = code
+            .chars()
+            .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != ';')
+            .collect();
+        if sanitized.is_empty() {
+            return Err(FlukeError::Safety(
+                "Invalid empty Fluke 5730A CAL_SECURE passcode".to_string(),
+            ));
+        }
+        let formatted_arg = if sanitized.chars().all(|c| c.is_ascii_digit()) {
+            sanitized
+        } else {
+            format!("\"{sanitized}\"")
+        };
+        self.sess_mut()?
+            .write(&format!("CAL_SECURE OFF, {formatted_arg}"), t)?;
+        let faults = self.drain_faults()?;
+        if !faults.is_empty() {
+            return Err(FlukeError::Faults(faults));
+        }
+        let verify = self.sess_mut()?.query("CAL_SECURE?", t)?;
+        let v_clean = verify.trim().trim_matches('"');
+        if v_clean != "0" && !v_clean.eq_ignore_ascii_case("OFF") {
+            return Err(FlukeError::Verification {
+                expected: "CAL_SECURE? = 0 (OFF)".to_string(),
+                actual: v_clean.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn relock_5730a_if_needed(&mut self) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
+        if !self
+            .live_state
+            .as_ref()
+            .is_some_and(|st| st.model == CalibratorModel::Fluke5730A)
+        {
+            return Ok(());
+        }
+        self.sess_mut()?.write("CAL_SECURE ON", t)?;
+        let faults = self.drain_faults()?;
+        if !faults.is_empty() {
+            return Err(FlukeError::Faults(faults));
+        }
+        let verify = self.sess_mut()?.query("CAL_SECURE?", t)?;
+        let v_clean = verify.trim().trim_matches('"');
+        if v_clean != "1" && !v_clean.eq_ignore_ascii_case("ON") {
+            return Err(FlukeError::Verification {
+                expected: "CAL_SECURE? = 1 (ON)".to_string(),
+                actual: v_clean.to_string(),
+            });
         }
         Ok(())
     }
@@ -2411,7 +2499,8 @@ mod tests {
         );
         let (mock, cmds) = MockSession::new(vec![
             "0",                       // FAULT? after EXTGUARD ON
-            "0",                       // FAULT? after CUR_POST BOOST
+            "0",                       // FAULT? after CUR_POST IB5725
+            "IB5725",                  // CUR_POST? readback verification
             "0",                       // ISR? inside standby() for execute_cal_check
             "FLUKE,5720A,0000100,1.4", // *IDN?
             "0",                       // ISR? inside snapshot_metadata()
@@ -2463,7 +2552,7 @@ mod tests {
 
         let sent = cmds.lock().unwrap().clone();
         assert!(sent.contains(&"EXTGUARD ON".to_string()));
-        assert!(sent.contains(&"CUR_POST BOOST".to_string()));
+        assert!(sent.contains(&"CUR_POST IB5725".to_string()));
         assert!(sent.contains(&"CAL_CHK; *WAI".to_string()));
     }
 }

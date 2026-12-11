@@ -1,17 +1,19 @@
 # Instrument Command & Interface Reference
 
-Command-level protocol reference for all instruments, environmental sensors, and transfer standards supported across the `cal5700` metrology suite (`57xxCal`, `3458aStudy`, and `DatronCal`).
+Command-level protocol reference for all instruments, environmental sensors, and transfer standards supported across the `Pandora` metrology suite (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`).
+
+For calibrator selection, manual coverage and open source gaps, see the [model matrix](calibrator-models.md). For manufacturer verification and adjustment methods, see the [calibration reference](calibrator-calibration-reference.md).
 
 ## Supported Instruments & Tools
 
 | Instrument / Standard | Protocol | Used By | Reference |
 | :--- | :--- | :--- | :--- |
-| Fluke 5700A / 5720A / 5730A (+ 5725A) | IEEE-488.2 (SCPI-like) | `57xxCal` | [fluke-5700a-5720a-5730a.md](fluke-5700a-5720a-5730a.md) |
-| Datron / Wavetek 4708 & 4808 | R2D2 IEEE-488 (`=` / EOI) | `DatronCal` | [datron-4708-4808.md](datron-4708-4808.md) |
-| HP / Agilent / Keysight 3458A (Std / Opt 002 / HFL) | HPL (HP-IB) | `57xxCal`, `3458aStudy` | [hp-3458a-hpl.md](hp-3458a-hpl.md) |
-| Fluke 1620A DewK / LAN BME280 THP Server | TCP ASCII (`READ?1` / `READ?3`) | `57xxCal`, `3458aStudy` | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
-| Fluke 5790A AC Measurement Standard | IEEE-488 + Coaxial Guard | `57xxCal` (Extended) | [fluke-5790a.md](fluke-5790a.md) |
-| Fluke 752A Reference Divider | Passive `10:1` / `100:1` | `57xxCal` (Extended) | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
+| Fluke 5700A / 5720A / 5730A (+ 5725A) | IEEE-488.2 (SCPI-like) | `Pandora-57xx` | [fluke-5700a-5720a-5730a.md](fluke-5700a-5720a-5730a.md) |
+| Datron / Wavetek 4708 & 4808 | R2D2 IEEE-488 (`=` / EOI) | `Pandora-Datron` | [datron-4708-4808.md](datron-4708-4808.md) |
+| HP / Agilent / Keysight 3458A (Std / Opt 002 / HFL) | HPL (HP-IB) | `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A` | [hp-3458a-hpl.md](hp-3458a-hpl.md) |
+| Fluke 1620A DewK / LAN BME280 THP Server | TCP ASCII (`READ?1` / `READ?3`) | `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A` | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
+| Fluke 5790A AC Measurement Standard | IEEE-488 + Coaxial Guard | `Pandora-57xx` (Extended) | [fluke-5790a.md](fluke-5790a.md) |
+| Fluke 752A Reference Divider | Passive `10:1` / `100:1` | `Pandora-57xx` (Extended) | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
 
 ---
 

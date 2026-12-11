@@ -1568,7 +1568,7 @@ mod tests {
         // Illustrated HTML Wiring & Procedure Help and /api/version are readable without PIN unlock
         let (c_help, help_html) = raw_http_call(&addr, "GET", "/help", None, "");
         assert_eq!(c_help, 200);
-        assert!(help_html.contains("57xxCal HELP") && help_html.contains("Pentahose"));
+        assert!(help_html.contains("Pandora HELP") && help_html.contains("Pentahose"));
 
         let (c_ver, ver_json) = raw_http_call(&addr, "GET", "/api/version", None, "");
         assert_eq!(c_ver, 200);

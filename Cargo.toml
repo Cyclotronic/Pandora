@@ -8,12 +8,12 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.5.6"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
 authors = ["Cyclotron"]
-repository = "https://github.com/Cyclotronic/cal5700"
+repository = "https://github.com/Cyclotronic/Pandora"
 
 [workspace.dependencies]
 thiserror = "2.0"

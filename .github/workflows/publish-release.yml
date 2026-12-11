@@ -26,11 +26,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: cal5700-windows
+            artifact_name: pandora-windows
             ext: ".exe"
             platform_suffix: windows-amd64.exe
           - os: ubuntu-latest
-            artifact_name: cal5700-linux
+            artifact_name: pandora-linux
             ext: ""
             platform_suffix: linux-amd64
 
@@ -80,17 +80,17 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked -p cal5700-gui --bins
-          ./target/release/57xxCal${{ matrix.ext }} --smoke
-          ./target/release/3458aStudy${{ matrix.ext }} --smoke
-          ./target/release/DatronCal${{ matrix.ext }} --smoke
+          ./target/release/Pandora-57xx${{ matrix.ext }} --smoke
+          ./target/release/Pandora-3458A${{ matrix.ext }} --smoke
+          ./target/release/Pandora-Datron${{ matrix.ext }} --smoke
 
       - name: Stage release assets and SHA-256 checksums
         shell: bash
         run: |
           mkdir -p bin_out
-          for bin in 57xxCal 3458aStudy DatronCal; do
-            src="target/release/${bin}${{ matrix.ext }}"
-            asset="${bin}-${{ matrix.platform_suffix }}"
+          stage_one() {
+            local src="$1"
+            local asset="$2"
             cp "$src" "bin_out/$asset"
             (
               cd bin_out
@@ -102,6 +102,13 @@ jobs:
                   > "${asset}.sha256"
               fi
             )
+          }
+          for pair in "Pandora-57xx:57xxCal" "Pandora-3458A:3458aStudy" "Pandora-Datron:DatronCal"; do
+            bin="${pair%%:*}"
+            legacy="${pair##*:}"
+            src="target/release/${bin}${{ matrix.ext }}"
+            stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
+            stage_one "$src" "${legacy}-${{ matrix.platform_suffix }}"
           done
 
       - name: Upload verified artifacts
@@ -148,18 +155,21 @@ jobs:
           body: |
             ## Verifying your download
 
-            Each binary ships with a `.sha256` checksum file.
+            Each Pandora tool ships with a `.sha256` checksum file (plus legacy-named upgrade aliases for `v0.5.x` in-app update checks):
+            - `Pandora-57xx` — **Pandora - 5700A / 5720A / 5730A Metrology**
+            - `Pandora-Datron` — **Pandora - Datron 4708 / 4808 Metrology**
+            - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
 
             ```powershell
-            Get-FileHash 57xxCal-windows-amd64.exe -Algorithm SHA256
-            Get-FileHash 3458aStudy-windows-amd64.exe -Algorithm SHA256
-            Get-FileHash DatronCal-windows-amd64.exe -Algorithm SHA256
+            Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
+            Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
+            Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
             ```
 
             ```sh
-            sha256sum -c 57xxCal-linux-amd64.sha256
-            sha256sum -c 3458aStudy-linux-amd64.sha256
-            sha256sum -c DatronCal-linux-amd64.sha256
+            sha256sum -c Pandora-57xx-linux-amd64.sha256
+            sha256sum -c Pandora-Datron-linux-amd64.sha256
+            sha256sum -c Pandora-3458A-linux-amd64.sha256
             ```
 
             Release binaries are unsigned, so Windows SmartScreen may warn on

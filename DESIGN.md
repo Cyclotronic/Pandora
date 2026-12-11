@@ -1,4 +1,4 @@
-# Architecture and Design (`cal5700`)
+# Architecture and Design (`Pandora`)
 
 ## 1. Design goals
 
@@ -61,11 +61,11 @@ UI only when events arrive or a phase is running.
 
 ## 3. Workspace layout
 
-`crates/cal5700-gui` builds three standalone executables: `57xxCal` (`57xxCal.local.json`, default web bind `127.0.0.1:6380`) for Fluke 5700A, 5700A/EP, 5720A, and 5730A calibration, verification, Cal Data Vault, and GPIB monitoring; `DatronCal` (`DatronCal.local.json`, default web bind `127.0.0.1:6380`) for Datron / Wavetek 4708 and 4808 R2D2 IEEE-488 verification and autocalibration; and `3458aStudy` (`3458aStudy.local.json`, default web bind `127.0.0.1:6380`, automatically stepping to `6381..=6389` if `6380` is already bound by a sibling tool) for multi-unit HP 3458A `CAL? 72` and `U180` drift, full `CAL? 1..253` `.dsv` constant snapshots, temperature-coefficient, noise, and deep stability analysis. Because state files are separate and the web server steps across `6380..=6389`, all three tools can run concurrently on the same host.
+`crates/cal5700-gui` builds three standalone executables: `Pandora-57xx` (`Pandora-57xx.local.json`, default web bind `127.0.0.1:6380`) for `Pandora - 5700A / 5720A / 5730A Metrology`; `Pandora-Datron` (`Pandora-Datron.local.json`, default web bind `127.0.0.1:6380`) for `Pandora - Datron 4708 / 4808 Metrology`; and `Pandora-3458A` (`Pandora-3458A.local.json`, default web bind `127.0.0.1:6380`, automatically stepping to `6381..=6389` if `6380` is already bound by a sibling tool) for `Pandora - 3458A Stability Lab`. Because state files are separate and the web server steps across `6380..=6389`, all three tools can run concurrently on the same host.
 
 On startup, each tool provides explicit Resume and New Fresh Session controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
 
-The following deck and workflow belong to `57xxCal`:
+The following deck and workflow belong to `Pandora-57xx`:
 
 - Persistent Top Deck: displays grouped engineering readouts for both
   instruments, status badges (`STANDBY`, `OPERATE`, `HV >100 V`, `ACAL OK`),
@@ -79,7 +79,7 @@ The following deck and workflow belong to `57xxCal`:
 
 ### Electrical metrology UX directives
 
-All three applications (`57xxCal`, `DatronCal`, and `3458aStudy`) follow a unified Instrument-Centric State and Telemetry UX model designed for electrical engineers and metrology scientists:
+All three applications (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) follow a unified Instrument-Centric State and Telemetry UX model designed for electrical engineers and metrology scientists:
 
 1. Explicit hardware state-machine truthfulness (`HardwareStateCertainty`):
    - Every instrument bezel reflects its verified hardware state (`STANDBY`, `ARMED`, `MEASURING`, `OPERATE`, `HV >100 V`, `COMPLIANCE / LIMIT`, `ABORTED`).
@@ -111,7 +111,7 @@ near the plots or actions they affect.
 
 Use a common scale for magnitude comparisons. Give sample detail its own scale so residual scatter stays legible. Label each axis with its quantity and unit. Use sparse horizontal guides and give the primary trace more height than the supporting plots. Keep a meter's color consistent across synchronized plots. Use line style to distinguish raw readings, fitted traces and specification limits. Reserve prominent markers for discrete samples and events an operator can inspect. Keep an isolated reading visible.
 
-In `3458aStudy`, scientific plots include:
+In `Pandora-3458A`, scientific plots include:
 
 - Log-log overlapping Allan deviation (`ADEV`) plots with chi-squared 95% confidence bars and `-1/2` (white noise) and `+1/2` (random walk) slope guides.
 - Shaded 95% confidence and prediction ribbons around linear and quadratic drift projections.

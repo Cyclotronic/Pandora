@@ -20,7 +20,7 @@ newer releases are supported for live bench use.
 Do not disclose a suspected vulnerability in a public issue. Use the
 repository's private vulnerability reporting page:
 
-https://github.com/Cyclotronic/cal5700/security/advisories/new
+https://github.com/Cyclotronic/Pandora/security/advisories/new
 
 Include the affected version and operating system, transport backend, clear
 reproduction steps, and expected impact. Do not include credentials, private
@@ -28,19 +28,18 @@ network addresses, or serial-numbered calibration archives.
 
 ## Safety and security boundaries
 
-`57xxCal` and `3458aStudy` run locally and initiate outbound connections only to
+`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` run locally and initiate outbound connections only to
 user-configured instrument endpoints (system VISA runtime, TCP socket to a
 Prologix Ethernet or VXI-11 LAN gateway, local serial port, or the in-memory
 virtual bench), plus an optional operator-initiated `GET` to
-`https://api.github.com/repos/Cyclotronic/cal5700/releases/latest` when `Check
-GitHub for Updates` is clicked. Neither binary opens a listening network port
+`https://api.github.com/repos/Cyclotronic/Pandora/releases/latest` when `Check
+GitHub for Updates` is clicked. None of the binaries open a listening network port
 unless `--web` (or `--headless`, or the in-app Web Server toggle) is explicitly
 enabled.
 
 When `--web` is enabled:
 
-- Default bind addresses are loopback-only (`127.0.0.1:8750` for `57xxCal` and
-  `127.0.0.1:8758` for `3458aStudy`).
+- Default bind addresses are loopback-only (`127.0.0.1:6380`, automatically stepping across `6381..=6389` when sibling Pandora tools run concurrently).
 - Operators binding beyond loopback (`0.0.0.0`) should configure a Control PIN
   (`--set-pin` or `Configuration -> Web & Security`). PINs are stored only as
   salted `SHA-256` digests.

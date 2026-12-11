@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Cal5700 — Metrology &amp; 3458A U180 Stability Console</title>
+<title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
 <style>
   :root[data-theme="dark"] {
     --top-bg: #070b12;
@@ -203,8 +203,8 @@
 <body>
 
 <header class="topbar">
-  <span class="brand" id="app-brand">CAL5700</span>
-  <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.3.0</button>
+  <span class="brand" id="app-brand">Pandora</span>
+  <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.6.0</button>
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
   <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
@@ -231,7 +231,7 @@
     <div id="about-identity" class="card" style="padding:10px 12px;margin-bottom:10px;background:var(--card-alt);font-size:13px"></div>
     <div class="toolbar" style="margin-bottom:10px">
       <button class="btn-accent" id="btn-run-upd-check" onclick="runWebUpdateCheck(true)">Check GitHub for Updates</button>
-      <button onclick="window.open('https://github.com/Cyclotronic/cal5700/releases','_blank')">Open Releases Page ↗</button>
+      <button onclick="window.open('https://github.com/Cyclotronic/Pandora/releases','_blank')">Open Releases Page ↗</button>
       <button id="btn-about-help" onclick="window.open('/help','_blank')">Wiring &amp; Procedure Help ↗</button>
     </div>
     <div id="about-upd-result" class="card" style="padding:12px;background:var(--card-alt);font-size:13px;color:var(--fg-sec)">
@@ -453,8 +453,8 @@ function updateHeader() {
   const btnEmg = document.getElementById('btn-emg-stby');
 
   if (st.app_flavor === 'study3458a') {
-    document.title = '3458aStudy - HP/Keysight 3458A U180 & CAL? 72 Stability Lab';
-    if (brand) brand.textContent = '3458aStudy';
+    document.title = 'Pandora - 3458A Stability Lab';
+    if (brand) brand.textContent = 'Pandora - 3458A Stability Lab';
     S.area = 'drift';
     if (tabDrift) tabDrift.style.display = 'none';
     if (tabCal) tabCal.style.display = 'none';
@@ -463,9 +463,12 @@ function updateHeader() {
     if (btnMon) btnMon.style.display = '';
     if (btnPoll) btnPoll.style.display = '';
     if (btnFresh) btnFresh.style.display = '';
-  } else if (st.app_flavor === 'cal57xx') {
-    document.title = '57xxCal - Fluke 5700/5720/5730A Calibration Console';
-    if (brand) brand.textContent = '57xxCal';
+  } else if (st.app_flavor === 'cal57xx' || st.app_flavor === 'datron4708') {
+    const subTitle = st.app_flavor === 'datron4708'
+      ? 'Pandora - Datron 4708 / 4808 Metrology'
+      : 'Pandora - 5700A / 5720A / 5730A Metrology';
+    document.title = subTitle;
+    if (brand) brand.textContent = subTitle;
     S.area = 'cal';
     if (tabDrift) tabDrift.style.display = 'none';
     if (tabCal) tabCal.style.display = 'none';
@@ -1469,8 +1472,12 @@ async function submitFreshSession(startImmediately) {
 }
 function openAboutModal() {
   const st = S.state;
-  const appName = (st && st.app_flavor === 'study3458a') ? '3458aStudy' : '57xxCal';
-  const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.3.0';
+  const appName = (st && st.app_flavor === 'study3458a')
+    ? 'Pandora - 3458A Stability Lab'
+    : ((st && st.app_flavor === 'datron4708')
+        ? 'Pandora - Datron 4708 / 4808 Metrology'
+        : 'Pandora - 5700A / 5720A / 5730A Metrology');
+  const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.6.0';
   const hash = (st && st.git_hash) ? st.git_hash : 'release';
   const plat = (st && st.platform) ? st.platform : '';
   document.getElementById('about-title').textContent = `About ${appName} & Software Updates`;
@@ -1484,7 +1491,7 @@ function openAboutModal() {
       <span class="chip chip-muted">MIT License</span>
     </div>
     <div style="margin-top:6px;color:var(--fg-muted);font-size:12px">
-      Repository: <a href="https://github.com/Cyclotronic/cal5700" target="_blank" rel="noopener" style="color:var(--accent)">https://github.com/Cyclotronic/cal5700</a>
+      Repository: <a href="https://github.com/Cyclotronic/Pandora" target="_blank" rel="noopener" style="color:var(--accent)">https://github.com/Cyclotronic/Pandora</a>
     </div>`;
   document.getElementById('about-modal').classList.add('open');
 }
@@ -1494,7 +1501,7 @@ async function runWebUpdateCheck(force) {
   const btn = document.getElementById('btn-run-upd-check');
   const verBtn = document.getElementById('btn-version');
   if (btn) { btn.disabled = true; btn.textContent = 'Checking GitHub…'; }
-  if (box) box.innerHTML = 'Querying <code>api.github.com/repos/Cyclotronic/cal5700/releases/latest</code> …';
+  if (box) box.innerHTML = 'Querying <code>api.github.com/repos/Cyclotronic/Pandora/releases/latest</code> …';
   try {
     const res = await fetch('/api/check-updates' + (force ? '?force=1' : ''), { method: 'POST' });
     const js = await res.json();
@@ -1502,7 +1509,7 @@ async function runWebUpdateCheck(force) {
       if (box) {
         box.innerHTML = `<span class="chip chip-warn">OFFLINE / UNREACHABLE</span>
           <div style="margin-top:6px;color:var(--fg)">${esc(js.error || 'Could not reach GitHub Releases API.')}</div>
-          <div style="margin-top:4px;font-size:12px;color:var(--fg-muted)">Check manually at <a href="https://github.com/Cyclotronic/cal5700/releases" target="_blank" rel="noopener" style="color:var(--accent)">github.com/Cyclotronic/cal5700/releases</a>.</div>`;
+          <div style="margin-top:4px;font-size:12px;color:var(--fg-muted)">Check manually at <a href="https://github.com/Cyclotronic/Pandora/releases" target="_blank" rel="noopener" style="color:var(--accent)">github.com/Cyclotronic/Pandora/releases</a>.</div>`;
       }
     } else {
       const r = js.report;
@@ -1603,7 +1610,7 @@ async function exportConfigBundle() {
   const blob = await res.blob();
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'cal5700-bench.config.json';
+  a.download = 'Pandora-bench.config.json';
   a.click();
 }
 

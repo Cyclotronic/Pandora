@@ -376,6 +376,7 @@ pub struct Sim5720AState {
     pub firmware: String,
     pub cal_switch_enabled: bool,
     pub cal_secure_5730_unlocked: bool,
+    pub cal_secure_5730_passcode: String,
     pub wizard_unlocked: bool,
 
     pub operate: bool,
@@ -529,6 +530,7 @@ impl Sim5720AState {
             firmware: "1.4+B+*".to_string(),
             cal_switch_enabled: true,
             cal_secure_5730_unlocked: false,
+            cal_secure_5730_passcode: "5730".to_string(),
             wizard_unlocked: false,
             operate: false,
             extsense: false,
@@ -880,11 +882,20 @@ impl Sim5720AState {
             }
             "CUR_POST" => {
                 let up = arg_raw.to_uppercase();
-                if up == "NORMAL" || up == "AUX" {
+                if up == "NORMAL" || up == "AUX" || up == "IB5725" {
                     self.cur_post = up;
                 } else {
                     self.push_fault(2203);
                 }
+            }
+            "CAL_SECURE?" => {
+                let locked = if self.model == "5730A" && !self.cal_secure_5730_unlocked {
+                    "1"
+                } else {
+                    "0"
+                };
+                self.tx_queue
+                    .push_back(SimReply::Message(locked.to_string()));
             }
             "CALDONE?" => {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -1041,9 +1052,21 @@ impl Sim5720AState {
                 }
             }
             "CAL_SECURE" => {
-                let up = arg_raw.to_uppercase();
-                if up.starts_with("OFF") {
-                    self.cal_secure_5730_unlocked = true;
+                let up = arg_raw.trim().to_uppercase();
+                if let Some(rest) = up.strip_prefix("OFF") {
+                    let supplied = rest
+                        .trim()
+                        .strip_prefix(',')
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .trim_matches('"');
+                    if supplied.is_empty()
+                        || supplied.eq_ignore_ascii_case(&self.cal_secure_5730_passcode)
+                    {
+                        self.cal_secure_5730_unlocked = true;
+                    } else {
+                        self.push_fault(839);
+                    }
                 } else if up.starts_with("ON") {
                     self.cal_secure_5730_unlocked = false;
                 } else {

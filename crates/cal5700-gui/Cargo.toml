@@ -6,22 +6,22 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Native egui Command & Control desktop suite: 57xxCal (Fluke 5700/5720/5730A), DatronCal (Datron/Wavetek 4708/4808), and 3458aStudy (HP/Keysight 3458A CAL? 72 & U180 Lab)."
+description = "Pandora electrical metrology desktop & web suite: Pandora - 5700A/5720A/5730A Metrology, Pandora - Datron 4708/4808 Metrology, and Pandora - 3458A Stability Lab."
 
 [lib]
 name = "cal5700_gui"
 path = "src/lib.rs"
 
 [[bin]]
-name = "57xxCal"
+name = "Pandora-57xx"
 path = "src/bin/57xx_cal.rs"
 
 [[bin]]
-name = "3458aStudy"
+name = "Pandora-3458A"
 path = "src/bin/3458a_study.rs"
 
 [[bin]]
-name = "DatronCal"
+name = "Pandora-Datron"
 path = "src/bin/datron_cal.rs"
 
 [dependencies]

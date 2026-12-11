@@ -2,6 +2,8 @@
 
 IEEE-488.2 command and protocol reference for the Fluke 5790A AC Measurement Standard, including Option 5790A-03 (Wideband) and Fluke A40 / A40A / A40B current shunt workflows. Default factory GPIB address: `6` (`GPIB0::6::INSTR`).
 
+The 5790A Remote Programming Reference Guide (PN 893375) and Operators Manual (PN 893284, Chapter 5) are the remote sources. Service Manual PN 893292, Chapter 3, documents periodic and service calibration, verification and wideband tests. Use the calibration record and exact input type to interpret a reported result. For the 5790B, use its model-specific manuals. [5790A operator manual](https://media.fluke.com/8fcb7316-6e2e-4ef6-a1bf-b308016205d2_original%20file.pdf) · [5790A service manual](https://media.fluke.com/60b57407-0b29-4486-a733-b10800c20480_original%20file.pdf) · [5790B sources](https://www.fluke.com/en-us/product/calibration-tools/electrical-calibration/electrical-standards/5790b)
+
 ---
 
 ## 1. Bus Syntax, Terminators & Response Types

@@ -1,6 +1,7 @@
-//! Shared library for the two standalone metrology executables:
-//! - `57xxCal`: Fluke 5700A / 5720A / 5730A Calibration, Verification, Vault & GPIB Suite
-//! - `3458aStudy`: Multi-Unit HP / Agilent / Keysight 3458A `CAL? 72` Drift & `U180` Stability Lab
+//! Shared library for the three standalone Pandora metrology executables:
+//! - `Pandora-57xx`: Pandora - 5700A / 5720A / 5730A Metrology
+//! - `Pandora-Datron`: Pandora - Datron 4708 / 4808 Metrology
+//! - `Pandora-3458A`: Pandora - 3458A Stability Lab
 
 pub mod app;
 pub mod formatting;
@@ -27,11 +28,11 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppFlavor {
-    /// `57xxCal` — Fluke 5700A / 5720A / 5730A Calibration, Verification & Vault.
+    /// `Pandora-57xx` — Pandora - 5700A / 5720A / 5730A Metrology.
     Cal57xx,
-    /// `3458aStudy` — Multi-Unit HP / Agilent / Keysight 3458A `CAL? 72` & `U180` Stability Lab.
+    /// `Pandora-3458A` — Pandora - 3458A Stability Lab.
     Study3458a,
-    /// `DatronCal` — Datron / Wavetek 4708 & 4808 Autocal Multifunction Standard Suite.
+    /// `Pandora-Datron` — Pandora - Datron 4708 / 4808 Metrology.
     Datron4708,
 }
 
@@ -42,35 +43,27 @@ impl AppFlavor {
 
     pub fn bin_name(self) -> &'static str {
         match self {
-            Self::Cal57xx => "57xxCal",
-            Self::Study3458a => "3458aStudy",
-            Self::Datron4708 => "DatronCal",
+            Self::Cal57xx => "Pandora-57xx",
+            Self::Study3458a => "Pandora-3458A",
+            Self::Datron4708 => "Pandora-Datron",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Cal57xx => "Pandora - 5700A / 5720A / 5730A Metrology",
+            Self::Study3458a => "Pandora - 3458A Stability Lab",
+            Self::Datron4708 => "Pandora - Datron 4708 / 4808 Metrology",
         }
     }
 
     pub fn window_title(self) -> String {
-        match self {
-            Self::Cal57xx => format!(
-                "57xxCal {} — Fluke 5700A / 5720A / 5730A Calibration & Verification",
-                updater::APP_VERSION_TAG
-            ),
-            Self::Study3458a => format!(
-                "3458aStudy {} — HP / Keysight 3458A CAL? 72 & U180 Stability Lab",
-                updater::APP_VERSION_TAG
-            ),
-            Self::Datron4708 => format!(
-                "DatronCal {} — Datron / Wavetek 4708 & 4808 Calibration & Verification",
-                updater::APP_VERSION_TAG
-            ),
-        }
+        format!("{} ({})", self.display_name(), updater::APP_VERSION_TAG)
     }
 
     pub fn header_brand(self) -> &'static str {
-        match self {
-            Self::Cal57xx => "57xxCal",
-            Self::Study3458a => "3458aStudy",
-            Self::Datron4708 => "DatronCal",
-        }
+        let _ = self;
+        "Pandora"
     }
 
     pub fn header_subtitle(self) -> &'static str {
@@ -93,6 +86,14 @@ impl AppFlavor {
 
     pub fn default_store_filename(self) -> &'static str {
         match self {
+            Self::Cal57xx => "Pandora-57xx.local.json",
+            Self::Study3458a => "Pandora-3458A.local.json",
+            Self::Datron4708 => "Pandora-Datron.local.json",
+        }
+    }
+
+    pub fn legacy_store_filename(self) -> &'static str {
+        match self {
             Self::Cal57xx => "57xxCal.local.json",
             Self::Study3458a => "3458aStudy.local.json",
             Self::Datron4708 => "DatronCal.local.json",
@@ -101,9 +102,9 @@ impl AppFlavor {
 
     pub fn default_bundle_filename(self) -> &'static str {
         match self {
-            Self::Cal57xx => "57xxCal-bench.config.json",
-            Self::Study3458a => "3458aStudy-bench.config.json",
-            Self::Datron4708 => "DatronCal-bench.config.json",
+            Self::Cal57xx => "Pandora-57xx-bench.config.json",
+            Self::Study3458a => "Pandora-3458A-bench.config.json",
+            Self::Datron4708 => "Pandora-Datron-bench.config.json",
         }
     }
 }
@@ -299,7 +300,8 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             }
             "-V" | "--version" => {
                 println!(
-                    "{} {} (git {}, {})",
+                    "{} [{}] {} (git {}, {})",
+                    flavor.display_name(),
                     flavor.bin_name(),
                     updater::APP_VERSION_TAG,
                     updater::APP_GIT_HASH,

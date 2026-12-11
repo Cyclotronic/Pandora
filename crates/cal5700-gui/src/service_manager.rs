@@ -92,25 +92,25 @@ impl ServiceInstallSpec {
 
     pub fn windows_service_name(&self) -> &'static str {
         match self.flavor {
-            AppFlavor::Cal57xx => "57xxCalService",
-            AppFlavor::Study3458a => "3458aStudyService",
-            AppFlavor::Datron4708 => "DatronCalService",
+            AppFlavor::Cal57xx => "Pandora57xxService",
+            AppFlavor::Study3458a => "Pandora3458aService",
+            AppFlavor::Datron4708 => "PandoraDatronService",
         }
     }
 
     pub fn windows_display_name(&self) -> &'static str {
         match self.flavor {
-            AppFlavor::Cal57xx => "57xxCal Fluke 5700/5720/5730A Calibration & Web Service",
-            AppFlavor::Study3458a => "3458aStudy HP/Keysight 3458A Stability & Web Service",
-            AppFlavor::Datron4708 => "DatronCal Datron/Wavetek 4708/4808 Calibration & Web Service",
+            AppFlavor::Cal57xx => "Pandora - 5700A/5720A/5730A Metrology & Web Service",
+            AppFlavor::Study3458a => "Pandora - 3458A Stability Lab & Web Service",
+            AppFlavor::Datron4708 => "Pandora - Datron 4708/4808 Metrology & Web Service",
         }
     }
 
     pub fn systemd_unit_filename(&self) -> &'static str {
         match self.flavor {
-            AppFlavor::Cal57xx => "57xxcal.service",
-            AppFlavor::Study3458a => "3458astudy.service",
-            AppFlavor::Datron4708 => "datroncal.service",
+            AppFlavor::Cal57xx => "pandora-57xx.service",
+            AppFlavor::Study3458a => "pandora-3458a.service",
+            AppFlavor::Datron4708 => "pandora-datron.service",
         }
     }
 
@@ -148,15 +148,9 @@ pub fn detect_primary_lan_ipv4() -> Option<String> {
 /// `57xxCal` (`57xxcal.service`) or `3458aStudy` (`3458astudy.service`).
 pub fn generate_systemd_unit(spec: &ServiceInstallSpec) -> String {
     let desc = match spec.flavor {
-        AppFlavor::Cal57xx => {
-            "57xxCal — Fluke 5700A/5720A/5730A Calibration, Verification & Web Daemon"
-        }
-        AppFlavor::Study3458a => {
-            "3458aStudy — Multi-Unit HP/Keysight 3458A Stability Monitor & Web Daemon"
-        }
-        AppFlavor::Datron4708 => {
-            "DatronCal — Datron/Wavetek 4708/4808 Calibration, Verification & Web Daemon"
-        }
+        AppFlavor::Cal57xx => "Pandora - 5700A/5720A/5730A Metrology, Verification & Web Daemon",
+        AppFlavor::Study3458a => "Pandora - 3458A Stability Lab & Web Daemon",
+        AppFlavor::Datron4708 => "Pandora - Datron 4708/4808 Metrology, Verification & Web Daemon",
     };
     let exe_s = spec.exe_path.display().to_string().replace('\\', "/");
     let wd_s = spec.working_dir.display().to_string().replace('\\', "/");
@@ -176,7 +170,7 @@ pub fn generate_systemd_unit(spec: &ServiceInstallSpec) -> String {
     format!(
         "[Unit]\n\
          Description={desc}\n\
-         Documentation=https://github.com/Cyclotronic/cal5700\n\
+         Documentation=https://github.com/Cyclotronic/Pandora\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
          \n\
@@ -827,9 +821,9 @@ mod win_scm {
         store_path: PathBuf,
     ) -> Result<(), String> {
         let svc_name = match flavor {
-            AppFlavor::Cal57xx => "57xxCalService",
-            AppFlavor::Study3458a => "3458aStudyService",
-            AppFlavor::Datron4708 => "DatronCalService",
+            AppFlavor::Cal57xx => "Pandora57xxService",
+            AppFlavor::Study3458a => "Pandora3458aService",
+            AppFlavor::Datron4708 => "PandoraDatronService",
         };
         let mut wide: Vec<u16> = svc_name.encode_utf16().collect();
         wide.push(0);

@@ -14,10 +14,10 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_VERSION_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const APP_GIT_HASH: &str = env!("CAL5700_GIT_HASH");
 
-pub const REPO_WEB_URL: &str = "https://github.com/Cyclotronic/cal5700";
-pub const RELEASES_WEB_URL: &str = "https://github.com/Cyclotronic/cal5700/releases";
+pub const REPO_WEB_URL: &str = "https://github.com/Cyclotronic/Pandora";
+pub const RELEASES_WEB_URL: &str = "https://github.com/Cyclotronic/Pandora/releases";
 pub const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/Cyclotronic/cal5700/releases/latest";
+    "https://api.github.com/repos/Cyclotronic/Pandora/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,15 +103,15 @@ pub fn platform_label() -> &'static str {
 pub fn expected_asset_name(flavor: AppFlavor) -> Option<&'static str> {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         Some(match flavor {
-            AppFlavor::Cal57xx => "57xxCal-windows-amd64.exe",
-            AppFlavor::Study3458a => "3458aStudy-windows-amd64.exe",
-            AppFlavor::Datron4708 => "DatronCal-windows-amd64.exe",
+            AppFlavor::Cal57xx => "Pandora-57xx-windows-amd64.exe",
+            AppFlavor::Study3458a => "Pandora-3458A-windows-amd64.exe",
+            AppFlavor::Datron4708 => "Pandora-Datron-windows-amd64.exe",
         })
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some(match flavor {
-            AppFlavor::Cal57xx => "57xxCal-linux-amd64",
-            AppFlavor::Study3458a => "3458aStudy-linux-amd64",
-            AppFlavor::Datron4708 => "DatronCal-linux-amd64",
+            AppFlavor::Cal57xx => "Pandora-57xx-linux-amd64",
+            AppFlavor::Study3458a => "Pandora-3458A-linux-amd64",
+            AppFlavor::Datron4708 => "Pandora-Datron-linux-amd64",
         })
     } else {
         None
@@ -353,21 +353,21 @@ mod tests {
     #[test]
     fn parses_github_release_payload_and_matches_platform_binary() {
         let sample = r###"{
-            "tag_name": "v0.2.5",
-            "name": "v0.2.5 — Metrology & Update Check",
-            "html_url": "https://github.com/Cyclotronic/cal5700/releases/tag/v0.2.5",
+            "tag_name": "v0.6.0",
+            "name": "v0.6.0 — Pandora Metrology Suite",
+            "html_url": "https://github.com/Cyclotronic/Pandora/releases/tag/v0.6.0",
             "published_at": "2026-12-06T20:45:00Z",
             "body": "## Highlights\n- **Added** in-app version check\n- Improved 3458A status readout",
             "assets": [
                 {
-                    "name": "57xxCal-windows-amd64.exe",
+                    "name": "Pandora-57xx-windows-amd64.exe",
                     "size": 12451840,
-                    "browser_download_url": "https://github.com/Cyclotronic/cal5700/releases/download/v0.2.5/57xxCal-windows-amd64.exe"
+                    "browser_download_url": "https://github.com/Cyclotronic/Pandora/releases/download/v0.6.0/Pandora-57xx-windows-amd64.exe"
                 },
                 {
-                    "name": "57xxCal-windows-amd64.exe.sha256",
+                    "name": "Pandora-57xx-windows-amd64.exe.sha256",
                     "size": 92,
-                    "browser_download_url": "https://github.com/Cyclotronic/cal5700/releases/download/v0.2.5/57xxCal-windows-amd64.exe.sha256"
+                    "browser_download_url": "https://github.com/Cyclotronic/Pandora/releases/download/v0.6.0/Pandora-57xx-windows-amd64.exe.sha256"
                 }
             ]
         }"###;
@@ -376,16 +376,16 @@ mod tests {
             sample,
             "0.2.4",
             "62c7fac",
-            Some("57xxCal-windows-amd64.exe"),
+            Some("Pandora-57xx-windows-amd64.exe"),
         )
         .expect("release JSON should parse");
 
         assert_eq!(rep.availability, UpdateAvailability::UpdateAvailable);
-        assert_eq!(rep.latest_tag, "v0.2.5");
-        assert_eq!(rep.latest_version, "0.2.5");
+        assert_eq!(rep.latest_tag, "v0.6.0");
+        assert_eq!(rep.latest_version, "0.6.0");
         assert_eq!(rep.published_at, "2026-12-06 20:45:00 UTC");
         let asset = rep.matched_asset.expect("windows asset matched");
-        assert_eq!(asset.name, "57xxCal-windows-amd64.exe");
+        assert_eq!(asset.name, "Pandora-57xx-windows-amd64.exe");
         assert_eq!(asset.size_bytes, 12_451_840);
         assert!(rep.sha256_asset_url.is_some());
         assert!(rep.notes_excerpt.contains("Added in-app version check"));

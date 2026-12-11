@@ -130,7 +130,7 @@ impl CurrentPostChoice {
         match self {
             Self::Aux => "AUX (Direct <= 2.2 A)",
             Self::Normal => "NORMAL (OUTPUT HI)",
-            Self::Boost5725A => "5725A BOOST (11 A)",
+            Self::Boost5725A => "IB5725 (5725A 11 A)",
         }
     }
 
@@ -584,6 +584,22 @@ pub struct RunConfiguration {
     pub meter_5790a_ext_guard: bool,
     #[serde(default)]
     pub meter_5790a_hires: bool,
+    /// Configured `CAL_SECURE` passcode on a physical Fluke 5730A (redacted on bundle export).
+    #[serde(default)]
+    pub cal_secure_5730a_passcode: String,
+    /// Installed hardware options verified on the physical Datron 4708 / 4808 chassis.
+    #[serde(default = "default_true")]
+    pub datron_opt_20_acv: bool,
+    #[serde(default = "default_true")]
+    pub datron_opt_30_hv_1000v: bool,
+    #[serde(default = "default_true")]
+    pub datron_opt_40_current: bool,
+    #[serde(default = "default_true")]
+    pub datron_opt_50_resistance: bool,
+    #[serde(default)]
+    pub datron_opt_60_current_10a: bool,
+    #[serde(default)]
+    pub datron_opt_70_wideband: bool,
 }
 
 impl Default for RunConfiguration {
@@ -636,6 +652,13 @@ impl Default for RunConfiguration {
             meter_5790a_input: Meter5790AInputChoice::Input1,
             meter_5790a_ext_guard: false,
             meter_5790a_hires: false,
+            cal_secure_5730a_passcode: String::new(),
+            datron_opt_20_acv: true,
+            datron_opt_30_hv_1000v: true,
+            datron_opt_40_current: true,
+            datron_opt_50_resistance: true,
+            datron_opt_60_current_10a: false,
+            datron_opt_70_wideband: false,
         }
     }
 }
@@ -651,6 +674,32 @@ impl RunConfiguration {
         } else {
             self.meter_ref_tier
         }
+    }
+
+    pub fn effective_datron_options(&self) -> Vec<cal5700_instruments::datron4708::DatronOption> {
+        use cal5700_instruments::datron4708::DatronOption;
+        let mut opts = vec![DatronOption::Opt10Dcv];
+        if self.datron_opt_20_acv {
+            opts.push(DatronOption::Opt20Acv);
+        }
+        if self.datron_opt_30_hv_1000v {
+            opts.push(DatronOption::Opt30Hv1000V);
+        }
+        if self.datron_opt_40_current {
+            opts.push(DatronOption::Opt40Current);
+        }
+        if self.datron_opt_50_resistance {
+            opts.push(DatronOption::Opt50Resistance);
+        }
+        if self.calibrator_family == CalibratorFamily::Datron4808 {
+            if self.datron_opt_60_current_10a && self.datron_opt_40_current {
+                opts.push(DatronOption::Opt60Current10A);
+            }
+            if self.datron_opt_70_wideband && self.datron_opt_20_acv {
+                opts.push(DatronOption::Opt70Wideband);
+            }
+        }
+        opts
     }
 }
 

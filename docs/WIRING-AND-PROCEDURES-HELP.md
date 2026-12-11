@@ -1,11 +1,12 @@
-# Bench Wiring and Calibration Procedure Help (`57xxCal`)
+# Bench Wiring, Selected Models, and Calibration Procedure Help (`Pandora`)
 
-Step-by-step wiring and operational reference for calibrating and verifying a
-Fluke 5700A, 5720A, or 5730A multifunction calibrator (`MFC`) against an HP,
-Agilent, or Keysight 3458A multimeter. Inside `57xxCal`, click `Help & Wiring`
-in the top bar or `Open Illustrated Wiring & Procedure Help` inside any active
-safety gate to open the self-contained vector HTML version of this guide in your
-browser (also served at `/help` when `--web` is enabled).
+Step-by-step wiring, model-selection, and operational reference for calibrating
+and verifying Fluke 5700A, 5700A/EP, 5720A, and 5730A or Datron / Wavetek 4708
+and 4808 multifunction calibrators (`MFC`) against an HP, Agilent, or Keysight
+3458A multimeter and Fluke 5790A / 752A / 732B / 742A / A40B standards. Inside
+`Pandora`, click `Help & Wiring` in the top bar (or `Model Reference & Manuals ->`
+in `2. Calibrate & Verify`) to view the integrated model and wiring guide, or
+open `/help` in your browser when `--web` is enabled.
 
 ![57xxCal 5-Wire Pentahose and 6-Wire Hexahose Bench Cabling Guide](screenshots/pentahose_hexahose_wiring.png)
 
@@ -109,6 +110,33 @@ on the 3458A set to `FRONT`):
   - `> 200 V` peak, direct current, external shunt and 5-wire setups: leave
     `3458A GUARD` unconnected with the `GUARD` switch `TO LO`.
 - Pentahose (`5-wire`) or Hexahose (`6-wire + Guard`): connect all 5 (or 6)
-  posts once at the start of the run; `57xxCal` executes all `<= 200 V` peak,
-  `OHM`, and `<= 1.05 A` points continuously and pauses in `STBY` before any
-  `> 200 V` peak HV step or `> 1.05 A` external shunt step.
+  posts once at the start of the run; `Pandora` executes `DCV <= 1,000 V`
+  (`EXTSENSE OFF` above `200 V`), `ACV <= 140 V` RMS, `OHM`, and `<= 1.05 A`
+  points continuously and pauses in `STBY` before any `> 140 V` RMS (`> 200 V`
+  peak) AC step or `> 1.05 A` external shunt step.
+
+## 4. Selected calibrator models, options, and transfer standards
+
+Select the exact physical instrument in `2. Calibrate & Verify` (`Calibrator
+Family` or `Datron Model`) and confirm installed options and firmware before
+starting verification or adjustment:
+
+| Profile | Primary manuals | Key protocol, option, and security requirements |
+| :--- | :--- | :--- |
+| `Fluke 5700A` | Series I SM PN 791996 Rev. 9 Ch. 3; Series II OM PN 601622, Remote Guide PN 601655, SM PN 601630 Rev. 2 Ch. 3 | Distinguish original Series I vs Series II hardware. Artifact Table 3-1 uncertainty limits: `10 V <= 1.5 ppm`, `1 Ω <= 10 ppm`, `10 kΩ <= 4 ppm`. Rear `CALIBRATION` switch in `NORMAL` raises fault `845` on store. |
+| `Fluke 5700A/EP` | 5700A/EP Upgrade Data Sheet; Extended Specs PN 1268275; Series II manual set | Uses `5720A` performance tiers and the same `10 V`, `1 Ω`, `10 kΩ` artifact chain. Confirm physical EP upgrade documentation and calibration records. |
+| `Fluke 5720A` | Series II OM PN 601622 Ch. 5, Remote Guide PN 601655, SM PN 601630 Rev. 2 Ch. 3, Extended Specs PN 1268275 | `ISR?` bit 12 (`0x1000`) = settled; 16-slot FIFO `FAULT?` (`700` overflow); `RANGELCK ON` zero verification across all DCV/DCI ranges; `EXTSENSE OFF` mandatory before `100 MΩ` (fault `835`). |
+| `Fluke 5730A` | 5730A Operators Manual Ch. 5–7 (Table 6-5), Service Manual & Wideband Supplement | Queries `CAL_SECURE?`, unlocks with the unit's configured passcode (`CAL_SECURE OFF, <passcode>`), verifies `CAL_SECURE? = 0`, and relocks with `CAL_SECURE ON`. Check legacy `*IDN?` emulation mode. |
+| `Datron / Wavetek 4708` | 4708 User's Handbook Sec. 5–8; Calibration & Servicing Handbook Parts 1–2 | Native R2D2 IEEE-488 (`V3=` part `890077`; never send `*IDN?`). Opt 10 DCV to `1000 V`, Opt 20 ACV to `1000 V`, physical Opt 30 = DCI/ACI + Cardinal Ohms. |
+| `Datron / Wavetek 4808` | Wavetek User's Handbook PN 850267 (Issue 4.3, Sec. 5, 6.3, 7, 8); 4808 Maintenance Handbook Sec. 1.2–1.5 | `V3=` parts `890088` / `890198`. Low DCV `R1=100 µV` (4.5d), `R2=1 mV` (5.5d), `R3=10 mV` (6.5d) use `S0=` local sense. Confirm installed Opt 20/30/40/50/60 (Model 4600 `10 A`)/70 (`30 MHz` Wideband) checkboxes. |
+
+- `Fluke 5725A Amplifier`: Selects `CUR_POST IB5725` and verifies `CUR_POST?`
+  readback before energizing current steps.
+- `Fluke 5790A AC Standard`: Locks `RANGE 1000; EXTGUARD OFF` on connect, run
+  completion, fault recovery, and `GTL` local release; sends `*IDN?` and `*OPT?`
+  as sole `IAD` queries; refreshes `EXTGUARD OFF; EXTGUARD ON` above `220 V`;
+  reads `UNCERT?` and AC frequency.
+- `Sandia SunCAL (suncalf)`: Exports YAML projects with explicit signed
+  scientific exponents and separated Type A + `u_ref` Type B components, and
+  invokes the unmodified external `suncalf` CLI (`PYTHONUTF8=1`) for PDF
+  (with Pandoc + LaTeX) or portable HTML reports.

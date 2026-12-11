@@ -50,15 +50,23 @@ impl DatronModel {
         }
     }
 
-    /// Detects `Datron4808` (`890088` / `890198`) vs `Datron4708` (`890077`) from the `V3=` firmware string.
-    pub fn from_firmware_v3(v3_reply: &str) -> Self {
-        let s = v3_reply.trim();
+    /// Positively matches known Datron/Wavetek `4708` (`890077`) and `4808` (`890088` / `890198`)
+    /// `V3=` firmware identifiers, returning `None` when the firmware string does not establish the model.
+    pub fn try_from_firmware_v3(v3_reply: &str) -> Option<Self> {
+        let s = v3_reply.trim().to_ascii_uppercase();
         if s.contains("890077") || s.contains("4708") {
-            Self::Datron4708
+            Some(Self::Datron4708)
+        } else if s.contains("890088") || s.contains("890198") || s.contains("4808") {
+            Some(Self::Datron4808)
         } else {
-            // Includes Wavetek/Datron 4808 firmware families (`890088`, `890198`, `4808`) and default fallback.
-            Self::Datron4808
+            None
         }
+    }
+
+    /// Detects `Datron4808` (`890088` / `890198`) vs `Datron4708` (`890077`) from the `V3=` firmware string.
+    /// Call [`Self::try_from_firmware_v3`] whenever positive model confirmation is required.
+    pub fn from_firmware_v3(v3_reply: &str) -> Self {
+        Self::try_from_firmware_v3(v3_reply).unwrap_or(Self::Datron4808)
     }
 
     /// Standard full-bench option complement for the model.
@@ -426,6 +434,9 @@ impl DatronStatusWord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatronIdentity {
     pub model: DatronModel,
+    /// `true` only when `V3=` matched a known 4708 or 4808 firmware identifier.
+    #[serde(default)]
+    pub model_verified: bool,
     pub firmware_v3: String,
     pub cal_message_x8: String,
     pub status_v2: DatronStatusWord,
@@ -845,8 +856,9 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
         let v3_raw = self.session.query("V3=", self.timeout)?;
         let firmware_v3 = v3_raw.trim().to_string();
-        let model = DatronModel::from_firmware_v3(&firmware_v3);
-        self.detected_model = Some(model);
+        let verified_opt = DatronModel::try_from_firmware_v3(&firmware_v3);
+        let model = verified_opt.unwrap_or(DatronModel::Datron4808);
+        self.detected_model = verified_opt;
 
         let status_v2 = self.query_status_v2()?;
         let x8_raw = self.session.query("X8=", self.timeout)?;
@@ -857,6 +869,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
         Ok(DatronIdentity {
             model,
+            model_verified: verified_opt.is_some(),
             firmware_v3,
             cal_message_x8,
             status_v2,

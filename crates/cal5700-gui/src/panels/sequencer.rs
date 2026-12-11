@@ -752,7 +752,69 @@ impl SequencerPanel {
                                             );
                                         }
                                     });
+                                if ui
+                                    .small_button("Model Reference & Manuals ->")
+                                    .on_hover_text(
+                                        "Open integrated help for the selected calibrator model, installed options, and reference standards",
+                                    )
+                                    .clicked()
+                                {
+                                    app.wiring_guide_tab = 12;
+                                    app.wiring_guide_modal_open = true;
+                                }
                             });
+                            if is_datron {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Installed Options:")
+                                            .size(12.2)
+                                            .color(pal.text_secondary),
+                                    );
+                                    if app.config.calibrator_family
+                                        == CalibratorFamily::Datron4708
+                                    {
+                                        ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)")
+                                            .on_hover_text("4708 Option 20: AC Voltage 1 mV..1000 V");
+                                        let mut opt30_4708 = app.config.datron_opt_40_current
+                                            || app.config.datron_opt_50_resistance;
+                                        if ui
+                                            .checkbox(
+                                                &mut opt30_4708,
+                                                "Opt 30 (DCI/ACI + Ohms)",
+                                            )
+                                            .on_hover_text(
+                                                "4708 Option 30 bundles DCI/ACI (100 uA..1 A) and Resistance (10 Ohm..100 MOhm)",
+                                            )
+                                            .changed()
+                                        {
+                                            app.config.datron_opt_40_current = opt30_4708;
+                                            app.config.datron_opt_50_resistance = opt30_4708;
+                                        }
+                                    } else {
+                                        ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)");
+                                        ui.checkbox(
+                                            &mut app.config.datron_opt_30_hv_1000v,
+                                            "Opt 30 (1000 V)",
+                                        );
+                                        ui.checkbox(
+                                            &mut app.config.datron_opt_40_current,
+                                            "Opt 40 (I <= 2 A)",
+                                        );
+                                        ui.checkbox(
+                                            &mut app.config.datron_opt_50_resistance,
+                                            "Opt 50 (Ohms)",
+                                        );
+                                        ui.checkbox(
+                                            &mut app.config.datron_opt_60_current_10a,
+                                            "Opt 60 (4600 10 A)",
+                                        );
+                                        ui.checkbox(
+                                            &mut app.config.datron_opt_70_wideband,
+                                            "Opt 70 (Wideband)",
+                                        );
+                                    }
+                                });
+                            }
                             ui.add_space(4.0);
 
                             if is_datron {
@@ -1023,6 +1085,20 @@ impl SequencerPanel {
                                             draw_pill(ui, "MEASURE-ONLY LOCKED", Color32::WHITE, pal.weak);
                                         }
                                     });
+                                    if app.config.calibrator_family == CalibratorFamily::Fluke5730A {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label("5730A CAL_SECURE Passcode:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut app.config.cal_secure_5730a_passcode,
+                                                )
+                                                .hint_text("Unit passcode for CAL_SECURE OFF")
+                                                .desired_width(210.0)
+                                                .password(true),
+                                            );
+                                        });
+                                    }
                                 });
                         }
                     });

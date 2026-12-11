@@ -2,6 +2,9 @@
 /target/
 /dist/
 /*.exe
+/Pandora-57xx
+/Pandora-Datron
+/Pandora-3458A
 /57xxCal
 /DatronCal
 /3458aStudy

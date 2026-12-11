@@ -1,33 +1,40 @@
-# 57xxCal, DatronCal, and 3458aStudy (cal5700)
+# Pandora
 
-MIT-licensed Rust desktop and headless web metrology suite providing three
-standalone tools:
+MIT-licensed Rust desktop and headless web electrical metrology suite providing
+three standalone tools:
 
-- `57xxCal`: closed-loop range trimming, artifact transfer, multi-point
-  verification (`Service Manual` or `3458A 10%/50%/100%` aligned), `CAL_CHK`
-  long-term internal drift tracking, DAC linearity & AC flatness sweeps,
-  `SHA-256` calibration EEPROM vault, vector PDF certificates, and GPIB bus
-  monitoring for Fluke 5700A, 5720A, and 5730A calibrators (plus 5725A, 5790A,
-  and 752A) against an HP, Agilent, or Keysight 3458A (Std / Opt 002 / HFL).
-- `DatronCal`: non-SCPI IEEE-488 ("R2D2") Section 7 multi-range verification
-  (including `100 µV`, `1 mV`, and `10 mV` low DCV ranges `R1..R3`), Section 8
-  range-by-range autocalibration (`W1`, `C0..C5`, `I`), `X0..X8` calibration
-  store vault, two-step high-voltage (`O1=`) sequencing, and source-digit
+- `Pandora - 5700A / 5720A / 5730A Metrology` (`Pandora-57xx`): closed-loop range
+  trimming, artifact transfer, multi-point verification (`Service Manual` or
+  `3458A 10%/50%/100%` aligned), `CAL_CHK` long-term internal drift tracking,
+  DAC linearity and AC flatness sweeps, `SHA-256` calibration EEPROM vault,
+  vector PDF certificates, and GPIB bus monitoring for Fluke 5700A, 5700A/EP,
+  5720A, and 5730A calibrators (plus 5725A, 5790A, and 752A) against an HP,
+  Agilent, or Keysight 3458A (`Std`, `Opt 002`, or `HFL`).
+- `Pandora - Datron 4708 / 4808 Metrology` (`Pandora-Datron`): non-SCPI IEEE-488
+  ("R2D2") Section 7 multi-range verification (including `100 µV`, `1 mV`, and
+  `10 mV` low DCV ranges `R1..R3`), Section 8 range-by-range autocalibration
+  (`W1`, `C0..C5`, `I`), `X0..X8` calibration store vault, two-step high-voltage
+  (`O1=`) sequencing, installed-option gating (`Opt 20..70`), and source-digit
   truncated DAC linearity sweeps for Datron / Wavetek 4708 and 4808 Autocal
   Multifunction Standards.
-- `3458aStudy`: continuous multi-unit HP, Agilent, and Keysight 3458A `CAL? 72`
-  and `U180` stability, full `CAL? 1,1..253,1` constant snapshots, temperature
-  coefficient, short-term noise, `NPLC` aperture linearity, external log
-  ingestion, and `2x2` per-unit stability lab.
+- `Pandora - 3458A Stability Lab` (`Pandora-3458A`): continuous multi-unit HP,
+  Agilent, and Keysight 3458A `CAL? 72` and `U180` stability, full
+  `CAL? 1,1..253,1` constant snapshots, temperature coefficient, short-term
+  noise, `NPLC` aperture linearity, external log ingestion, and `2x2` per-unit
+  stability lab.
+
+See [PANDORA.md](PANDORA.md) for the story behind the name (and the Greek and
+Ukrainian folklore of lifting the lid on the seventh and eighth digits).
 
 Prebuilt Windows (`x86-64`) and Linux (`x86-64`) binaries with `.sha256`
 checksums are published on the
-[GitHub Releases](https://github.com/Cyclotronic/cal5700/releases) page.
+[GitHub Releases](https://github.com/Cyclotronic/Pandora/releases) page.
 
 > [!CAUTION]
-> Hardware safety notice for versions `0.2.0` and earlier: if you downloaded
-> `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`, replace them with
-> [`v0.4.0`](https://github.com/Cyclotronic/cal5700/releases/tag/v0.4.0) before
+> Hardware safety notice for legacy `cal5700` versions `0.2.0` and earlier: if
+> you downloaded `57xxCal` (`cal5700`) binaries or source prior to `v0.2.1`,
+> replace them with the current
+> [`Pandora` release](https://github.com/Cyclotronic/Pandora/releases) before
 > running high-voltage ACV or closed-loop range adjustment against a physical HP
 > 3458A. Earlier builds included Fluke Service Manual ACV points at `750 V` RMS
 > (`1,061 V` peak on `AC1100V`) and `1,000 V` RMS (`1,414 V` peak in `ACV`
@@ -48,23 +55,25 @@ files:
 
 | Tool | Windows binary | Linux binary | Release asset names | State file | Default `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `57xxCal` | `target\release\57xxCal.exe` | `target/release/57xxCal` | `57xxCal-windows-amd64.exe`, `57xxCal-linux-amd64` | `57xxCal.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5720A, and 5730A calibration, range adjustment, verification, `CAL_CHK` drift history, linearity sweeps, Cal Data Vault, PDF reports, and OS service |
-| `DatronCal` | `target\release\DatronCal.exe` | `target/release/DatronCal` | `DatronCal-windows-amd64.exe`, `DatronCal-linux-amd64` | `DatronCal.local.json` | `127.0.0.1:6380` (PIN `901`) | Datron / Wavetek 4708 and 4808 IEEE-488 verification (`RS1`/`RS2`/`RS3`), Section 8 autocalibration, `X0..X8` store vault, linearity sweeps, PDF reports, and OS service |
-| `3458aStudy` | `target\release\3458aStudy.exe` | `target/release/3458aStudy` | `3458aStudy-windows-amd64.exe`, `3458aStudy-linux-amd64` | `3458aStudy.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, and OS service |
+| `Pandora - 5700A / 5720A / 5730A Metrology` | `target\release\Pandora-57xx.exe` | `target/release/Pandora-57xx` | `Pandora-57xx-windows-amd64.exe`, `Pandora-57xx-linux-amd64` | `Pandora-57xx.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5700A/EP, 5720A, and 5730A calibration, range adjustment, verification, `CAL_CHK` drift history, linearity sweeps, Cal Data Vault, PDF reports, and OS service |
+| `Pandora - Datron 4708 / 4808 Metrology` | `target\release\Pandora-Datron.exe` | `target/release/Pandora-Datron` | `Pandora-Datron-windows-amd64.exe`, `Pandora-Datron-linux-amd64` | `Pandora-Datron.local.json` | `127.0.0.1:6380` (PIN `901`) | Datron / Wavetek 4708 and 4808 IEEE-488 verification (`RS1`/`RS2`/`RS3`), Section 8 autocalibration, `X0..X8` store vault, linearity sweeps, PDF reports, and OS service |
+| `Pandora - 3458A Stability Lab` | `target\release\Pandora-3458A.exe` | `target/release/Pandora-3458A` | `Pandora-3458A-windows-amd64.exe`, `Pandora-3458A-linux-amd64` | `Pandora-3458A.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
-repository root). Because the Windows `.exe` binaries and Linux ELF binaries do
+repository root). Existing `57xxCal.local.json`, `DatronCal.local.json`, and
+`3458aStudy.local.json` configuration files are migrated automatically on first
+launch. Because the Windows `.exe` binaries and Linux ELF binaries do
 not share extensions, prebuilt Windows x86-64 and Linux x86-64 binaries can sit
-side by side in `target/release/` on a shared workspace drive. When both tools
+side by side in `target/release/` on a shared workspace drive. When multiple tools
 run simultaneously on the same machine, the first binds port `6380` and the
-second automatically steps to `6381` (showing its live clickable URL in the top
-bar).
+others automatically step across `6381..=6389` (showing their live clickable URL
+in the top bar).
 
-### 1. `57xxCal`: Fluke 5700A, 5720A, and 5730A calibration and verification
+### 1. `Pandora - 5700A / 5720A / 5730A Metrology` (`Pandora-57xx`)
 
-![57xxCal Tolerance Gauge and Verification Table](docs/screenshots/57xx_cal_dark.png)
+![Pandora 57xx Tolerance Gauge and Verification Table](docs/screenshots/57xx_cal_dark.png)
 
-![57xxCal Guided Chapter 3 Calibration Workflow](docs/screenshots/57xx_workflow_dark.png)
+![Pandora 57xx Guided Chapter 3 Calibration Workflow](docs/screenshots/57xx_workflow_dark.png)
 
 #### Bench cabling: 5-wire Pentahose and 6-wire Hexahose (`MFC AUX` to `3458A I`)
 
@@ -82,11 +91,11 @@ REAR` switch set to `FRONT`):
 | Wire 2 | `OUTPUT LO` | `INPUT LO` | Pentahose & Hexahose | Common return LO for voltage, resistance, and current |
 | Wire 3 | `SENSE HI` | `HI SENSE` (`Ω 4W`) | Pentahose & Hexahose | 4-wire Kelvin sense HI (`±200 V` peak rated / `±350 V` peak non-destructive to LO) |
 | Wire 4 | `SENSE LO` | `LO SENSE` (`Ω 4W`) | Pentahose & Hexahose | 4-wire Kelvin sense LO (`±200 V` peak rated to LO) |
-| Wire 5 | `AUX` (`AUX CURRENT`) | `AMPS` (`I`) | Pentahose & Hexahose | Direct current output up to `1.05 A` (`1 A` fused input; `57xxCal` sets `CUR_POST AUX`) |
+| Wire 5 | `AUX` (`AUX CURRENT`) | `AMPS` (`I`) | Pentahose & Hexahose | Direct current output up to `1.05 A` (`1 A` fused input; `Pandora-57xx` sets `CUR_POST AUX` and verifies `CUR_POST?`) |
 | Wire 6 | `V-GUARD` / `GND` (shield drain at MFC end) | `GUARD` | Hexahose only | Active guard and outer cable shield to cut `10 MΩ` / `100 MΩ` leakage and mains pickup |
 
 Select `5-Wire Pentahose (AUX -> 3458A I)` or `6-Wire Hexahose (+ Guard /
-Shield)` under `Test Lead Harness` in `57xxCal` before starting, or pick/switch
+Shield)` under `Test Lead Harness` in `Pandora-57xx` before starting, or pick/switch
 your cable setup directly inside the live `Operator Safety Gate` prompt when a
 run starts (on both the desktop UI and the `:6380` web UI). Click `Help &
 Wiring` in the top bar or inside any safety gate to open the built-in vector
@@ -99,7 +108,7 @@ printable form at `/help` and documented in
   disconnects its sense terminals internally, so `DCV` sequences run
   continuously through `1,000 V` without unplugging 4-wire sense leads and
   without switching the 3458A away from `DCV`.
-- `ACV` steps above `200 V` peak (`200 V` to `600 V` RMS AC): `57xxCal` pauses
+- `ACV` steps above `200 V` peak (`200 V` to `600 V` RMS AC): `Pandora-57xx` pauses
   in verified `STBY` before `> 200 V` peak AC steps so you can confirm 2-wire
   high-voltage routing, without ever switching the DMM to another electrical
   function mid-protocol.
@@ -108,24 +117,24 @@ printable form at `/help` and documented in
   shunt (`<= 10 V` burden drop) and connect the shunt potential sense leads to
   `3458A INPUT HI/LO`.
 
-### 2. `DatronCal`: Datron / Wavetek 4708 and 4808 IEEE-488 ("R2D2") calibration and verification
+### 2. `Pandora - Datron 4708 / 4808 Metrology` (`Pandora-Datron`)
 
-![DatronCal IEEE-488 Workflow and Calibration Store Vault](docs/screenshots/datron_cal_dark.png)
+![Pandora Datron IEEE-488 Workflow and Calibration Store Vault](docs/screenshots/datron_cal_dark.png)
 
-`DatronCal` drives Datron / Wavetek 4708 and 4808 Autocal Multifunction Standards
+`Pandora-Datron` drives Datron / Wavetek 4708 and 4808 Autocal Multifunction Standards
 using their native non-SCPI IEEE-488 ("R2D2") command language (`K0L0Q2=`,
-`V3=`/`V2=`/`X8=` identification without ever sending `*IDN?`, `STB` bit 7
-illegal-program checks, two-step `O1=` high-voltage sequencing above `110 V` DC /
-`75 V` AC, `SHA-256` `X0..X8` calibration store backups, Section 7 `RS1`/`RS2`/`RS3`
-verification with ascending current order and `V0=` cardinal resistance query,
-Section 8 range-by-range autocalibration (`W1`, `C0..C5`, `I`), and DAC linearity
-sweeps).
+`V3=`/`V2=`/`X8=` identification with `V3=` model verification and never sending
+`*IDN?`, `STB` bit 7 illegal-program checks, two-step `O1=` high-voltage
+sequencing above `110 V` DC / `75 V` AC, `SHA-256` `X0..X8` calibration store
+backups, Section 7 `RS1`/`RS2`/`RS3` verification with ascending current order
+and `V0=` cardinal resistance query, Section 8 range-by-range autocalibration
+(`W1`, `C0..C5`, `I`), and DAC linearity sweeps).
 
-### 3. `3458aStudy`: Multi-unit HP, Agilent, and Keysight 3458A CAL? 72 and U180 stability lab
+### 3. `Pandora - 3458A Stability Lab` (`Pandora-3458A`)
 
-![3458aStudy Multi-Unit Stacked Drift Monitor](docs/screenshots/cal72_monitor_dark.png)
+![Pandora 3458A Multi-Unit Stacked Drift Monitor](docs/screenshots/cal72_monitor_dark.png)
 
-![3458aStudy Per-Unit Deep Stability Analyzer](docs/screenshots/cal72_deep_analyzer_dark.png)
+![Pandora 3458A Per-Unit Deep Stability Analyzer](docs/screenshots/cal72_deep_analyzer_dark.png)
 
 The [desktop design language](DESIGN.md#desktop-design-language) describes the
 layout, plotting conventions, and visual review criteria shared across all three
@@ -135,61 +144,62 @@ tools.
 
 ### Windows (PowerShell)
 
-Compiled Windows binaries (`target\release\57xxCal.exe`,
-`target\release\DatronCal.exe`, and `target\release\3458aStudy.exe`) statically
+Compiled Windows binaries (`target\release\Pandora-57xx.exe`,
+`target\release\Pandora-Datron.exe`, and `target\release\Pandora-3458A.exe`) statically
 link the C runtime (`+crt-static`) and require no installer or Visual C++
 Redistributable:
 
 ```powershell
 # Launch desktop GUIs (Obsidian Dark default, local Web UI live on http://127.0.0.1:6380)
-.\target\release\57xxCal.exe
-.\target\release\DatronCal.exe
-.\target\release\3458aStudy.exe
+.\target\release\Pandora-57xx.exe
+.\target\release\Pandora-Datron.exe
+.\target\release\Pandora-3458A.exe
 
 # Launch with the built-in Virtual Bench
-.\target\release\57xxCal.exe --sim
-.\target\release\DatronCal.exe --sim
-.\target\release\3458aStudy.exe --sim
+.\target\release\Pandora-57xx.exe --sim
+.\target\release\Pandora-Datron.exe --sim
+.\target\release\Pandora-3458A.exe --sim
 
 # Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
-.\target\release\3458aStudy.exe --fresh-session
+.\target\release\Pandora-3458A.exe --fresh-session
 
 # Configure a non-default PIN before binding to 0.0.0.0, then install & start as a Windows Service
-.\target\release\3458aStudy.exe --set-pin 7391
-.\target\release\3458aStudy.exe --install-service --web 0.0.0.0:6380
-.\target\release\3458aStudy.exe --start-service
-.\target\release\3458aStudy.exe --service-status
+.\target\release\Pandora-3458A.exe --set-pin 7391
+.\target\release\Pandora-3458A.exe --install-service --web 0.0.0.0:6380
+.\target\release\Pandora-3458A.exe --start-service
+.\target\release\Pandora-3458A.exe --service-status
 ```
 
 ### Linux and Raspberry Pi (`sh` / `bash`)
 
-Compiled Linux binaries (`target/release/57xxCal` and
-`target/release/3458aStudy`) link only standard glibc libraries (`libc`, `libm`,
-`libdl`, `libpthread`) and load X11, Wayland, OpenGL, or `libvisa.so`
-dynamically at runtime, so `--headless` mode runs on minimal Linux servers and
-Raspberry Pi SBCs with no GUI packages installed:
+Compiled Linux binaries (`target/release/Pandora-57xx`,
+`target/release/Pandora-Datron`, and `target/release/Pandora-3458A`) link only
+standard glibc libraries (`libc`, `libm`, `libdl`, `libpthread`) and load X11,
+Wayland, OpenGL, or `libvisa.so` dynamically at runtime, so `--headless` mode
+runs on minimal Linux servers and Raspberry Pi SBCs with no GUI packages
+installed:
 
 ```sh
-chmod +x ./target/release/57xxCal ./target/release/DatronCal ./target/release/3458aStudy
+chmod +x ./target/release/Pandora-57xx ./target/release/Pandora-Datron ./target/release/Pandora-3458A
 
 # Launch desktop GUIs (X11 or Wayland)
-./target/release/57xxCal
-./target/release/DatronCal
-./target/release/3458aStudy
+./target/release/Pandora-57xx
+./target/release/Pandora-Datron
+./target/release/Pandora-3458A
 
 # Configure a non-default PIN, then run as a lightweight headless daemon (< 15 MB RSS, default port 6380)
-./target/release/57xxCal --set-pin 7391
-./target/release/57xxCal --headless --web 0.0.0.0:6380
-./target/release/DatronCal --set-pin 7391
-./target/release/DatronCal --headless --web 0.0.0.0:6380
-./target/release/3458aStudy --set-pin 7391
-./target/release/3458aStudy --headless --web 0.0.0.0:6380
+./target/release/Pandora-57xx --set-pin 7391
+./target/release/Pandora-57xx --headless --web 0.0.0.0:6380
+./target/release/Pandora-Datron --set-pin 7391
+./target/release/Pandora-Datron --headless --web 0.0.0.0:6380
+./target/release/Pandora-3458A --set-pin 7391
+./target/release/Pandora-3458A --headless --web 0.0.0.0:6380
 
 # Generate Linux systemd unit files or install & enable directly
-./target/release/57xxCal --write-systemd ./57xxcal.service --web 0.0.0.0:6380
-./target/release/DatronCal --write-systemd ./datroncal.service --web 0.0.0.0:6380
-./target/release/3458aStudy --write-systemd ./3458astudy.service --web 0.0.0.0:6380
-./target/release/3458aStudy --install-service --web 0.0.0.0:6380
+./target/release/Pandora-57xx --write-systemd ./pandora-57xx.service --web 0.0.0.0:6380
+./target/release/Pandora-Datron --write-systemd ./pandora-datron.service --web 0.0.0.0:6380
+./target/release/Pandora-3458A --write-systemd ./pandora-3458a.service --web 0.0.0.0:6380
+./target/release/Pandora-3458A --install-service --web 0.0.0.0:6380
 ```
 
 For Prologix GPIB-USB or AR488 serial adapters on Linux (`/dev/ttyUSB0` or
@@ -198,7 +208,7 @@ or `uucp` (Arch) group (`sudo usermod -aG dialout "$USER"`).
 
 ### Command-line options
 
-All three binaries (`57xxCal`, `DatronCal`, and `3458aStudy`) accept the same flags:
+All three binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accept the same flags:
 
 | Option | Behavior |
 | :--- | :--- |
@@ -213,7 +223,7 @@ All three binaries (`57xxCal`, `DatronCal`, and `3458aStudy`) accept the same fl
 | `--stop-service` | Stop installed background OS service |
 | `--service-status` | Query live status of the background OS service |
 | `--write-systemd <PATH>` | Write a Linux `systemd` `.service` unit file to `<PATH>` and exit |
-| `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `57xxCal.local.json` or `3458aStudy.local.json` |
+| `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or `Pandora-3458A.local.json` |
 | `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store (factory default PIN is `901`) |
 | `--clear-pin` | Clear any saved Web Control PIN from the active config store |
 | `--smoke` | Run the headless Dark/Light UI, modal, and metrology verification self-test and exit |
@@ -234,24 +244,25 @@ single binary.
    `http://127.0.0.1:6380` with factory-default Control PIN `901` (`0901` is
    also accepted while at default), and displays a clickable live URL pill in
    the top bar.
-2. Open the `Web & OS Service` tab in the left rail (step `6` in `57xxCal`,
-   step `5` in `3458aStudy`) to switch between `Localhost Only (127.0.0.1)`,
-   `All IPs / Interfaces (0.0.0.0)` (which requires setting a custom non-default
-   Control PIN first and displays your detected LAN IPv4 URL as a clickable
-   link), or a specific interface IP, change the TCP port, and update or disable
-   the Control PIN.
+2. Open the `Web & OS Service` tab in the left rail (step `7` in `Pandora-57xx`
+   and `Pandora-Datron`, step `5` in `Pandora-3458A`) to switch between
+   `Localhost Only (127.0.0.1)`, `All IPs / Interfaces (0.0.0.0)` (which requires
+   setting a custom non-default Control PIN first and displays your detected LAN
+   IPv4 URL as a clickable link), or a specific interface IP, change the TCP
+   port, and update or disable the Control PIN.
 3. From the same `Web & OS Service` tab (or via `--install-service`,
    `--start-service`, `--stop-service`, `--uninstall-service`, and
-   `--write-systemd`), both tools can be installed and controlled as a native
-   Windows Service (`57xxCalService` / `3458aStudyService`) or a Linux `systemd`
-   service (`57xxcal.service` / `3458astudy.service`).
+   `--write-systemd`), all three tools can be installed and controlled as a native
+   Windows Service (`Pandora57xxService`, `PandoraDatronService`, or
+   `Pandora3458aService`) or a Linux `systemd` service (`pandora-57xx.service`,
+   `pandora-datron.service`, or `pandora-3458a.service`).
 
 ### Browser capabilities and HTTP endpoints
 
 - Live instrument readouts, phase progress, settling countdowns, recent GPIB
   activity log, and operator wiring or `ACAL` gate prompts (`GET /api/state`,
   `POST /api/gate/resolve`).
-- Interactive multi-slot `3458aStudy` `CAL? 72` drift, temperature, and noise
+- Interactive multi-slot `Pandora-3458A` `CAL? 72` drift, temperature, and noise
   charts, remote `Start` / `Stop` / `Poll Now` controls (`POST /api/cal72/start`,
   `POST /api/cal72/stop`, `POST /api/cal72/poll-now`), external log upload for
   WinGPIB, `3458a_diag`, xDevs `X18`, and TestController files
@@ -282,7 +293,9 @@ single binary.
 ## Sessions, persistence, and portable config bundles
 
 On startup, each tool checks its configured storage directory for prior logs and
-saved state (`57xxCal.local.json` or `3458aStudy.local.json`, both gitignored):
+saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
+`Pandora-3458A.local.json`, all gitignored; legacy `57xxCal.local.json`,
+`DatronCal.local.json`, and `3458aStudy.local.json` files migrate automatically):
 
 - `Resume Session` restores saved bench endpoints, schedules, and historical
   readings, appending new `CAL? 72` cycles to the active CSV logs so multi-day
@@ -294,11 +307,12 @@ saved state (`57xxCal.local.json` or `3458aStudy.local.json`, both gitignored):
   open by another program, the reset aborts without clearing memory so old and
   new runs never merge silently.
 - `Configuration -> Export Config Bundle` writes a portable JSON file
-  (`57xxCal-bench.config.json` or `3458aStudy-bench.config.json`) containing
-  gateway addresses, 3458A slot definitions, polling intervals, named presets,
-  theme defaults, and storage paths (with Web PIN hashes and 3458A security
-  codes redacted for safe sharing) so a setup configured on a desktop PC can be
-  copied directly to a headless Linux host (`--config`).
+  (`Pandora-57xx-bench.config.json`, `Pandora-Datron-bench.config.json`, or
+  `Pandora-3458A-bench.config.json`) containing gateway addresses, 3458A slot
+  definitions, polling intervals, named presets, theme defaults, and storage
+  paths (with Web PIN hashes and 3458A security codes redacted for safe sharing)
+  so a setup configured on a desktop PC can be copied directly to a headless
+  Linux host (`--config`).
 
 ## Project layout
 
@@ -322,12 +336,14 @@ saved state (`57xxCal.local.json` or `3458aStudy.local.json`, both gitignored):
   exporters.
 - [`crates/cal5700-gui/`](crates/cal5700-gui/) provides the `eframe` / `egui`
   desktop console and the embedded zero-dependency HTTP/1.1 + JSON web server
-  for the `57xxCal`, `DatronCal`, and `3458aStudy` binaries
-  (`target/release/{57xxCal,DatronCal,3458aStudy}`, or `.exe` on Windows).
+  for the `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` binaries
+  (`target/release/{Pandora-57xx,Pandora-Datron,Pandora-3458A}`, or `.exe` on Windows).
 
 See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
-[docs/commands/README.md](docs/commands/README.md) for the complete IEEE-488 /
-HPL / R2D2 / THP command references across all supported instruments,
+[the command index](docs/commands/README.md) for IEEE-488, HPL, R2D2 and THP,
+[the calibrator model matrix](docs/commands/calibrator-models.md) for the selectors
+and manual coverage, [the calibration reference](docs/commands/calibrator-calibration-reference.md)
+for source sections and method differences,
 [CALIBRATION-PROCEDURES.md](CALIBRATION-PROCEDURES.md) for the ordered Chapter 3
 calibration sequence and protocol safeguards, and
 [docs/HP3458A-U180-CAL72-MONITORING.md](docs/HP3458A-U180-CAL72-MONITORING.md)
@@ -345,10 +361,10 @@ linearity methodology.
   measured per-sample bus timing (`ms/sa`), `PAUSE` / `RESUME` execution
   control, one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
   disconnect, and an `Esc` / Emergency Standby (`STBY`) control.
-- Dedicated standalone workspaces in `57xxCal` and `DatronCal` (`1. Bench
+- Dedicated standalone workspaces in `Pandora-57xx` and `Pandora-Datron` (`1. Bench
   Connection`, `2. Calibrate & Verify`, `3. Results & Plots`, `4. DUT
   Linearity`, `5. Service & Backups`, `6. I/O Stream Log`, and `7. Web & OS
-  Service`) and `3458aStudy` (`1. Stacked Monitor`, `2. Meters & Schedule`,
+  Service`) and `Pandora-3458A` (`1. Stacked Monitor`, `2. Meters & Schedule`,
   `3. Tempco & CSV Logs`, `4. I/O Stream Log`, and `5. Web & OS Service`).
   Adjustment modes that write NVM/EEPROM constants stay locked until a
   measure-only calibration run completes in the session or the operator enters
@@ -360,19 +376,18 @@ linearity methodology.
 - JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) uncertainty histogram
   and probability density curves (`68%`, `95%`, and `99%` coverage intervals)
   in `3. Results & Plots -> Error vs Spec`, with `.yaml` model export
-  compatible with Sandia Suncal (`https://pypi.org/project/suncal/`, Copyright
-  National Technology & Engineering Solutions of Sandia, LLC (NTESS), GNU
-  GPLv3; external YAML file export only, with no GPLv3 code linked into the MIT
-  binaries).
+  for Sandia SunCAL (GNU GPLv3). The [SunCAL integration reference](docs/SUNCAL-INTEGRATION.md)
+  records the supported file interface, the current host report path, and the
+  validation required for a separately installed SunCAL.
 - Top-bar `Configuration` menu supporting live System, Web, and PIN settings,
   one-click `Save Configuration Now`, and portable JSON `Export Config Bundle`
   / `Import Config Bundle` files covering bench gateways, 3458A monitor slots
   and schedules, named presets, theme, storage paths, and hashed Web PINs. Local
-  state is persisted automatically to gitignored `57xxCal.local.json` and
-  `3458aStudy.local.json` files. Both tools display their compiled version and
-  git revision in the top bar (and via `-V` / `--version`), and include an
-  on-demand `About & Check for Updates` dialog on both the desktop UI and the
-  embedded web UI (`POST /api/check-updates`).
+  state is persisted automatically to gitignored `Pandora-57xx.local.json`,
+  `Pandora-Datron.local.json`, and `Pandora-3458A.local.json` files. All three
+  tools display their compiled version and git revision in the top bar (and via
+  `-V` / `--version`), and include an on-demand `About & Check for Updates`
+  dialog on both the desktop UI and the embedded web UI (`POST /api/check-updates`).
 - Embedded HTTP/1.1 + JSON Web Interface (`127.0.0.1:6380` default, clickable
   URL in the top bar, default PIN `901`), pure `--headless` daemon mode (`< 15 MB`
   RAM, no X11, Wayland, or OpenGL required), and built-in Windows Service (`SCM`
@@ -409,10 +424,11 @@ linearity methodology.
 
 ## Host requirements
 
-The compiled Windows releases (`target\release\57xxCal.exe` and
-`target\release\3458aStudy.exe`) are standalone single-file 64-bit executables
-with the C runtime statically linked (`+crt-static`). No installer, Python
-environment, or Visual C++ Redistributable is needed.
+The compiled Windows releases (`target\release\Pandora-57xx.exe`,
+`target\release\Pandora-Datron.exe`, and `target\release\Pandora-3458A.exe`) are
+standalone single-file 64-bit executables with the C runtime statically linked
+(`+crt-static`). No installer, Python environment, or Visual C++ Redistributable
+is needed.
 
 - Desktop GUI mode runs on Windows 10 or 11 (x86-64) and Linux (x86-64 or
   ARM64) with OpenGL 2.0+ (`opengl32.dll` / Mesa, or Windows WARP software
@@ -438,36 +454,41 @@ compile:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
-cargo run -p cal5700-gui --bin DatronCal --locked -- --smoke
-cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
+cargo run -p cal5700-gui --bin Pandora-57xx --locked -- --smoke
+cargo run -p cal5700-gui --bin Pandora-Datron --locked -- --smoke
+cargo run -p cal5700-gui --bin Pandora-3458A --locked -- --smoke
 cargo build --release --locked -p cal5700-gui --bins
 ```
 
-Cargo writes the compiled release executables to `target/release/57xxCal`,
-`target/release/DatronCal`, and `target/release/3458aStudy` (`.exe` on Windows).
+Cargo writes the compiled release executables to `target/release/Pandora-57xx`,
+`target/release/Pandora-Datron`, and `target/release/Pandora-3458A` (`.exe` on Windows).
 
 ## Verification status
 
-Version 0.5.2 passes automated unit and integration tests covering positive
+Version 0.6.0 passes automated unit and integration tests covering positive
 allowlist write gates across both SCPI/HPL and unchained Datron R2D2 token
-parsers, out-of-band mid-burst Emergency `STBY` / `O0=` cancellation, VXI-11
-15-second post-relay timeout recovery, HP 3458A input-protection envelopes
-(`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC, `<= 1e8 V*Hz`, `<= 100 kHz`
-HV AC, `<= 1.05 A` direct current, `<= 10 V` external shunt burden), official
-`HP 3458A/HFL` (`2 ppm/year`) and automated `Fluke 5790A` ACV/ACI measurement
-drivers and uncertainty tables, Datron 4708 and 4808 single-token R2D2 framing,
-two-step HV `O1=` sequencing and `X0..X8` store verification, TCP port `10001`
-`READ?3` / `READ?1` THP environmental logging, `CAL_CHK` drift history,
-multi-meter DUT linearity sweeps (up to 8 HP 3458As, `±1σ` error bars, and
-full-page light-theme vector chart PDF reports), `1,000,000`-sample $O(N)$ burst
-rejection, parallel multi-3458A `ACAL` broadcast with all 253 `CAL? 1,1..253,1`
-constants selectable and browsable, salted `SHA-256` Web PIN authentication,
-Windows Service and Linux `systemd` unit generation, ISO/IEC 17025 As-Found /
-As-Returned vector PDF generation, and headless UI rendering across Dark and
-Light themes. Live bench runs require a compatible VISA runtime or
-Prologix/VXI-11 gateway; always verify a fresh backup in the Cal Data Vault
-before unlocking EEPROM/NVM adjustment on physical hardware.
+parsers, `CUR_POST IB5725` / `AUX` / `NORMAL` terminal selection with `CUR_POST?`
+readback verification, configurable `5730A` `CAL_SECURE` unlock and relock,
+Datron `V3=` firmware model verification and installed-option gating, standalone
+`suncalf` YAML CLI export with explicit signed scientific exponents and strict
+`u_ref` vs UUT limit separation, out-of-band mid-burst Emergency `STBY` / `O0=`
+cancellation, VXI-11 15-second post-relay timeout recovery, HP 3458A
+input-protection envelopes (`<= 1000 V DC`, `<= 700 V RMS` and `1000 V peak` AC,
+`<= 1e8 V*Hz`, `<= 100 kHz` HV AC, `<= 1.05 A` direct current, `<= 10 V` external
+shunt burden), official `HP 3458A/HFL` (`2 ppm/year`) and automated `Fluke 5790A`
+ACV/ACI measurement drivers and uncertainty tables, Datron 4708 and 4808
+single-token R2D2 framing, two-step HV `O1=` sequencing and `X0..X8` store
+verification, TCP port `10001` `READ?3` / `READ?1` THP environmental logging,
+`CAL_CHK` drift history, multi-meter DUT linearity sweeps (up to 8 HP 3458As,
+`±1σ` error bars, and full-page light-theme vector chart PDF reports),
+`1,000,000`-sample $O(N)$ burst rejection, parallel multi-3458A `ACAL` broadcast
+with all 253 `CAL? 1,1..253,1` constants selectable and browsable, salted
+`SHA-256` Web PIN authentication, Windows Service and Linux `systemd` unit
+generation, ISO/IEC 17025 As-Found / As-Returned vector PDF generation, and
+headless UI rendering across Dark and Light themes. Live bench runs require a
+compatible VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup
+in the Cal Data Vault before unlocking EEPROM/NVM adjustment on physical
+hardware.
 
 ## Project policies
 

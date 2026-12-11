@@ -1,11 +1,13 @@
 # Fluke 5700A / 5720A / 5730A and HP 3458A Calibration Procedures
 
+For model-specific manual sections and the documented difference between verification, adjustment and a persistent write, see the [calibrator calibration reference](docs/commands/calibrator-calibration-reference.md). This document describes application workflows. Bench validation is recorded separately by model, firmware and installed options.
+
 Summary of the calibration sequence and GPIB command rules implemented in
-`57xxCal` (`cal5700`), following Chapter 3 of the Fluke 5700A/5720A Series II
+`Pandora - 5700A / 5720A / 5730A Metrology` (`Pandora-57xx`), following Chapter 3 of the Fluke 5700A/5720A Series II
 Service Manual (June 1996) and HP / Keysight 3458A transfer practices. For
 step-by-step binding-post wiring diagrams across every phase and harness option,
 see [docs/WIRING-AND-PROCEDURES-HELP.md](docs/WIRING-AND-PROCEDURES-HELP.md) (or
-click `Help & Wiring` inside `57xxCal`).
+click `Help & Wiring` inside `Pandora-57xx`).
 
 ## 1. Calibration order
 
@@ -44,9 +46,9 @@ flowchart TD
    the case-sensitive password `I_am_expert_PPM` in `Adjustment Unlock` (the UI
    masks this field and does not hint the password on screen).
 
-### Operation modes in `57xxCal`
+### Operation modes in `Pandora-57xx`
 
-`57xxCal` groups these procedures under five selectable `Operation mode` options:
+`Pandora-57xx` groups these procedures under five selectable `Operation mode` options:
 
 | Operation mode | Scope | NVM writes |
 | :--- | :--- | :--- |
@@ -60,8 +62,8 @@ flowchart TD
 
 - Interval: every 30 days and prior to verification or range adjustment.
 - Connections: disconnect all test leads from the front binding posts.
-- Sequence: set the rear `CALIBRATION` switch to `ENABLE` (or `CAL_SECURE OFF`
-  on 5730A), send `STBY`, send `CAL_TEMP <ambient_C>`, then execute `CAL_ZERO`
+- Sequence: set the rear `CALIBRATION` switch to `ENABLE` (or `CAL_SECURE OFF, <passcode>`
+  verified via `CAL_SECURE?` on 5730A), send `STBY`, send `CAL_TEMP <ambient_C>`, then execute `CAL_ZERO`
   and poll `CALDONE?` / `*OPC?` to completion.
 
 ### Phase 2: External artifact calibration
@@ -86,7 +88,7 @@ Requires traceable `10 V` (`Fluke 732B`), `10 kΩ` (`Fluke 742A-10k`), and `1 Ω
   feedthrough into `SENSE HI/LO`.
 - Wideband flatness (`CAL_WBFLAT`): 2-year interval using an AC thermal
   transfer standard across frequency points.
-- 5725A amplifier: calibrated via `BOOST` / `BCALSTORE` when attached.
+- 5725A amplifier: use the amplifier-specific calibration and verification method in Section 5 of the 5725A Instruction Manual. `Pandora-57xx` selects `CUR_POST IB5725` for amplifier current ranges (`> 2.2 A`) and verifies `CUR_POST?` readback before energizing.
 
 ### Phase 4: Closed-loop range adjustment (`CAL_RNG`) with HP 3458A
 

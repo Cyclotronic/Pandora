@@ -1,4 +1,4 @@
-# Contributing to cal5700
+# Contributing to Pandora
 
 Issues and focused pull requests are welcome. Changes to instrument commands,
 settling times, or calibration workflows must distinguish published manual
@@ -12,8 +12,9 @@ Run the same checks as CI before opening a pull request:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p cal5700-gui --bin 57xxCal --locked -- --smoke
-cargo run -p cal5700-gui --bin 3458aStudy --locked -- --smoke
+cargo run -p cal5700-gui --bin Pandora-57xx --locked -- --smoke
+cargo run -p cal5700-gui --bin Pandora-Datron --locked -- --smoke
+cargo run -p cal5700-gui --bin Pandora-3458A --locked -- --smoke
 cargo build --release --locked -p cal5700-gui --bins
 ```
 

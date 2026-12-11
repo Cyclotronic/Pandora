@@ -1009,7 +1009,10 @@ impl Cal5700App {
                 }
                 self.push_log(
                     LogLevel::Info,
-                    "Archived prior run points and started a fresh 57xxCal session.".into(),
+                    format!(
+                        "Archived prior run points and started a fresh {} session.",
+                        self.flavor.display_name()
+                    ),
                 );
             }
         }
@@ -1241,6 +1244,12 @@ impl Cal5700App {
             cal72_monitor: Some(self.build_cal72_config()),
             web_security: self.web_security.clone(),
             cable_harness: self.config.cable_harness,
+            datron_opt_20_acv: self.config.datron_opt_20_acv,
+            datron_opt_30_hv_1000v: self.config.datron_opt_30_hv_1000v,
+            datron_opt_40_current: self.config.datron_opt_40_current,
+            datron_opt_50_resistance: self.config.datron_opt_50_resistance,
+            datron_opt_60_current_10a: self.config.datron_opt_60_current_10a,
+            datron_opt_70_wideband: self.config.datron_opt_70_wideband,
         }
     }
 
@@ -1374,6 +1383,12 @@ impl Cal5700App {
                 }
             }
             self.config.cable_harness = snap.cable_harness;
+            self.config.datron_opt_20_acv = snap.datron_opt_20_acv;
+            self.config.datron_opt_30_hv_1000v = snap.datron_opt_30_hv_1000v;
+            self.config.datron_opt_40_current = snap.datron_opt_40_current;
+            self.config.datron_opt_50_resistance = snap.datron_opt_50_resistance;
+            self.config.datron_opt_60_current_10a = snap.datron_opt_60_current_10a;
+            self.config.datron_opt_70_wideband = snap.datron_opt_70_wideband;
             self.sync_config_from_forms();
         }
         self.profiles_store = store;
@@ -1472,7 +1487,7 @@ impl Cal5700App {
         if self.profiles_store.save_to(&path).is_err() {
             if let Some(appdata) = std::env::var_os("APPDATA") {
                 let fallback = PathBuf::from(appdata)
-                    .join("cal5700")
+                    .join("Pandora")
                     .join(self.flavor.default_store_filename());
                 if self.profiles_store.save_to(&fallback).is_ok() {
                     self.profiles_path = Some(fallback);
@@ -1826,7 +1841,8 @@ impl Cal5700App {
         );
         let _ = writeln!(
             buf,
-            "{} Diagnostic & I/O Stream Log",
+            "{} [{}] Diagnostic & I/O Stream Log",
+            self.flavor.display_name(),
             self.flavor.bin_name()
         );
         let _ = writeln!(
@@ -4779,7 +4795,9 @@ mod tests {
             .expect("save diagnostic log file");
         assert!(saved_path.exists());
         let text = std::fs::read_to_string(&saved_path).expect("read diagnostic log");
-        assert!(text.contains("57xxCal Diagnostic & I/O Stream Log"));
+        assert!(text.contains(
+            "Pandora - 5700A / 5720A / 5730A Metrology [Pandora-57xx] Diagnostic & I/O Stream Log"
+        ));
         assert!(text.contains("Artifact adjustment for 3458A"));
         assert!(text.contains("[Activity & Fault Log"));
         assert!(text.contains("[I/O Stream Log"));

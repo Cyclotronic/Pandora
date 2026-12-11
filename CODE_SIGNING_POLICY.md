@@ -2,7 +2,7 @@
 
 ## Current status
 
-`57xxCal` and `3458aStudy` release binaries published from `cal5700` are
+`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` release binaries published from `Pandora` are
 currently unsigned. Windows may show an Unknown Publisher or Microsoft Defender
 SmartScreen warning on first run.
 
@@ -10,13 +10,15 @@ Verify downloads against the SHA-256 checksum published alongside each release
 asset:
 
 ```powershell
-Get-FileHash 57xxCal-windows-amd64.exe -Algorithm SHA256
-Get-FileHash 3458aStudy-windows-amd64.exe -Algorithm SHA256
+Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
+Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
+Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
 ```
 
 ```sh
-sha256sum -c 57xxCal-linux-amd64.sha256
-sha256sum -c 3458aStudy-linux-amd64.sha256
+sha256sum -c Pandora-57xx-linux-amd64.sha256
+sha256sum -c Pandora-Datron-linux-amd64.sha256
+sha256sum -c Pandora-3458A-linux-amd64.sha256
 ```
 
 If you prefer not to run an unsigned binary, build from source with the same
@@ -48,10 +50,10 @@ are never uploaded from a developer machine:
 
 ## Future signing
 
-If `cal5700` is accepted into an open-source code-signing program such as the
+If `Pandora` is accepted into an open-source code-signing program such as the
 SignPath Foundation, this policy will be updated to name the verified publisher.
-Until this document states otherwise, treat any purportedly signed `57xxCal` or
-`3458aStudy` binary as not originating from this project.
+Until this document states otherwise, treat any purportedly signed `Pandora`
+binary as not originating from this project.
 
 ## Reporting
 

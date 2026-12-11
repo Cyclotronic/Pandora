@@ -1133,32 +1133,145 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     }
 }
 
-/// Datron lead setups as written steps. The wiring diagrams are drawn for the Fluke 57xx only.
-fn show_datron_lead_help(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+/// Structured Datron 4708 / 4808 help & model reference inside `Help & Wiring`.
+fn show_datron_lead_help(
+    app: &mut Cal5700App,
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    pal: &Palette,
+) {
     use cal5700_core::datron_specs::DatronLeadSetup;
-    for setup in [
-        DatronLeadSetup::Rs1KelvinSense,
-        DatronLeadSetup::Rs2HighVoltage,
-        DatronLeadSetup::Rs3CurrentTerminals,
-    ] {
-        ui.label(
-            RichText::new(setup.operator_prompt())
-                .size(14.0)
-                .color(pal.text_primary),
-        );
-        ui.add_space(6.0);
-    }
-    ui.label(
-        RichText::new("There are no wiring diagrams for the Datron 4708 / 4808 yet.")
-            .color(pal.text_secondary),
-    );
+    use cal5700_core::protocol::CalibratorFamily;
+
+    let cur_tab = app.wiring_guide_tab.min(4);
+    ui.horizontal_wrapped(|ui| {
+        for (idx, lbl) in [
+            (0usize, "1. Selected Model (4708 vs 4808)"),
+            (1, "2. Lead Setups (RS1 / RS2 / RS3)"),
+            (2, "3. R2D2 IEEE-488 & HV Rules"),
+            (3, "4. Sec. 7 Verify & Sec. 8 Autocal"),
+            (4, "5. Options & Model 4600"),
+        ] {
+            if ui.selectable_label(cur_tab == idx, lbl).clicked() {
+                app.wiring_guide_tab = idx;
+            }
+        }
+    });
+    ui.add_space(8.0);
+
+    Frame::NONE
+        .fill(pal.card_alt_bg)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match cur_tab {
+                0 => {
+                    let is_4708 = app.config.calibrator_family == CalibratorFamily::Datron4708;
+                    ui.label(
+                        RichText::new(format!(
+                            "Active Selection: {}",
+                            app.config.calibrator_family.label()
+                        ))
+                        .strong()
+                        .size(15.0)
+                        .color(pal.good),
+                    );
+                    ui.add_space(4.0);
+                    let lines: &[&str] = if is_4708 {
+                        &[
+                            "• MANUAL SOURCES: Datron 4708 User's Handbook (Section 5 IEEE-488, Sections 6-8 Specifications, Verification & Routine Calibration) and Calibration & Servicing Handbook Parts 1-2.",
+                            "• FIRMWARE IDENTITY (V3=): Known 4708 firmware strings report part 890077 (queried safely via V3= without ever sending SCPI *IDN?). Verify agreement between selected model and physical chassis before Section 8 writes.",
+                            "• RANGE COVERAGE: DCV 100 uV..1000 V (Opt 10), ACV 1 mV..1000 V (Opt 20), DCI/ACI 100 uA..1 A and Cardinal Resistance 10 Ohm..100 MOhm (bundled together in physical Option 30 on the 4708).",
+                            "• SENSE RULES: Local 2W sense (S0=) is mandatory on R1..R4 (<= 100 mV) and all current ranges (F2/F3); Remote 4W sense (S1=) applies to 1 V..1000 V (R5..R8) and cardinal resistance (F4).",
+                        ]
+                    } else {
+                        &[
+                            "• MANUAL SOURCES: Wavetek 4800A/4805/4808 User's Handbook PN 850267 (347-page Issue 4.3 scan with Sections 6.3, 7 & 8), 4808 Specifications Sheet, and 4808 Maintenance Handbook (Section 1.2 remote adjustment, Sections 1.3-1.5 pre-calibration).",
+                            "• FIRMWARE IDENTITY (V3=): Known 4808 firmware strings report 890088 or 890198 (queried via V3=, never *IDN?). V3= does not report fitted hardware options; verify installed option checkboxes in '2. Calibrate & Verify'.",
+                            "• LOW DCV RANGES & DIGITS: Includes R1 = 100 uV (4.5 digits, S0=), R2 = 1 mV (5.5 digits, S0=), R3 = 10 mV (6.5 digits, S0=), and R4..R8 = 100 mV..1000 V (7.5 digits). INL sweeps truncate programmed setpoints to exact range digits.",
+                            "• SPOT FREQUENCIES & STORES: Spot frequencies T1..T5 (recalled via V4..V8) apply to the 4808; X0..X8 read active calibration constants/stamp and X9 recalls calibration store selection (LATEST vs SHADOW).",
+                        ]
+                    };
+                    for line in lines {
+                        ui.label(RichText::new(*line).size(13.2).color(pal.text_primary));
+                        ui.add_space(5.0);
+                    }
+                }
+                1 => {
+                    for setup in [
+                        DatronLeadSetup::Rs1KelvinSense,
+                        DatronLeadSetup::Rs2HighVoltage,
+                        DatronLeadSetup::Rs3CurrentTerminals,
+                    ] {
+                        ui.label(
+                            RichText::new(setup.operator_prompt())
+                                .size(13.4)
+                                .color(pal.text_primary),
+                        );
+                        ui.add_space(6.0);
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Note: Wiring SVG diagrams depict Fluke 57xx post geometry and are omitted on Datron safety gates; follow the written terminal steps above.",
+                        )
+                        .size(12.5)
+                        .color(pal.text_secondary),
+                    );
+                }
+                2 => {
+                    for line in [
+                        "• NEVER SEND SCPI (*IDN?, *RST, *CLS, *OPC?): Any unrecognized character sets STB bit 7 (0x80), sounds the warning tone, and causes the entire command string to be ignored.",
+                        "• FIXED EXECUTION ORDER: Regardless of token order in a string, the instrument executes K -> L -> Q -> W -> I -> O0 -> G -> D -> F -> R -> M -> A -> S -> H -> T -> O1 -> C -> P -> U -> V -> X.",
+                        "• TWO-STEP HIGH VOLTAGE (> 110 V DC or > 75 V RMS AC): Program Function + Range + Value in standby first (e.g. O0=, F0=, R8=, M+1000.000=), wait the 3 s D0 safety delay, then send O1= separately with >= 15 s gateway timeout.",
+                        "• POST-RUN SAFE RESET: At run completion or local release, Pandora sends O0=, F0=, R5=, S0=, G0=, M+0.000000= and verifies standby via V2=.",
+                    ] {
+                        ui.label(RichText::new(line).size(13.2).color(pal.text_primary));
+                        ui.add_space(5.0);
+                    }
+                }
+                3 => {
+                    for line in [
+                        "• SECTION 7 VERIFICATION: Read-only verification runs never execute automatic X0..X8 store dumps and never switch the 3458A function mid-run. Cardinal resistance true values are read directly via V0=.",
+                        "• SECTION 8 AUTOCALIBRATION: Requires the rear RUN / CALIBRATION ENABLE keyswitch in ENABLE, verified V3= model agreement, and explicit adjustment unlock. Captures X0..X8 SHA-256 backups in '5. Service & Backups' before W1= / C0..C5= / I<16 chars>=.",
+                        "• INTERVAL QUERIES: P0..P2 and U0..U5 report 24 h, 90 d, and 1 yr tolerances/limits; 4808 specs separate relative-to-standards performance from external standard uncertainty.",
+                    ] {
+                        ui.label(RichText::new(line).size(13.2).color(pal.text_primary));
+                        ui.add_space(5.0);
+                    }
+                }
+                _ => {
+                    for line in [
+                        "• 4808 OPTIONS: Opt 10 (DCV <= 200 V), Opt 20 (ACV <= 200 V), Opt 30 (extends installed V options to 1000 V), Opt 40 (DCI/ACI <= 2 A), Opt 50 (Cardinal Ohms 10 Ohm..100 MOhm), Opt 60 (Model 4600 10 A transconductance, depends on Opt 40), Opt 70 (10 Hz..30 MHz Wideband, depends on Opt 20).",
+                        "• 4708 OPTIONS: Opt 10 (DCV 100 uV..1000 V), Opt 20 (ACV 1 mV..1000 V), physical Opt 30 (DCI/ACI 100 uA..1 A + Resistance 10 Ohm..100 MOhm).",
+                        "• DATRON 4600 AMPLIFIER: Controlled by the host calibrator over IEEE-488 in slave mode; Section 5 of the 4600 Service Manual distinguishes solo vs slave calibration.",
+                    ] {
+                        ui.label(RichText::new(line).size(13.2).color(pal.text_primary));
+                        ui.add_space(5.0);
+                    }
+                }
+            }
+        });
+
     ui.add_space(12.0);
-    if ui
-        .add_sized([100.0, 36.0], egui::Button::new("Close"))
-        .clicked()
-    {
-        app.wiring_guide_modal_open = false;
-    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_sized(
+                [235.0, 36.0],
+                egui::Button::new("Open Printable View in Browser ↗"),
+            )
+            .clicked()
+        {
+            app.open_printable_help_in_browser(ctx, "#models");
+        }
+        if ui
+            .add_sized([100.0, 36.0], egui::Button::new("Close"))
+            .clicked()
+        {
+            app.wiring_guide_modal_open = false;
+        }
+    });
 }
 
 impl Modals {
@@ -1230,13 +1343,14 @@ impl Modals {
                     ui.add_space(6.0);
 
                     if app.flavor == AppFlavor::Datron4708 {
-                        show_datron_lead_help(app, ui, pal);
+                        show_datron_lead_help(app, ctx, ui, pal);
                         return;
                     }
 
                     ui.horizontal_wrapped(|ui| {
                         for (idx, lbl) in [
                             (0usize, "Overview"),
+                            (12, "Model & Standards"),
                             (1, "2W DCV Shielded"),
                             (2, "HV > 200 Vpk"),
                             (3, "4W Ohms Dual-Shield"),
@@ -1254,6 +1368,92 @@ impl Modals {
                     });
                     ui.add_space(8.0);
 
+                    if app.wiring_guide_tab == 12 {
+                        use cal5700_core::protocol::CalibratorFamily;
+                        Frame::NONE
+                            .fill(pal.card_alt_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(14, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(help_w - 30.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Selected Calibrator Profile: {}",
+                                        app.config.calibrator_family.label()
+                                    ))
+                                    .strong()
+                                    .size(15.0)
+                                    .color(pal.good),
+                                );
+                                ui.add_space(4.0);
+                                let model_notes: &[&str] = match app.config.calibrator_family {
+                                    CalibratorFamily::Fluke5700A => &[
+                                        "• SERIES I vs SERIES II MANUALS: Series II units follow Operators Manual PN 601622, Remote Guide PN 601655, and Service Manual PN 601630 Rev. 2 Ch. 3. Original Series I hardware uses Service Manual PN 791996 Rev. 9 Ch. 3.",
+                                        "• ARTIFACT CALIBRATION (TABLE 3-1): Uses 10 V (<= 1.5 ppm), 1 Ohm (<= 10 ppm), and 10 kOhm (<= 4 ppm) standards (CAL_ZERO -> CAL_REF -> CAL_ADJ -> CAL_RPT? CHECK -> CAL_STORE). CAL_STORE swaps the A/B EEPROM bank and resets TW1..TW60 to 1.0.",
+                                        "• ZERO & SENSE RULES: RANGELCK zero checks run across all 6 DCV and 5 DCI ranges plus 2W/4W resistance shorts. EXTSENSE OFF disconnects sense internally on DCV > 200 V and is mandatory before 100 MOhm (fault 835).",
+                                    ],
+                                    CalibratorFamily::Fluke5700Aep => &[
+                                        "• 5700A/EP UPGRADE PROFILE: Applies 5720A specification tiers per the Fluke 5700A/EP Upgrade Data Sheet and Extended Specifications PN 1268275 using the same 10 V, 1 Ohm, and 10 kOhm artifact chain.",
+                                        "• POSITIVE UPGRADE EVIDENCE: Because 5700A and 5700A/EP share chassis/serial lineage, confirm physical EP upgrade documentation and calibration records before grading against 5720A/EP limits.",
+                                        "• BANK & RANGE TRIM ORDER: Run Artifact Adjustment (CAL_STORE) before closed-loop Range Adjustment (CAL_RNG STORE), and capture an explicit Vault backup in '5. Service & Backups' first.",
+                                    ],
+                                    CalibratorFamily::Fluke5730A => &[
+                                        "• 5730A MANUALS & EMULATION: Follows 5730A Operators Manual Ch. 5-7 (Table 6-5) and 5730A Service Manual + Wideband supplement. Verify legacy 5700A/5720A *IDN? emulation is accounted for before applying limits.",
+                                        "• ELECTRONIC CALIBRATION SECURITY (CAL_SECURE): Persistent calibration operations query CAL_SECURE?, unlock via CAL_SECURE OFF, <passcode> using the unit passcode entered in '2. Calibrate & Verify', verify CAL_SECURE? = 0, and relock via CAL_SECURE ON.",
+                                        "• 5725A & 5790A/5790B STANDARDS: Routes 5725A current via CUR_POST IB5725 (verified via CUR_POST?). Supports HP 3458A (Std/Opt 002/HFL) and Fluke 5790A transfer workflows (5790B requires separate profile validation).",
+                                    ],
+                                    _ => &[
+                                        "• 5720A SERIES II MANUALS: Follows Operators Manual PN 601622 Ch. 5, Remote Guide PN 601655, Service Manual PN 601630 Rev. 2 Ch. 3 model-specific 5720A tables, and Extended Specifications PN 1268275.",
+                                        "• HARDWARE STATUS & FAULT FIFO: ISR? bit 0 = OPER, bit 1 = EXTGUARD, bit 2 = EXTSENSE, bit 12 (0x1000) = SETTLED; FAULT? drains the 16-slot FIFO (700 on overflow); rear switch in NORMAL raises fault 845 on store.",
+                                        "• SAFE IDLE & RANGELCK ZEROS: Every run includes RANGELCK ON zero verification on DCV/DCI ranges plus 2W/4W resistance shorts, and resets to OUT 0 V, 0 HZ; EXTSENSE OFF; EXTGUARD OFF; STBY at completion.",
+                                    ],
+                                };
+                                for line in model_notes {
+                                    ui.label(RichText::new(*line).size(13.0).color(pal.text_primary));
+                                    ui.add_space(4.0);
+                                }
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Amplifiers, Transfer Standards & SunCAL Boundary")
+                                        .strong()
+                                        .size(14.2)
+                                        .color(pal.accent_fg()),
+                                );
+                                ui.add_space(4.0);
+                                for line in [
+                                    "• FLUKE 5725A AMPLIFIER: Selects CUR_POST IB5725 and confirms CUR_POST? readback before energized current steps (5725A Instruction Manual Sec. 2, 3, 5).",
+                                    "• FLUKE 5790A AC STANDARD: Locks RANGE 1000; EXTGUARD OFF immediately on connect, run completion, and local release to protect the thermal sensor; sends *IDN? and *OPT? as sole IAD queries; refreshes EXTGUARD OFF; EXTGUARD ON above 220 V; reads UNCERT? and AC frequency.",
+                                    "• FLUKE 752A / 732B / 742A / A40B: Complete 752A bridge balance before 10:1 (100 V) and 100:1 (1000 V) DCV division; leave 57xx OUTPUT HI/LO open on 732B 10 V CAL_REF (SENSE + V-GUARD only); use 4W Kelvin + case guard on 742A; match A40B shunt to current/frequency.",
+                                    "• SANDIA SUNCAL (suncalf CLI): Exports YAML with explicit signed scientific exponents and separated Type A + u_ref Type B terms, and invokes the unmodified external 'suncalf' CLI (PDF with Pandoc+LaTeX, or portable HTML).",
+                                ] {
+                                    ui.label(RichText::new(line).size(12.8).color(pal.text_primary));
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        ui.add_space(12.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_sized(
+                                    [235.0, 36.0],
+                                    egui::Button::new("Open Printable View in Browser ↗"),
+                                )
+                                .clicked()
+                            {
+                                app.open_printable_help_in_browser(ctx, "#models");
+                            }
+                            if ui
+                                .add_sized([100.0, 36.0], egui::Button::new("Close"))
+                                .clicked()
+                            {
+                                app.wiring_guide_modal_open = false;
+                            }
+                        });
+                        return;
+                    }
+
                     let (preview_group, notes): (WiringGroup, &[&str]) = match app.wiring_guide_tab {
                         1 => (
                             WiringGroup::DmmVoltageLeads,
@@ -1266,9 +1466,9 @@ impl Modals {
                         2 => (
                             WiringGroup::DmmHighVoltage2WireLeads,
                             &[
-                                "1. UNPLUG 3458A SENSE ABOVE 200 V PEAK: When 5700/5720A EXTSENSE is OFF, MFC SENSE HI is internally tied to OUTPUT HI.",
-                                "2. HP 3458A HI/LO SENSE and LO-to-GUARD are rated <= 200 V peak (350 V peak non-destructive), whereas INPUT HI/LO is rated 1000 V DC / 700 V RMS AC.",
-                                "3. Leave ONLY HV-rated leads from 57xx OUTPUT HI/LO -> 3458A INPUT HI/LO and set 3458A GUARD switch to TO LO.",
+                                "1. HIGH-VOLTAGE ACV (> 200 V PEAK) & 2W HV LEADS: HP 3458A HI/LO SENSE and LO-to-GUARD are rated <= 200 V peak (350 V peak non-destructive), whereas INPUT HI/LO is rated 1000 V DC / 700 V RMS AC.",
+                                "2. On DCV > 200 V, 57xx EXTSENSE OFF disconnects sense terminals internally; before ACV > 140 V RMS (> 200 V peak), unclip HI SENSE and LO SENSE at the 3458A.",
+                                "3. Verify HV-rated leads on 57xx OUTPUT HI/LO -> 3458A INPUT HI/LO and set the 3458A GUARD switch to TO LO.",
                             ],
                         ),
                         3 => (
@@ -1311,16 +1511,16 @@ impl Modals {
                             WiringGroup::DmmPentahose5Wire,
                             &[
                                 "1. 5-WIRE HARNESS: Connects OUT HI/LO -> INPUT HI/LO, SENSE HI/LO -> HI/LO SENSE, and AUX (I) -> AMPS (1A) simultaneously; GUARD unconnected, switch TO LO.",
-                                "2. Runs DCV <= 200 V, ACV <= 140 V RMS, OHM, and DCI/ACI <= 1.05 A without manual lead swaps; pauses in STBY before > 200 Vpk HV.",
-                                "3. Note: Unshielded 5-wire bundles exhibit higher settling/leakage on 10 MOhm..100 MOhm than the dedicated 2W Guarded High-Ohms setup (Tab 5).",
+                                "2. Runs DCV <= 1000 V (EXTSENSE OFF disconnects sense internally above 200 V DC), ACV <= 140 V RMS, OHM, and DCI/ACI <= 1.05 A continuously; pauses in STBY before > 140 V RMS AC.",
+                                "3. Note: Unshielded 5-wire bundles exhibit higher settling/leakage on 10 MOhm..100 MOhm than the dedicated 2W Guarded High-Ohms setup.",
                             ],
                         ),
                         8 => (
                             WiringGroup::DmmHexahose6Wire,
                             &[
                                 "1. 6-WIRE GUARDED HARNESS: Adds Wire 6 from 57xx V-GUARD (plus outer shield drain at MFC end) -> 3458A GUARD with 3458A GUARD switch OPEN.",
-                                "2. Reduces common-mode pickup and surface leakage across voltage, resistance, and <= 1.05 A current ranges.",
-                                "3. Automatically pauses in verified STBY before any > 200 V peak step so you can unplug 3458A HI/LO SENSE.",
+                                "2. Reduces common-mode pickup and surface leakage across DCV <= 1000 V, ACV <= 140 V RMS, resistance, and <= 1.05 A current ranges.",
+                                "3. Automatically pauses in verified STBY before > 140 V RMS (> 200 V peak) AC steps so you can unplug 3458A HI/LO SENSE.",
                             ],
                         ),
                         9 => (
@@ -1434,13 +1634,13 @@ impl Modals {
                     });
                     ui.add_space(5.0);
                     ui.label(
-                        RichText::new("3458aStudy — Multi-Meter Stability, Parallel ACAL & Drift Reference")
+                        RichText::new("Pandora - 3458A Stability Lab: Multi-Meter ACAL, Tiers & Drift Reference")
                             .strong()
                             .size(18.0),
                     );
                     ui.add_space(6.0);
 
-                    let cur_tab = app.wiring_guide_tab.min(4);
+                    let cur_tab = app.wiring_guide_tab.min(5);
                     ui.horizontal_wrapped(|ui| {
                         for (idx, lbl) in [
                             (0usize, "1. Parallel Multi-Meter ACAL"),
@@ -1448,6 +1648,7 @@ impl Modals {
                             (2, "3. Plot Zooming & Strata"),
                             (3, "4. Log Import & Templates"),
                             (4, "5. Web URL & OS Services"),
+                            (5, "6. 3458A Tiers & HPL Protocol"),
                         ] {
                             if ui.selectable_label(cur_tab == idx, lbl).clicked() {
                                 app.wiring_guide_tab = idx;
@@ -1456,7 +1657,7 @@ impl Modals {
                     });
                     ui.add_space(8.0);
 
-                    let lines: &[&str] = match app.wiring_guide_tab.min(4) {
+                    let lines: &[&str] = match app.wiring_guide_tab.min(5) {
                         0 => &[
                             "• PARALLEL ACAL BROADCAST: When monitoring multiple 3458As, 3458aStudy sends 'INBUF ON; ACAL DCV' (or 'ACAL ALL') to ALL enabled meters first, waits the configured ACAL duration once in parallel, polls IEEE-488 STB bit 4 (Ready), and only then reads ERRSTR?, TEMP?, and all CAL? constants.",
                             "• FULL 253-CONSTANT CAPTURE: Every cycle records all 253 internal constants (CAL? 1,1 through CAL? 253,1) unconditionally to timestamped and rolling history .dsv files alongside the primary stability CSV.",
@@ -1477,9 +1678,14 @@ impl Modals {
                             "• SUPPORTED LOG FORMATS: Use 'Import 3458A Log v' in the top bar to load Ian Johnston WinGPIB CSVs, tin-/3458a_diag CSVs, xDevs X18 semicolon DSVs, 'xDevs legacy (do not use)' pipe-delimited DSVs, or TestController logs.",
                             "• FORMAT TEMPLATES: Click 'Import 3458A Log v -> Save Example Import Template' (or in '2. Meters & Schedule') to generate a ready-to-fill sample file in your CSV folder.",
                         ],
-                        _ => &[
+                        4 => &[
                             "• CLICKABLE WEB CONSOLE: By default the embedded Web UI listens on port 6380 with Control PIN '901' (0901 also accepted). Click the URL pill in the top bar or open '5. Web & OS Service' to switch between Localhost (127.0.0.1) and All IPs / LAN (0.0.0.0).",
-                            "• WINDOWS SERVICE & LINUX SYSTEMD: Open '5. Web & OS Service' in the left rail to install, start, stop, or uninstall 3458aStudy as a native Windows Service or Linux systemd unit, or export '3458astudy.service' / '3458aStudyService.ps1'.",
+                            "• WINDOWS SERVICE & LINUX SYSTEMD: Open '5. Web & OS Service' in the left rail to install, start, stop, or uninstall the 3458A Stability Lab as a native Windows Service or Linux systemd unit.",
+                        ],
+                        _ => &[
+                            "• 3458A REFERENCE TIERS: Supports Standard A9 (8 ppm/yr), Option 002 (4 ppm/yr), and Fluke 3458A/HFL (PN 1281487, 2 ppm/yr; 2.1 ppm + 0.05 ppm 90-day / 3.0 ppm + 0.05 ppm 1-year at 10 V DC).",
+                            "• HPL PROTOCOL & ROM CONSTANTS: Speaks native HPL (ID?, ERRSTR?, TARM SGL, END ALWAYS — never SCPI *IDN?). Logs CAL? 175 (ACAL DCV temp), CAL? 176 (ACAL OHMS temp, 900 s timeout), CAL? 177 (ACAL ACV temp), CAL? 87 (OCOMP gain), and evaluates CAL? 72 against ROM bounds 0.96..1.04.",
+                            "• U132 NVRAM BACKUP (MREAD): Extracts the 68000 upper data bus byte ((word >> 8) & 0xFF) when backing up calibration RAM, and polls TCP port 10001 THP sensors (READ?3 / READ?1) alongside every cycle.",
                         ],
                     };
 

@@ -677,7 +677,7 @@ impl ConfigModal {
 
         let mut open = app.about_modal_open;
         let mut close_now = false;
-        let win_title = format!("About {} & Software Updates", app.flavor.bin_name());
+        let win_title = format!("About {} & Software Updates", app.flavor.display_name());
 
         const ABOUT_W: f32 = 660.0;
         let win_resp = egui::Window::new(win_title)
@@ -692,9 +692,9 @@ impl ConfigModal {
             .show(ctx, |ui| {
                 ui.set_min_width(ABOUT_W);
                 ui.set_max_width(ABOUT_W);
-                ui.heading("Uncertainty Engine & Sandia Suncal Attribution");
-                ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively under the MIT license, with .yaml model export compatible with Sandia Suncal (https://pypi.org/project/suncal/, https://github.com/SandiaLabs/Suncal).");
-                ui.label("Sandia Suncal — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed under the GNU General Public License v3.0 (GPLv3). External YAML interoperability only; no GPLv3 code is linked into this MIT binary.");
+                ui.heading("Uncertainty Engine & Sandia SunCAL Attribution");
+                ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively in Rust under the MIT license, and exports standalone .yaml measurement projects for Sandia SunCAL (https://sandialabs.github.io/suncal/, https://pypi.org/project/suncal/).");
+                ui.label("Sandia SunCAL — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed separately under the GNU General Public License v3.0 (GPLv3). Pandora communicates strictly via local .yaml project files and unmodified external 'suncalf' CLI invocation; no SunCAL code, imports, or runtime patches are included in this MIT binary.");
                 ui.add_space(10.0);
 
                 // 1. Installed Build Identity Card
@@ -708,7 +708,7 @@ impl ConfigModal {
                         ui.horizontal_wrapped(|ui| {
                             draw_pill(
                                 ui,
-                                &format!("{} {}", app.flavor.bin_name(), APP_VERSION_TAG),
+                                &format!("{} {}", app.flavor.header_brand(), APP_VERSION_TAG),
                                 Color32::WHITE,
                                 pal.accent,
                             );

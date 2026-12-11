@@ -25,9 +25,7 @@ The Fluke 5790A extends `57xxCal` ACV verification to full `1,000 V` RMS (`10 Hz
 
 ### Coaxial & Guard Setup (with Fluke 5700A / 5720A / 5730A)
 
-1. Connect coaxial / low-thermal leads from `57xx OUTPUT HI/LO` to `5790A INPUT` (`<= 220 V`) or `5790A HV INPUT` (`> 220 V` up to `1,000 V`).
-2. Connect `57xx GROUND` to `5790A GUARD`.
-3. Configure calibrator terminals to `EXTSENSE OFF` and `EXTGUARD OFF`, and set `5790A EXT GUARD ON`.
+Use the model-specific AC voltage setup in the calibrator service manual and select the corresponding 5790A connector in software. The 5790A has `INPUT1` (Type N) and `INPUT2` (binding posts) for its main input ranges. Range, frequency and guard arrangement determine the applicable limits. The optional `WBND` connector and the `SHUNT` input have separate ratings. The service-test interconnect governs whether and where to link the instrument guards. [5790A Operators Manual, Chapters 2–4](https://media.fluke.com/8fcb7316-6e2e-4ef6-a1bf-b308016205d2_original%20file.pdf)
 
 ### Representative Accuracy Tiers (`±5 °C` of Cal Temp)
 
@@ -61,4 +59,4 @@ The Fluke 752A is a passive, self-calibrating resistive ratio divider used with 
 
 - Integration notes:
   - Enable `use_752a_hv_dcv` in `ExtendedStandardsConfig` (`OperationMode::ExtendedCalibration`) when scaling `100 V` and `1,000 V` DCV against a `10 V` null balance rather than direct 3458A `1000 V` range attenuation.
-  - Perform the built-in 752A bridge self-calibration before each HV DCV run.
+  - Use the 752A instruction manual's bridge balance and ratio check before verification. Retain the actual ratio or correction and the uncertainty of the full measurement chain. [752A Instruction Manual, Section 2](https://media.fluke.com/9a9c92e8-1a61-4d6e-b3ff-b10800c274d5_original%20file.pdf)
