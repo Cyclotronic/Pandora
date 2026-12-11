@@ -106,10 +106,24 @@ impl SharedWebSnapshot {
             bind_addr: app_flavor.default_web_bind().to_string(),
             ..Default::default()
         };
+        let cal_form = match app_flavor {
+            AppFlavor::Datron4708 => crate::app::EndpointFormState::default_datron(start_in_sim),
+            _ => crate::app::EndpointFormState::default_calibrator(start_in_sim),
+        };
+        let meter_form = crate::app::EndpointFormState::default_meter(start_in_sim);
+        let run_config = RunConfiguration {
+            calibrator_endpoint: cal_form.to_endpoint(),
+            meter_endpoint: meter_form.to_endpoint(),
+            calibrator_family: match app_flavor {
+                AppFlavor::Datron4708 => cal5700_core::CalibratorFamily::Datron4808,
+                _ => cal5700_core::CalibratorFamily::Fluke5720A,
+            },
+            ..RunConfiguration::default()
+        };
         Self {
             app_flavor,
             security,
-            run_config: RunConfiguration::default(),
+            run_config,
             calibrator_state: None,
             meter_state: None,
             phase_status: (None, "Ready".into(), 0.0, false),
@@ -439,8 +453,26 @@ pub fn run_headless_web_daemon_until_stop(
         }
         if let Some(ref snap) = store.last_session {
             guard.security = snap.web_security.clone();
-            guard.run_config.calibrator_endpoint = snap.calibrator.to_endpoint();
-            guard.run_config.meter_endpoint = snap.meter.to_endpoint();
+            if !start_in_sim {
+                guard.run_config.calibrator_endpoint = snap.calibrator.to_endpoint();
+                guard.run_config.meter_endpoint = snap.meter.to_endpoint();
+            }
+            if let Some(saved_fam) = snap.calibrator_family {
+                let fam_ok = match flavor {
+                    AppFlavor::Datron4708 => saved_fam.is_datron(),
+                    AppFlavor::Cal57xx => !saved_fam.is_datron(),
+                    AppFlavor::Study3458a => true,
+                };
+                if fam_ok {
+                    guard.run_config.calibrator_family = saved_fam;
+                }
+            }
+            guard.run_config.datron_opt_20_acv = snap.datron_opt_20_acv;
+            guard.run_config.datron_opt_30_hv_1000v = snap.datron_opt_30_hv_1000v;
+            guard.run_config.datron_opt_40_current = snap.datron_opt_40_current;
+            guard.run_config.datron_opt_50_resistance = snap.datron_opt_50_resistance;
+            guard.run_config.datron_opt_60_current_10a = snap.datron_opt_60_current_10a;
+            guard.run_config.datron_opt_70_wideband = snap.datron_opt_70_wideband;
             guard.run_config.meter_has_opt002 = snap.meter_has_opt002;
             if let Some(ref c72) = snap.cal72_monitor {
                 guard.cal72_config = c72.clone();

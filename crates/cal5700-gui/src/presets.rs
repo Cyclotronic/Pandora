@@ -8,7 +8,7 @@ use crate::AppFlavor;
 use cal5700_core::manual_specs::{CalInterval, Meter3458ARefTier};
 use cal5700_core::{
     protocol::Meter5790AInputChoice, Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig,
-    ExtendedStandardsConfig, OperationMode, WebSecurityConfig,
+    CalibratorFamily, ExtendedStandardsConfig, OperationMode, WebSecurityConfig,
 };
 use cal5700_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
@@ -153,6 +153,8 @@ pub struct LastSessionSnapshot {
     pub web_security: WebSecurityConfig,
     #[serde(default)]
     pub cable_harness: CableHarnessMode,
+    #[serde(default)]
+    pub calibrator_family: Option<CalibratorFamily>,
     #[serde(default = "default_datron_installed_opt")]
     pub datron_opt_20_acv: bool,
     #[serde(default = "default_datron_installed_opt")]
@@ -224,20 +226,35 @@ pub struct UserProfilesStore {
 
 impl UserProfilesStore {
     /// Seeds editable starter presets reflecting the two instruments' factory-default
-    /// GPIB addresses: Fluke 5700/5720/5730A `REM_ADDR = 4` and HP 3458A `ADDRESS 22`.
+    /// GPIB addresses: Fluke 5700/5720/5730A `REM_ADDR = 4` (or Datron 4708/4808 `PAD = 16`)
+    /// and HP 3458A `ADDRESS 22`.
     pub fn with_factory_defaults() -> Self {
-        let visa_cal = EndpointFormState::default_calibrator(false);
+        Self::with_factory_defaults_for_flavor(AppFlavor::Cal57xx)
+    }
+
+    pub fn with_factory_defaults_for_flavor(flavor: AppFlavor) -> Self {
+        let is_datron = flavor == AppFlavor::Datron4708;
+        let visa_cal = if is_datron {
+            EndpointFormState::default_datron(false)
+        } else {
+            EndpointFormState::default_calibrator(false)
+        };
         let visa_meter = EndpointFormState::default_meter(false);
 
-        let mut plx_cal = EndpointFormState::default_calibrator(false);
+        let mut plx_cal = if is_datron {
+            EndpointFormState::default_datron(false)
+        } else {
+            EndpointFormState::default_calibrator(false)
+        };
         plx_cal.backend_idx = 1;
         let mut plx_meter = EndpointFormState::default_meter(false);
         plx_meter.backend_idx = 1;
+        let pad_lbl = if is_datron { "16 & 22" } else { "4 & 22" };
 
         Self {
             bench_presets: vec![
                 SavedBenchPreset {
-                    name: "Host VISA (Factory PAD 4 & 22)".into(),
+                    name: format!("Host VISA (Factory PAD {pad_lbl})"),
                     calibrator: visa_cal,
                     meter: visa_meter,
                     meter_has_opt002: false,
@@ -253,7 +270,7 @@ impl UserProfilesStore {
                     cable_harness: CableHarnessMode::IndividualLeads,
                 },
                 SavedBenchPreset {
-                    name: "Prologix TCP (Factory PAD 4 & 22)".into(),
+                    name: format!("Prologix TCP (Factory PAD {pad_lbl})"),
                     calibrator: plx_cal,
                     meter: plx_meter,
                     meter_has_opt002: false,
@@ -275,8 +292,12 @@ impl UserProfilesStore {
     }
 
     pub fn load_from(path: &Path) -> Self {
+        Self::load_from_for_flavor(path, AppFlavor::Cal57xx)
+    }
+
+    pub fn load_from_for_flavor(path: &Path, flavor: AppFlavor) -> Self {
         if !path.exists() {
-            return Self::with_factory_defaults();
+            return Self::with_factory_defaults_for_flavor(flavor);
         }
         match std::fs::read_to_string(path)
             .ok()
@@ -287,7 +308,7 @@ impl UserProfilesStore {
                 // Preserve any corrupt or hand-edited JSON before falling back to factory defaults
                 let bad = path.with_extension("json.corrupt");
                 let _ = std::fs::copy(path, &bad);
-                Self::with_factory_defaults()
+                Self::with_factory_defaults_for_flavor(flavor)
             }
         }
     }
@@ -297,16 +318,16 @@ impl UserProfilesStore {
     /// or `cal5700.local.json` in the same folder if present.
     pub fn load_for_flavor(path: &Path, flavor: AppFlavor) -> Self {
         if path.exists() {
-            return Self::load_from(path);
+            return Self::load_from_for_flavor(path, flavor);
         }
         if let Some(parent) = path.parent() {
             let legacy_flavor = parent.join(flavor.legacy_store_filename());
             if legacy_flavor.exists() {
-                return Self::load_from(&legacy_flavor);
+                return Self::load_from_for_flavor(&legacy_flavor, flavor);
             }
             let legacy = parent.join("cal5700.local.json");
             if legacy.exists() {
-                let mut migrated = Self::load_from(&legacy);
+                let mut migrated = Self::load_from_for_flavor(&legacy, flavor);
                 if flavor == AppFlavor::Study3458a {
                     if let Some(ref mut snap) = migrated.last_session {
                         let host = snap
@@ -327,7 +348,7 @@ impl UserProfilesStore {
                 return migrated;
             }
         }
-        Self::with_factory_defaults()
+        Self::with_factory_defaults_for_flavor(flavor)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {

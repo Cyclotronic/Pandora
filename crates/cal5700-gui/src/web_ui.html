@@ -1059,11 +1059,18 @@ function renderCalArea(main, st) {
       <div class="tbl-wrap"><table><thead><tr><th>UTC</th><th>Level</th><th>Message</th></tr></thead><tbody>${lRows}</tbody></table></div></div>`;
   }
 
+  const isDatronApp = st.app_flavor === 'datron4708';
+  const srcOfflineTitle = isDatronApp ? 'Datron / Wavetek 4708 / 4808' : 'Fluke 5700 / 5720 / 5730A';
+  const srcOnlineTitle = cs
+    ? ((String(cs.model || '').startsWith('Datron') || isDatronApp)
+        ? `${esc(String(cs.model || 'Datron'))} • FW ${esc(cs.firmware || '')}`
+        : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)}`)
+    : srcOfflineTitle;
   main.innerHTML = `
     <div class="bezel-grid">
       <div class="bezel">
         <div style="display:flex;justify-content:space-between">
-          <strong>${cs ? `Fluke ${cs.model} • SN ${esc(cs.serial)}` : 'Fluke 5700 / 5720 / 5730A'}</strong>
+          <strong>${srcOnlineTitle}</strong>
           <span class="chip ${cs ? (cs.operate?'chip-warn':'chip-good') : 'chip-muted'}">${cs ? (cs.operate?'OPERATE':'STANDBY') : 'OFFLINE'}</span>
         </div>
         <div class="bezel-digits-src mono">${cs ? `${cs.output_value.toPrecision(8)} ${esc(cs.output_unit)}` : 'Not Connected'}</div>

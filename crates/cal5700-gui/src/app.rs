@@ -548,8 +548,10 @@ impl Cal5700App {
     pub fn open_wiring_help_guide(&mut self, _ctx: &egui::Context, anchor: &str) {
         let key = anchor.trim().trim_start_matches('#').to_ascii_lowercase();
         self.wiring_guide_tab = match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                if key.contains("pentahose") {
+            AppFlavor::Cal57xx => {
+                if key.contains("model") {
+                    11
+                } else if key.contains("pentahose") {
                     7
                 } else if key.contains("hexahose") {
                     8
@@ -573,8 +575,23 @@ impl Cal5700App {
                     0 // Overview & Warm-Up
                 }
             }
+            AppFlavor::Datron4708 => {
+                if key.contains("opt") || key.contains("4600") {
+                    4
+                } else if key.contains("sec") || key.contains("cal") || key.contains("w1") {
+                    3
+                } else if key.contains("hv") || key.contains("r2d2") {
+                    2
+                } else if key.contains("rs") || key.contains("shunt") || key.contains("current") {
+                    1
+                } else {
+                    0 // 4708 vs 4808 Overview
+                }
+            }
             AppFlavor::Study3458a => {
-                if key.contains("golden") || key.contains("ltz") || key.contains("2x2") {
+                if key.contains("model") || key.contains("tier") || key.contains("hfl") {
+                    5
+                } else if key.contains("golden") || key.contains("ltz") || key.contains("2x2") {
                     1
                 } else if key.contains("zoom") || key.contains("strata") {
                     2
@@ -819,7 +836,10 @@ impl Cal5700App {
             gpib_scan_max_pad: 30,
             gpib_scan_probe_idn: true,
             gpib_scan_hits: Vec::new(),
-            gpib_scan_template_form: EndpointFormState::default_calibrator(start_in_sim),
+            gpib_scan_template_form: match flavor {
+                AppFlavor::Datron4708 => EndpointFormState::default_datron(start_in_sim),
+                _ => EndpointFormState::default_calibrator(start_in_sim),
+            },
             replay_file_path_text: String::new(),
             precheck_summary: None,
             console_target_is_meter: matches!(flavor, AppFlavor::Study3458a),
@@ -849,7 +869,7 @@ impl Cal5700App {
             vault_changed_only: true,
             activity_log: VecDeque::new(),
             last_saved_debug_log: None,
-            profiles_store: UserProfilesStore::with_factory_defaults(),
+            profiles_store: UserProfilesStore::with_factory_defaults_for_flavor(flavor),
             profiles_path: None,
             bench_preset_name_input: String::new(),
             workflow_preset_name_input: String::new(),
@@ -1244,6 +1264,7 @@ impl Cal5700App {
             cal72_monitor: Some(self.build_cal72_config()),
             web_security: self.web_security.clone(),
             cable_harness: self.config.cable_harness,
+            calibrator_family: Some(self.config.calibrator_family),
             datron_opt_20_acv: self.config.datron_opt_20_acv,
             datron_opt_30_hv_1000v: self.config.datron_opt_30_hv_1000v,
             datron_opt_40_current: self.config.datron_opt_40_current,
@@ -1383,6 +1404,16 @@ impl Cal5700App {
                 }
             }
             self.config.cable_harness = snap.cable_harness;
+            if let Some(saved_fam) = snap.calibrator_family {
+                let fam_matches_flavor = match self.flavor {
+                    AppFlavor::Datron4708 => saved_fam.is_datron(),
+                    AppFlavor::Cal57xx => !saved_fam.is_datron(),
+                    AppFlavor::Study3458a => true,
+                };
+                if fam_matches_flavor {
+                    self.config.calibrator_family = saved_fam;
+                }
+            }
             self.config.datron_opt_20_acv = snap.datron_opt_20_acv;
             self.config.datron_opt_30_hv_1000v = snap.datron_opt_30_hv_1000v;
             self.config.datron_opt_40_current = snap.datron_opt_40_current;
@@ -5081,5 +5112,86 @@ mod tests {
                 "CentralPanel jumped vertically at state_step={state_step}: idle={idle_rect:?} vs cur={cur_rect:?}"
             );
         }
+    }
+
+    #[test]
+    fn datron_flavor_defaults_presets_persistence_and_sim_connect_work() {
+        // 1. Physical defaults for Datron4708 use PAD 16 & Datron4808
+        let (dummy_ch, _, _) = EngineChannels::dummy();
+        let mut app_hw = Cal5700App::new_for_flavor(AppFlavor::Datron4708, dummy_ch, false);
+        assert_eq!(
+            app_hw.config.calibrator_family,
+            CalibratorFamily::Datron4808
+        );
+        assert_eq!(app_hw.cal_ep_form.visa_resource, "GPIB0::16::INSTR");
+        assert_eq!(app_hw.cal_ep_form.prologix_pad, 16);
+        assert_eq!(app_hw.cal_ep_form.sim_profile, "4808");
+        assert!(app_hw.profiles_store.bench_presets[0]
+            .name
+            .contains("PAD 16 & 22"));
+
+        // 2. Selecting Datron4708 & option flags round-trips through UserProfilesStore JSON
+        app_hw.config.calibrator_family = CalibratorFamily::Datron4708;
+        app_hw.config.datron_opt_60_current_10a = true;
+        app_hw.config.datron_opt_70_wideband = true;
+        let tmp_cfg = std::env::temp_dir().join("pandora_datron_roundtrip_test.local.json");
+        let _ = std::fs::remove_file(&tmp_cfg);
+        app_hw
+            .export_config_bundle(&tmp_cfg)
+            .expect("export Datron bundle");
+
+        let (dummy_ch2, _, _) = EngineChannels::dummy();
+        let mut app_restored = Cal5700App::new_for_flavor(AppFlavor::Datron4708, dummy_ch2, false);
+        app_restored
+            .import_config_bundle(&tmp_cfg)
+            .expect("import Datron bundle");
+        let _ = std::fs::remove_file(&tmp_cfg);
+        assert_eq!(
+            app_restored.config.calibrator_family,
+            CalibratorFamily::Datron4708
+        );
+        assert!(app_restored.config.datron_opt_60_current_10a);
+        assert!(app_restored.config.datron_opt_70_wideband);
+
+        // 3. SharedWebSnapshot::new(Datron4708, true) & live engine ConnectAndPoll succeed on SimDatron4808
+        let web_snap = SharedWebSnapshot::new(AppFlavor::Datron4708, true);
+        assert_eq!(
+            web_snap.run_config.calibrator_family,
+            CalibratorFamily::Datron4808
+        );
+        assert!(matches!(
+            web_snap.run_config.calibrator_endpoint,
+            EndpointConfig::Simulated { ref profile, pad: 16 } if profile == "4808"
+        ));
+
+        let live_ch = cal5700_core::spawn_engine();
+        let mut app_sim = Cal5700App::new_for_flavor(AppFlavor::Datron4708, live_ch, true);
+        app_sim.sync_config_from_forms();
+        app_sim
+            .channels
+            .cmd_tx
+            .send(EngineCommand::ConnectAndPoll {
+                config: app_sim.config.clone(),
+            })
+            .expect("send ConnectAndPoll");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(ev)) = app_sim
+                .channels
+                .recv_event_timeout(std::time::Duration::from_millis(50))
+            {
+                app_sim.handle_event(ev);
+            }
+            if app_sim.calibrator_state.is_some() && app_sim.meter_state.is_some() {
+                break;
+            }
+        }
+        let _ = app_sim.channels.cmd_tx.send(EngineCommand::Shutdown);
+        let cs = app_sim
+            .calibrator_state
+            .expect("Datron SimBench calibrator_state populated");
+        assert_eq!(cs.model, cal5700_core::CalibratorModel::Datron4808);
+        assert!(app_sim.meter_state.is_some());
     }
 }

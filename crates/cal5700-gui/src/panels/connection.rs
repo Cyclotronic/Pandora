@@ -43,6 +43,7 @@ impl ConnectionPanel {
         id_prefix: &str,
         title: &str,
         subtitle: &str,
+        visa_hint: &str,
         connected_badge: Option<String>,
         form: &mut EndpointFormState,
         discovered_visa: &[DiscoveredResource],
@@ -103,7 +104,7 @@ impl ConnectionPanel {
                     ui.label(RichText::new("VISA Resource String").strong());
                     ui.add(
                         egui::TextEdit::singleline(&mut form.visa_resource)
-                            .hint_text("e.g. GPIB0::4::INSTR")
+                            .hint_text(visa_hint)
                             .desired_width(ui.available_width()),
                     );
                     if !discovered_visa.is_empty() {
@@ -245,10 +246,17 @@ impl ConnectionPanel {
                 let meter_form_before = app.meter_ep_form.clone();
                 let m5790a_form_before = app.meter_5790a_form.clone();
 
-                let cal_sub = if app.flavor == crate::AppFlavor::Datron4708 {
-                    "Datron / Wavetek 4708 or 4808 Multifunction Standard"
+                let is_datron = app.flavor == crate::AppFlavor::Datron4708;
+                let (cal_sub, cal_visa_hint) = if is_datron {
+                    (
+                        "Datron / Wavetek 4708 or 4808 Multifunction Standard",
+                        "e.g. GPIB0::16::INSTR",
+                    )
                 } else {
-                    "Fluke 5700A, 5720A, or 5730A (+ 5725A Amplifier)"
+                    (
+                        "Fluke 5700A, 5720A, or 5730A (+ 5725A Amplifier)",
+                        "e.g. GPIB0::4::INSTR",
+                    )
                 };
                 ui.columns(2, |cols| {
                     Self::show_endpoint_card(
@@ -257,6 +265,7 @@ impl ConnectionPanel {
                         "cal",
                         "1. Source Calibrator (UUT)",
                         cal_sub,
+                        cal_visa_hint,
                         cal_badge,
                         &mut app.cal_ep_form,
                         &app.discovered_visa,
@@ -268,6 +277,7 @@ impl ConnectionPanel {
                             "dmm",
                             "2. Reference Multimeter",
                             "HP / Agilent / Keysight 3458A (HPL Protocol)",
+                            "e.g. GPIB0::22::INSTR",
                             meter_badge,
                             &mut app.meter_ep_form,
                             &app.discovered_visa,
@@ -276,22 +286,25 @@ impl ConnectionPanel {
                 });
                 ui.add_space(10.0);
 
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut app.meter_5790a_enabled, RichText::new("3. Fluke 5790A AC Measurement Standard (Optional / Extended ACV & ACI)").strong());
-                });
-                if app.meter_5790a_enabled {
-                    ui.add_space(4.0);
-                    let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| format!("Connected • SN {}", s.serial));
-                    Self::show_endpoint_card(
-                        ui,
-                        pal,
-                        "dmm_5790a",
-                        "Fluke 5790A AC Measurement Standard",
-                        "Fluke 5790A AC Voltmeter (Secondary ACV/ACI Reference)",
-                        m5790a_badge,
-                        &mut app.meter_5790a_form,
-                        &app.discovered_visa,
-                    );
+                if !is_datron {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut app.meter_5790a_enabled, RichText::new("3. Fluke 5790A AC Measurement Standard (Optional / Extended ACV & ACI)").strong());
+                    });
+                    if app.meter_5790a_enabled {
+                        ui.add_space(4.0);
+                        let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| format!("Connected • SN {}", s.serial));
+                        Self::show_endpoint_card(
+                            ui,
+                            pal,
+                            "dmm_5790a",
+                            "Fluke 5790A AC Measurement Standard",
+                            "Fluke 5790A AC Voltmeter (Secondary ACV/ACI Reference)",
+                            "e.g. GPIB0::6::INSTR",
+                            m5790a_badge,
+                            &mut app.meter_5790a_form,
+                            &app.discovered_visa,
+                        );
+                    }
                 }
 
                 if app.cal_ep_form != cal_form_before {
@@ -451,9 +464,11 @@ impl ConnectionPanel {
                                     .suffix(" s"),
                             );
                             ui.label(
-                                RichText::new(
-                                    "Non-invasive read-only check (*IDN?, *OPT?, ISR?, ID?, TEMP?).",
-                                )
+                                RichText::new(if is_datron {
+                                    "Non-invasive read-only R2D2 check (K0L0Q2=, V3=, V2=, X8=, ID?, TEMP? — never sends *IDN?)."
+                                } else {
+                                    "Non-invasive read-only check (*IDN?, *OPT?, ISR?, ID?, TEMP?)."
+                                })
                                 .color(pal.text_muted),
                             );
                         }
@@ -494,13 +509,26 @@ impl ConnectionPanel {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Virtual Bench (Offline)").clicked() {
-                                app.cal_ep_form.backend_idx = 4;
-                                app.meter_ep_form.backend_idx = 4;
+                                app.cal_ep_form = if is_datron {
+                                    EndpointFormState::default_datron(true)
+                                } else {
+                                    EndpointFormState::default_calibrator(true)
+                                };
+                                app.meter_ep_form = EndpointFormState::default_meter(true);
                                 app.config.auto_confirm_gates_in_sim = true;
                                 app.sync_config_from_forms();
                             }
-                            if ui.button("Factory Defaults (4 & 22)").clicked() {
-                                app.cal_ep_form = EndpointFormState::default_calibrator(false);
+                            let factory_lbl = if is_datron {
+                                "Factory Defaults (16 & 22)"
+                            } else {
+                                "Factory Defaults (4 & 22)"
+                            };
+                            if ui.button(factory_lbl).clicked() {
+                                app.cal_ep_form = if is_datron {
+                                    EndpointFormState::default_datron(false)
+                                } else {
+                                    EndpointFormState::default_calibrator(false)
+                                };
                                 app.meter_ep_form = EndpointFormState::default_meter(false);
                                 app.sync_config_from_forms();
                             }
