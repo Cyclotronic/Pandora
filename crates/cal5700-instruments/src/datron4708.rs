@@ -877,6 +877,18 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         Ok(status)
     }
 
+    /// Resets the Datron 4708 / 4808 to safe post-run idle state (`0 V DC`, local sense `S0=`,
+    /// local guard `G0=`, output OFF `O0=`) using single unchained IEEE-488 R2D2 writes.
+    pub fn restore_safe_idle_state(&mut self) -> Result<DatronStatusWord, DatronError> {
+        let _ = self.write_single_r2d2("O0=");
+        let _ = self.write_single_r2d2("F0=");
+        let _ = self.write_single_r2d2("R5=");
+        let _ = self.write_single_r2d2("S0=");
+        let _ = self.write_single_r2d2("G0=");
+        let _ = self.write_single_r2d2("M+0.000000=");
+        self.standby()
+    }
+
     /// Safely in `O0` standby, selects `F4=`, `R2=` and queries `V0=` to detect whether
     /// `10 Ω..100 MΩ` map to `R2..R9` (`R2` ≈ `10 Ω`) or `R1..R8` (`R2` ≈ `100 Ω`).
     /// Never probes `R1` when `R2` already resolves the decade (avoiding timeouts on `R2..R9` 4808 units!).

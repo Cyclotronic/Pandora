@@ -329,6 +329,7 @@ pub struct Cal5700App {
     pub fn_dcv: bool,
     pub fn_acv: bool,
     pub fn_ohm: bool,
+    pub fn_ohm_2w: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
     pub shunt_enabled: bool,
@@ -342,6 +343,8 @@ pub struct Cal5700App {
     pub calibrator_state: Option<CalibratorLiveState>,
     pub meter_state: Option<Meter3458ALiveState>,
     pub meter_5790a_state: Option<Fluke5790ALiveState>,
+    pub active_meter_bezel_5790a: bool,
+    pub latest_measured_freq_hz: Option<f64>,
     pub calibrator_unknown_reason: Option<String>,
     pub aborted_banner: Option<(String, Option<PathBuf>)>,
     pub last_debug_bundle: Option<cal5700_core::SavedDebugBundle>,
@@ -397,6 +400,7 @@ pub struct Cal5700App {
     pub replay_file_path_text: String,
     pub precheck_summary: Option<(bool, Vec<String>)>,
     pub console_target_is_meter: bool,
+    pub console_cal_target_idx: usize,
     pub console_study_slot_idx: usize,
     pub console_custom_ep: EndpointFormState,
     pub console_query: String,
@@ -757,6 +761,7 @@ impl Cal5700App {
             fn_dcv: true,
             fn_acv: false,
             fn_ohm: true,
+            fn_ohm_2w: false,
             fn_dci: false,
             fn_aci: false,
             shunt_enabled: false,
@@ -768,6 +773,8 @@ impl Cal5700App {
             calibrator_state: None,
             meter_state: None,
             meter_5790a_state: None,
+            active_meter_bezel_5790a: false,
+            latest_measured_freq_hz: None,
             calibrator_unknown_reason: None,
             aborted_banner: None,
             last_debug_bundle: None,
@@ -816,6 +823,7 @@ impl Cal5700App {
             replay_file_path_text: String::new(),
             precheck_summary: None,
             console_target_is_meter: matches!(flavor, AppFlavor::Study3458a),
+            console_cal_target_idx: 0,
             console_study_slot_idx: 0,
             console_custom_ep: EndpointFormState::default_meter(start_in_sim),
             console_query: match flavor {
@@ -1196,6 +1204,13 @@ impl Cal5700App {
             raw_scientific_readout: self.raw_scientific_readout,
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
+            meter_5790a: self.meter_5790a_form.clone(),
+            meter_5790a_enabled: self.meter_5790a_enabled,
+            use_5790a_for_acv: self.config.use_5790a_for_acv,
+            use_5790a_for_aci: self.config.use_5790a_for_aci,
+            meter_5790a_input: self.config.meter_5790a_input,
+            meter_5790a_ext_guard: self.config.meter_5790a_ext_guard,
+            meter_5790a_hires: self.config.meter_5790a_hires,
             operation_mode: self.config.operation_mode,
             io_timeout_secs: self.config.io_timeout_secs.clamp(3, 120),
             extended_standards: self.config.extended_standards.clone(),
@@ -1213,6 +1228,7 @@ impl Cal5700App {
             fn_dcv: self.fn_dcv,
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
+            fn_ohm_2w: self.fn_ohm_2w,
             fn_dci: self.fn_dci,
             fn_aci: self.fn_aci,
             nplc: self.config.nplc,
@@ -1260,7 +1276,14 @@ impl Cal5700App {
             if !force_sim {
                 self.cal_ep_form = snap.calibrator.clone();
                 self.meter_ep_form = snap.meter.clone();
+                self.meter_5790a_form = snap.meter_5790a.clone();
             }
+            self.meter_5790a_enabled = snap.meter_5790a_enabled;
+            self.config.use_5790a_for_acv = snap.use_5790a_for_acv;
+            self.config.use_5790a_for_aci = snap.use_5790a_for_aci;
+            self.config.meter_5790a_input = snap.meter_5790a_input;
+            self.config.meter_5790a_ext_guard = snap.meter_5790a_ext_guard;
+            self.config.meter_5790a_hires = snap.meter_5790a_hires;
             self.apply_operation_mode(snap.operation_mode);
             self.config.io_timeout_secs = snap.io_timeout_secs.clamp(3, 120);
             self.config.extended_standards = snap.extended_standards.clone();
@@ -1285,6 +1308,7 @@ impl Cal5700App {
             self.fn_dcv = snap.fn_dcv;
             self.fn_acv = snap.fn_acv;
             self.fn_ohm = snap.fn_ohm;
+            self.fn_ohm_2w = snap.fn_ohm_2w;
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
             self.config.nplc = snap.nplc;
@@ -1541,8 +1565,14 @@ impl Cal5700App {
             fn_dcv: self.fn_dcv,
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
+            fn_ohm_2w: self.fn_ohm_2w,
             fn_dci: self.fn_dci,
             fn_aci: self.fn_aci,
+            use_5790a_for_acv: self.config.use_5790a_for_acv,
+            use_5790a_for_aci: self.config.use_5790a_for_aci,
+            meter_5790a_input: self.config.meter_5790a_input,
+            meter_5790a_ext_guard: self.config.meter_5790a_ext_guard,
+            meter_5790a_hires: self.config.meter_5790a_hires,
             perform_adjustment: self.config.perform_adjustment,
             nplc: self.config.nplc,
             readings_per_point: self.config.readings_per_point,
@@ -1576,8 +1606,17 @@ impl Cal5700App {
             self.fn_dcv = p.fn_dcv;
             self.fn_acv = p.fn_acv;
             self.fn_ohm = p.fn_ohm;
+            self.fn_ohm_2w = p.fn_ohm_2w;
             self.fn_dci = p.fn_dci;
             self.fn_aci = p.fn_aci;
+            self.config.use_5790a_for_acv = p.use_5790a_for_acv;
+            self.config.use_5790a_for_aci = p.use_5790a_for_aci;
+            self.config.meter_5790a_input = p.meter_5790a_input;
+            self.config.meter_5790a_ext_guard = p.meter_5790a_ext_guard;
+            self.config.meter_5790a_hires = p.meter_5790a_hires;
+            if p.use_5790a_for_acv || p.use_5790a_for_aci {
+                self.meter_5790a_enabled = true;
+            }
             self.config.perform_adjustment = p.perform_adjustment;
             self.config.nplc = p.nplc;
             self.config.readings_per_point = p.readings_per_point.clamp(1, 2000);
@@ -1705,6 +1744,9 @@ impl Cal5700App {
         }
         if self.fn_ohm {
             fns.push("OHM".to_string());
+        }
+        if self.fn_ohm_2w {
+            fns.push("OHM2W".to_string());
         }
         if self.fn_dci {
             fns.push("DCI".to_string());
@@ -2248,6 +2290,7 @@ impl Cal5700App {
                 error_ppm: ((v - 10.0) / 10.0) * 1e6,
                 spec_ppm: 3.3,
                 tur: Some(1.25),
+                measured_freq_hz: None,
                 meter_temp_c: Some(31.4),
                 env_temp_c: Some(23.08),
                 env_rh_pct: Some(44.2),
@@ -2267,6 +2310,7 @@ impl Cal5700App {
                 error_ppm: ((v - 10.0) / 10.0) * 1e6,
                 spec_ppm: 3.3,
                 tur: Some(1.25),
+                measured_freq_hz: None,
                 meter_temp_c: Some(31.4),
                 env_temp_c: Some(23.08),
                 env_rh_pct: Some(44.2),
@@ -2340,6 +2384,7 @@ impl Cal5700App {
                 nominal: post_uut_out,
                 unit: (*u).to_string(),
                 freq_hz: 0.0,
+                measured_freq_hz: None,
                 spec_ppm: *sp,
                 ref_uncert_ppm: Some(*ref_u),
                 tur,
@@ -4097,9 +4142,7 @@ impl Cal5700App {
                             ui.horizontal_wrapped(|ui| {
                                 if let Some(ref p) = path {
                                     if ui
-                                        .button(
-                                            RichText::new("Open Diagnostics Folder").size(12.0),
-                                        )
+                                        .button(RichText::new("Open Diagnostics Folder").size(12.0))
                                         .clicked()
                                     {
                                         Cal5700App::open_path_in_os_file_manager(p);
@@ -4126,57 +4169,6 @@ impl Cal5700App {
                                     self.aborted_banner = None;
                                 }
                             });
-                        });
-                    ui.add_space(8.0);
-                } else if self.campaign_paused {
-                    ui.add_space(4.0);
-                    Frame::NONE
-                        .fill(pal.weak.gamma_multiply(0.18))
-                        .stroke(Stroke::new(2.0_f32, pal.weak))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(16, 10))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new("⏸ PAUSED — current hardware point completed; click RESUME to continue")
-                                        .size(15.0)
-                                        .strong()
-                                        .color(pal.weak),
-                                );
-                                if ui
-                                    .button(
-                                        RichText::new("▶ RESUME")
-                                            .size(13.5)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .clicked()
-                                {
-                                    self.channels.set_paused(false);
-                                    self.campaign_paused = false;
-                                }
-                            });
-                        });
-                    ui.add_space(8.0);
-                } else if self.phase_status.3 || self.cal72_active {
-                    ui.add_space(4.0);
-                    Frame::NONE
-                        .fill(pal.good.gamma_multiply(0.18))
-                        .stroke(Stroke::new(2.0_f32, pal.good))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(12, 5))
-                        .show(ui, |ui| {
-                            let detail = if self.phase_status.3 {
-                                &self.phase_status.1
-                            } else {
-                                &self.cal72_status_text
-                            };
-                            ui.label(
-                                RichText::new(format!("⏺ RUNNING: {detail}"))
-                                    .size(15.5)
-                                    .strong()
-                                    .color(pal.good),
-                            );
                         });
                     ui.add_space(8.0);
                 }
@@ -4217,7 +4209,8 @@ impl Cal5700App {
                                             &self.channels,
                                             self.calibrator_state.as_ref(),
                                             &self.completed_results,
-                                            self.phase_status.3 || self.service_op_progress.is_some(),
+                                            self.phase_status.3
+                                                || self.service_op_progress.is_some(),
                                         );
                                         ui.add_space(14.0);
                                         ui.separator();
@@ -4286,12 +4279,27 @@ impl Cal5700App {
                 }
                 self.calibrator_state = Some(s);
             }
-            EngineEvent::MeterState(s) => self.meter_state = Some(s),
-            EngineEvent::Meter5790AState(s) => self.meter_5790a_state = Some(s),
+            EngineEvent::MeterState(s) => {
+                if self.phase_status.3 {
+                    self.active_meter_bezel_5790a = false;
+                }
+                self.meter_state = Some(s);
+            }
+            EngineEvent::Meter5790AState(s) => {
+                if s.latest_freq_hz > 0.0 {
+                    self.latest_measured_freq_hz = Some(s.latest_freq_hz);
+                }
+                if self.phase_status.3 || self.meter_state.is_none() {
+                    self.active_meter_bezel_5790a = true;
+                }
+                self.meter_5790a_state = Some(s);
+            }
             EngineEvent::BenchDisconnected => {
                 self.calibrator_state = None;
                 self.meter_state = None;
                 self.meter_5790a_state = None;
+                self.active_meter_bezel_5790a = false;
+                self.latest_measured_freq_hz = None;
                 self.settling_countdown = None;
                 self.campaign_paused = false;
                 self.service_op_progress = None;
@@ -4335,6 +4343,7 @@ impl Cal5700App {
                 self.pending_gate = Some((gate_id, gate));
             }
             EngineEvent::LiveSample(sample) => {
+                self.latest_measured_freq_hz = sample.measured_freq_hz;
                 if self.active_point_label != sample.point_label {
                     self.active_point_label = sample.point_label.clone();
                     self.live_pre_samples.clear();
@@ -4927,6 +4936,132 @@ mod tests {
                 app.wiring_guide_modal_open = false;
                 app.cal72_file_browser_open = false;
             }
+        }
+    }
+
+    #[test]
+    fn regression_v056_running_status_meter_toggle_and_gum_negative_point_zero_jump() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        let ctx = egui::Context::default();
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.seed_demo_data();
+        app.meter_5790a_enabled = true;
+        app.meter_5790a_state = Some(Fluke5790ALiveState {
+            state_certainty: HardwareStateCertainty::Verified,
+            updated_at: Utc::now(),
+            model: "5790A".into(),
+            serial: "0000100".into(),
+            main_fw: "1.2".into(),
+            inguard_fw: "1.1".into(),
+            has_wbnd: true,
+            active_input: "INPUT1".into(),
+            active_range_v: 1000.0,
+            range_locked: true,
+            ext_guard: false,
+            filter_mode: "FAST".into(),
+            hires: true,
+            extrig: false,
+            isr: 0,
+            latest_volts: 10.000_012,
+            latest_freq_hz: 1_000.0,
+            status_code: 0,
+            live_uncert_ppm: Some(24.0),
+        });
+
+        // Add a -5 V point (>= 8 samples) and a 4-sample point (< 8 samples) to test GUM + MC views
+        let mut neg_pt = app.completed_results[0].clone();
+        neg_pt.index = app.completed_results.len();
+        neg_pt.point_label = "-5 V".into();
+        neg_pt.nominal_setpoint = Some(-5.0);
+        neg_pt.nominal = -5.0;
+        neg_pt.pre_stats = SampleBurstStats::compute_with_discard(
+            -5.0,
+            vec![
+                -5.0000048, -5.0000051, -5.0000049, -5.0000052, -5.0000050, -5.0000047, -5.0000053,
+                -5.0000050,
+            ],
+            0,
+            Some(1.1),
+        );
+        app.completed_results.push(neg_pt);
+
+        let mut short_pt = app.completed_results[0].clone();
+        short_pt.index = app.completed_results.len();
+        short_pt.point_label = "1 V (4 samples)".into();
+        short_pt.pre_stats = SampleBurstStats::compute_with_discard(
+            1.0,
+            vec![1.000001, 1.000002, 1.0, 1.000001],
+            0,
+            Some(1.0),
+        );
+        app.completed_results.push(short_pt);
+
+        app.active_workspace = WorkspaceTab::GraphAndResults;
+        app.plot_tab = PlotsPanel::OVERVIEW;
+        app.gum_view_mode = 1;
+        app.gum_hist_in_ppm = false;
+
+        // Establish idle baseline CentralPanel rect
+        app.phase_status.3 = false;
+        app.campaign_paused = false;
+        app.active_meter_bezel_5790a = false;
+        for _ in 0..4 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+        }
+        let idle_rect = app.last_central_panel_rect.expect("idle central rect");
+
+        // Transition through Running -> Paused -> 5790A Active Bezel -> -5V GUM -> <8-sample GUM -> Linearity %FS
+        for state_step in 0..5 {
+            match state_step {
+                0 => {
+                    app.phase_status = (
+                        Some(CalibrationPhase::PerformanceVerification),
+                        "Verify: -5 V DCV [7/34]".into(),
+                        0.2,
+                        true,
+                    );
+                    app.selected_result_idx = Some(app.completed_results.len() - 2);
+                }
+                1 => {
+                    app.campaign_paused = true;
+                }
+                2 => {
+                    app.campaign_paused = false;
+                    app.active_meter_bezel_5790a = true;
+                    app.selected_result_idx = Some(app.completed_results.len() - 1);
+                }
+                3 => {
+                    app.active_workspace = WorkspaceTab::ServiceAndLinearity;
+                    app.service_linearity_ws.linearity.plot_x_pct_fs = true;
+                    app.service_linearity_ws.linearity.show_error_bars = false;
+                }
+                _ => {
+                    app.phase_status.3 = false;
+                    app.active_meter_bezel_5790a = false;
+                }
+            }
+            for _ in 0..4 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx),
+                );
+            }
+            let cur_rect = app.last_central_panel_rect.expect("central rect");
+            assert!(
+                (cur_rect.min.y - idle_rect.min.y).abs() < 0.05
+                    && (cur_rect.max.y - idle_rect.max.y).abs() < 0.05,
+                "CentralPanel jumped vertically at state_step={state_step}: idle={idle_rect:?} vs cur={cur_rect:?}"
+            );
         }
     }
 }

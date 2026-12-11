@@ -65,8 +65,10 @@ pub fn parse_and_normalize_uncert(uncert: &str, nominal: f64) -> Result<Normaliz
         abs_value = abs_nom * ppm * 1e-6;
     } else {
         let scale = match unit.as_str() {
-            "MV" | "MA" => 1e-3,
-            "UV" | "UA" => 1e-6,
+            "MV" | "MA" | "MOHM_MILLI" => 1e-3,
+            "UV" | "UA" | "UOHM" => 1e-6,
+            "NV" | "NA" => 1e-9,
+            "PA" => 1e-12,
             "KOHM" => 1e3,
             "MOHM" => 1e6,
             _ => 1.0, // V, A, OHM, etc.

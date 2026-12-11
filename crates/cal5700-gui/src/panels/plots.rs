@@ -16,8 +16,116 @@ use crate::theme::{
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{
-    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon, VLine,
+    Bar, BarChart, GridInput, GridMark, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints,
+    Points, Polygon, VLine,
 };
+
+fn choose_125_step(span: f64, target_intervals: f64) -> f64 {
+    let raw_step = (span / target_intervals).max(1e-15);
+    let exp10 = 10.0_f64.powf(raw_step.log10().floor());
+    [1.0, 2.0, 2.5, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * exp10)
+        .min_by(|a, b| {
+            ((span / *a) - target_intervals)
+                .abs()
+                .total_cmp(&((span / *b) - target_intervals).abs())
+        })
+        .unwrap_or(exp10)
+        .max(1e-15)
+}
+
+/// Generates multi-tier 1-2-5 Y-axis tick marks (8–10 primary ticks at normal pane heights,
+/// falling back cleanly to 4–5 coarse ticks on compact panes) and explicitly injects `-spec` /
+/// `+spec` ticks with guaranteed label priority when `spec_limit` is visible.
+pub(crate) fn spec_aware_y_grid_spacer(
+    spec_limit: Option<f64>,
+) -> impl Fn(GridInput) -> Vec<GridMark> + 'static {
+    move |input: GridInput| {
+        let (lo, hi) = input.bounds;
+        let span = (hi - lo).abs().max(1e-12);
+        let fine_step = choose_125_step(span, 8.5);
+        let sub_step = fine_step * 0.5;
+        let coarse_step = fine_step * 2.0;
+
+        let mut marks = Vec::with_capacity(36);
+        let k_start = (lo / sub_step).floor() as i64;
+        let k_end = (hi / sub_step).ceil() as i64;
+        if (k_end - k_start) <= 96 {
+            for k in k_start..=k_end {
+                let v = (k as f64) * sub_step;
+                let v_clean = if v.abs() < sub_step * 1e-9 { 0.0 } else { v };
+                if v_clean >= lo - sub_step * 0.02 && v_clean <= hi + sub_step * 0.02 {
+                    let step_size = if k % 4 == 0 {
+                        coarse_step
+                    } else if k % 2 == 0 {
+                        fine_step
+                    } else {
+                        sub_step
+                    };
+                    marks.push(GridMark {
+                        value: v_clean,
+                        step_size,
+                    });
+                }
+            }
+        }
+
+        if let Some(sp) = spec_limit.filter(|s| s.is_finite() && *s > 0.0) {
+            let min_gap = span * 0.085;
+            let spec_priority_step = span.max(coarse_step * 2.0);
+            for target in [-sp, sp] {
+                if target >= lo - span * 0.02 && target <= hi + span * 0.02 {
+                    marks.retain(|m| (m.value - target).abs() > min_gap);
+                    marks.push(GridMark {
+                        value: target,
+                        step_size: spec_priority_step,
+                    });
+                }
+            }
+        }
+        marks.sort_by(|a, b| a.value.total_cmp(&b.value));
+        marks
+    }
+}
+
+/// Formats Y-axis tick values cleanly to uniform 1-2-5 step precision while preserving exact
+/// specification limit values (such as `+3.64` / `-3.64`) without integer rounding.
+pub(crate) fn spec_aware_y_axis_formatter(
+    spec_limit: Option<f64>,
+) -> impl Fn(GridMark, &std::ops::RangeInclusive<f64>) -> String + 'static {
+    move |mark: GridMark, range: &std::ops::RangeInclusive<f64>| {
+        let v = mark.value;
+        if let Some(sp) = spec_limit.filter(|s| s.is_finite() && *s > 0.0) {
+            let tol = sp * 1e-5 + 1e-9;
+            if (v - sp).abs() <= tol || (v + sp).abs() <= tol {
+                if (sp - sp.round()).abs() < 1e-6 {
+                    return format!("{v:+.0}");
+                }
+                let s3 = format!("{v:+.3}");
+                let s2 = format!("{v:+.2}");
+                if s3.ends_with('0') {
+                    return s2;
+                }
+                return s3;
+            }
+        }
+        let span = (range.end() - range.start()).abs().max(1e-12);
+        let ref_step = mark
+            .step_size
+            .abs()
+            .min(choose_125_step(span, 8.5))
+            .max(1e-15);
+        if v.abs() < ref_step * 1e-6 {
+            return "0".to_string();
+        }
+        let base_dec = ((-ref_step.log10()).ceil().max(0.0) as usize).min(6);
+        let scaled = ref_step * 10.0_f64.powi(base_dec as i32);
+        let extra = usize::from((scaled - 2.5).abs() < 0.05 || (scaled - 0.25).abs() < 0.01);
+        let dec = (base_dec + extra).min(7);
+        format!("{v:.dec$}")
+    }
+}
 
 pub struct PlotsPanel;
 
@@ -325,7 +433,10 @@ impl PlotsPanel {
                 } else {
                     ""
                 };
-                plot.grid_spacing(18.0..=44.0)
+                let spec_tick_opt = (app.show_spec_lines && r.spec_ppm > 0.0).then_some(r.spec_ppm);
+                plot.grid_spacing(13.0..=28.0)
+                    .y_grid_spacer(spec_aware_y_grid_spacer(spec_tick_opt))
+                    .y_axis_formatter(spec_aware_y_axis_formatter(spec_tick_opt))
                     .y_axis_min_width(52.0)
                     .x_axis_label("Reading Index")
                     .y_axis_label(y_title)
@@ -743,10 +854,23 @@ impl PlotsPanel {
             ^ ((as_returned as u64) << 24)
             ^ ((overlay as u64) << 25);
 
+        let strip_spec_tick = if app.show_spec_lines && app.plot_y_ppm {
+            app.selected_result_idx
+                .and_then(|i| app.completed_results.get(i))
+                .map(|r| r.spec_ppm)
+                .or_else(|| app.live_pre_samples.first().map(|s| s.spec_ppm))
+                .filter(|&sp| sp > 0.0)
+        } else {
+            None
+        };
+
         with_subtle_plot_grid(ui, pal, |ui| {
             let plot = interactive_plot("cal5700_strip_chart", strip_nonce)
                 .legend(Legend::default())
-                .grid_spacing(34.0..=84.0)
+                .grid_spacing(13.0..=28.0)
+                .y_grid_spacer(spec_aware_y_grid_spacer(strip_spec_tick))
+                .y_axis_formatter(spec_aware_y_axis_formatter(strip_spec_tick))
+                .y_axis_min_width(52.0)
                 .x_axis_label(x_lbl)
                 .y_axis_label(y_lbl);
 
@@ -1226,7 +1350,9 @@ impl PlotsPanel {
         with_subtle_plot_grid(ui, pal, |ui| {
             interactive_plot("cal5700_pct_spec_bars", app.cal72_plot_bounds_nonce)
                 .legend(Legend::default())
-                .grid_spacing(34.0..=84.0)
+                .grid_spacing(13.0..=28.0)
+                .y_grid_spacer(spec_aware_y_grid_spacer(Some(100.0)))
+                .y_axis_formatter(spec_aware_y_axis_formatter(Some(100.0)))
                 .x_axis_label("Test Point #")
                 .y_axis_label("% Total Uncert")
                 .show(ui, |plot_ui| {
@@ -1297,7 +1423,9 @@ impl PlotsPanel {
             with_subtle_plot_grid(ui, pal, |ui| {
                 interactive_plot("cal5700_vault_shift_plot", app.cal72_plot_bounds_nonce)
                     .legend(Legend::default())
-                    .grid_spacing(34.0..=84.0)
+                    .grid_spacing(13.0..=28.0)
+                    .y_grid_spacer(spec_aware_y_grid_spacer(None))
+                    .y_axis_formatter(spec_aware_y_axis_formatter(None))
                     .x_axis_label("Changed Calibration Constant #")
                     .y_axis_label("Shift (ppm Δ)")
                     .show(ui, |plot_ui| {
@@ -1416,14 +1544,16 @@ impl PlotsPanel {
                 computed
             });
 
-        let prec = if app.gum_hist_in_ppm { 3 } else { 6 };
+        let prec = if app.gum_hist_in_ppm { 3 } else { 7 };
+        let uc_dual_lbl = match dist.combined_std_uncert_ppm {
+            Some(uc_ppm) => format!("{} ({:.3} ppm)", dist.combined_std_uncert_si_text, uc_ppm),
+            None => dist.combined_std_uncert_si_text.clone(),
+        };
         ui.label(
             RichText::new(format!(
-                "μ = {:+.*} {u}  •  u_c = {:.*} {u}  •  95% MC: [{:+.*}, {:+.*}] {u}  •  99% MC: [{:+.*}, {:+.*}] {u}  •  ν_eff = {:.0}",
+                "μ = {:+.*} {u}  •  u_c = {uc_dual_lbl}  •  95% GUM: [{:+.*}, {:+.*}] {u}  •  99% GUM: [{:+.*}, {:+.*}] {u}  •  n = {} (ν_eff = {:.0})",
                 prec,
                 dist.mean_value,
-                prec,
-                dist.combined_std_uncert,
                 prec,
                 dist.interval_95.0,
                 prec,
@@ -1432,27 +1562,81 @@ impl PlotsPanel {
                 dist.interval_99.0,
                 prec,
                 dist.interval_99.1,
+                dist.sample_count,
                 dist.effective_dof.min(9999.0),
                 u = dist.unit_label
             ))
             .monospace()
-            .size(11.6)
+            .size(11.4)
             .color(pal.text_secondary),
         );
 
-        let x_lo_mc = dist
+        if !dist.sufficient_samples {
+            ui.add_space(6.0);
+            let avail = ui.available_size();
+            let canvas_h = avail.y.max(120.0);
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(avail.x, canvas_h), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect(
+                rect,
+                egui::CornerRadius::same(6),
+                pal.plot_bg,
+                egui::Stroke::new(1.0_f32, pal.border),
+                egui::StrokeKind::Inside,
+            );
+            p.text(
+                egui::pos2(rect.center().x, rect.center().y - 9.0),
+                egui::Align2::CENTER_CENTER,
+                "Please use more samples for this analysis",
+                egui::FontId::proportional(15.5),
+                pal.text_primary,
+            );
+            p.text(
+                egui::pos2(rect.center().x, rect.center().y + 13.0),
+                egui::Align2::CENTER_CENTER,
+                format!(
+                    "Captured {} sample(s) on this point — at least {} samples are required for real-sample histogram & GUM density analysis.",
+                    dist.sample_count,
+                    cal5700_core::gum_mc::MIN_GUM_HISTOGRAM_SAMPLES
+                ),
+                egui::FontId::proportional(12.2),
+                pal.text_muted,
+            );
+            return;
+        }
+
+        // Shift plotted X coordinates by `x_origin` (`nominal_value` in SI Units, `0.0` in ppm)
+        // so negative/large setpoints (e.g. -5.000005 V, ±1000 V) retain full sub-ppm f64 precision
+        // inside egui's f32 vertex tessellator!
+        let x_origin = if app.gum_hist_in_ppm {
+            0.0
+        } else {
+            dist.nominal_value
+        };
+
+        let mut x_lo_raw = dist
             .bin_centers
             .first()
             .copied()
-            .unwrap_or(dist.mean_value - 1.0)
+            .unwrap_or(dist.mean_value)
+            .min(dist.interval_99.0)
             - dist.bin_width;
-        let x_hi_mc = dist
+        let mut x_hi_raw = dist
             .bin_centers
             .last()
             .copied()
-            .unwrap_or(dist.mean_value + 1.0)
+            .unwrap_or(dist.mean_value)
+            .max(dist.interval_99.1)
             + dist.bin_width;
-        let mc_span = (x_hi_mc - x_lo_mc).abs().max(1e-12);
+        if app.show_spec_lines && r.spec_ppm > 0.0 {
+            x_lo_raw = x_lo_raw.min(dist.uut_spec_limits.0);
+            x_hi_raw = x_hi_raw.max(dist.uut_spec_limits.1);
+        }
+        let x_lo_rel = x_lo_raw - x_origin;
+        let x_hi_rel = x_hi_raw - x_origin;
+        let x_span = (x_hi_rel - x_lo_rel).abs().max(1e-12);
+
         let y_peak = dist
             .mc_density
             .iter()
@@ -1463,6 +1647,7 @@ impl PlotsPanel {
 
         let gum_nonce = ((r.index as u64) << 12)
             ^ ((use_post as u64) << 4)
+            ^ ((app.show_spec_lines as u64) << 2)
             ^ (app.gum_hist_in_ppm as u64)
             ^ app.cal72_plot_bounds_nonce;
         let x_lbl = if app.gum_hist_in_ppm {
@@ -1476,12 +1661,19 @@ impl PlotsPanel {
             .iter()
             .zip(dist.mc_density.iter())
             .map(|(&cx, &dens)| {
-                Bar::new(cx, dens)
-                    .width(dist.bin_width * 0.92)
+                Bar::new(cx - x_origin, dens)
+                    .width(dist.bin_width * 0.90)
                     .fill(pal.accent.gamma_multiply(0.42))
                     .stroke(egui::Stroke::new(0.6_f32, pal.accent.gamma_multiply(0.75)))
             })
             .collect();
+        let shifted_curve: Vec<[f64; 2]> = dist
+            .gum_curve_points
+            .iter()
+            .map(|&[x, y]| [x - x_origin, y])
+            .collect();
+        let unit_for_fmt = dist.unit_label.clone();
+        let in_ppm_fmt = app.gum_hist_in_ppm;
 
         with_subtle_plot_grid(ui, pal, |ui| {
             let mut plot = interactive_plot("cal5700_gum_mc_plot", gum_nonce);
@@ -1492,27 +1684,47 @@ impl PlotsPanel {
                         .background_alpha(0.72),
                 );
             }
-            plot.grid_spacing(22.0..=52.0)
+            plot.grid_spacing(16.0..=32.0)
                 .y_axis_min_width(48.0)
                 .x_axis_label(x_lbl)
                 .y_axis_label("Density")
+                .x_axis_formatter(move |mark, _range| {
+                    let v = mark.value + x_origin;
+                    if in_ppm_fmt {
+                        format!("{v:+.2}")
+                    } else if mark.step_size.abs() < 1e-4 {
+                        format!("{v:+.6}")
+                    } else if mark.step_size.abs() < 1e-2 {
+                        format!("{v:+.4}")
+                    } else {
+                        format!("{v:+.3}")
+                    }
+                })
+                .label_formatter(move |name, val| {
+                    let v = val.x + x_origin;
+                    if name.is_empty() {
+                        format!("{v:+.7} {unit_for_fmt}\nDensity: {:.3}", val.y)
+                    } else {
+                        format!("{name}\n{v:+.7} {unit_for_fmt}\nDensity: {:.3}", val.y)
+                    }
+                })
                 .show(ui, |plot_ui| {
                     apply_plot_zoom_and_preset_bounds(
                         plot_ui,
                         "cal5700_gum_mc_plot",
                         gum_nonce,
-                        (x_lo_mc - 0.12 * mc_span, x_hi_mc + 0.12 * mc_span),
+                        (x_lo_rel - 0.10 * x_span, x_hi_rel + 0.10 * x_span),
                         (0.0, y_peak * 1.18),
                         None,
                         None,
                     );
                     plot_ui.bar_chart(
                         BarChart::new(bars)
-                            .name("Monte Carlo (JCGM 101, M=25k)")
+                            .name(format!("Captured Samples (n={})", dist.sample_count))
                             .color(pal.accent),
                     );
                     plot_ui.line(
-                        Line::new(dist.gum_curve_points.clone())
+                        Line::new(shifted_curve)
                             .name(format!(
                                 "GUM PDF (ν_eff={:.0})",
                                 dist.effective_dof.min(999.0)
@@ -1521,54 +1733,54 @@ impl PlotsPanel {
                             .color(pal.cyan),
                     );
                     plot_ui.vline(
-                        VLine::new(dist.interval_68.0)
+                        VLine::new(dist.interval_68.0 - x_origin)
                             .name("68% Coverage")
                             .style(LineStyle::Dashed { length: 4.0 })
                             .width(1.3_f32)
                             .color(pal.pass),
                     );
                     plot_ui.vline(
-                        VLine::new(dist.interval_68.1)
+                        VLine::new(dist.interval_68.1 - x_origin)
                             .style(LineStyle::Dashed { length: 4.0 })
                             .width(1.3_f32)
                             .color(pal.pass),
                     );
                     plot_ui.vline(
-                        VLine::new(dist.interval_95.0)
+                        VLine::new(dist.interval_95.0 - x_origin)
                             .name("95% Coverage")
                             .style(LineStyle::Dashed { length: 6.0 })
                             .width(1.5_f32)
                             .color(pal.good),
                     );
                     plot_ui.vline(
-                        VLine::new(dist.interval_95.1)
+                        VLine::new(dist.interval_95.1 - x_origin)
                             .style(LineStyle::Dashed { length: 6.0 })
                             .width(1.5_f32)
                             .color(pal.good),
                     );
                     plot_ui.vline(
-                        VLine::new(dist.interval_99.0)
+                        VLine::new(dist.interval_99.0 - x_origin)
                             .name("99% Coverage")
                             .style(LineStyle::Dotted { spacing: 4.0 })
                             .width(1.3_f32)
                             .color(pal.weak),
                     );
                     plot_ui.vline(
-                        VLine::new(dist.interval_99.1)
+                        VLine::new(dist.interval_99.1 - x_origin)
                             .style(LineStyle::Dotted { spacing: 4.0 })
                             .width(1.3_f32)
                             .color(pal.weak),
                     );
                     if app.show_spec_lines && r.spec_ppm > 0.0 {
                         plot_ui.vline(
-                            VLine::new(dist.uut_spec_limits.0)
+                            VLine::new(dist.uut_spec_limits.0 - x_origin)
                                 .name("±UUT Spec")
                                 .style(LineStyle::Dashed { length: 8.0 })
                                 .width(1.4_f32)
                                 .color(pal.bad),
                         );
                         plot_ui.vline(
-                            VLine::new(dist.uut_spec_limits.1)
+                            VLine::new(dist.uut_spec_limits.1 - x_origin)
                                 .style(LineStyle::Dashed { length: 8.0 })
                                 .width(1.4_f32)
                                 .color(pal.bad),
@@ -1620,64 +1832,139 @@ impl PlotsPanel {
             .enumerate()
             .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_temp_c?]))
             .collect();
-        let rh_delta_pts: Vec<[f64; 2]> = app
+        let rh_pts: Vec<[f64; 2]> = app
             .completed_results
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| {
-                let rh = r.env_rh_pct?;
-                Some([
-                    (i + 1) as f64,
-                    env.mean_temp_c + (rh - env.mean_rh_pct) * 0.1,
-                ])
-            })
+            .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_rh_pct?]))
+            .collect();
+        let press_pts: Vec<[f64; 2]> = app
+            .completed_results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_pressure_hpa?]))
             .collect();
 
-        let mut y_min = env.mean_temp_c - 0.5;
-        let mut y_max = env.mean_temp_c + 0.5;
-        for &[_, y] in temp_pts.iter().chain(rh_delta_pts.iter()) {
-            y_min = y_min.min(y - 0.15);
-            y_max = y_max.max(y + 0.15);
-        }
         let x_max = (app.completed_results.len().max(4) as f64) + 1.0;
+        let bounds_for = |pts: &[[f64; 2]], min_half_span: f64, fallback_mid: f64| -> (f64, f64) {
+            if pts.is_empty() {
+                return (fallback_mid - min_half_span, fallback_mid + min_half_span);
+            }
+            let lo = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+            let hi = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+            let mid = 0.5 * (lo + hi);
+            let half = ((hi - lo) * 0.62).max(min_half_span);
+            (mid - half, mid + half)
+        };
+        let t_bounds = bounds_for(&temp_pts, 0.35, env.mean_temp_c);
+        let rh_bounds = bounds_for(&rh_pts, 1.5, env.mean_rh_pct);
+        let pr_bounds = bounds_for(
+            &press_pts,
+            1.2,
+            if env.mean_pressure_hpa > 0.0 {
+                env.mean_pressure_hpa
+            } else {
+                1013.25
+            },
+        );
+        let nonce = app.cal72_plot_bounds_nonce;
 
-        with_subtle_plot_grid(ui, pal, |ui| {
-            interactive_plot("cal5700_thp_env_plot", app.cal72_plot_bounds_nonce)
-                .legend(
-                    Legend::default()
-                        .position(egui_plot::Corner::LeftTop)
-                        .background_alpha(0.72),
-                )
-                .grid_spacing(24.0..=56.0)
-                .x_axis_label("Test Point #")
-                .y_axis_label("Temp (°C)")
-                .show(ui, |plot_ui| {
-                    apply_time_plot_zoom_and_bounds(
-                        plot_ui,
-                        "cal5700_thp_env_plot",
-                        app.cal72_plot_bounds_nonce,
-                        (0.0, x_max),
-                        (y_min, y_max),
-                        None,
-                        None,
-                    );
-                    plot_ui.line(
-                        Line::new(temp_pts.clone())
-                            .name("Ambient Temp (°C)")
-                            .width(2.0_f32)
-                            .color(pal.cyan),
-                    );
-                    plot_ui.points(Points::new(temp_pts).radius(4.5_f32).color(pal.cyan));
-                    if !rh_delta_pts.is_empty() {
-                        plot_ui.line(
-                            Line::new(rh_delta_pts)
-                                .name("ΔRH Overlay (0.1 °C / %RH)")
-                                .style(LineStyle::Dashed { length: 6.0 })
-                                .width(1.6_f32)
-                                .color(pal.pass),
+        let draw_one_thp = |ui: &mut egui::Ui,
+                            id_str: &'static str,
+                            title: &str,
+                            y_lbl: &str,
+                            pts: Vec<[f64; 2]>,
+                            yb: (f64, f64),
+                            col: Color32| {
+            ui.label(RichText::new(title).size(12.2).strong().color(col));
+            let h = (ui.available_height() - 2.0).max(96.0);
+            with_subtle_plot_grid(ui, pal, |ui| {
+                interactive_plot(id_str, nonce)
+                    .height(h)
+                    .grid_spacing(13.0..=28.0)
+                    .y_grid_spacer(spec_aware_y_grid_spacer(None))
+                    .y_axis_formatter(spec_aware_y_axis_formatter(None))
+                    .y_axis_min_width(48.0)
+                    .x_axis_label("Point #")
+                    .y_axis_label(y_lbl)
+                    .show(ui, |plot_ui| {
+                        apply_time_plot_zoom_and_bounds(
+                            plot_ui,
+                            id_str,
+                            nonce,
+                            (0.0, x_max),
+                            yb,
+                            None,
+                            None,
                         );
-                    }
-                });
-        });
+                        if !pts.is_empty() {
+                            plot_ui
+                                .line(Line::new(pts.clone()).name(title).width(2.0_f32).color(col));
+                            plot_ui.points(Points::new(pts).radius(4.2_f32).color(col));
+                        }
+                    });
+            });
+        };
+
+        // 1x3 horizontal layout for Temperature, Relative Humidity, and Pressure (stacks cleanly on narrow panes)
+        if ui.available_width() >= 680.0 {
+            ui.columns(3, |cols| {
+                draw_one_thp(
+                    &mut cols[0],
+                    "cal5700_thp_temp_plot",
+                    "Temperature (°C)",
+                    "°C",
+                    temp_pts,
+                    t_bounds,
+                    pal.cyan,
+                );
+                draw_one_thp(
+                    &mut cols[1],
+                    "cal5700_thp_rh_plot",
+                    "Relative Humidity (%RH)",
+                    "%RH",
+                    rh_pts,
+                    rh_bounds,
+                    pal.pass,
+                );
+                draw_one_thp(
+                    &mut cols[2],
+                    "cal5700_thp_press_plot",
+                    "Barometric Pressure (hPa)",
+                    "hPa",
+                    press_pts,
+                    pr_bounds,
+                    pal.good,
+                );
+            });
+        } else {
+            draw_one_thp(
+                ui,
+                "cal5700_thp_temp_plot",
+                "Temperature (°C)",
+                "°C",
+                temp_pts,
+                t_bounds,
+                pal.cyan,
+            );
+            draw_one_thp(
+                ui,
+                "cal5700_thp_rh_plot",
+                "Relative Humidity (%RH)",
+                "%RH",
+                rh_pts,
+                rh_bounds,
+                pal.pass,
+            );
+            draw_one_thp(
+                ui,
+                "cal5700_thp_press_plot",
+                "Barometric Pressure (hPa)",
+                "hPa",
+                press_pts,
+                pr_bounds,
+                pal.good,
+            );
+        }
     }
 }

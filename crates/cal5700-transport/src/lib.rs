@@ -348,6 +348,10 @@ pub enum WriteGateMode {
     /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
     /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
     Meter3458AArtifactCalUnlocked,
+    /// Interactive operator bus console (`6. I/O Stream Log`): permits arbitrary SCPI / IEEE-488
+    /// commands to any instrument on the bus while still blocking destructive EEPROM format/store
+    /// commands and enforcing high-voltage / 3458A input ceilings.
+    InteractiveConsole { allow_hv_above_100v: bool },
 }
 
 #[derive(Debug, Error)]

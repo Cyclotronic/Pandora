@@ -17,7 +17,11 @@ pub struct GumMcDistribution {
     pub nominal_value: f64,
     pub uut_spec_limits: (f64, f64),
     pub combined_std_uncert: f64,
+    pub combined_std_uncert_si_text: String,
+    pub combined_std_uncert_ppm: Option<f64>,
     pub effective_dof: f64,
+    pub sample_count: usize,
+    pub sufficient_samples: bool,
     pub bin_centers: Vec<f64>,
     pub bin_width: f64,
     pub mc_density: Vec<f64>,
@@ -29,71 +33,7 @@ pub struct GumMcDistribution {
     pub x_axis_exponent: i32,
 }
 
-// Xoshiro256** PRNG
-struct Xoshiro256StarStar {
-    s: [u64; 4],
-}
-
-impl Xoshiro256StarStar {
-    fn new(seed: u64) -> Self {
-        let mut splitmix = seed;
-        let mut next = || {
-            splitmix = splitmix.wrapping_add(0x9e3779b97f4a7c15);
-            let mut z = splitmix;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-            z ^ (z >> 31)
-        };
-        Self {
-            s: [next(), next(), next(), next()],
-        }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let result = self.s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
-        let t = self.s[1] << 17;
-        self.s[2] ^= self.s[0];
-        self.s[3] ^= self.s[1];
-        self.s[1] ^= self.s[2];
-        self.s[0] ^= self.s[3];
-        self.s[2] ^= t;
-        self.s[3] = self.s[3].rotate_left(45);
-        result
-    }
-
-    fn next_f64(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
-    }
-
-    fn next_gaussian(&mut self) -> f64 {
-        let u1 = self.next_f64().max(1e-15);
-        let u2 = self.next_f64();
-        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
-    }
-
-    fn next_chi_squared(&mut self, df: f64) -> f64 {
-        if df > 40.0 {
-            let z = self.next_gaussian();
-            return (df * (1.0 - 2.0 / (9.0 * df) + z * (2.0 / (9.0 * df)).sqrt()).powi(3))
-                .max(1e-9);
-        }
-        let mut sum = 0.0;
-        for _ in 0..(df as usize) {
-            let g = self.next_gaussian();
-            sum += g * g;
-        }
-        sum
-    }
-
-    fn next_student_t(&mut self, df: f64) -> f64 {
-        if df <= 0.0 {
-            return self.next_gaussian();
-        }
-        let z = self.next_gaussian();
-        let v = self.next_chi_squared(df);
-        z / (v / df).sqrt()
-    }
-}
+pub const MIN_GUM_HISTOGRAM_SAMPLES: usize = 8;
 
 fn raw_sample_std_si(readings: &[f64]) -> f64 {
     let n = readings.len();
@@ -106,90 +46,177 @@ fn raw_sample_std_si(readings: &[f64]) -> f64 {
     var.max(0.0).sqrt()
 }
 
+fn format_si_uncertainty_value(val_si: f64, raw_unit: &str) -> String {
+    let sym = cal5700_instruments::units::display_unit_symbol(raw_unit);
+    let a = val_si.abs();
+    let (scale, prefix) = if a >= 1e6 {
+        (1e-6, "M")
+    } else if a >= 1e3 {
+        (1e-3, "k")
+    } else if a >= 1.0 {
+        (1.0, "")
+    } else if a >= 1e-3 {
+        (1e3, "m")
+    } else if a >= 1e-6 {
+        (1e6, "µ")
+    } else if a >= 1e-9 {
+        (1e9, "n")
+    } else if a > 0.0 {
+        (1e12, "p")
+    } else {
+        (1.0, "")
+    };
+    let scaled = val_si.abs() * scale;
+    if scaled >= 100.0 {
+        format!("{scaled:.2} {prefix}{sym}")
+    } else if scaled >= 10.0 {
+        format!("{scaled:.3} {prefix}{sym}")
+    } else {
+        format!("{scaled:.4} {prefix}{sym}")
+    }
+}
+
+/// Two-sided coverage factor $t_{p}(\nu)$ for confidence $p \in (0, 1)$ and effective DOF $\nu$,
+/// solved by bisection on dense Simpson quadrature of the Student-$t$ PDF.
+fn student_t_two_sided_k(confidence: f64, eff_df: f64) -> f64 {
+    let p = confidence.clamp(0.01, 0.9999);
+    let unnorm_t = |z: f64| -> f64 {
+        if eff_df >= 200.0 {
+            (-0.5 * z * z).exp()
+        } else {
+            (1.0 + (z * z) / eff_df).powf(-0.5 * (eff_df + 1.0))
+        }
+    };
+    let integrate_0_to = |upper: f64| -> f64 {
+        if upper <= 0.0 {
+            return 0.0;
+        }
+        let steps = 240usize;
+        let h = upper / (steps as f64);
+        let mut s = unnorm_t(0.0) + unnorm_t(upper);
+        for i in 1..steps {
+            let x = (i as f64) * h;
+            s += if i % 2 == 1 { 4.0 } else { 2.0 } * unnorm_t(x);
+        }
+        s * (h / 3.0)
+    };
+    let half_total = integrate_0_to(40.0).max(1e-30);
+    let target = p * half_total;
+    let mut lo = 0.0_f64;
+    let mut hi = 40.0_f64;
+    for _ in 0..44 {
+        let mid = 0.5 * (lo + hi);
+        if integrate_0_to(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
 pub fn compute_point_gum_mc(
     point: &RangePointResult,
     use_post: bool,
     in_ppm: bool,
-    trials: usize,
+    _unused_trials: usize,
 ) -> GumMcDistribution {
-    let trials = trials.clamp(4_000, 100_000);
-    let mut prng = Xoshiro256StarStar::new(42);
-
     let stats = if use_post {
         point.post_stats.as_ref().unwrap_or(&point.pre_stats)
     } else {
         &point.pre_stats
     };
 
+    let sample_count = stats.readings.len();
+    let sufficient_samples = sample_count >= MIN_GUM_HISTOGRAM_SAMPLES;
     let raw_nom = point.nominal_setpoint.unwrap_or(point.nominal);
-    let raw_spec_abs = (point.spec_ppm.abs() / 1e6) * raw_nom.abs();
-    let n = stats.total_kept_count.max(stats.readings.len()) as f64;
+    let ref_scale_si = if raw_nom.abs() > 1e-15 {
+        raw_nom.abs()
+    } else {
+        stats
+            .zero_ref_scale
+            .unwrap_or(0.0)
+            .abs()
+            .max(stats.mean.abs())
+    };
+    let raw_spec_abs = (point.spec_ppm.abs() / 1e6) * ref_scale_si;
+    let n = stats.total_kept_count.max(sample_count) as f64;
     let raw_std_si = raw_sample_std_si(&stats.readings);
 
-    let (mean, nominal, uut_abs, type_a, type_b, unit_label, x_axis_exponent) = if in_ppm
-        && raw_nom.abs() > 1e-15
-    {
-        let type_a_ppm = if n > 1.0 {
-            stats.stdev_ppm / n.sqrt()
+    let type_a_raw_si = if n > 1.0 {
+        if raw_nom.abs() > 1e-15 && stats.stdev_ppm > 0.0 {
+            (stats.stdev_ppm / 1e6) * raw_nom.abs() / n.sqrt()
         } else {
-            0.0
-        };
-        let type_b_ppm = point.ref_uncert_ppm.unwrap_or(point.spec_ppm).abs() / 2.0;
-        (
-            stats.mean_ppm,
-            0.0,
-            point.spec_ppm.abs(),
-            type_a_ppm,
-            type_b_ppm,
-            "ppm".to_string(),
-            0,
-        )
+            raw_std_si / n.sqrt()
+        }
     } else {
-        let abs_ref = raw_nom.abs().max(stats.mean.abs()).max(raw_std_si);
-        let (scale, prefix, exp) = if abs_ref >= 1e6 {
-            (1e-6, "M", 6)
-        } else if abs_ref >= 1e3 {
-            (1e-3, "k", 3)
-        } else if abs_ref >= 1.0 {
-            (1.0, "", 0)
-        } else if abs_ref >= 1e-3 {
-            (1e3, "m", -3)
-        } else if abs_ref >= 1e-6 {
-            (1e6, "µ", -6)
-        } else if abs_ref > 0.0 {
-            (1e9, "n", -9)
-        } else {
-            (1.0, "", 0)
-        };
-
-        let m = stats.mean * scale;
-        let type_a_scaled = if n > 1.0 {
-            if raw_nom.abs() > 1e-15 && stats.stdev_ppm > 0.0 {
-                (stats.stdev_ppm / 1e6) * (raw_nom.abs() * scale) / n.sqrt()
-            } else {
-                (raw_std_si * scale) / n.sqrt()
-            }
-        } else {
-            0.0
-        };
-        let base_si = raw_nom.abs().max(stats.mean.abs());
-        let type_b_scaled =
-            (point.ref_uncert_ppm.unwrap_or(point.spec_ppm).abs() / 1e6 * (base_si * scale)) / 2.0;
-
-        (
-            m,
-            raw_nom * scale,
-            raw_spec_abs * scale,
-            type_a_scaled,
-            type_b_scaled,
-            format!(
-                "{}{}",
-                prefix,
-                cal5700_instruments::units::display_unit_symbol(&point.unit)
-            ),
-            exp,
-        )
+        0.0
     };
+    let type_b_raw_si =
+        (point.ref_uncert_ppm.unwrap_or(point.spec_ppm).abs() / 1e6 * ref_scale_si) / 2.0;
+    let u_c_raw_si = type_a_raw_si.hypot(type_b_raw_si);
+    let combined_std_uncert_si_text = format_si_uncertainty_value(u_c_raw_si, &point.unit);
+    let combined_std_uncert_ppm =
+        (ref_scale_si > 1e-15).then_some((u_c_raw_si / ref_scale_si) * 1e6);
+
+    let use_ppm_axis = in_ppm && (raw_nom.abs() > 1e-15 || stats.zero_ref_scale.is_some());
+
+    let (mean, nominal, uut_abs, type_a, type_b, unit_label, x_axis_exponent, real_samples) =
+        if use_ppm_axis {
+            let type_a_ppm = if n > 1.0 {
+                stats.stdev_ppm / n.sqrt()
+            } else {
+                0.0
+            };
+            let type_b_ppm = point.ref_uncert_ppm.unwrap_or(point.spec_ppm).abs() / 2.0;
+            (
+                stats.mean_ppm,
+                0.0,
+                point.spec_ppm.abs(),
+                type_a_ppm,
+                type_b_ppm,
+                "ppm".to_string(),
+                0,
+                stats.errors_ppm.clone(),
+            )
+        } else {
+            let abs_ref = ref_scale_si.max(stats.mean.abs()).max(raw_std_si);
+            let (scale, prefix, exp) = if abs_ref >= 1e6 {
+                (1e-6, "M", 6)
+            } else if abs_ref >= 1e3 {
+                (1e-3, "k", 3)
+            } else if abs_ref >= 1.0 {
+                (1.0, "", 0)
+            } else if abs_ref >= 1e-3 {
+                (1e3, "m", -3)
+            } else if abs_ref >= 1e-6 {
+                (1e6, "µ", -6)
+            } else if abs_ref > 0.0 {
+                (1e9, "n", -9)
+            } else {
+                (1.0, "", 0)
+            };
+
+            let m = stats.mean * scale;
+            let type_a_scaled = type_a_raw_si * scale;
+            let type_b_scaled = type_b_raw_si * scale;
+            let scaled_readings: Vec<f64> = stats.readings.iter().map(|&v| v * scale).collect();
+
+            (
+                m,
+                raw_nom * scale,
+                raw_spec_abs * scale,
+                type_a_scaled,
+                type_b_scaled,
+                format!(
+                    "{}{}",
+                    prefix,
+                    cal5700_instruments::units::display_unit_symbol(&point.unit)
+                ),
+                exp,
+                scaled_readings,
+            )
+        };
 
     let df_a = (n - 1.0).max(1.0);
     let u_c = type_a.hypot(type_b).max(1e-12);
@@ -199,62 +226,50 @@ pub fn compute_point_gum_mc(
         100.0
     };
 
-    let mut samples = Vec::with_capacity(trials);
-    if type_a > 0.0 || type_b > 0.0 {
-        for _ in 0..trials {
-            let val = mean + prng.next_student_t(df_a) * type_a + prng.next_gaussian() * type_b;
-            samples.push(val);
-        }
-    } else {
-        for _ in 0..trials {
-            samples.push(mean + prng.next_gaussian() * u_c);
-        }
-    }
-    samples.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let k68 = student_t_two_sided_k(0.682_689_49, eff_df);
+    let k95 = student_t_two_sided_k(0.95, eff_df);
+    let k99 = student_t_two_sided_k(0.99, eff_df);
+    let interval_68 = (mean - k68 * u_c, mean + k68 * u_c);
+    let interval_95 = (mean - k95 * u_c, mean + k95 * u_c);
+    let interval_99 = (mean - k99 * u_c, mean + k99 * u_c);
 
-    let raw_min = samples.first().copied().unwrap_or(mean - u_c * 3.5);
-    let raw_max = samples.last().copied().unwrap_or(mean + u_c * 3.5);
-    let (min_s, max_s) = if (raw_max - raw_min).abs() < u_c * 1e-3 {
-        (mean - 3.5 * u_c, mean + 3.5 * u_c)
+    // Bin ONLY real captured samples (never synthetic PRNG samples).
+    let (bin_centers, bin_width, mc_density, data_lo, data_hi) = if real_samples.is_empty() {
+        (Vec::new(), u_c, Vec::new(), mean - u_c, mean + u_c)
     } else {
-        (raw_min, raw_max)
+        let d_min = real_samples.iter().copied().fold(f64::INFINITY, f64::min);
+        let d_max = real_samples
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let bins = (real_samples.len() as f64).sqrt().ceil().clamp(5.0, 24.0) as usize;
+        let span = d_max - d_min;
+        let (hist_lo, hist_hi) = if span > u_c * 1e-4 && span > 0.0 {
+            let pad = span * 0.02;
+            (d_min - pad, d_max + pad)
+        } else {
+            let half = (u_c * 1.2).max(1e-12);
+            (mean - half, mean + half)
+        };
+        let bw = ((hist_hi - hist_lo) / (bins as f64)).max(1e-15);
+        let mut centers = Vec::with_capacity(bins);
+        let mut density = vec![0.0; bins];
+        for i in 0..bins {
+            centers.push(hist_lo + (i as f64 + 0.5) * bw);
+        }
+        for &s in &real_samples {
+            let idx =
+                (((s - hist_lo) / bw).floor() as isize).clamp(0, (bins - 1) as isize) as usize;
+            density[idx] += 1.0;
+        }
+        let norm_hist = (real_samples.len() as f64 * bw).max(1e-30);
+        for d in &mut density {
+            *d /= norm_hist;
+        }
+        (centers, bw, density, d_min, d_max)
     };
 
-    let bins = 80;
-    let bin_width = ((max_s - min_s) / bins as f64).max(1e-15);
-    let mut bin_centers = Vec::with_capacity(bins);
-    let mut mc_density = vec![0.0; bins];
-
-    for i in 0..bins {
-        bin_centers.push(min_s + (i as f64 + 0.5) * bin_width);
-    }
-
-    for &s in &samples {
-        let mut idx = ((s - min_s) / bin_width).floor() as usize;
-        if idx >= bins {
-            idx = bins - 1;
-        }
-        mc_density[idx] += 1.0;
-    }
-
-    for d in &mut mc_density {
-        *d /= trials as f64 * bin_width;
-    }
-
-    let interval_68 = (
-        samples[(trials as f64 * 0.16) as usize],
-        samples[(trials as f64 * 0.84) as usize],
-    );
-    let interval_95 = (
-        samples[(trials as f64 * 0.025) as usize],
-        samples[(trials as f64 * 0.975) as usize],
-    );
-    let interval_99 = (
-        samples[(trials as f64 * 0.005) as usize],
-        samples[(trials as f64 * 0.995) as usize],
-    );
-
-    // Evaluate Student-t PDF (nu = eff_df) normalized via 401-point quadrature over [-12 u_c, +12 u_c]
+    // Evaluate analytical GUM Student-t PDF (nu = eff_df) normalized via quadrature
     let unnorm_t = |z: f64| -> f64 {
         if eff_df >= 200.0 {
             (-0.5 * z * z).exp()
@@ -272,9 +287,12 @@ pub fn compute_point_gum_mc(
     }
     let norm = 1.0 / ((area_z * dz * u_c).max(1e-30));
 
-    let mut gum_curve_points = Vec::with_capacity(100);
-    for i in 0..100 {
-        let x = min_s + (i as f64 / 99.0) * (max_s - min_s);
+    let curve_lo = (mean - 4.2 * u_c).min(interval_99.0).min(data_lo);
+    let curve_hi = (mean + 4.2 * u_c).max(interval_99.1).max(data_hi);
+    let curve_pts_n = 161usize;
+    let mut gum_curve_points = Vec::with_capacity(curve_pts_n);
+    for i in 0..curve_pts_n {
+        let x = curve_lo + (i as f64 / (curve_pts_n - 1) as f64) * (curve_hi - curve_lo);
         let z = (x - mean) / u_c;
         let y = norm * unnorm_t(z);
         gum_curve_points.push([x, y]);
@@ -285,7 +303,11 @@ pub fn compute_point_gum_mc(
         nominal_value: nominal,
         uut_spec_limits: (nominal - uut_abs, nominal + uut_abs),
         combined_std_uncert: u_c,
+        combined_std_uncert_si_text,
+        combined_std_uncert_ppm,
         effective_dof: eff_df,
+        sample_count,
+        sufficient_samples,
         bin_centers,
         bin_width,
         mc_density,
@@ -462,6 +484,104 @@ pub fn export_linearity_suncal_yaml(
 }
 
 const HOST_SUNCAL_PYTHON_DRIVER: &str = r#"import sys, pathlib
+
+if sys.version_info < (3, 12):
+    import importlib.abc, importlib.machinery, importlib.util
+
+    def _fix_pep701_line(line):
+        out = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if (
+                line[i] in ('f', 'F')
+                and i + 1 < n
+                and line[i + 1] in ("'", '"')
+                and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == '_'))
+            ):
+                q = line[i + 1]
+                alt_q = '"' if q == "'" else "'"
+                if i + 3 < n and line[i + 1 : i + 4] == q * 3:
+                    out.append(line[i])
+                    i += 1
+                    continue
+                out.append(line[i])
+                out.append(q)
+                i += 2
+                brace_depth = 0
+                in_inner_str = None
+                while i < n:
+                    ch = line[i]
+                    if ch == '\\' and i + 1 < n:
+                        out.append(ch)
+                        out.append(line[i + 1])
+                        i += 2
+                        continue
+                    if brace_depth == 0:
+                        if ch == q:
+                            out.append(ch)
+                            i += 1
+                            break
+                        if ch == '{':
+                            if i + 1 < n and line[i + 1] == '{':
+                                out.append('{{')
+                                i += 2
+                                continue
+                            brace_depth = 1
+                            out.append(ch)
+                            i += 1
+                            continue
+                        out.append(ch)
+                        i += 1
+                    else:
+                        if in_inner_str is not None:
+                            if ch == in_inner_str:
+                                out.append(alt_q if ch == q else ch)
+                                in_inner_str = None
+                            else:
+                                out.append(ch)
+                            i += 1
+                        else:
+                            if ch in ("'", '"'):
+                                in_inner_str = ch
+                                out.append(alt_q if ch == q else ch)
+                                i += 1
+                            elif ch == '{':
+                                brace_depth += 1
+                                out.append(ch)
+                                i += 1
+                            elif ch == '}':
+                                brace_depth -= 1
+                                out.append(ch)
+                                i += 1
+                            else:
+                                out.append(ch)
+                                i += 1
+            else:
+                out.append(line[i])
+                i += 1
+        return ''.join(out)
+
+    class _Pep701CompatLoader(importlib.machinery.SourceFileLoader):
+        def source_to_code(self, data, path, *, _optimize=-1):
+            try:
+                return compile(data, path, 'exec', dont_inherit=True, optimize=_optimize)
+            except SyntaxError:
+                text = data.decode('utf-8', errors='replace') if isinstance(data, (bytes, bytearray)) else str(data)
+                fixed = '\n'.join(_fix_pep701_line(ln) for ln in text.splitlines()) + '\n'
+                return compile(fixed, path, 'exec', dont_inherit=True, optimize=_optimize)
+
+    class _Pep701CompatFinder(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if not (fullname == 'suncal' or fullname.startswith('suncal.')):
+                return None
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if spec is not None and spec.origin and spec.origin.endswith('.py'):
+                spec.loader = _Pep701CompatLoader(fullname, spec.origin)
+            return spec
+
+    sys.meta_path.insert(0, _Pep701CompatFinder())
+
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -604,6 +724,35 @@ pub fn run_host_suncal_on_yaml_with_python(
         if let Some(pipx_py) = discover_pipx_suncal_python() {
             candidates.push((pipx_py.display().to_string(), Vec::new()));
         }
+        #[cfg(target_os = "windows")]
+        {
+            for ver in ["-3.14", "-3.13", "-3.12", "-3.11"] {
+                candidates.push(("py".to_string(), vec![ver.to_string()]));
+            }
+            if let Some(local_app) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+                for dir in ["Python314", "Python313", "Python312", "Python311"] {
+                    let p = local_app
+                        .join("Programs")
+                        .join("Python")
+                        .join(dir)
+                        .join("python.exe");
+                    if p.is_file() {
+                        candidates.push((p.display().to_string(), Vec::new()));
+                    }
+                }
+            }
+            for dir in [
+                r"C:\Python314",
+                r"C:\Python313",
+                r"C:\Python312",
+                r"C:\Python311",
+            ] {
+                let p = PathBuf::from(dir).join("python.exe");
+                if p.is_file() {
+                    candidates.push((p.display().to_string(), Vec::new()));
+                }
+            }
+        }
         candidates.push(("python3".to_string(), Vec::new()));
         candidates.push(("python".to_string(), Vec::new()));
         #[cfg(target_os = "windows")]
@@ -733,6 +882,7 @@ mod tests {
             nominal: 10_000.0,
             unit: "OHM".to_string(),
             freq_hz: 0.0,
+            measured_freq_hz: None,
             spec_ppm: 8.5,
             ref_uncert_ppm: Some(2.4),
             tur: Some(3.5),
@@ -838,5 +988,33 @@ mod tests {
             zero_dist.gum_curve_points.last().unwrap()[0]
                 > zero_dist.gum_curve_points.first().unwrap()[0]
         );
+        assert!(!zero_dist.sufficient_samples);
+
+        // Verify negative nominal setpoint (-5 V) preserves exact SI spec limits and real samples (>= 8)
+        let neg_rdgs = vec![
+            -5.000_004_8,
+            -5.000_005_1,
+            -5.000_004_9,
+            -5.000_005_2,
+            -5.000_005_0,
+            -5.000_004_7,
+            -5.000_005_3,
+            -5.000_005_0,
+        ];
+        let mut neg_pt = zero_pt.clone();
+        neg_pt.point_label = "-5 V".to_string();
+        neg_pt.nominal_setpoint = Some(-5.0);
+        neg_pt.nominal = -5.0;
+        neg_pt.spec_ppm = 3.5;
+        neg_pt.ref_uncert_ppm = Some(1.2);
+        neg_pt.pre_stats = SampleBurstStats::compute_with_discard(-5.0, neg_rdgs, 0, Some(1.2));
+        let neg_si = compute_point_gum_mc(&neg_pt, false, false, 0);
+        assert!(neg_si.sufficient_samples);
+        assert_eq!(neg_si.sample_count, 8);
+        assert!((neg_si.nominal_value - (-5.0)).abs() < 1e-12);
+        assert!((neg_si.uut_spec_limits.0 - (-5.0 - 17.5e-6)).abs() < 1e-12);
+        assert!((neg_si.uut_spec_limits.1 - (-5.0 + 17.5e-6)).abs() < 1e-12);
+        assert!(neg_si.combined_std_uncert_ppm.unwrap() > 0.0);
+        assert!(neg_si.combined_std_uncert_si_text.contains('V'));
     }
 }

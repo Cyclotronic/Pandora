@@ -19,6 +19,12 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+
+fn load_embedded_mono_font(doc: &PdfDocumentReference) -> Result<IndirectFontRef, printpdf::Error> {
+    doc.add_external_font(std::io::Cursor::new(DEJAVU_SANS_MONO_TTF))
+}
+
 #[derive(Debug, Error)]
 pub enum ReportError {
     #[error("I/O error: {0}")]
@@ -127,7 +133,7 @@ pub fn export_results_csv(
     let mut w = BufWriter::new(File::create(&actual_csv_path)?);
     writeln!(
         w,
-        "index,completed_at_utc,phase,function,test_point,uut_output,unit,freq_hz,as_found_std_reading,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,notes"
+        "index,completed_at_utc,phase,function,test_point,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,notes"
     )?;
 
     for r in results {
@@ -139,6 +145,7 @@ pub fn export_results_csv(
         let pre_tot_u = r.total_uncertainty_ppm(pre);
         let pre_pct = r.stage_pct_of_total_uncert(pre);
         let pre_g = r.stage_grade_by_total_uncert(pre);
+        let pre_verdict = r.stage_verdict(pre).short_label();
         let ref_uncert = r
             .ref_uncert_ppm
             .map(|v| format!("{v:.4}"))
@@ -152,10 +159,24 @@ pub fn export_results_csv(
             .applied_adjustment
             .map(|v| v.to_string())
             .unwrap_or_default();
+        let meas_freq_str = r
+            .measured_freq_hz
+            .map(|f| format!("{f:.4}"))
+            .unwrap_or_default();
 
-        let (post_mean, post_dev, post_u, post_tot_u, post_pct, post_grade) =
-            match r.post_stats.as_ref() {
-                Some(ps) => (
+        let (
+            post_mean,
+            post_dev,
+            post_u,
+            post_tot_u,
+            post_pct,
+            post_grade,
+            post_verdict,
+            eff_verdict,
+        ) = match r.post_stats.as_ref() {
+            Some(ps) => {
+                let pv = r.stage_verdict(ps).short_label();
+                (
                     ps.mean.to_string(),
                     format!("{:.4}", ps.mean_ppm),
                     r.measurement_uncert_ppm(ps)
@@ -164,20 +185,25 @@ pub fn export_results_csv(
                     format!("{:.4}", r.total_uncertainty_ppm(ps)),
                     format!("{:.2}", r.stage_pct_of_total_uncert(ps)),
                     format!("{:?}", r.stage_grade_by_total_uncert(ps)),
-                ),
-                None => (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
+                    pv.to_string(),
+                    pv,
+                )
+            }
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                pre_verdict,
+            ),
+        };
 
         writeln!(
             w,
-            "{},{},{:?},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{:?},{},{},{},{},{},{},{},{},{}",
+            "{},{},{:?},{},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.index + 1,
             r.completed_at.to_rfc3339(),
             r.phase,
@@ -186,6 +212,7 @@ pub fn export_results_csv(
             cal5700_instruments::units::format_trimmed_value(r.nominal, 9),
             esc_csv(cal5700_instruments::units::display_unit_symbol(&r.unit)),
             r.freq_hz,
+            meas_freq_str,
             pre.mean,
             pre.mean_ppm,
             pre.median_ppm,
@@ -203,7 +230,9 @@ pub fn export_results_csv(
             post_tot_u,
             post_pct,
             post_grade,
-            r.stage_verdict(pre).short_label(),
+            pre_verdict,
+            post_verdict,
+            eff_verdict,
             esc_csv(&r.spec_source),
             esc_csv(&r.skipped_reason.clone().unwrap_or_default()),
             pre.effective_kept_count(),
@@ -278,7 +307,9 @@ fn draw_pdf_text(
             .replace(" OHM", " Ω");
     }
 
-    if !norm.contains('Ω') {
+    // Embedded DejaVuSansMono carries exact-width Unicode glyphs for Ω, µ, and ±,
+    // keeping every monospaced column aligned without Symbol font-switching drift.
+    if is_mono || !norm.contains('Ω') {
         layer.use_text(norm, size_pt, Mm(x_mm), Mm(y_mm), font);
         return;
     }
@@ -409,6 +440,95 @@ fn draw_diamond(layer: &PdfLayerReference, cx: f32, cy: f32, r: f32, color: Colo
         winding_order: WindingOrder::NonZero,
     };
     layer.add_polygon(poly);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_row_tolerance_gauge(
+    layer: &PdfLayerReference,
+    x0: f32,
+    y0: f32,
+    w: f32,
+    h: f32,
+    mean_ppm: f64,
+    dmm_unc_ppm: Option<f64>,
+    spec_ppm: f64,
+    grade: SpecGrade,
+    verdict: crate::ConformanceVerdict,
+) {
+    draw_filled_rect(layer, x0, y0, w, h, rgb(0.93, 0.95, 0.98));
+    let gx0 = x0 + 1.4;
+    let gx1 = x0 + w - 1.4;
+    let gw = (gx1 - gx0).max(2.0);
+    let cx = gx0 + gw * 0.5;
+    let cy = y0 + h * 0.5;
+
+    // +/-60% Pass band and +/-30% Good inner band
+    draw_filled_rect(
+        layer,
+        cx - gw * 0.30,
+        y0 + 0.3,
+        gw * 0.60,
+        h - 0.6,
+        rgb(0.88, 0.94, 0.99),
+    );
+    draw_filled_rect(
+        layer,
+        cx - gw * 0.15,
+        y0 + 0.3,
+        gw * 0.30,
+        h - 0.6,
+        rgb(0.84, 0.96, 0.88),
+    );
+    draw_stroked_rect(layer, x0, y0, w, h, rgb(0.70, 0.74, 0.80), 0.35);
+
+    // -Spec, 0, +Spec reference ticks
+    draw_line_seg(layer, gx0, y0, gx0, y0 + h, rgb(0.82, 0.22, 0.22), 0.55);
+    draw_line_seg(layer, gx1, y0, gx1, y0 + h, rgb(0.82, 0.22, 0.22), 0.55);
+    draw_line_seg(
+        layer,
+        cx,
+        y0 + 0.2,
+        cx,
+        y0 + h - 0.2,
+        rgb(0.35, 0.40, 0.48),
+        0.45,
+    );
+
+    if verdict == crate::ConformanceVerdict::NotTested || spec_ppm.abs() <= 1e-12 {
+        return;
+    }
+
+    let spec = spec_ppm.abs();
+    let map_f = |frac: f64| -> f32 {
+        let c = frac.clamp(-1.08, 1.08) as f32;
+        cx + c * (gw * 0.5)
+    };
+    let frac_val = mean_ppm / spec;
+    if let Some(u) = dmm_unc_ppm.filter(|u| u.is_finite() && *u > 0.0) {
+        let uf = u / spec;
+        let wx0 = map_f(frac_val - uf);
+        let wx1 = map_f(frac_val + uf);
+        draw_line_seg(layer, wx0, cy, wx1, cy, rgb(0.18, 0.24, 0.34), 0.65);
+        draw_line_seg(
+            layer,
+            wx0,
+            cy - 0.85,
+            wx0,
+            cy + 0.85,
+            rgb(0.18, 0.24, 0.34),
+            0.55,
+        );
+        draw_line_seg(
+            layer,
+            wx1,
+            cy - 0.85,
+            wx1,
+            cy + 0.85,
+            rgb(0.18, 0.24, 0.34),
+            0.55,
+        );
+    }
+    draw_diamond(layer, map_f(frac_val), cy, 1.25, grade_color(grade));
 }
 
 /// Generates `As-Found` PDF at `primary_output_path`, and when any point in `results` includes
@@ -552,9 +672,7 @@ pub fn generate_stage_pdf_report(
     let font_bold = doc
         .add_builtin_font(BuiltinFont::HelveticaBold)
         .map_err(|e| ReportError::Pdf(e.to_string()))?;
-    let font_mono = doc
-        .add_builtin_font(BuiltinFont::Courier)
-        .map_err(|e| ReportError::Pdf(e.to_string()))?;
+    let font_mono = load_embedded_mono_font(&doc).map_err(|e| ReportError::Pdf(e.to_string()))?;
     let font_sym = doc
         .add_builtin_font(BuiltinFont::Symbol)
         .map_err(|e| ReportError::Pdf(e.to_string()))?;
@@ -770,6 +888,7 @@ pub fn generate_stage_pdf_report(
             "TUR",
         );
         l.use_text(header_line, 6.9, Mm(11.5), Mm(164.0), &font_mono);
+        l.use_text("Tolerance", 7.0, Mm(212.5), Mm(164.0), &font_bold);
         l.use_text("Status", 7.0, Mm(244.5), Mm(164.0), &font_bold);
         l.use_text("Flags", 7.0, Mm(261.0), Mm(164.0), &font_bold);
 
@@ -785,7 +904,7 @@ pub fn generate_stage_pdf_report(
         } else {
             let start = t_page * rows_per_table_page;
             let end = (start + rows_per_table_page).min(stage_rows.len());
-            for (r_offset, &(r, stats, _g, pct_val, v)) in stage_rows[start..end].iter().enumerate()
+            for (r_offset, &(r, stats, g, pct_val, v)) in stage_rows[start..end].iter().enumerate()
             {
                 let row_y = 155.8 - (r_offset as f32 * 6.4);
                 if r_offset % 2 == 1 {
@@ -857,6 +976,20 @@ pub fn generate_stage_pdf_report(
                     &font_mono,
                     &font_sym,
                     true,
+                );
+
+                // Per-row Tolerance Gauge (-Spec .. 0 .. +Spec + DMM Unc whisker)
+                draw_row_tolerance_gauge(
+                    &l,
+                    205.0,
+                    row_y - 0.6,
+                    34.0,
+                    4.4,
+                    stats.mean_ppm,
+                    r.measurement_uncert_ppm(stats),
+                    r.spec_ppm,
+                    g,
+                    v,
                 );
 
                 // Colored Grade Pill
@@ -1320,7 +1453,15 @@ pub fn write_calcheck_pdf_report(
     };
     let total_pages = shift_pages + hist_pages + ver_pages;
 
-    let title = "57XXCAL — INTERNAL CALCHECK & CONSTANT DRIFT REPORT";
+    let custom_banner = if summary.report_title.trim().is_empty() {
+        "57XXCAL — INTERNAL CALCHECK & CONSTANT DRIFT REPORT".to_string()
+    } else {
+        format!(
+            "57XXCAL — {}",
+            summary.report_title.trim().to_ascii_uppercase()
+        )
+    };
+    let title = custom_banner.as_str();
     let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
         .add_builtin_font(BuiltinFont::Helvetica)
@@ -1328,9 +1469,8 @@ pub fn write_calcheck_pdf_report(
     let font_bold = doc
         .add_builtin_font(BuiltinFont::HelveticaBold)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    let font_mono = doc
-        .add_builtin_font(BuiltinFont::Courier)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let font_mono =
+        load_embedded_mono_font(&doc).map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_sym = doc
         .add_builtin_font(BuiltinFont::Symbol)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -1755,9 +1895,8 @@ pub fn write_linearity_pdf_report(
     let font_bold = doc
         .add_builtin_font(BuiltinFont::HelveticaBold)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    let font_mono = doc
-        .add_builtin_font(BuiltinFont::Courier)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let font_mono =
+        load_embedded_mono_font(&doc).map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_sym = doc
         .add_builtin_font(BuiltinFont::Symbol)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -2284,6 +2423,7 @@ mod tests {
             nominal: 10.0,
             unit: "V".to_string(),
             freq_hz: 0.0,
+            measured_freq_hz: None,
             spec_ppm,
             ref_uncert_ppm: Some(1.0),
             tur: Some(3.5),
@@ -2510,6 +2650,8 @@ mod tests {
             ],
             faults: Vec::new(),
             history_csv_path: None,
+            report_title: String::new(),
+            report_txt_path: None,
         };
         let history = vec![
             CalCheckHistoryRow {

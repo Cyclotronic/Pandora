@@ -13,9 +13,7 @@ use cal5700_instruments::{CalibratorLiveState, Meter3458ALiveState};
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{
-    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotBounds, Points,
-};
+use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Plot, Points};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -79,16 +77,24 @@ impl ServiceFunctionsPanel {
             self.load_history_from_dir(output_dir, Some(&summary.serial));
         }
         let ok = summary.faults.is_empty();
+        let label = if summary.report_title.trim().is_empty() {
+            "CAL_CHK"
+        } else {
+            summary.report_title.trim()
+        };
         let msg = format!(
-            "CAL_CHK completed for {} SN {} ({} shift entries, {} faults)",
+            "{label} completed for {} SN {} ({} entries, {} faults)",
             summary.model,
             summary.serial,
             summary.shifts.len(),
             summary.faults.len()
         );
-        let csv_p = self.history_csv_path.clone();
+        let link_p = summary
+            .report_txt_path
+            .clone()
+            .or_else(|| self.history_csv_path.clone());
         self.last_calcheck = Some(summary);
-        self.status_banner = Some((ok, msg, csv_p));
+        self.status_banner = Some((ok, msg, link_p));
     }
 
     /// Ingests an `EngineEvent::SelfTestCompleted` event and appends any faults to the viewer.
@@ -234,6 +240,64 @@ impl ServiceFunctionsPanel {
                     });
                 }
 
+                let rpt_chk_btn = egui::Button::new(
+                    RichText::new("Read CAL_RPT? CHECK")
+                        .size(13.2)
+                        .strong(),
+                )
+                .min_size(egui::vec2(162.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, rpt_chk_btn)
+                    .on_hover_text(
+                        "Reads the stored last CalCheck report from calibrator NVM (`CAL_RPT? CHECK`) without running a 4-minute check, and saves `.txt` + `.csv`",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::ReadCalReport {
+                        config: config.clone(),
+                        check_set: true,
+                    });
+                }
+
+                let rpt_cal_btn = egui::Button::new(
+                    RichText::new("Read CAL_RPT? CAL")
+                        .size(13.2)
+                        .strong(),
+                )
+                .min_size(egui::vec2(150.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, rpt_cal_btn)
+                    .on_hover_text(
+                        "Reads the stored active calibration constants report (`CAL_RPT? CAL`) from calibrator NVM and saves `.txt`",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::ReadCalReport {
+                        config: config.clone(),
+                        check_set: false,
+                    });
+                }
+
+                let zero_btn = egui::Button::new(
+                    RichText::new("Run CAL_ZERO (Zero Adjust)")
+                        .size(13.4)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.weak)
+                .min_size(egui::vec2(198.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, zero_btn)
+                    .on_hover_text(
+                        "Runs routine internal zero calibration (`CAL_ZERO; *OPC`, ~4-5 min on hardware). Per Fluke Operators Manual p. 5-25, CAL_ZERO does not require the rear CALIBRATION switch or unlock password.",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunZeroAdjustment {
+                        config: config.clone(),
+                    });
+                }
+
                 if ui
                     .add_sized([145.0, 38.0], egui::Button::new("Load History CSV"))
                     .clicked()
@@ -273,6 +337,8 @@ impl ServiceFunctionsPanel {
                             shifts: Vec::new(),
                             faults: Vec::new(),
                             history_csv_path: self.history_csv_path.clone(),
+                            report_title: String::new(),
+                            report_txt_path: None,
                         }
                     });
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
@@ -589,11 +655,25 @@ impl ServiceFunctionsPanel {
                 if let Some(ref cc) = self.last_calcheck {
                     if !cc.raw_report.trim().is_empty() {
                         ui.add_space(6.0);
-                        egui::CollapsingHeader::new("Raw CAL_RPT? CHECK Output")
+                        let hdr = if cc.report_title.trim().is_empty() {
+                            "Raw CAL_RPT? Output".to_string()
+                        } else {
+                            format!("Raw Output — {}", cc.report_title.trim())
+                        };
+                        egui::CollapsingHeader::new(hdr)
                             .id_salt("svc_raw_cal_rpt")
+                            .default_open(true)
                             .show(ui, |ui| {
+                                if let Some(ref tp) = cc.report_txt_path {
+                                    ui.horizontal(|ui| {
+                                        ui.monospace(tp.display().to_string());
+                                        if tp.exists() && ui.small_button("Open .txt").clicked() {
+                                            open_file_in_os(tp);
+                                        }
+                                    });
+                                }
                                 egui::ScrollArea::vertical()
-                                    .max_height(120.0)
+                                    .max_height(140.0)
                                     .show(ui, |ui| {
                                         ui.monospace(&cc.raw_report);
                                     });
@@ -1061,9 +1141,10 @@ impl LinearitySweepPanel {
                         .fixed_decimals(2),
                 );
                 ui.label("Samples:");
-                ui.add(egui::DragValue::new(&mut self.sweep.samples_per_step).range(1..=1_000_000));
+                let samples_resp =
+                    ui.add(egui::DragValue::new(&mut self.sweep.samples_per_step).range(1..=1_000_000));
                 let max_rej = self.sweep.samples_per_step.saturating_sub(1);
-                if self.sweep.reject_first_samples > max_rej {
+                if !samples_resp.has_focus() && self.sweep.reject_first_samples > max_rej {
                     self.sweep.reject_first_samples = max_rej;
                 }
                 ui.label("Reject:");
@@ -1420,7 +1501,9 @@ impl LinearitySweepPanel {
                 }
 
                 ui.separator();
-                ui.checkbox(&mut self.show_error_bars, "±1σ Bars");
+                if ui.checkbox(&mut self.show_error_bars, "±1σ Bars").changed() {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
                 if ui
                     .checkbox(&mut self.plot_x_pct_fs, "X in % FS")
                     .changed()
@@ -1509,26 +1592,41 @@ impl LinearitySweepPanel {
                 }
             };
 
-            let x_min_nom = if self.plot_x_pct_fs {
+            let mut x_min_nom = if self.plot_x_pct_fs {
                 self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs)
             } else {
                 (self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs) / 100.0) * fs
             };
-            let x_max_nom = if self.plot_x_pct_fs {
+            let mut x_max_nom = if self.plot_x_pct_fs {
                 self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs)
             } else {
                 (self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs) / 100.0) * fs
             };
+            for r in &sorted_pts {
+                let xv = x_of(r);
+                x_min_nom = x_min_nom.min(xv);
+                x_max_nom = x_max_nom.max(xv);
+            }
             let x_span = (x_max_nom - x_min_nom).abs().max(1e-6);
+            let x_lo_bound = x_min_nom - x_span * 0.03;
+            let x_hi_bound = x_max_nom + x_span * 0.03;
+
+            let raw_curve: Vec<[f64; 2]> = sorted_pts
+                .iter()
+                .map(|r| {
+                    let y = if self.plot_raw_error_instead_of_inl {
+                        r.raw_error_ppm_fs
+                    } else {
+                        r.inl_residual_ppm_fs
+                    };
+                    [x_of(r), y]
+                })
+                .collect();
+            let curve = smooth_series(&raw_curve, self.sweep.smoothing_window);
 
             let mut y_lo = f64::INFINITY;
             let mut y_hi = f64::NEG_INFINITY;
-            for r in &sorted_pts {
-                let y = if self.plot_raw_error_instead_of_inl {
-                    r.raw_error_ppm_fs
-                } else {
-                    r.inl_residual_ppm_fs
-                };
+            for (r, &[_, y]) in sorted_pts.iter().zip(curve.iter()) {
                 let sig = if self.show_error_bars {
                     r.stdev_ppm_fs.abs()
                 } else {
@@ -1555,22 +1653,19 @@ impl LinearitySweepPanel {
                 y_lo = -0.20;
                 y_hi = 0.20;
             }
-            let y_pad = ((y_hi - y_lo).abs() * 0.16).max(0.02);
+            // Exact [min_datapoint - 10%, max_datapoint + 10%] vertical bounds without jumping when ±1σ is unchecked
+            let y_pad = ((y_hi - y_lo).abs() * 0.10).max(0.015);
             let (fit_y0, fit_y1) = if self.custom_y_bounds && self.y_max_ppm > self.y_min_ppm {
                 (self.y_min_ppm, self.y_max_ppm)
             } else {
-                ((y_lo - y_pad).min(-0.02), (y_hi + y_pad).max(0.02))
+                (y_lo - y_pad, y_hi + y_pad)
             };
 
-            let (shift_down, ctrl_down) =
-                ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
-            let zoom_axes: [bool; 2] = if ctrl_down {
-                [true, true]
-            } else if shift_down {
-                [true, false]
-            } else {
-                [false, true]
-            };
+            let lin_plot_nonce = self.reset_bounds_nonce
+                ^ ((self.plot_x_pct_fs as u64) << 16)
+                ^ ((self.show_error_bars as u64) << 17)
+                ^ ((self.plot_raw_error_instead_of_inl as u64) << 18)
+                ^ ((self.sweep.smoothing_window as u64) << 20);
 
             let plot_h = (ui.available_height() - 4.0).max(165.0);
             let x_lbl = if self.plot_x_pct_fs {
@@ -1594,20 +1689,17 @@ impl LinearitySweepPanel {
             ];
 
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
-            Plot::new(("linearity_inl_sweep_plot", self.reset_bounds_nonce))
+            crate::theme::interactive_plot("linearity_inl_sweep_plot", lin_plot_nonce)
                 .height(plot_h)
                 .legend(
                     Legend::default()
                         .position(egui_plot::Corner::LeftTop)
                         .background_alpha(0.72),
                 )
-                .show_grid([false, false])
-                .grid_spacing(28.0..=52.0)
-                .include_y(fit_y0)
-                .include_y(fit_y1)
-                .allow_scroll(false)
-                .allow_zoom(zoom_axes)
-                .allow_boxed_zoom(true)
+                .grid_spacing(13.0..=28.0)
+                .y_grid_spacer(crate::panels::plots::spec_aware_y_grid_spacer(None))
+                .y_axis_formatter(crate::panels::plots::spec_aware_y_axis_formatter(None))
+                .y_axis_min_width(52.0)
                 .x_axis_label(x_lbl)
                 .y_axis_label(if self.plot_raw_error_instead_of_inl {
                     "Error (ppm FS)"
@@ -1615,16 +1707,15 @@ impl LinearitySweepPanel {
                     "INL (ppm FS)"
                 })
                 .show(ui, |plot_ui| {
-                    if plot_ui.response().double_clicked() {
-                        // Handled next frame if user double-clicks
-                    }
-                    if self.records.is_empty() || self.custom_y_bounds {
-                        plot_ui.set_plot_bounds(PlotBounds::from_min_max(
-                            [x_min_nom - x_span * 0.03, fit_y0],
-                            [x_max_nom + x_span * 0.03, fit_y1],
-                        ));
-                    }
-                    draw_subtle_grid_marks(plot_ui);
+                    crate::theme::apply_plot_zoom_and_preset_bounds(
+                        plot_ui,
+                        "linearity_inl_sweep_plot",
+                        lin_plot_nonce,
+                        (x_lo_bound, x_hi_bound),
+                        (fit_y0, fit_y1),
+                        Some((x_lo_bound, x_hi_bound)),
+                        Some((fit_y0, fit_y1)),
+                    );
                     let b = plot_ui.plot_bounds();
                     let active_x_span = {
                         let s = (b.max()[0] - b.min()[0]).abs();
@@ -1644,19 +1735,6 @@ impl LinearitySweepPanel {
                             .color(pal.border_strong)
                             .style(LineStyle::Dashed { length: 5.0 }),
                     );
-
-                    let raw_curve: Vec<[f64; 2]> = sorted_pts
-                        .iter()
-                        .map(|r| {
-                            let y = if self.plot_raw_error_instead_of_inl {
-                                r.raw_error_ppm_fs
-                            } else {
-                                r.inl_residual_ppm_fs
-                            };
-                            [x_of(r), y]
-                        })
-                        .collect();
-                    let curve = smooth_series(&raw_curve, self.sweep.smoothing_window);
 
                     if self.show_error_bars {
                         let bar_col = trace_palette[0].gamma_multiply(0.62);
@@ -1921,7 +1999,9 @@ impl LinearitySweepPanel {
 
             let mut deferred_open_pdf: Option<PathBuf> = None;
             let tbl_h = (ui.available_height() - 4.0).max(80.0);
-            TableBuilder::new(ui)
+            ui.scope(|ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                TableBuilder::new(ui)
                 .id_salt("linearity_sweep_records_tbl")
                 .sense(egui::Sense::click())
                 .striped(true)
@@ -2048,6 +2128,7 @@ impl LinearitySweepPanel {
                         }
                     });
                 });
+            });
             if let Some(pdf_p) = deferred_open_pdf {
                 crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
             }

@@ -220,6 +220,40 @@ pub fn parse_calcheck_shifts(raw_report: &str) -> Vec<CalCheckShiftEntry> {
     entries
 }
 
+/// Writes `<model>_<serial>_cal_rpt_<kind>_<stamp>.txt` containing the verbatim instrument report.
+pub fn save_cal_report_text(
+    dir: &Path,
+    kind_tag: &str,
+    exec: &CalCheckExecution,
+) -> std::io::Result<PathBuf> {
+    if !dir.as_os_str().is_empty() && !dir.exists() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let model_tok = sanitize_filename_token(&exec.model);
+    let serial_tok = sanitize_filename_token(&exec.serial);
+    let kind_clean = sanitize_filename_token(kind_tag);
+    let stamp = Utc::now().format("%Y%m%d_%H%M%SZ");
+    let path = dir.join(format!(
+        "{model_tok}_{serial_tok}_cal_rpt_{kind_clean}_{stamp}.txt"
+    ));
+    let mut f = File::create(&path)?;
+    writeln!(
+        f,
+        "# Captured UTC: {}\n# Instrument: {} SN {} (FW {})\n# CAL_DATE? CAL: {} | CAL_DATE? ZERO: {} | CAL_DAYS? CAL: {} | CAL_TEMP? CAL: {:.2} C\n",
+        exec.captured_at_utc,
+        exec.model,
+        exec.serial,
+        exec.firmware,
+        exec.cal_date,
+        exec.zero_date,
+        exec.cal_days,
+        exec.cal_temp_c
+    )?;
+    writeln!(f, "{}", exec.raw_report)?;
+    f.flush()?;
+    Ok(path)
+}
+
 /// Writes or appends `<model>_<serial>_calcheck_history.csv` in `dir`.
 pub fn append_calcheck_csv(dir: &Path, exec: &CalCheckExecution) -> std::io::Result<PathBuf> {
     if !dir.as_os_str().is_empty() && !dir.exists() {
@@ -1056,6 +1090,221 @@ impl Fluke5700Driver {
         })
     }
 
+    /// Reads the stored `CAL_RPT? CHECK` (last CalCheck report) or `CAL_RPT? CAL` (last external
+    /// artifact adjustment report) directly from the calibrator without running `CAL_CHK`.
+    pub fn read_stored_cal_report(
+        &mut self,
+        check_set: bool,
+    ) -> Result<CalCheckExecution, FlukeError> {
+        if self.live_state.is_none() {
+            let _ = self.identify();
+        }
+        let t = self.cmd_timeout();
+        let rpt_timeout = self.post_switch_timeout().max(Duration::from_secs(60));
+        let cmd = if check_set {
+            "CAL_RPT? CHECK"
+        } else {
+            "CAL_RPT? CAL"
+        };
+
+        let cal_date = self
+            .sess_mut()?
+            .query("CAL_DATE? CAL", t)
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        let zero_date = self
+            .sess_mut()?
+            .query("CAL_DATE? ZERO", t)
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        let cal_days = self
+            .sess_mut()?
+            .query("CAL_DAYS? CAL", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let cal_temp_c = self
+            .sess_mut()?
+            .query("CAL_TEMP? CAL", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .unwrap_or(f64::NAN);
+
+        let raw_rpt = self.sess_mut()?.query(cmd, rpt_timeout)?;
+        let mut combined_report = raw_rpt.trim().to_string();
+        if check_set {
+            let cal_shift_extra = self
+                .sess_mut()?
+                .query("CAL_SHIFT?", t)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if !cal_shift_extra.is_empty() && !combined_report.contains(&cal_shift_extra) {
+                if !combined_report.is_empty() {
+                    combined_report.push('\n');
+                }
+                combined_report.push_str(&cal_shift_extra);
+            }
+        }
+        let faults = self.drain_faults().unwrap_or_default();
+        let shifts = parse_calcheck_shifts(&combined_report);
+
+        let (model_str, serial, firmware) = match self.live_state.as_ref() {
+            Some(st) => (
+                format!("{:?}", st.model),
+                st.serial.clone(),
+                st.firmware.clone(),
+            ),
+            None => (
+                "Fluke5720A".to_string(),
+                "UNKNOWN".to_string(),
+                String::new(),
+            ),
+        };
+
+        Ok(CalCheckExecution {
+            captured_at_utc: Utc::now().to_rfc3339(),
+            model: model_str,
+            serial,
+            firmware,
+            cal_date,
+            zero_date,
+            cal_days,
+            cal_temp_c,
+            raw_report: combined_report,
+            shifts,
+            faults,
+        })
+    }
+
+    /// Executes routine `CAL_ZERO` internal zero calibration in `STBY` (~2.5–4 min, no rear
+    /// `CALIBRATION` switch or password required per Series II Operators Manual p. 5-25),
+    /// polling IEEE-488.1 `SPOLL` `ESB` (`0x20`) with live countdown callbacks and capturing
+    /// post-zero dates, health metadata, and shift summary.
+    pub fn execute_cal_zero_monitored<S, P>(
+        &mut self,
+        ambient_temp_c: Option<f64>,
+        has_5725a: bool,
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<CalCheckExecution, FlukeError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(u64, u64),
+    {
+        self.standby()?;
+        if self.live_state.is_none() {
+            let _ = self.identify();
+        }
+        let est_secs: u64 = if has_5725a { 280 } else { 250 };
+        let max_secs: u64 = 420;
+        let is_sim = self.is_simulated_endpoint();
+        let poll_interval = if is_sim {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(1000)
+        };
+
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
+        if let Some(tc) = ambient_temp_c.filter(|v| v.is_finite() && (15.0..=35.0).contains(v)) {
+            let _ = self.set_cal_temp(tc);
+        }
+        self.sess_mut()?.write("*CLS", t)?;
+        self.sess_mut()?.write("*ESE 1", t)?;
+        self.sess_mut()?.write("CAL_ZERO; *OPC", t_sw)?;
+
+        let start = std::time::Instant::now();
+        loop {
+            if should_abort() {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                return Err(FlukeError::Cancelled);
+            }
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > max_secs {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                return Err(FlukeError::Transport(
+                    cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                ));
+            }
+            on_progress(elapsed, est_secs);
+
+            let stb = self.sess_mut()?.read_stb()?;
+            if (stb & 0x20) != 0 {
+                break;
+            }
+            std::thread::sleep(poll_interval);
+        }
+
+        let _ = self.sess_mut()?.query("*ESR?", t);
+        let faults = self.drain_faults()?;
+        if !faults.is_empty() {
+            return Err(FlukeError::Faults(faults));
+        }
+        let meta = self.snapshot_metadata()?;
+        let cal_days = self
+            .sess_mut()?
+            .query("CAL_DAYS? CAL", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let zero_days = self
+            .sess_mut()?
+            .query("CAL_DAYS? ZERO", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+
+        let (model_str, serial, firmware) = match self.live_state.as_ref() {
+            Some(st) => (
+                format!("{:?}", st.model),
+                st.serial.clone(),
+                st.firmware.clone(),
+            ),
+            None => (
+                "Fluke5720A".to_string(),
+                "UNKNOWN".to_string(),
+                String::new(),
+            ),
+        };
+        let raw_report = format!(
+            "CAL_ZERO INTERNAL ZERO ADJUSTMENT COMPLETED\nInstrument: {model_str} SN {serial} (FW {firmware})\nCAL_DATE? ZERO: {} ({zero_days} days elapsed)\nCAL_DATE? CAL:  {} ({cal_days} days elapsed)\nCAL_TEMP? CAL:  {}\nCAL_INTV?:      {} days ({})\nISR?:           0x{:04X} (STBY={})",
+            meta.cal_date_zero.trim_matches('"'),
+            meta.cal_date_cal.trim_matches('"'),
+            meta.cal_temp_cal_c
+                .map(|v| format!("{v:.2} C"))
+                .unwrap_or_else(|| "N/A".to_string()),
+            meta.cal_interval_days,
+            meta.cal_confidence,
+            meta.isr,
+            !meta.operate
+        );
+
+        Ok(CalCheckExecution {
+            captured_at_utc: Utc::now().to_rfc3339(),
+            model: model_str,
+            serial,
+            firmware,
+            cal_date: meta.cal_date_cal.trim_matches('"').to_string(),
+            zero_date: meta.cal_date_zero.trim_matches('"').to_string(),
+            cal_days,
+            cal_temp_c: meta.cal_temp_cal_c.unwrap_or(f64::NAN),
+            raw_report,
+            shifts: vec![CalCheckShiftEntry {
+                constant_or_range: "CAL_ZERO".to_string(),
+                shift_ppm_or_val: 0.0,
+                raw_line: "Internal DC/Ohms zero calibration completed".to_string(),
+            }],
+            faults,
+        })
+    }
+
     pub fn execute_self_test_monitored<S, P>(
         &mut self,
         mut should_abort: S,
@@ -1188,10 +1437,14 @@ impl Fluke5700Driver {
     pub fn restore_safe_idle_state(&mut self) -> Result<(), FlukeError> {
         self.standby()?;
         let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
         self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
         let _ = self.sess_mut()?.write("EXTGUARD OFF; *WAI", t);
         self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t)?;
+        self.sess_mut()?.write("OUT 0 V, 0 HZ; *WAI", t_sw)?;
+        let _ = self.drain_faults();
+        let _ = self.snapshot_metadata();
         Ok(())
     }
 

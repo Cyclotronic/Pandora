@@ -376,6 +376,10 @@ pub struct SampleBurstStats {
     pub nominal: f64,
     #[serde(default)]
     pub is_zero_nominal: bool,
+    /// Full-scale reference denominator used to express zero-point (`nominal == 0.0`) deviations,
+    /// repeatability, and specifications in consistent `ppm of Range FS`.
+    #[serde(default)]
+    pub zero_ref_scale: Option<f64>,
     #[serde(default)]
     pub total_kept_count: usize,
     #[serde(default)]
@@ -441,6 +445,22 @@ impl SampleBurstStats {
     /// (`U_meas = sqrt(U_ref^2 + U_typeA^2)`) over ALL kept samples before stride-decimating stored vectors.
     pub fn compute_with_discard(
         nominal: f64,
+        all_readings: Vec<f64>,
+        discard_first: usize,
+        ref_uncert_ppm: Option<f64>,
+    ) -> Self {
+        Self::compute_with_discard_and_scale(
+            nominal,
+            None,
+            all_readings,
+            discard_first,
+            ref_uncert_ppm,
+        )
+    }
+
+    pub fn compute_with_discard_and_scale(
+        nominal: f64,
+        zero_ref_scale: Option<f64>,
         mut all_readings: Vec<f64>,
         discard_first: usize,
         ref_uncert_ppm: Option<f64>,
@@ -450,12 +470,19 @@ impl SampleBurstStats {
         } else {
             discard_first.min(all_readings.len() - 1)
         };
+        let eff_denom = if nominal.abs() > 1e-15 {
+            Some(nominal.abs())
+        } else {
+            zero_ref_scale
+                .filter(|v| v.is_finite() && v.abs() > 1e-15)
+                .map(f64::abs)
+        };
         let discarded_slice = &all_readings[..eff_discard];
         let discarded_readings = stride_decimate_slice(discarded_slice, MAX_STORED_BURST_SAMPLES);
-        let discarded_errors_ppm: Vec<f64> = if nominal.abs() > 1e-15 {
+        let discarded_errors_ppm: Vec<f64> = if let Some(denom) = eff_denom {
             discarded_readings
                 .iter()
-                .map(|&r| ((r - nominal) / nominal.abs()) * 1e6)
+                .map(|&r| ((r - nominal) / denom) * 1e6)
                 .collect()
         } else {
             vec![0.0; discarded_readings.len()]
@@ -465,7 +492,7 @@ impl SampleBurstStats {
         } else {
             all_readings.split_off(eff_discard)
         };
-        let mut stats = Self::compute(nominal, kept);
+        let mut stats = Self::compute_with_scale(nominal, zero_ref_scale, kept);
         stats.total_discarded_count = eff_discard;
         stats.discarded_readings = discarded_readings;
         stats.discarded_errors_ppm = discarded_errors_ppm;
@@ -501,11 +528,23 @@ impl SampleBurstStats {
     }
 
     pub fn compute(nominal: f64, readings: Vec<f64>) -> Self {
+        Self::compute_with_scale(nominal, None, readings)
+    }
+
+    pub fn compute_with_scale(
+        nominal: f64,
+        zero_ref_scale: Option<f64>,
+        readings: Vec<f64>,
+    ) -> Self {
         let n = readings.len();
+        let clean_zero_scale = zero_ref_scale
+            .filter(|v| v.is_finite() && v.abs() > 1e-15)
+            .map(f64::abs);
         if n == 0 {
             return Self {
                 nominal,
                 is_zero_nominal: nominal == 0.0,
+                zero_ref_scale: clean_zero_scale,
                 total_kept_count: 0,
                 total_discarded_count: 0,
                 readings,
@@ -531,33 +570,39 @@ impl SampleBurstStats {
             };
         }
         let is_zero = nominal.abs() <= 1e-15;
-        let errors_ppm: Vec<f64> = if !is_zero {
+        let eff_denom = if !is_zero {
+            Some(nominal.abs())
+        } else {
+            clean_zero_scale
+        };
+        let has_ppm_scale = eff_denom.is_some();
+        let errors_ppm: Vec<f64> = if let Some(denom) = eff_denom {
             readings
                 .iter()
-                .map(|&r| ((r - nominal) / nominal.abs()) * 1e6)
+                .map(|&r| ((r - nominal) / denom) * 1e6)
                 .collect()
         } else {
             vec![0.0; n]
         };
         let nf = n as f64;
         let mean = readings.iter().sum::<f64>() / nf;
-        let mean_ppm = if !is_zero {
+        let mean_ppm = if has_ppm_scale {
             errors_ppm.iter().sum::<f64>() / nf
         } else {
             0.0
         };
         let median = exact_median_slice(&readings);
-        let median_ppm = if !is_zero {
-            ((median - nominal) / nominal.abs()) * 1e6
+        let median_ppm = if let Some(denom) = eff_denom {
+            ((median - nominal) / denom) * 1e6
         } else {
             0.0
         };
-        let errors_ssd: f64 = if n >= 2 && !is_zero {
+        let errors_ssd: f64 = if n >= 2 && has_ppm_scale {
             errors_ppm.iter().map(|&e| (e - mean_ppm).powi(2)).sum()
         } else {
             0.0
         };
-        let stdev_ppm = if n >= 2 && !is_zero {
+        let stdev_ppm = if n >= 2 && has_ppm_scale {
             (errors_ssd / ((n - 1) as f64)).sqrt()
         } else {
             0.0
@@ -570,7 +615,7 @@ impl SampleBurstStats {
         };
         let expanded_u_k2_ppm = coverage_k95 * sem_ppm;
 
-        let (slope_ppm_per_read, slope_t_stat, is_trending) = if n >= 4 && !is_zero {
+        let (slope_ppm_per_read, slope_t_stat, is_trending) = if n >= 4 && has_ppm_scale {
             let x_mean = ((n - 1) as f64) * 0.5;
             // Closed-form sum_{i=0}^{n-1} (i - (n-1)/2)^2 = n*(n^2 - 1)/12 avoids O(N) precision loss at N=1e6
             let x_var = nf * (nf * nf - 1.0) / 12.0;
@@ -606,20 +651,20 @@ impl SampleBurstStats {
             (0.0, 0.0, false)
         };
 
-        let work_vals: Vec<f64> = if !is_zero {
+        let work_vals: Vec<f64> = if has_ppm_scale {
             errors_ppm.clone()
         } else {
             readings.iter().map(|&r| (r - mean) * 1e6).collect()
         };
-        let work_mean = if !is_zero { mean_ppm } else { 0.0 };
-        let work_ssd = if !is_zero {
+        let work_mean = if has_ppm_scale { mean_ppm } else { 0.0 };
+        let work_ssd = if has_ppm_scale {
             errors_ssd
         } else if n >= 2 {
             work_vals.iter().map(|&v| v * v).sum::<f64>()
         } else {
             0.0
         };
-        let work_stdev = if !is_zero {
+        let work_stdev = if has_ppm_scale {
             stdev_ppm
         } else if n >= 2 {
             (work_ssd / ((n - 1) as f64)).sqrt()
@@ -628,7 +673,7 @@ impl SampleBurstStats {
         };
 
         let raw_outlier_indices: Vec<usize> = if n >= 4 && work_stdev > 1e-12 {
-            let med = if !is_zero {
+            let med = if has_ppm_scale {
                 median_ppm
             } else {
                 exact_median_slice(&work_vals)
@@ -734,6 +779,7 @@ impl SampleBurstStats {
         Self {
             nominal,
             is_zero_nominal: is_zero,
+            zero_ref_scale: clean_zero_scale,
             total_kept_count: n,
             total_discarded_count: 0,
             readings: stored_readings,

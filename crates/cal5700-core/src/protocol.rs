@@ -4,15 +4,15 @@
 use crate::{
     cal72_monitor::{Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis},
     manual_specs::{
-        dmm_3458a_aligned_verify_points, AlignedVerifyPoint, CalInterval, Meter3458ARefTier,
-        VerificationPointProfile, ACI_VERIFY, ACV_3_23, DCI_VERIFY, DCV_3_18, OHM_3_16,
+        AlignedVerifyPoint, CalInterval, Meter3458ARefTier, VerificationPointProfile, ACI_VERIFY,
+        ACV_3_23, DCI_VERIFY, DCV_3_18, OHM_3_16,
     },
     CableHarnessMode, CalibrationPhase, CalibratorBackupManifest, OperationMode, SampleBurstStats,
     SpecGrade, WiringGroup,
 };
 pub use cal5700_instruments::fluke5700::{
-    append_calcheck_csv, load_calcheck_csv, CalCheckExecution, CalCheckHistoryRow,
-    CalCheckShiftEntry, CurrentPostSelection,
+    append_calcheck_csv, load_calcheck_csv, save_cal_report_text, CalCheckExecution,
+    CalCheckHistoryRow, CalCheckShiftEntry, CurrentPostSelection,
 };
 use cal5700_instruments::{
     hp3458a::Meter3458ABackup, CalFunction, CalibratorLiveState, CalibratorModel,
@@ -151,6 +151,31 @@ impl CurrentPostChoice {
     }
 }
 
+/// Operator selection for the Fluke 5790A AC Measurement Standard input terminal (`INPUT 1` vs `INPUT 2`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Meter5790AInputChoice {
+    #[default]
+    Input1,
+    Input2,
+}
+
+impl Meter5790AInputChoice {
+    pub const fn to_driver_input(self) -> cal5700_instruments::Fluke5790AInput {
+        match self {
+            Self::Input1 => cal5700_instruments::Fluke5790AInput::Input1,
+            Self::Input2 => cal5700_instruments::Fluke5790AInput::Input2,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Input1 => "INPUT 1",
+            Self::Input2 => "INPUT 2",
+        }
+    }
+}
+
 /// Optional LAN Temperature / Humidity / Barometric Pressure (THP) sensor configuration (`host:port`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnvSensorConfig {
@@ -184,6 +209,8 @@ pub struct EditableTestPoint {
     #[serde(default)]
     pub freq_hz: f64,
     #[serde(default)]
+    pub range_lock_from: Option<f64>,
+    #[serde(default)]
     pub custom_ref_uncert_ppm: Option<f64>,
     #[serde(default)]
     pub dmm_range_override: Option<f64>,
@@ -194,30 +221,48 @@ pub struct EditableTestPoint {
 }
 
 /// Builds a full default list of [`EditableTestPoint`] rows from either the Fluke Service Manual
-/// verification tables or TiN's `10% / 50% / 100% / 110%` 3458A-aligned tables.
+/// verification tables or TiN's `10% / 50% / 100% / 110%` 3458A-aligned tables, including
+/// per-range `RANGELCK` Zero test points and 2-Wire Resistance (`OHM2W`).
 pub fn default_editable_points_for_profile(
     profile: VerificationPointProfile,
 ) -> Vec<EditableTestPoint> {
+    let map_aligned = |p: AlignedVerifyPoint| EditableTestPoint {
+        enabled: true,
+        function: p.function.to_string(),
+        range_token: p.range_token.to_string(),
+        value: p.nominal,
+        unit: p.unit.to_string(),
+        freq_hz: p.freq_hz,
+        range_lock_from: p.range_lock_from,
+        custom_ref_uncert_ppm: None,
+        dmm_range_override: p.meter_fixed_range,
+        samples_override: None,
+        reject_override: None,
+    };
     match profile {
         VerificationPointProfile::Dmm3458AAligned | VerificationPointProfile::CustomTable => {
-            dmm_3458a_aligned_verify_points()
-                .into_iter()
-                .map(|p: AlignedVerifyPoint| EditableTestPoint {
-                    enabled: true,
-                    function: p.function.to_string(),
-                    range_token: p.range_token.to_string(),
-                    value: p.nominal,
-                    unit: p.unit.to_string(),
-                    freq_hz: p.freq_hz,
-                    custom_ref_uncert_ppm: None,
-                    dmm_range_override: None,
-                    samples_override: None,
-                    reject_override: None,
-                })
-                .collect()
+            let mut out = Vec::new();
+            for fn_code in ["DCV", "OHM", "OHM2W", "ACV", "DCI", "ACI"] {
+                out.extend(
+                    crate::manual_specs::zero_verify_points_for_function(fn_code)
+                        .into_iter()
+                        .map(map_aligned),
+                );
+                out.extend(
+                    crate::manual_specs::dmm_3458a_aligned_verify_points_for_function(fn_code)
+                        .into_iter()
+                        .map(map_aligned),
+                );
+            }
+            out
         }
         VerificationPointProfile::ServiceManual => {
             let mut out = Vec::new();
+            out.extend(
+                crate::manual_specs::zero_verify_points_for_function("DCV")
+                    .into_iter()
+                    .map(map_aligned),
+            );
             for r in DCV_3_18 {
                 out.push(EditableTestPoint {
                     enabled: true,
@@ -226,12 +271,18 @@ pub fn default_editable_points_for_profile(
                     value: r.nominal,
                     unit: "V".to_string(),
                     freq_hz: 0.0,
+                    range_lock_from: r.range_lock_from,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
                 });
             }
+            out.extend(
+                crate::manual_specs::zero_verify_points_for_function("OHM")
+                    .into_iter()
+                    .map(map_aligned),
+            );
             for r in OHM_3_16 {
                 out.push(EditableTestPoint {
                     enabled: true,
@@ -240,6 +291,27 @@ pub fn default_editable_points_for_profile(
                     value: r.nominal,
                     unit: "OHM".to_string(),
                     freq_hz: 0.0,
+                    range_lock_from: r.range_lock_from,
+                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    dmm_range_override: None,
+                    samples_override: None,
+                    reject_override: None,
+                });
+            }
+            out.extend(
+                crate::manual_specs::zero_verify_points_for_function("OHM2W")
+                    .into_iter()
+                    .map(map_aligned),
+            );
+            for r in OHM_3_16 {
+                out.push(EditableTestPoint {
+                    enabled: true,
+                    function: "OHM2W".to_string(),
+                    range_token: r.range_token.to_string(),
+                    value: r.nominal,
+                    unit: "OHM".to_string(),
+                    freq_hz: 0.0,
+                    range_lock_from: r.range_lock_from,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
                     dmm_range_override: None,
                     samples_override: None,
@@ -254,12 +326,18 @@ pub fn default_editable_points_for_profile(
                     value: r.nominal,
                     unit: "V".to_string(),
                     freq_hz: r.freq_hz,
+                    range_lock_from: r.range_lock_from,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
                 });
             }
+            out.extend(
+                crate::manual_specs::zero_verify_points_for_function("DCI")
+                    .into_iter()
+                    .map(map_aligned),
+            );
             for r in DCI_VERIFY {
                 out.push(EditableTestPoint {
                     enabled: true,
@@ -268,6 +346,7 @@ pub fn default_editable_points_for_profile(
                     value: r.nominal,
                     unit: "A".to_string(),
                     freq_hz: 0.0,
+                    range_lock_from: r.range_lock_from,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
                     dmm_range_override: None,
                     samples_override: None,
@@ -282,6 +361,7 @@ pub fn default_editable_points_for_profile(
                     value: r.nominal,
                     unit: "A".to_string(),
                     freq_hz: r.freq_hz,
+                    range_lock_from: r.range_lock_from,
                     custom_ref_uncert_ppm: r.ref_spec_ppm,
                     dmm_range_override: None,
                     samples_override: None,
@@ -498,6 +578,12 @@ pub struct RunConfiguration {
     pub use_5790a_for_aci: bool,
     #[serde(default)]
     pub a40b_shunt_resistance_override_ohms: Option<f64>,
+    #[serde(default)]
+    pub meter_5790a_input: Meter5790AInputChoice,
+    #[serde(default)]
+    pub meter_5790a_ext_guard: bool,
+    #[serde(default)]
+    pub meter_5790a_hires: bool,
 }
 
 impl Default for RunConfiguration {
@@ -547,6 +633,9 @@ impl Default for RunConfiguration {
             use_5790a_for_acv: false,
             use_5790a_for_aci: false,
             a40b_shunt_resistance_override_ohms: None,
+            meter_5790a_input: Meter5790AInputChoice::Input1,
+            meter_5790a_ext_guard: false,
+            meter_5790a_hires: false,
         }
     }
 }
@@ -585,7 +674,10 @@ pub fn export_editable_points_csv(
         let nominal = p.value;
         let freq_hz = p.freq_hz;
 
-        let range_lock_from = "default";
+        let range_lock_from = p
+            .range_lock_from
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
 
         let dmm_range = p
             .dmm_range_override
@@ -674,13 +766,14 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             }
         };
 
+        let range_lock_from = parse_opt_f64(cols[5])?;
         let dmm_range_override = parse_opt_f64(cols[6])?;
         let samples_override = parse_opt_usize(cols[7])?;
         let reject_override = parse_opt_usize(cols[8])?;
         let custom_ref_uncert_ppm = parse_opt_f64(cols[10])?;
 
         let inferred_unit = match function.trim().to_ascii_uppercase().as_str() {
-            "OHM" | "OHMF" | "RES4W" | "RES2W" => "OHM",
+            "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W" => "OHM",
             "DCI" | "ACI" => "A",
             _ => "V",
         };
@@ -691,6 +784,7 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             value,
             unit: inferred_unit.to_string(),
             freq_hz,
+            range_lock_from,
             custom_ref_uncert_ppm,
             dmm_range_override,
             samples_override,
@@ -790,6 +884,8 @@ pub struct LiveSampleEvent {
     pub env_rh_pct: Option<f64>,
     #[serde(default)]
     pub env_pressure_hpa: Option<f64>,
+    #[serde(default)]
+    pub measured_freq_hz: Option<f64>,
 }
 
 /// Completed Pre/Post (or Verification-only) point record for the Results Matrix and PDF Certificate.
@@ -829,6 +925,8 @@ pub struct RangePointResult {
     pub env_rh_pct: Option<f64>,
     #[serde(default)]
     pub env_pressure_hpa: Option<f64>,
+    #[serde(default)]
+    pub measured_freq_hz: Option<f64>,
 }
 
 fn format_si_nominal(val: f64, unit: &str, ascii_units: bool) -> String {
@@ -904,7 +1002,8 @@ impl RangePointResult {
         match self.function.trim().to_ascii_uppercase().as_str() {
             "DCV" => "DC Voltage",
             "ACV" => "AC Voltage",
-            "OHM" | "OHMF" | "RES4W" | "RES2W" => "Resistance",
+            "OHM2W" | "RES2W" => "Resistance (2W)",
+            "OHM" | "OHMF" | "RES4W" => "Resistance",
             "DCI" => "DC Current",
             "ACI" => "AC Current",
             _ => "Measurement",
@@ -948,7 +1047,9 @@ impl RangePointResult {
         let ohm = if ascii_units { "Ohm" } else { "Ω" };
         let u_up = self.unit.trim().to_ascii_uppercase();
         let (scale, u_lbl, decimals, signed) = if u_up == "OHM" || u_up == "Ω" {
-            if ref_abs >= 1e6 {
+            if stats.is_zero_nominal && ref_abs < 1.0 {
+                (1e-3, format!("m{ohm}"), 4, true)
+            } else if ref_abs >= 1e6 {
                 let dec = if ref_abs >= 50e6 { 5 } else { 6 };
                 (1e6, format!("M{ohm}"), dec, false)
             } else if ref_abs >= 1e3 {
@@ -961,7 +1062,9 @@ impl RangePointResult {
             }
         } else if u_up == "A" {
             let is_dc = self.freq_hz <= 0.0;
-            if ref_abs < 1e-3 && ref_abs > 0.0 {
+            if stats.is_zero_nominal && ref_abs < 1e-6 {
+                (1e-9, "nA".to_string(), 3, is_dc)
+            } else if ref_abs < 1e-3 && (ref_abs > 0.0 || stats.is_zero_nominal) {
                 let mu = if ascii_units { "uA" } else { "µA" };
                 (1e-6, mu.to_string(), 4, is_dc)
             } else if ref_abs < 1.0 && ref_abs > 0.0 {
@@ -971,7 +1074,7 @@ impl RangePointResult {
             }
         } else {
             let is_dc = self.freq_hz <= 0.0;
-            if ref_abs < 1e-3 && ref_abs > 0.0 {
+            if (ref_abs < 1e-3 && ref_abs > 0.0) || (stats.is_zero_nominal && ref_abs < 1e-3) {
                 let mu = if ascii_units { "uV" } else { "µV" };
                 (1e-6, mu.to_string(), 4, is_dc)
             } else if ref_abs < 1.0 && ref_abs > 0.0 {
@@ -1167,6 +1270,10 @@ pub struct CalCheckSummary {
     pub faults: Vec<(u16, String)>,
     #[serde(default)]
     pub history_csv_path: Option<PathBuf>,
+    #[serde(default)]
+    pub report_title: String,
+    #[serde(default)]
+    pub report_txt_path: Option<PathBuf>,
 }
 
 impl From<CalCheckExecution> for CalCheckSummary {
@@ -1184,6 +1291,8 @@ impl From<CalCheckExecution> for CalCheckSummary {
             shifts: exec.shifts,
             faults: exec.faults,
             history_csv_path: None,
+            report_title: "CalCheck Report (CAL_CHK)".to_string(),
+            report_txt_path: None,
         }
     }
 }
@@ -1593,6 +1702,16 @@ pub enum EngineCommand {
         config: Cal72MonitorConfig,
         start_immediately: bool,
     },
+    /// Read stored `CAL_RPT? CHECK` (`check_set = true`) or `CAL_RPT? CAL` (`check_set = false`)
+    /// from the calibrator without running `CAL_CHK`, save `.txt` + `.csv` records, and emit `CalCheckCompleted`.
+    ReadCalReport {
+        config: RunConfiguration,
+        check_set: bool,
+    },
+    /// Execute routine `CAL_ZERO` internal zero adjustment (~250 s) in `STBY` without password unlock.
+    RunZeroAdjustment {
+        config: RunConfiguration,
+    },
     /// Execute internal `CAL_CHK` (`CalCheck`) on the calibrator in `STBY`, log shifts to
     /// `<model>_<serial>_calcheck_history.csv`, and emit `EngineEvent::CalCheckCompleted`.
     RunCalCheck {
@@ -1869,6 +1988,7 @@ pub fn default_editable_points_for_datron(
             value: p.nominal_value,
             unit: p.unit.to_string(),
             freq_hz: p.frequency_hz.unwrap_or(0.0),
+            range_lock_from: None,
             custom_ref_uncert_ppm: None,
             dmm_range_override: None,
             samples_override: None,
@@ -1890,6 +2010,7 @@ mod tests {
             value: 10.0,
             unit: "V".to_string(),
             freq_hz: 0.0,
+            range_lock_from: None,
             custom_ref_uncert_ppm: None,
             dmm_range_override: None,
             samples_override: Some(20),

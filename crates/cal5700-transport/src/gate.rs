@@ -98,6 +98,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*WAI",
                 "*TST?",
                 "ISR?",
                 "ISCR0?",
@@ -181,12 +182,12 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG",
-                "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV",
-                "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC",
-                "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM",
-                "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET",
-                "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
+                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "*WAI", "*CLS", "PRESET", "RESET", "END",
+                "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP",
+                "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
+                "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI",
+                "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT",
+                "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -195,6 +196,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*WAI",
                 "*TST?",
                 "ISR?",
                 "ISCR0?",
@@ -286,12 +288,12 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "*WAI", "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG",
-                "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV",
-                "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC",
-                "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM",
-                "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET",
-                "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
+                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "*WAI", "*CLS", "PRESET", "RESET", "END",
+                "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP",
+                "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
+                "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI",
+                "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT",
+                "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -300,6 +302,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*WAI",
                 "*TST?",
                 "ISR?",
                 "ISCR0?",
@@ -522,6 +525,7 @@ fn check_single_subcommand(
                 "*ESE?",
                 "*STB?",
                 "*OPC?",
+                "*WAI",
                 "*TST?",
                 "ISR?",
                 "ISCR0?",
@@ -587,6 +591,35 @@ fn check_single_subcommand(
                     cmd: full_cmd.to_string(),
                     mode,
                     reason: format!("`{base}` is not in the CalibrationUnlocked allowlist"),
+                });
+            }
+            if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Voltage > 100 V requires explicit high-voltage unlock".into(),
+                });
+            }
+        }
+        WriteGateMode::InteractiveConsole {
+            allow_hv_above_100v,
+        } => {
+            let blocked_console = [
+                "SERNUM",
+                "SETRP",
+                "SETMEM",
+                "TRAP",
+                "CAL_STORE",
+                "FORMAT",
+                "SETCCO",
+                "SETCALD",
+                "GRECV",
+            ];
+            if blocked_console.contains(&base) {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("`{base}` is blocked in interactive console mode"),
                 });
             }
             if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
@@ -1396,6 +1429,9 @@ pub fn check_datron_r2d2_command(
         }
         | WriteGateMode::ExtendedStandardOutput {
             allow_hv_above_100v,
+        }
+        | WriteGateMode::InteractiveConsole {
+            allow_hv_above_100v,
         } => {
             for tok in &tokens {
                 if matches!(
@@ -1533,6 +1569,7 @@ mod tests {
     fn readonly_blocks_chained_stby_bypass_and_mutations() {
         assert!(check_gate("*IDN?", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("STBY", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("STBY; *WAI", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("CAL? 1", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("MREAD 393216", WriteGateMode::ReadOnly).is_ok());
 

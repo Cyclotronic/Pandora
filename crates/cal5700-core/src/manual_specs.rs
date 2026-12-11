@@ -717,7 +717,7 @@ pub fn fluke_model_uut_spec_ppm(
     let tbl: &[ManualVerificationRow] = match fc.as_str() {
         "DCV" => DCV_3_18,
         "ACV" => ACV_3_23,
-        "OHM" | "OHMF" | "RES4W" | "RES2W" => OHM_3_16,
+        "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W" => OHM_3_16,
         "DCI" => DCI_3_20,
         "ACI" => ACI_VERIFY,
         _ => return None,
@@ -743,12 +743,12 @@ pub fn fluke_model_uut_spec_ppm(
     let model_scale = match family {
         CalibratorFamily::Fluke5700A => match fc.as_str() {
             "DCV" => 2.15,
-            "OHM" | "OHMF" => 1.75,
+            "OHM" | "OHMF" | "OHM2W" => 1.75,
             _ => 1.55,
         },
         CalibratorFamily::Fluke5700Aep => match fc.as_str() {
             "DCV" => 1.50,
-            "OHM" | "OHMF" => 1.35,
+            "OHM" | "OHMF" | "OHM2W" => 1.35,
             _ => 1.25,
         },
         CalibratorFamily::Fluke5720A => 1.00,
@@ -758,7 +758,12 @@ pub fn fluke_model_uut_spec_ppm(
         },
         _ => return None,
     };
-    Some((base_5720 * model_scale).max(0.2))
+    let mut ppm = (base_5720 * model_scale).max(0.2);
+    if fc == "OHM2W" && nominal.abs() > 1e-12 {
+        // 2-wire resistance (`EXTSENSE OFF`) adds the 50 mΩ internal lead/relay floor at terminals.
+        ppm += (0.050 / nominal.abs()) * 1e6;
+    }
+    Some(ppm)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2798,6 +2803,47 @@ pub fn meter_3458a_uncertainty_for_tier(
     Some(rdg_ppm + extra_ppm + (rge_ppm * spec.range) / v_abs)
 }
 
+/// Computes the HP 3458A zero-offset uncertainty at `0` on `dmm_range`, expressed in `ppm`
+/// referred to `zero_ref_scale` (`abs_floor / zero_ref_scale * 1e6`).
+pub fn meter_3458a_zero_uncertainty_ppm_fs(
+    func_code: &str,
+    dmm_range: f64,
+    zero_ref_scale: f64,
+    interval: CalInterval,
+    tier: Meter3458ARefTier,
+) -> Option<f64> {
+    if !dmm_range.is_finite()
+        || dmm_range <= 0.0
+        || !zero_ref_scale.is_finite()
+        || zero_ref_scale.abs() <= 1e-15
+    {
+        return None;
+    }
+    let (canonical_func, table) = meter_table_for_func(func_code, 0.0)?;
+    let spec = table
+        .iter()
+        .find(|s| ((s.range - dmm_range).abs() / s.range) < 1e-6)?;
+    let is_2w_ohm = func_code.trim().eq_ignore_ascii_case("RES2W")
+        || func_code.trim().eq_ignore_ascii_case("OHM2W");
+    let eff_tier = if canonical_func == "DCV" || (canonical_func == "OHM" && !is_2w_ohm) {
+        tier
+    } else {
+        Meter3458ARefTier::Standard
+    };
+    let (_rdg_ppm, rge_ppm) = spec.terms(canonical_func, interval, eff_tier);
+    let mut abs_floor = (rge_ppm * 1e-6) * spec.range;
+    if is_2w_ohm {
+        let lead_offset_ohm = match interval {
+            CalInterval::Hours24 => 0.050,
+            CalInterval::Days90 => 0.150,
+            CalInterval::Year1 => 0.250,
+            CalInterval::Years2 => 0.500,
+        };
+        abs_floor += lead_offset_ohm;
+    }
+    Some((abs_floor / zero_ref_scale.abs()) * 1e6)
+}
+
 /// Computes the Test Uncertainty Ratio (`TUR = uut_spec_ppm / ref_uncert_ppm`).
 /// Returns `None` if either input is non-finite or `<= 0.0`.
 pub fn compute_tur(uut_spec_ppm: f64, ref_uncert_ppm: f64) -> Option<f64> {
@@ -3580,9 +3626,224 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
     pts
 }
 
-/// Filters `dmm_3458a_aligned_verify_points()` to a specific function (`"DCV"`, `"ACV"`, `"OHM"`, `"DCI"`, `"ACI"`).
+/// Mandatory per-range Zero verification test points (`OUT <lock_from> -> RANGELCK ON -> OUT 0`)
+/// for `DCV`, `OHM` (4-wire `0 Ω` short), `OHM2W` (2-wire `0 Ω` short), and `DCI`.
+///
+/// Specifications on zero points are expressed in `ppm` relative to the range reference scale
+/// (`range_lock_from` for DCV/DCI, `1.0 Ω` for `OHM0`) when offline; online runs query live `UNCERT?`
+/// and normalize `u.abs_value / zero_ref_scale * 1e6`.
+pub fn zero_verify_points_for_function(function: &str) -> Vec<AlignedVerifyPoint> {
+    let fc = function.trim().to_ascii_uppercase();
+    match fc.as_str() {
+        "DCV" => vec![
+            AlignedVerifyPoint {
+                function: "DCV",
+                range_token: "DC220MV",
+                nominal: 0.0,
+                unit: "V",
+                freq_hz: 0.0,
+                range_lock_from: Some(0.1),
+                meter_fixed_range: Some(0.1),
+                spec_90d_ppm: 4.0, // 0.4 uV / 0.1 V
+                spec_1y_ppm: 4.0,
+                settle_secs: 6.0,
+                requires_hv_unlock: false,
+                note: "0 V Zero (RANGELCK on 220 mV, 3458A 100 mV)",
+            },
+            AlignedVerifyPoint {
+                function: "DCV",
+                range_token: "DC2_2V",
+                nominal: 0.0,
+                unit: "V",
+                freq_hz: 0.0,
+                range_lock_from: Some(1.0),
+                meter_fixed_range: Some(0.1),
+                spec_90d_ppm: 0.7, // 0.7 uV / 1.0 V
+                spec_1y_ppm: 0.7,
+                settle_secs: 5.0,
+                requires_hv_unlock: false,
+                note: "0 V Zero (RANGELCK on 2.2 V, 3458A 100 mV)",
+            },
+            AlignedVerifyPoint {
+                function: "DCV",
+                range_token: "DC11V",
+                nominal: 0.0,
+                unit: "V",
+                freq_hz: 0.0,
+                range_lock_from: Some(10.0),
+                meter_fixed_range: Some(0.1),
+                spec_90d_ppm: 0.25, // 2.5 uV / 10.0 V
+                spec_1y_ppm: 0.25,
+                settle_secs: 5.0,
+                requires_hv_unlock: false,
+                note: "0 V Zero (RANGELCK on 11 V, 3458A 100 mV)",
+            },
+            AlignedVerifyPoint {
+                function: "DCV",
+                range_token: "DC22V",
+                nominal: 0.0,
+                unit: "V",
+                freq_hz: 0.0,
+                range_lock_from: Some(20.0),
+                meter_fixed_range: Some(0.1),
+                spec_90d_ppm: 0.20, // 4.0 uV / 20.0 V
+                spec_1y_ppm: 0.20,
+                settle_secs: 5.0,
+                requires_hv_unlock: false,
+                note: "0 V Zero (RANGELCK on 22 V, 3458A 100 mV)",
+            },
+            AlignedVerifyPoint {
+                function: "DCV",
+                range_token: "DC220V",
+                nominal: 0.0,
+                unit: "V",
+                freq_hz: 0.0,
+                range_lock_from: Some(100.0),
+                meter_fixed_range: Some(0.1),
+                spec_90d_ppm: 0.60, // 60 uV / 100.0 V
+                spec_1y_ppm: 0.60,
+                settle_secs: 10.0,
+                requires_hv_unlock: false,
+                note: "0 V Zero (RANGELCK on 220 V, 3458A 100 mV)",
+            },
+            AlignedVerifyPoint {
+                function: "DCV",
+                range_token: "DC1100V",
+                nominal: 0.0,
+                unit: "V",
+                freq_hz: 0.0,
+                range_lock_from: Some(1000.0),
+                meter_fixed_range: Some(0.1),
+                spec_90d_ppm: 0.40, // 400 uV / 1000.0 V
+                spec_1y_ppm: 0.40,
+                settle_secs: 15.0,
+                requires_hv_unlock: true,
+                note: "0 V Zero (RANGELCK on 1100 V, 3458A 100 mV)",
+            },
+        ],
+        "OHM" => vec![AlignedVerifyPoint {
+            function: "OHM",
+            range_token: "OHM0",
+            nominal: 0.0,
+            unit: "OHM",
+            freq_hz: 0.0,
+            range_lock_from: None,
+            meter_fixed_range: Some(10.0),
+            spec_90d_ppm: 50.0, // 50 uOhm relative to 1.0 Ohm
+            spec_1y_ppm: 50.0,
+            settle_secs: 8.0,
+            requires_hv_unlock: false,
+            note: "0 Ω 4-Wire Short (3458A 10 Ω OHMF)",
+        }],
+        "OHM2W" => vec![AlignedVerifyPoint {
+            function: "OHM2W",
+            range_token: "OHM0",
+            nominal: 0.0,
+            unit: "OHM",
+            freq_hz: 0.0,
+            range_lock_from: None,
+            meter_fixed_range: Some(10.0),
+            spec_90d_ppm: 50_000.0, // 50 mOhm relative to 1.0 Ohm
+            spec_1y_ppm: 50_000.0,
+            settle_secs: 8.0,
+            requires_hv_unlock: false,
+            note: "0 Ω 2-Wire Short (EXTSENSE OFF, 3458A 10 Ω OHM)",
+        }],
+        "DCI" => vec![
+            AlignedVerifyPoint {
+                function: "DCI",
+                range_token: "DC220UA",
+                nominal: 0.0,
+                unit: "A",
+                freq_hz: 0.0,
+                range_lock_from: Some(100e-6),
+                meter_fixed_range: Some(100e-9),
+                spec_90d_ppm: 80.0, // 8 nA / 100 uA
+                spec_1y_ppm: 80.0,
+                settle_secs: 10.0,
+                requires_hv_unlock: false,
+                note: "0 A Zero (RANGELCK on 220 µA, 3458A 100 nA)",
+            },
+            AlignedVerifyPoint {
+                function: "DCI",
+                range_token: "DC2_2MA",
+                nominal: 0.0,
+                unit: "A",
+                freq_hz: 0.0,
+                range_lock_from: Some(1.0e-3),
+                meter_fixed_range: Some(100e-9),
+                spec_90d_ppm: 7.0, // 7 nA / 1 mA
+                spec_1y_ppm: 7.0,
+                settle_secs: 8.0,
+                requires_hv_unlock: false,
+                note: "0 A Zero (RANGELCK on 2.2 mA, 3458A 100 nA)",
+            },
+            AlignedVerifyPoint {
+                function: "DCI",
+                range_token: "DC22MA",
+                nominal: 0.0,
+                unit: "A",
+                freq_hz: 0.0,
+                range_lock_from: Some(10.0e-3),
+                meter_fixed_range: Some(100e-9),
+                spec_90d_ppm: 4.0, // 40 nA / 10 mA
+                spec_1y_ppm: 4.0,
+                settle_secs: 6.0,
+                requires_hv_unlock: false,
+                note: "0 A Zero (RANGELCK on 22 mA, 3458A 100 nA)",
+            },
+            AlignedVerifyPoint {
+                function: "DCI",
+                range_token: "DC220MA",
+                nominal: 0.0,
+                unit: "A",
+                freq_hz: 0.0,
+                range_lock_from: Some(100.0e-3),
+                meter_fixed_range: Some(10e-6),
+                spec_90d_ppm: 7.0, // 700 nA / 100 mA
+                spec_1y_ppm: 7.0,
+                settle_secs: 6.0,
+                requires_hv_unlock: false,
+                note: "0 A Zero (RANGELCK on 220 mA, 3458A 10 µA)",
+            },
+            AlignedVerifyPoint {
+                function: "DCI",
+                range_token: "DC2_2A",
+                nominal: 0.0,
+                unit: "A",
+                freq_hz: 0.0,
+                range_lock_from: Some(1.0),
+                meter_fixed_range: Some(100e-6),
+                spec_90d_ppm: 15.0, // 15 uA / 1 A
+                spec_1y_ppm: 15.0,
+                settle_secs: 10.0,
+                requires_hv_unlock: false,
+                note: "0 A Zero (RANGELCK on 2.2 A, 3458A 100 µA)",
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Filters `dmm_3458a_aligned_verify_points()` to a specific function (`"DCV"`, `"ACV"`, `"OHM"`, `"OHM2W"`, `"DCI"`, `"ACI"`).
 pub fn dmm_3458a_aligned_verify_points_for_function(function: &str) -> Vec<AlignedVerifyPoint> {
     let f = function.trim();
+    if f.eq_ignore_ascii_case("OHM2W") {
+        return dmm_3458a_aligned_verify_points()
+            .into_iter()
+            .filter(|p| p.function.eq_ignore_ascii_case("OHM"))
+            .map(|mut p| {
+                p.function = "OHM2W";
+                if p.nominal.abs() > 1e-12 {
+                    let add_ppm = (0.050 / p.nominal.abs()) * 1e6;
+                    p.spec_90d_ppm += add_ppm;
+                    p.spec_1y_ppm += add_ppm;
+                }
+                p.note = "3458A 2-Wire OHM (EXTSENSE OFF)";
+                p
+            })
+            .collect();
+    }
     dmm_3458a_aligned_verify_points()
         .into_iter()
         .filter(|p| p.function.eq_ignore_ascii_case(f))

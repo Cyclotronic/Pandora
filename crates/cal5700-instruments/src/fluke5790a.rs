@@ -171,6 +171,22 @@ impl Fluke5790ADriver {
 
         self.link.write("*CLS; EXTRIG ON", t)?;
 
+        let mut active_inp = "INPUT2".to_string();
+        if let Ok(inp) = self.link.query("INPUT?", t) {
+            let trimmed = inp.trim();
+            if !trimmed.is_empty() {
+                active_inp = trimmed.to_string();
+            }
+        }
+        // Protect the 5790A thermal element on connect: ensure an 1000V-capable input is selected
+        // if currently on SHUNT/WBND, and lock onto RANGE 1000 before any source is energized.
+        if active_inp.eq_ignore_ascii_case("SHUNT") || active_inp.eq_ignore_ascii_case("WBND") {
+            let _ = self.link.write("INPUT INPUT2; RANGE 1000", t);
+            active_inp = "INPUT2".to_string();
+        } else {
+            let _ = self.link.write("RANGE 1000", t);
+        }
+
         let isr = self
             .link
             .query("ISR?", t)
@@ -190,9 +206,9 @@ impl Fluke5790ADriver {
             main_fw: fw1.to_string(),
             inguard_fw: fw2.to_string(),
             has_wbnd,
-            active_input: "INPUT2".to_string(),
+            active_input: active_inp,
             active_range_v: 1000.0,
-            range_locked: false,
+            range_locked: true,
             ext_guard: false,
             filter_mode: "MEDIUM".to_string(),
             hires: false,
@@ -204,12 +220,6 @@ impl Fluke5790ADriver {
             live_uncert_ppm: None,
         };
 
-        if let Ok(inp) = self.link.query("INPUT?", t) {
-            let trimmed = inp.trim();
-            if !trimmed.is_empty() {
-                st.active_input = trimmed.to_string();
-            }
-        }
         if let Ok(rng) = self.link.query("RANGE?", t) {
             let fields: Vec<&str> = rng.split(',').map(str::trim).collect();
             if let Some(first) = fields.first().and_then(|v| v.parse::<f64>().ok()) {
@@ -231,8 +241,39 @@ impl Fluke5790ADriver {
             }
         }
 
+        if let Ok(hr) = self.link.query("HIRES?", t) {
+            st.hires = hr.trim() == "1" || hr.trim().eq_ignore_ascii_case("ON");
+        }
+
         self.live_state = Some(st.clone());
         Ok(st)
+    }
+
+    /// Parks the Fluke 5790A onto its locked `1000 V` range (`RANGE 1000`) to protect the
+    /// thermal RMS sensor before and after automated measurement sequences.
+    pub fn park_safe_1000v(
+        &mut self,
+        preferred_input: Fluke5790AInput,
+    ) -> Result<(), Fluke5790AError> {
+        let t = self.io_timeout.max(Duration::from_secs(4));
+        let safe_inp = match preferred_input {
+            Fluke5790AInput::Input1 => Fluke5790AInput::Input1,
+            _ => Fluke5790AInput::Input2,
+        };
+        self.link.write(
+            &format!("INPUT {}; RANGE 1000; EXTGUARD OFF", safe_inp.as_str()),
+            t,
+        )?;
+        let _ = self.drain_errors();
+        if let Some(st) = &mut self.live_state {
+            st.active_input = safe_inp.as_str().to_string();
+            st.active_range_v = 1000.0;
+            st.range_locked = true;
+            st.ext_guard = false;
+            st.state_certainty = HardwareStateCertainty::Verified;
+            st.updated_at = Utc::now();
+        }
+        Ok(())
     }
 
     /// Configures the Fluke 5790A strictly in safe hardware order:
@@ -404,12 +445,12 @@ impl Fluke5790ADriver {
         let t = Duration::from_secs(4);
         let _ = self
             .link
-            .write("*CLS; EXTRIG ON; INPUT INPUT2; RANGE AUTO; EXTGUARD OFF", t);
+            .write("*CLS; EXTRIG ON; INPUT INPUT2; RANGE 1000; EXTGUARD OFF", t);
         let _ = self.drain_errors();
         if let Some(st) = &mut self.live_state {
             st.active_input = "INPUT2".to_string();
             st.active_range_v = 1000.0;
-            st.range_locked = false;
+            st.range_locked = true;
             st.ext_guard = false;
             st.state_certainty = HardwareStateCertainty::Verified;
             st.updated_at = Utc::now();
@@ -418,6 +459,7 @@ impl Fluke5790ADriver {
     }
 
     pub fn disconnect_local(&mut self) -> Result<(), Fluke5790AError> {
+        let _ = self.park_safe_1000v(Fluke5790AInput::Input2);
         let _ = self.link.go_local();
         if let Some(st) = &mut self.live_state {
             st.state_certainty = HardwareStateCertainty::LocalControlUnknown;

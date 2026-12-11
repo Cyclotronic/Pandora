@@ -30,7 +30,8 @@ fn func_filter_label(code: &str) -> &'static str {
     match code {
         "DCV" => "DC Voltage",
         "ACV" => "AC Voltage",
-        "OHM" => "Resistance",
+        "OHM" => "Resistance (4W)",
+        "OHM2W" => "Resistance (2W)",
         "DCI" => "DC Current",
         "ACI" => "AC Current",
         _ => "All Functions",
@@ -89,9 +90,9 @@ impl ResultsPanel {
                 ui.separator();
                 egui::ComboBox::from_id_salt("res_fn_filter")
                     .selected_text(func_filter_label(&app.results_func_filter))
-                    .width(122.0)
+                    .width(134.0)
                     .show_ui(ui, |ui| {
-                        for f in ["ALL", "DCV", "ACV", "OHM", "DCI", "ACI"] {
+                        for f in ["ALL", "DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI"] {
                             ui.selectable_value(
                                 &mut app.results_func_filter,
                                 f.to_string(),
@@ -417,10 +418,45 @@ impl ResultsPanel {
             let mut deferred_export_yaml_idx: Option<usize> = None;
 
             let focused = app.focused_result_idx();
+            // Ctrl+C copies the focused result row as TSV when no TextEdit holds focus.
+            if let Some(f_idx) = focused {
+                let copy_requested = !ui.ctx().wants_keyboard_input()
+                    && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+                if copy_requested {
+                    if let Some(r) = app.completed_results.get(f_idx) {
+                        let st = stage_stats(r, as_returned);
+                        let (uut_s, std_s) = st
+                            .map(|s| r.format_uut_and_standard(s, false))
+                            .unwrap_or_else(|| ("—".into(), "—".into()));
+                        let err_s = st
+                            .map(|s| format!("{:+.2} ppm", s.mean_ppm))
+                            .unwrap_or_else(|| "—".into());
+                        let unc_s = st
+                            .and_then(|s| r.measurement_uncert_ppm(s))
+                            .map(|u| format!("±{u:.2} ppm"))
+                            .unwrap_or_else(|| "—".into());
+                        let tsv = format!(
+                            "#{}\t{}\t{}\t{}\t{}\t±{:.2} ppm\t{}\t{}",
+                            r.index + 1,
+                            r.human_function_name(),
+                            r.clean_test_point(false),
+                            err_s,
+                            unc_s,
+                            r.spec_ppm,
+                            uut_s,
+                            std_s
+                        );
+                        ui.ctx().copy_text(tsv);
+                    }
+                }
+            }
             // The table is wider than a narrow pane: it scrolls inside its own area.
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // Disable text-selection I-beam inside table cells so clicking anywhere on a row
+                    // immediately selects that point, while right-click / Ctrl+C copies clean values.
+                    ui.style_mut().interaction.selectable_labels = false;
                     TableBuilder::new(ui)
                         .sense(egui::Sense::click())
                         .striped(true)
@@ -544,10 +580,10 @@ impl ResultsPanel {
                                     );
                                 });
                                 row.col(|ui| {
-                                    ui.monospace(uut_str);
+                                    ui.monospace(&uut_str);
                                 });
                                 row.col(|ui| {
-                                    ui.monospace(std_str);
+                                    ui.monospace(&std_str);
                                 });
                                 row.col(|ui| {
                                     ui.monospace(
@@ -608,10 +644,10 @@ impl ResultsPanel {
                                                 st.outlier_indices.len()
                                             ));
                                         }
-                                        if st.effective_discarded_count() > 0 {
+                                        if let Some(mf) = r.measured_freq_hz.filter(|&f| f > 0.0) {
                                             flg.push_str(&format!(
-                                                "Rej {} ",
-                                                st.effective_discarded_count()
+                                                "f_meas={} ",
+                                                crate::formatting::format_frequency(mf)
                                             ));
                                         }
                                         if !r.notes.is_empty() {
@@ -642,6 +678,23 @@ impl ResultsPanel {
                                     app.suncal_reports.get(&(r.index, as_returned)).cloned();
                                 let can_suncal = stats.is_some();
                                 let busy_suncal = app.suncal_running_point.is_some();
+                                let copy_std = std_str.clone();
+                                let copy_tsv = format!(
+                                    "#{}\t{}\t{}\t{}\t{}\t±{:.2} ppm\t{}\t{}",
+                                    r.index + 1,
+                                    r.human_function_name(),
+                                    r.clean_test_point(false),
+                                    stats
+                                        .map(|s| format!("{:+.2} ppm", s.mean_ppm))
+                                        .unwrap_or_else(dash),
+                                    stats
+                                        .and_then(|s| r.measurement_uncert_ppm(s))
+                                        .map(|u| format!("±{u:.2} ppm"))
+                                        .unwrap_or_else(dash),
+                                    r.spec_ppm,
+                                    uut_str,
+                                    std_str
+                                );
                                 resp.context_menu(|ui| {
                                     ui.label(
                                         RichText::new(format!(
@@ -653,6 +706,15 @@ impl ResultsPanel {
                                         ))
                                         .strong(),
                                     );
+                                    ui.separator();
+                                    if ui.button("Copy Standard Reading").clicked() {
+                                        ui.ctx().copy_text(copy_std.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Copy Row (TSV / Ctrl+C)").clicked() {
+                                        ui.ctx().copy_text(copy_tsv.clone());
+                                        ui.close_menu();
+                                    }
                                     ui.separator();
                                     if ui
                                         .add_enabled(

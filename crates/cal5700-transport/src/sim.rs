@@ -1239,16 +1239,16 @@ impl Sim5720AState {
 
             // --- Zero & External Artifact Calibration (`CAL_ZERO`, `CAL_REF`, `CAL_ADJ`, `CAL_CHK`, `CAL_STORE`) ---
             "CAL_ZERO" => {
-                if self.check_cal_store_allowed() {
-                    self.operate = false;
-                    self.cal_date_zero = "261203".to_string();
-                    self.cal_temp_zero_c = self.pending_cal_temp_c;
-                    self.setup_params
-                        .insert("ZERO_DATE".into(), self.cal_date_zero.clone());
-                    let zero_trim = self.rng.gauss(0.0, 1e-8);
-                    self.ram.insert("ZA220".into(), zero_trim);
-                    self.eeprom_active.insert("ZA220".into(), zero_trim);
-                }
+                // Series II Operators Manual p. 5-25: CAL_ZERO removes internal zero offsets and
+                // does NOT require setting the rear panel CALIBRATION switch.
+                self.operate = false;
+                self.cal_date_zero = "261203".to_string();
+                self.cal_temp_zero_c = self.pending_cal_temp_c;
+                self.setup_params
+                    .insert("ZERO_DATE".into(), self.cal_date_zero.clone());
+                let zero_trim = self.rng.gauss(0.0, 1e-8);
+                self.ram.insert("ZA220".into(), zero_trim);
+                self.eeprom_active.insert("ZA220".into(), zero_trim);
             }
             "CAL_REF" => {
                 if self.check_cal_store_allowed() {
@@ -3483,7 +3483,7 @@ impl SimSession {
                     sess.bench.lock().datron.set_model_4808();
                 }
             }
-        } else if !sess.is_meter() {
+        } else if !sess.is_meter() && !sess.is_5790a() {
             if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
                 let up = profile.to_uppercase();
                 if up.contains("5730") {
@@ -3528,7 +3528,7 @@ impl SimSession {
     }
 
     fn is_meter(&self) -> bool {
-        if self.is_datron() {
+        if self.is_datron() || self.is_5790a() {
             return false;
         }
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
@@ -3921,7 +3921,7 @@ impl Sim5790AState {
                             self.locked = false;
                         } else if tokens[1] == "LOCK" {
                             self.locked = true;
-                        } else if let Ok(v) = tokens[1].parse::<f64>() {
+                        } else if let Ok(v) = tokens[1].trim_end_matches('V').parse::<f64>() {
                             self.range_val = v;
                             self.locked = true;
                         }
@@ -3939,21 +3939,34 @@ impl Sim5790AState {
                         self.extguard = tokens[1] == "ON" || tokens[1] == "1";
                     }
                 }
+                "EXTGUARD?" => self.tx_queue.push_back(SimReply::Message(
+                    if self.extguard { "ON" } else { "OFF" }.to_string(),
+                )),
                 "DFILT" => {
                     if tokens.len() > 1 {
                         self.dfilt = tokens[1].to_string();
                     }
                 }
+                "DFILT?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(self.dfilt.clone())),
                 "HIRES" => {
                     if tokens.len() > 1 {
                         self.hires = tokens[1] == "ON" || tokens[1] == "1";
                     }
                 }
+                "HIRES?" => self.tx_queue.push_back(SimReply::Message(
+                    if self.hires { "ON" } else { "OFF" }.to_string(),
+                )),
                 "EXTRIG" => {
                     if tokens.len() > 1 {
                         self.extrig = tokens[1] == "ON" || tokens[1] == "1";
                     }
                 }
+                "EXTRIG?" => self.tx_queue.push_back(SimReply::Message(
+                    if self.extrig { "ON" } else { "OFF" }.to_string(),
+                )),
+                "*OPC?" => self.tx_queue.push_back(SimReply::Message("1".to_string())),
                 "MEAS?" | "VAL?" => {
                     let v = cal_out.unwrap_or(0.0);
                     let f = cal_freq;

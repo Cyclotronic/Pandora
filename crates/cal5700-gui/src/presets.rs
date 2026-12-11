@@ -7,8 +7,8 @@ use crate::theme::ThemeMode;
 use crate::AppFlavor;
 use cal5700_core::manual_specs::{CalInterval, Meter3458ARefTier};
 use cal5700_core::{
-    Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig, ExtendedStandardsConfig,
-    OperationMode, WebSecurityConfig,
+    protocol::Meter5790AInputChoice, Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig,
+    ExtendedStandardsConfig, OperationMode, WebSecurityConfig,
 };
 use cal5700_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
@@ -54,8 +54,20 @@ pub struct SavedWorkflowPreset {
     pub fn_dcv: bool,
     pub fn_acv: bool,
     pub fn_ohm: bool,
+    #[serde(default)]
+    pub fn_ohm_2w: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
+    #[serde(default)]
+    pub use_5790a_for_acv: bool,
+    #[serde(default)]
+    pub use_5790a_for_aci: bool,
+    #[serde(default)]
+    pub meter_5790a_input: Meter5790AInputChoice,
+    #[serde(default)]
+    pub meter_5790a_ext_guard: bool,
+    #[serde(default)]
+    pub meter_5790a_hires: bool,
     pub perform_adjustment: bool,
     pub nplc: f64,
     pub readings_per_point: usize,
@@ -84,6 +96,20 @@ pub struct LastSessionSnapshot {
     pub raw_scientific_readout: bool,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
+    #[serde(default = "default_meter_5790a_form")]
+    pub meter_5790a: EndpointFormState,
+    #[serde(default)]
+    pub meter_5790a_enabled: bool,
+    #[serde(default)]
+    pub use_5790a_for_acv: bool,
+    #[serde(default)]
+    pub use_5790a_for_aci: bool,
+    #[serde(default)]
+    pub meter_5790a_input: Meter5790AInputChoice,
+    #[serde(default)]
+    pub meter_5790a_ext_guard: bool,
+    #[serde(default)]
+    pub meter_5790a_hires: bool,
     #[serde(default)]
     pub operation_mode: OperationMode,
     #[serde(default = "default_io_timeout_secs")]
@@ -108,6 +134,8 @@ pub struct LastSessionSnapshot {
     pub fn_dcv: bool,
     pub fn_acv: bool,
     pub fn_ohm: bool,
+    #[serde(default)]
+    pub fn_ohm_2w: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
     pub nplc: f64,
@@ -145,6 +173,17 @@ fn default_ui_zoom() -> f32 {
 
 fn default_cal72_log_dir() -> String {
     "cal72_logs".to_string()
+}
+
+fn default_meter_5790a_form() -> EndpointFormState {
+    let mut f = EndpointFormState::default_meter(false);
+    f.visa_resource = "GPIB0::6::INSTR".to_string();
+    f.prologix_pad = 6;
+    f.usb_pad = 6;
+    f.vxi11_pad = 6;
+    f.sim_profile = "Sim5790A".to_string();
+    f.sim_pad = 6;
+    f
 }
 
 impl LastSessionSnapshot {
@@ -428,8 +467,14 @@ mod tests {
             fn_dcv: true,
             fn_acv: false,
             fn_ohm: false,
+            fn_ohm_2w: false,
             fn_dci: false,
             fn_aci: false,
+            use_5790a_for_acv: false,
+            use_5790a_for_aci: false,
+            meter_5790a_input: Meter5790AInputChoice::Input2,
+            meter_5790a_ext_guard: false,
+            meter_5790a_hires: false,
             perform_adjustment: false,
             nplc: 100.0,
             readings_per_point: 32,

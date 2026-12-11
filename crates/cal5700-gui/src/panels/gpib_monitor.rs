@@ -93,8 +93,10 @@ impl GpibMonitor {
 
         ui.add_space(8.0);
 
-        let custom_target_open =
-            app.flavor == AppFlavor::Study3458a && app.console_study_slot_idx == usize::MAX;
+        let custom_target_open = match app.flavor {
+            AppFlavor::Study3458a => app.console_study_slot_idx == usize::MAX,
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => app.console_cal_target_idx == usize::MAX,
+        };
         let bottom_console_h = if custom_target_open {
             142.0_f32
         } else {
@@ -133,6 +135,44 @@ impl GpibMonitor {
         }
     }
 
+    fn resolve_cal_console_target(app: &Cal5700App) -> (EndpointConfig, String, bool) {
+        let cal_name = if app.flavor == AppFlavor::Datron4708 {
+            "Datron 4708/4808"
+        } else {
+            "Fluke 5700/5720A"
+        };
+        match app.console_cal_target_idx {
+            0 => (app.cal_ep_form.to_endpoint(), cal_name.to_string(), false),
+            1 => (
+                app.meter_ep_form.to_endpoint(),
+                "HP 3458A".to_string(),
+                true,
+            ),
+            2 => (
+                app.meter_5790a_form.to_endpoint(),
+                "Fluke 5790A".to_string(),
+                false,
+            ),
+            usize::MAX => {
+                let ep = app.console_custom_ep.to_endpoint();
+                let is_3458 = ep.bus_summary().to_ascii_lowercase().contains("3458");
+                (ep, "Custom GPIB Target".to_string(), is_3458)
+            }
+            idx => {
+                if let Some(hit) = app.gpib_scan_hits.get(idx.saturating_sub(3)) {
+                    let is_3458 = matches!(hit.kind, cal5700_instruments::GpibScannedKind::Hp3458A);
+                    (
+                        hit.endpoint.clone(),
+                        format!("PAD {} ({})", hit.pad, hit.id_string),
+                        is_3458,
+                    )
+                } else {
+                    (app.cal_ep_form.to_endpoint(), cal_name.to_string(), false)
+                }
+            }
+        }
+    }
+
     fn dispatch_console_op(app: &mut Cal5700App, op: ManualBusOp) {
         match app.flavor {
             AppFlavor::Study3458a => {
@@ -148,25 +188,7 @@ impl GpibMonitor {
             }
             AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 app.sync_config_from_forms();
-                let (endpoint, label, is_3458a) = if app.console_target_is_meter {
-                    (
-                        app.config.meter_endpoint.clone(),
-                        "HP 3458A".to_string(),
-                        true,
-                    )
-                } else if app.flavor == AppFlavor::Datron4708 {
-                    (
-                        app.config.calibrator_endpoint.clone(),
-                        "Datron 4708/4808".to_string(),
-                        false,
-                    )
-                } else {
-                    (
-                        app.config.calibrator_endpoint.clone(),
-                        "Fluke 5700/5720A".to_string(),
-                        false,
-                    )
-                };
+                let (endpoint, label, is_3458a) = Self::resolve_cal_console_target(app);
                 let _ = app.channels.cmd_tx.send(EngineCommand::ManualBusCommand {
                     endpoint,
                     label,
@@ -186,8 +208,11 @@ impl GpibMonitor {
                 ui.label(RichText::new("GPIB Command & Query Console").strong());
 
                 ui.label(RichText::new("Quick Presets:").size(12.3).color(pal.text_muted));
-                let is_3458a_mode =
-                    app.flavor == AppFlavor::Study3458a || app.console_target_is_meter;
+                let is_3458a_mode = app.flavor == AppFlavor::Study3458a
+                    || (app.flavor != AppFlavor::Study3458a
+                        && Self::resolve_cal_console_target(app).2);
+                let is_5790a_mode =
+                    app.flavor != AppFlavor::Study3458a && app.console_cal_target_idx == 2;
                 let presets: &[(&str, &str, ManualBusOp)] = if is_3458a_mode {
                     &[
                         ("ID?", "ID?", ManualBusOp::Query),
@@ -198,6 +223,17 @@ impl GpibMonitor {
                         ("CAL? 1,1", "CAL? 1,1", ManualBusOp::Query),
                         ("CALNUM?", "CALNUM?", ManualBusOp::Query),
                         ("ERRSTR?", "ERRSTR?", ManualBusOp::Query),
+                    ]
+                } else if is_5790a_mode {
+                    &[
+                        ("*IDN?", "*IDN?", ManualBusOp::Query),
+                        ("RANGE?", "RANGE?", ManualBusOp::Query),
+                        ("INPUT?", "INPUT?", ManualBusOp::Query),
+                        ("VAL?", "VAL?", ManualBusOp::Query),
+                        ("UNCERT?", "UNCERT?", ManualBusOp::Query),
+                        ("HIRES?", "HIRES?", ManualBusOp::Query),
+                        ("FAULT?", "FAULT?", ManualBusOp::Query),
+                        ("RANGE 1000", "RANGE 1000", ManualBusOp::Write),
                     ]
                 } else if app.flavor == AppFlavor::Datron4708 {
                     &[
@@ -289,29 +325,68 @@ impl GpibMonitor {
                     AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                         let cal_bus = app.cal_ep_form.to_endpoint().bus_summary();
                         let mtr_bus = app.meter_ep_form.to_endpoint().bus_summary();
+                        let m90_bus = app.meter_5790a_form.to_endpoint().bus_summary();
                         let cal_name = if app.flavor == AppFlavor::Datron4708 {
                             "Datron 4708/4808"
                         } else {
                             "Fluke 5700/5720A"
                         };
-                        let cur_lbl = if app.console_target_is_meter {
-                            format!("HP 3458A  [{mtr_bus}]")
-                        } else {
-                            format!("{cal_name}  [{cal_bus}]")
-                        };
+                        let (sel_ep, sel_lbl, _) = Self::resolve_cal_console_target(app);
+                        let cur_lbl = format!("{sel_lbl}  [{}]", sel_ep.bus_summary());
                         egui::ComboBox::from_id_salt("gpib_q_tgt")
                             .selected_text(cur_lbl)
-                            .width(305.0)
+                            .width(335.0)
                             .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_value(
+                                        &mut app.console_cal_target_idx,
+                                        0,
+                                        format!("{cal_name}  —  {cal_bus}"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.console_target_is_meter = false;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut app.console_cal_target_idx,
+                                        1,
+                                        format!("HP 3458A (HPL)  —  {mtr_bus}"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.console_target_is_meter = true;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut app.console_cal_target_idx,
+                                        2,
+                                        format!("Fluke 5790A (AC Std)  —  {m90_bus}"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.console_target_is_meter = false;
+                                }
+                                if !app.gpib_scan_hits.is_empty() {
+                                    ui.separator();
+                                    for (hi, hit) in app.gpib_scan_hits.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut app.console_cal_target_idx,
+                                            3 + hi,
+                                            format!(
+                                                "Scanned PAD {} — {} [{}]",
+                                                hit.pad,
+                                                hit.id_string,
+                                                hit.endpoint.bus_summary()
+                                            ),
+                                        );
+                                    }
+                                }
+                                ui.separator();
                                 ui.selectable_value(
-                                    &mut app.console_target_is_meter,
-                                    false,
-                                    format!("{cal_name}  —  {cal_bus}"),
-                                );
-                                ui.selectable_value(
-                                    &mut app.console_target_is_meter,
-                                    true,
-                                    format!("HP 3458A (HPL)  —  {mtr_bus}"),
+                                    &mut app.console_cal_target_idx,
+                                    usize::MAX,
+                                    "Custom Gateway / GPIB / PAD...",
                                 );
                             });
                     }
@@ -373,7 +448,13 @@ impl GpibMonitor {
                 }
             });
 
-            if app.flavor == AppFlavor::Study3458a && app.console_study_slot_idx == usize::MAX {
+            let show_custom_bar = match app.flavor {
+                AppFlavor::Study3458a => app.console_study_slot_idx == usize::MAX,
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                    app.console_cal_target_idx == usize::MAX
+                }
+            };
+            if show_custom_bar {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Custom Endpoint:").strong().size(12.2));
@@ -958,7 +1039,8 @@ impl GpibMonitor {
             })
             .body(|body| {
                 body.rows(28.0, app.gpib_scan_hits.len(), |mut row| {
-                    let hit = app.gpib_scan_hits[row.index()].clone();
+                    let row_idx = row.index();
+                    let hit = app.gpib_scan_hits[row_idx].clone();
                     let is_3458a =
                         matches!(hit.kind, cal5700_instruments::GpibScannedKind::Hp3458A);
                     row.col(|ui| {
@@ -1051,7 +1133,17 @@ impl GpibMonitor {
                                 if ui.small_button("Set 5790A").clicked() {
                                     app.meter_5790a_form =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.meter_5790a_enabled = true;
                                     app.persist_local_state();
+                                }
+                                if ui
+                                    .small_button("Console")
+                                    .on_hover_text("Select this GPIB device in the GPIB Command & Query Console below")
+                                    .clicked()
+                                {
+                                    app.console_custom_ep =
+                                        EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.console_cal_target_idx = 3 + row_idx;
                                 }
                             }
                         });

@@ -8,9 +8,108 @@ use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{
     default_editable_points_for_profile,
     manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile},
-    protocol::{CalibratorFamily, CurrentPostChoice, EditableTestPoint, SampleStage},
+    protocol::{
+        CalibratorFamily, CurrentPostChoice, EditableTestPoint, Meter5790AInputChoice, SampleStage,
+    },
     CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate,
 };
+
+fn custom_range_choices_for(
+    func: &str,
+    is_datron: bool,
+) -> &'static [(&'static str, &'static str)] {
+    match (is_datron, func) {
+        (false, "DCV") => &[
+            ("DC220MV", "220 mV"),
+            ("DC2.2V", "2.2 V"),
+            ("DC11V", "11 V"),
+            ("DC22V", "22 V"),
+            ("DC220V", "220 V"),
+            ("DC1100V", "1100 V"),
+        ],
+        (false, "ACV") => &[
+            ("AC2.2MV", "2.2 mV"),
+            ("AC22MV", "22 mV"),
+            ("AC220MV", "220 mV"),
+            ("AC2.2V", "2.2 V"),
+            ("AC22V", "22 V"),
+            ("AC220V", "220 V"),
+            ("AC1100V", "1100 V"),
+        ],
+        (false, "OHM" | "OHM2W") => &[
+            ("OHMSHORT", "0 Ω Short"),
+            ("OHM1", "1 Ω"),
+            ("OHM1.9", "1.9 Ω"),
+            ("OHM10", "10 Ω"),
+            ("OHM19", "19 Ω"),
+            ("OHM100", "100 Ω"),
+            ("OHM190", "190 Ω"),
+            ("OHM1K", "1 kΩ"),
+            ("OHM1.9K", "1.9 kΩ"),
+            ("OHM10K", "10 kΩ"),
+            ("OHM19K", "19 kΩ"),
+            ("OHM100K", "100 kΩ"),
+            ("OHM190K", "190 kΩ"),
+            ("OHM1M", "1 MΩ"),
+            ("OHM1.9M", "1.9 MΩ"),
+            ("OHM10M", "10 MΩ"),
+            ("OHM19M", "19 MΩ"),
+            ("OHM100M", "100 MΩ"),
+        ],
+        (false, "DCI") => &[
+            ("DC220UA", "220 µA"),
+            ("DC2.2MA", "2.2 mA"),
+            ("DC22MA", "22 mA"),
+            ("DC220MA", "220 mA"),
+            ("DC2.2A", "2.2 A"),
+            ("DC11A", "11 A (5725A)"),
+        ],
+        (false, _) => &[
+            ("AC220UA", "220 µA"),
+            ("AC2.2MA", "2.2 mA"),
+            ("AC22MA", "22 mA"),
+            ("AC220MA", "220 mA"),
+            ("AC2.2A", "2.2 A"),
+            ("AC11A", "11 A (5725A)"),
+        ],
+        (true, "DCV") => &[
+            ("R1", "100 µV (R1)"),
+            ("R2", "1 mV (R2)"),
+            ("R3", "10 mV (R3)"),
+            ("R4", "100 mV (R4)"),
+            ("R5", "1 V (R5)"),
+            ("R6", "10 V (R6)"),
+            ("R7", "100 V (R7)"),
+            ("R8", "1000 V (R8)"),
+        ],
+        (true, "ACV") => &[
+            ("R3", "10 mV (R3)"),
+            ("R4", "100 mV (R4)"),
+            ("R5", "1 V (R5)"),
+            ("R6", "10 V (R6)"),
+            ("R7", "100 V (R7)"),
+            ("R8", "1000 V (R8)"),
+        ],
+        (true, "OHM" | "OHM2W") => &[
+            ("R0", "0 Ω Short (R0)"),
+            ("R1", "10 Ω (R1)"),
+            ("R2", "100 Ω (R2)"),
+            ("R3", "1 kΩ (R3)"),
+            ("R4", "10 kΩ (R4)"),
+            ("R5", "100 kΩ (R5)"),
+            ("R6", "1 MΩ (R6)"),
+            ("R7", "10 MΩ (R7)"),
+            ("R8", "100 MΩ (R8)"),
+        ],
+        (true, _) => &[
+            ("R1", "100 µA (R1)"),
+            ("R2", "1 mA (R2)"),
+            ("R3", "10 mA (R3)"),
+            ("R4", "100 mA (R4)"),
+            ("R5", "1 A (R5)"),
+        ],
+    }
+}
 use cal5700_instruments::MeterOcompMode;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -608,13 +707,15 @@ impl SequencerPanel {
                                             app.fn_dcv = true;
                                             app.fn_acv = false;
                                             app.fn_ohm = true;
+                                            app.fn_ohm_2w = false;
                                             app.fn_dci = false;
                                             app.fn_aci = false;
                                         }
-                                        if ui.small_button("All 5").clicked() {
+                                        if ui.small_button("All 6").clicked() {
                                             app.fn_dcv = true;
                                             app.fn_acv = true;
                                             app.fn_ohm = true;
+                                            app.fn_ohm_2w = true;
                                             app.fn_dci = true;
                                             app.fn_aci = true;
                                         }
@@ -665,7 +766,11 @@ impl SequencerPanel {
                                 );
                                 ui.checkbox(
                                     &mut app.fn_ohm,
-                                    "Cardinal Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ",
+                                    "4-Wire Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_ohm_2w,
+                                    "2-Wire Resistance (OHM 2W)  —  0 Ω Short + 10 Ω to 100 MΩ",
                                 );
                                 ui.checkbox(
                                     &mut app.fn_dci,
@@ -686,7 +791,11 @@ impl SequencerPanel {
                                 );
                                 ui.checkbox(
                                     &mut app.fn_ohm,
-                                    "4-Wire Resistance (OHM)  —  Short to 100 MΩ",
+                                    "4-Wire Resistance (OHM)  —  0 Ω Short to 100 MΩ",
+                                );
+                                ui.checkbox(
+                                    &mut app.fn_ohm_2w,
+                                    "2-Wire Resistance (OHM 2W)  —  0 Ω Short to 100 MΩ",
                                 );
                                 ui.checkbox(
                                     &mut app.fn_dci,
@@ -957,22 +1066,25 @@ impl SequencerPanel {
 
                                 ui.label("Samples per Point:");
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.add(
+                                    let samples_resp = ui.add(
                                         egui::DragValue::new(&mut app.config.readings_per_point)
                                             .range(1..=1_000_000)
                                             .suffix(" reads"),
                                     );
                                     let max_rej = app.config.readings_per_point.saturating_sub(1);
-                                    if app.config.discard_first_readings > max_rej {
+                                    if !samples_resp.has_focus()
+                                        && app.config.discard_first_readings > max_rej
+                                    {
                                         app.config.discard_first_readings = max_rej;
                                     }
                                     ui.label("Reject First:");
-                                    ui.add_enabled(
-                                        max_rej > 0,
+                                    let rej_bound =
+                                        max_rej.max(app.config.discard_first_readings);
+                                    ui.add(
                                         egui::DragValue::new(
                                             &mut app.config.discard_first_readings,
                                         )
-                                        .range(0..=max_rej),
+                                        .range(0..=rej_bound),
                                     )
                                     .on_hover_text(
                                         "Discard initial settling samples (up to 999,999; bursts > 4096 compute exact GUM stats over all kept samples and decimate plotted points to 4096)",
@@ -1098,6 +1210,51 @@ impl SequencerPanel {
                                         );
                                     app.config.meter_has_opt002 =
                                         app.config.meter_ref_tier != Meter3458ARefTier::Standard;
+                                });
+                                ui.end_row();
+
+                                ui.label("5790A Input:");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.radio_value(
+                                        &mut app.config.meter_5790a_input,
+                                        Meter5790AInputChoice::Input1,
+                                        "INPUT 1 (Type-N)",
+                                    );
+                                    ui.radio_value(
+                                        &mut app.config.meter_5790a_input,
+                                        Meter5790AInputChoice::Input2,
+                                        "INPUT 2 (Binding Posts)",
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("5790A Guard:");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.radio_value(
+                                        &mut app.config.meter_5790a_ext_guard,
+                                        false,
+                                        "Internal (EXTGUARD OFF)",
+                                    );
+                                    ui.radio_value(
+                                        &mut app.config.meter_5790a_ext_guard,
+                                        true,
+                                        "External (EXTGUARD ON)",
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("5790A High Res:");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.radio_value(
+                                        &mut app.config.meter_5790a_hires,
+                                        false,
+                                        "Disable (HIRES OFF)",
+                                    );
+                                    ui.radio_value(
+                                        &mut app.config.meter_5790a_hires,
+                                        true,
+                                        "Enable (HIRES ON)",
+                                    );
                                 });
                                 ui.end_row();
 
@@ -1409,6 +1566,7 @@ impl SequencerPanel {
                                         dmm_range_override: None,
                                         samples_override: None,
                                         reject_override: None,
+                                        range_lock_from: None,
                                     });
                                 }
                                 if ui.button("Enable All").clicked() {
@@ -1545,20 +1703,26 @@ impl SequencerPanel {
                                         row.col(|ui| {
                                             egui::ComboBox::from_id_salt(("cust_pt_fn", i))
                                                 .selected_text(&pt.function)
-                                                .width(68.0)
+                                                .width(72.0)
                                                 .show_ui(ui, |ui| {
-                                                    for f in ["DCV", "ACV", "OHM", "DCI", "ACI"] {
+                                                    for f in ["DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI"] {
                                                         if ui
                                                             .selectable_label(pt.function == f, f)
                                                             .clicked()
                                                         {
                                                             pt.function = f.to_string();
                                                             pt.unit = match f {
-                                                                "OHM" => "OHM",
+                                                                "OHM" | "OHM2W" => "OHM",
                                                                 "DCI" | "ACI" => "A",
                                                                 _ => "V",
                                                             }
                                                             .to_string();
+                                                            if let Some(&(def_tok, _)) =
+                                                                custom_range_choices_for(f, is_datron)
+                                                                    .first()
+                                                            {
+                                                                pt.range_token = def_tok.to_string();
+                                                            }
                                                         }
                                                     }
                                                 });
@@ -1567,6 +1731,7 @@ impl SequencerPanel {
                                             let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
                                                 "ACV" => cal5700_instruments::CalFunction::AcVolts,
                                                 "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                                "OHM2W" => cal5700_instruments::CalFunction::Resistance2W,
                                                 "DCI" => cal5700_instruments::CalFunction::DcCurrent,
                                                 "ACI" => cal5700_instruments::CalFunction::AcCurrent,
                                                 _ => cal5700_instruments::CalFunction::DcVolts,
@@ -1581,11 +1746,25 @@ impl SequencerPanel {
                                                     &pt.range_token,
                                                 )
                                             };
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut pt.range_token)
-                                                    .desired_width(86.0),
-                                            )
-                                            .on_hover_text(format!("Range: {human_rng}"));
+                                            let choices =
+                                                custom_range_choices_for(&pt.function, is_datron);
+                                            egui::ComboBox::from_id_salt(("cust_pt_rng", i))
+                                                .selected_text(&human_rng)
+                                                .width(92.0)
+                                                .show_ui(ui, |ui| {
+                                                    for &(tok, lbl) in choices {
+                                                        ui.selectable_value(
+                                                            &mut pt.range_token,
+                                                            tok.to_string(),
+                                                            lbl,
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(format!(
+                                                    "Range: {human_rng} ({})",
+                                                    pt.range_token
+                                                ));
                                         });
                                         row.col(|ui| {
                                             ui.add(
