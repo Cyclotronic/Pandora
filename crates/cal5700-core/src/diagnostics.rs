@@ -193,10 +193,9 @@ pub fn write_debug_capture_bundle_with_tags(
     if let Some(f) = fluke_5790a {
         let _ = writeln!(
             clipboard,
-            "Fluke 5790A: SN {} (FW {}/{}){m5790_tag_suffix} | Input={} Range={}V Locked={} ExtGuard={} | State={:?}",
+            "Fluke 5790A: SN {} (FW {}){m5790_tag_suffix} | Input={} Range={}V Locked={} ExtGuard={} | State={:?}",
             f.serial,
-            f.main_fw,
-            f.inguard_fw,
+            f.firmware_display(),
             f.active_input,
             f.active_range_v,
             f.range_locked,

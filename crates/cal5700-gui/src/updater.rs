@@ -93,6 +93,10 @@ pub fn platform_label() -> &'static str {
         "linux-amd64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "linux-arm64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "macos-amd64"
     } else if cfg!(target_os = "macos") {
         "macos"
     } else {
@@ -112,6 +116,12 @@ pub fn expected_asset_name(flavor: AppFlavor) -> Option<&'static str> {
             AppFlavor::Cal57xx => "Pandora-57xx-linux-amd64",
             AppFlavor::Study3458a => "Pandora-3458A-linux-amd64",
             AppFlavor::Datron4708 => "Pandora-Datron-linux-amd64",
+        })
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-macos-arm64",
+            AppFlavor::Study3458a => "Pandora-3458A-macos-arm64",
+            AppFlavor::Datron4708 => "Pandora-Datron-macos-arm64",
         })
     } else {
         None

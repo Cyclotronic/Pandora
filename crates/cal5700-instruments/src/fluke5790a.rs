@@ -63,6 +63,22 @@ pub struct Fluke5790ALiveState {
     pub live_uncert_ppm: Option<f64>,
 }
 
+impl Fluke5790ALiveState {
+    /// Formats main + inguard firmware cleanly (`"1.7+1.2"` when both are present, or `"1.7"`),
+    /// handling both 4-field (`1.7+1.2`) and 5-field (`1.7,1.2`) `*IDN?` instrument replies.
+    pub fn firmware_display(&self) -> String {
+        let m = self.main_fw.trim();
+        let i = self.inguard_fw.trim();
+        if i.is_empty() {
+            m.to_string()
+        } else if m.is_empty() {
+            i.to_string()
+        } else {
+            format!("{m}+{i}")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fluke5790AInput {
     Input1,
@@ -207,8 +223,17 @@ impl Fluke5790ADriver {
         let _mfg = parts.next().unwrap_or("").trim();
         let model = parts.next().unwrap_or("5790A").trim();
         let serial = parts.next().unwrap_or("").trim();
-        let fw1 = parts.next().unwrap_or("").trim();
-        let fw2 = parts.next().unwrap_or("").trim();
+        let fw_field_4 = parts.next().unwrap_or("").trim();
+        let fw_field_5 = parts.next().unwrap_or("").trim();
+        let (fw1, fw2) = if fw_field_5.is_empty() {
+            if let Some((m, ig)) = fw_field_4.split_once('+') {
+                (m.trim(), ig.trim())
+            } else {
+                (fw_field_4, "")
+            }
+        } else {
+            (fw_field_4, fw_field_5)
+        };
 
         let opt = self.link.query("*OPT?", t).unwrap_or_default();
         let has_wbnd = opt.to_ascii_uppercase().contains("WBND");
@@ -696,6 +721,16 @@ mod tests {
         let id = drv.identify().unwrap();
         assert_eq!(id.model, "5790A");
         assert_eq!(id.active_range_v, 1000.0);
+        assert!(!id.firmware_display().ends_with('/'));
+        assert!(!id.firmware_display().ends_with('+'));
+
+        // Verify 4-field `+` firmware normalization (`FLUKE,5790A,<sn>,1.7+1.2`)
+        let mut st_plus = id.clone();
+        st_plus.main_fw = "1.7".to_string();
+        st_plus.inguard_fw = "1.2".to_string();
+        assert_eq!(st_plus.firmware_display(), "1.7+1.2");
+        st_plus.inguard_fw.clear();
+        assert_eq!(st_plus.firmware_display(), "1.7");
 
         // WBND on DC (0 Hz) must be rejected before bus I/O
         assert!(drv

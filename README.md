@@ -26,8 +26,8 @@ three standalone tools:
 See [PANDORA.md](PANDORA.md) for the story behind the name (and the Greek and
 Ukrainian folklore of lifting the lid on the seventh and eighth digits).
 
-Prebuilt Windows (`x86-64`) and Linux (`x86-64`) binaries with `.sha256`
-checksums are published on the
+Prebuilt Windows (`x86-64`), macOS (`ARM64` Apple Silicon), and Linux (`x86-64`)
+standalone binaries with `.sha256` checksums are published on the
 [GitHub Releases](https://github.com/Cyclotronic/Pandora/releases) page.
 
 > [!CAUTION]
@@ -53,11 +53,11 @@ in) so Fluke 57xx calibration, Datron 4708/4808 calibration, and long-running
 3458A stability studies stay separated in their own windows and configuration
 files:
 
-| Tool | Windows binary | Linux binary | Release asset names | State file | Default `--web` bind | Scope |
+| Tool | Windows binary | macOS / Linux binary | Release asset names | State file | Default `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `Pandora - 5700A / 5720A / 5730A Metrology` | `target\release\Pandora-57xx.exe` | `target/release/Pandora-57xx` | `Pandora-57xx-windows-amd64.exe`, `Pandora-57xx-linux-amd64` | `Pandora-57xx.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5700A/EP, 5720A, and 5730A calibration, range adjustment, verification, `CAL_CHK` drift history, linearity sweeps, Cal Data Vault, PDF reports, and OS service |
-| `Pandora - Datron 4708 / 4808 Metrology` | `target\release\Pandora-Datron.exe` | `target/release/Pandora-Datron` | `Pandora-Datron-windows-amd64.exe`, `Pandora-Datron-linux-amd64` | `Pandora-Datron.local.json` | `127.0.0.1:6380` (PIN `901`) | Datron / Wavetek 4708 and 4808 IEEE-488 verification (`RS1`/`RS2`/`RS3`), Section 8 autocalibration, `X0..X8` store vault, linearity sweeps, PDF reports, and OS service |
-| `Pandora - 3458A Stability Lab` | `target\release\Pandora-3458A.exe` | `target/release/Pandora-3458A` | `Pandora-3458A-windows-amd64.exe`, `Pandora-3458A-linux-amd64` | `Pandora-3458A.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, and OS service |
+| `Pandora - 5700A / 5720A / 5730A Metrology` | `target\release\Pandora-57xx.exe` | `target/release/Pandora-57xx` | `Pandora-57xx-windows-amd64.exe`, `Pandora-57xx-macos-arm64`, `Pandora-57xx-linux-amd64` | `Pandora-57xx.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5700A/EP, 5720A, and 5730A calibration, range adjustment, verification, `CAL_CHK` drift history, linearity sweeps, Cal Data Vault, PDF reports, and OS service |
+| `Pandora - Datron 4708 / 4808 Metrology` | `target\release\Pandora-Datron.exe` | `target/release/Pandora-Datron` | `Pandora-Datron-windows-amd64.exe`, `Pandora-Datron-macos-arm64`, `Pandora-Datron-linux-amd64` | `Pandora-Datron.local.json` | `127.0.0.1:6380` (PIN `901`) | Datron / Wavetek 4708 and 4808 IEEE-488 verification (`RS1`/`RS2`/`RS3`), Section 8 autocalibration, `X0..X8` store vault, linearity sweeps, PDF reports, and OS service |
+| `Pandora - 3458A Stability Lab` | `target\release\Pandora-3458A.exe` | `target/release/Pandora-3458A` | `Pandora-3458A-windows-amd64.exe`, `Pandora-3458A-macos-arm64`, `Pandora-3458A-linux-amd64` | `Pandora-3458A.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
 repository root). Existing `57xxCal.local.json`, `DatronCal.local.json`, and
@@ -140,7 +140,7 @@ The [desktop design language](DESIGN.md#desktop-design-language) describes the
 layout, plotting conventions, and visual review criteria shared across all three
 tools.
 
-## Running on Windows and Linux
+## Running on Windows, macOS, and Linux
 
 ### Windows (PowerShell)
 
@@ -168,6 +168,32 @@ Redistributable:
 .\target\release\Pandora-3458A.exe --install-service --web 0.0.0.0:6380
 .\target\release\Pandora-3458A.exe --start-service
 .\target\release\Pandora-3458A.exe --service-status
+```
+
+### macOS Apple Silicon ARM64 (`zsh` / `bash`)
+
+Compiled macOS ARM64 binaries (`Pandora-57xx-macos-arm64`,
+`Pandora-Datron-macos-arm64`, and `Pandora-3458A-macos-arm64`, built with
+`MACOSX_DEPLOYMENT_TARGET=11.0`) statically link all Rust, TLS (`rustls`), PDF,
+GUM Monte Carlo, and UI assets into a single executable referencing only built-in
+Apple macOS frameworks (`AppKit`, `CoreFoundation`, `CoreGraphics`, `IOKit`,
+`OpenGL`, `libSystem.B.dylib`). No Homebrew packages, Xcode tools, Python
+packages, or VISA libraries are required to launch:
+
+```sh
+# Make executable and clear browser Gatekeeper quarantine on unsigned download
+chmod +x ./Pandora-57xx-macos-arm64 ./Pandora-Datron-macos-arm64 ./Pandora-3458A-macos-arm64
+xattr -cr ./Pandora-57xx-macos-arm64 ./Pandora-Datron-macos-arm64 ./Pandora-3458A-macos-arm64
+
+# Launch desktop GUIs (or add --sim for Virtual Bench)
+./Pandora-57xx-macos-arm64
+./Pandora-Datron-macos-arm64
+./Pandora-3458A-macos-arm64
+
+# Run as a headless Web UI daemon or install as a macOS launchd LaunchAgent
+./Pandora-3458A-macos-arm64 --set-pin 7391
+./Pandora-3458A-macos-arm64 --install-service --web 0.0.0.0:6380
+./Pandora-3458A-macos-arm64 --service-status
 ```
 
 ### Linux and Raspberry Pi (`sh` / `bash`)
@@ -424,31 +450,33 @@ linearity methodology.
 
 ## Host requirements
 
-The compiled Windows releases (`target\release\Pandora-57xx.exe`,
-`target\release\Pandora-Datron.exe`, and `target\release\Pandora-3458A.exe`) are
-standalone single-file 64-bit executables with the C runtime statically linked
-(`+crt-static`). No installer, Python environment, or Visual C++ Redistributable
-is needed.
+All three tools are built as self-contained single-file executables with
+embedded fonts, vector wiring guides, web console assets, pure-Rust TLS
+(`rustls`), vector PDF certificate rendering (`printpdf`), and analytical +
+JCGM 101:2008 Monte Carlo uncertainty engines statically compiled in. Release
+builds are verified in CI (`otool -L`, `ldd`, and PE import checks) to ensure
+zero external runtime packages are required to launch or run over LAN, USB-serial,
+or Virtual Bench:
 
-- Desktop GUI mode runs on Windows 10 or 11 (x86-64) and Linux (x86-64 or
-  ARM64) with OpenGL 2.0+ (`opengl32.dll` / Mesa, or Windows WARP software
-  rasterizer over RDP).
-- Headless Web mode (`--headless`) runs on Windows, Linux x86-64, and ARM SBCs
-  such as Raspberry Pi Zero 2W, Pi 3, Pi 4, or Pi 5 without X11, Wayland, or GPU
-  drivers.
-- Virtual Bench, VXI-11 LAN, and Prologix Ethernet require no third-party
-  drivers or runtimes.
-- Prologix USB / AR488 uses a standard USB-serial port (`COMx` on Windows,
-  `/dev/ttyUSBx` or `/dev/ttyACMx` on Linux).
-- Host VISA (`GPIB0::<addr>::INSTR`) dynamically loads `visa64.dll` on Windows
-  or `libvisa.so` on Linux only when a Host VISA endpoint is opened, so the
-  binary starts normally on hosts without VISA installed.
+| Platform | Binary / Architecture | OS Baseline | Required Installed Packages |
+| :--- | :--- | :--- | :--- |
+| **Windows** | `*-windows-amd64.exe` (`x86_64-pc-windows-msvc`) | Windows 10 or Windows 11 (64-bit) | **None.** MSVC C runtime is statically linked (`+crt-static`); no Visual C++ Redistributable, `.NET`, or Python installation required. Uses built-in Win32 / OpenGL (or WARP over RDP). |
+| **macOS (Apple Silicon)** | `*-macos-arm64` (`aarch64-apple-darwin`) | macOS 11.0 Big Sur or newer (M1 / M2 / M3 / M4) | **None.** Links only built-in Apple OS frameworks (`AppKit`, `CoreFoundation`, `IOKit`, `libSystem`); no Homebrew, Xcode Command Line Tools, XQuartz, or Python required. Clear Gatekeeper quarantine once after browser download (`chmod +x` and `xattr -cr`). |
+| **Linux / Raspberry Pi** | `*-linux-amd64` (`x86_64-unknown-linux-gnu`) or source build on `aarch64` | glibc 2.31+ (Ubuntu 20.04+, Debian 11+, Fedora, Raspberry Pi OS) | **None for `--headless` web daemon** (links only `libc`, `libm`, `libgcc_s`). Desktop GUI mode loads standard X11/Wayland + Mesa OpenGL (`libGL`) dynamically at runtime. |
+
+### Optional hardware & cross-check add-ons (loaded on demand only)
+
+- **Virtual Bench, VXI-11 LAN (`HP E2050A` / `Agilent E5810A`), Prologix GPIB-Ethernet, and TCP THP sensors**: Work out of the box with **zero** drivers or libraries on Windows, macOS, and Linux.
+- **Prologix GPIB-USB / AR488 Serial**: Uses standard OS USB-serial ports (`COMx` on Windows, `/dev/cu.usbserial-*` or `/dev/cu.usbmodem*` on macOS, `/dev/ttyUSBx` or `/dev/ttyACMx` on Linux; no `libudev` dependency).
+- **Local PCIe / USB GPIB Cards via Host VISA (`GPIB0::<addr>::INSTR`)**: Dynamically loads (`dlopen`) NI-VISA / Keysight / R&S VISA (`visa64.dll` on Windows, `/Library/Frameworks/VISA.framework/VISA` on macOS, `libvisa.so` on Linux) **only** when a `Host VISA` endpoint is opened. Machines without VISA installed start and run normally.
+- **External Sandia SunCAL Cross-Check (`suncalf`)**: Pandora computes GUM analytical + Monte Carlo distributions natively in Rust and exports standalone `.yaml` models with zero Python dependency. Only clicking the optional external Sandia SunCAL report button invokes `suncalf` from `PATH` (`pip install suncal`) if installed.
 
 ## Building from source
 
-Rust 1.80 or newer is required on Windows, Linux x86-64, or Linux ARM64
-(Raspberry Pi). No C header packages such as `libudev-dev` are required to
-compile:
+Rust 1.80 or newer is required on Windows, macOS (`aarch64` or `x86_64`), Linux
+`x86-64`, or Linux `ARM64` (Raspberry Pi). On Windows and macOS no third-party C
+libraries are needed; on Linux desktop builds, standard X11/Wayland/OpenGL headers
+are used:
 
 ```sh
 cargo fmt --all -- --check
@@ -465,7 +493,7 @@ Cargo writes the compiled release executables to `target/release/Pandora-57xx`,
 
 ## Verification status
 
-Version 0.6.0 passes automated unit and integration tests covering positive
+Version 0.6.3 passes automated unit and integration tests covering positive
 allowlist write gates across both SCPI/HPL and unchained Datron R2D2 token
 parsers, `CUR_POST IB5725` / `AUX` / `NORMAL` terminal selection with `CUR_POST?`
 readback verification, configurable `5730A` `CAL_SECURE` unlock and relock,

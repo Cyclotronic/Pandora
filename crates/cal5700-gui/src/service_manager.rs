@@ -114,6 +114,31 @@ impl ServiceInstallSpec {
         }
     }
 
+    pub fn launchd_label(&self) -> &'static str {
+        match self.flavor {
+            AppFlavor::Cal57xx => "io.github.cyclotronic.pandora-57xx",
+            AppFlavor::Study3458a => "io.github.cyclotronic.pandora-3458a",
+            AppFlavor::Datron4708 => "io.github.cyclotronic.pandora-datron",
+        }
+    }
+
+    pub fn launchd_plist_filename(&self) -> &'static str {
+        match self.flavor {
+            AppFlavor::Cal57xx => "io.github.cyclotronic.pandora-57xx.plist",
+            AppFlavor::Study3458a => "io.github.cyclotronic.pandora-3458a.plist",
+            AppFlavor::Datron4708 => "io.github.cyclotronic.pandora-datron.plist",
+        }
+    }
+
+    pub fn launchd_target_path(&self) -> PathBuf {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library/LaunchAgents")
+                .join(self.launchd_plist_filename());
+        }
+        PathBuf::from("/Library/LaunchDaemons").join(self.launchd_plist_filename())
+    }
+
     pub fn systemd_target_path(&self) -> PathBuf {
         if self.linux_user_mode {
             if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
@@ -342,6 +367,76 @@ pub fn write_windows_ps1_file(spec: &ServiceInstallSpec, path: &Path) -> Result<
     Ok(path.to_path_buf())
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Generates a macOS `launchd` LaunchAgent `.plist` file (`~/Library/LaunchAgents/`).
+pub fn generate_macos_launchd_plist(spec: &ServiceInstallSpec) -> String {
+    let label = spec.launchd_label();
+    let exe_s = xml_escape(&spec.exe_path.display().to_string());
+    let wd_s = xml_escape(&spec.working_dir.display().to_string());
+    let cfg_s = xml_escape(&spec.config_path.display().to_string());
+    let bind_s = xml_escape(spec.web_bind.trim());
+    let run_at_load = if spec.auto_start_on_boot {
+        "<true/>"
+    } else {
+        "<false/>"
+    };
+
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+           <key>Label</key>\n\
+           <string>{label}</string>\n\
+           <key>ProgramArguments</key>\n\
+           <array>\n\
+             <string>{exe_s}</string>\n\
+             <string>--headless</string>\n\
+             <string>--web</string>\n\
+             <string>{bind_s}</string>\n\
+             <string>--config</string>\n\
+             <string>{cfg_s}</string>\n\
+           </array>\n\
+           <key>WorkingDirectory</key>\n\
+           <string>{wd_s}</string>\n\
+           <key>EnvironmentVariables</key>\n\
+           <dict>\n\
+             <key>RUST_LOG</key>\n\
+             <string>info</string>\n\
+           </dict>\n\
+           <key>RunAtLoad</key>\n\
+           {run_at_load}\n\
+           <key>KeepAlive</key>\n\
+           <true/>\n\
+         </dict>\n\
+         </plist>\n"
+    )
+}
+
+pub fn write_macos_launchd_plist_file(
+    spec: &ServiceInstallSpec,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    validate_service_spec(spec)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+    }
+    let content = generate_macos_launchd_plist(spec);
+    std::fs::write(path, content.as_bytes())
+        .map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    Ok(path.to_path_buf())
+}
+
 // ============================================================================
 // Live OS Service Query & Control (Windows SCM `sc.exe` + Linux `systemctl`)
 // ============================================================================
@@ -419,10 +514,53 @@ pub fn query_os_service_status(spec: &ServiceInstallSpec) -> (OsServiceState, St
                 format!("systemctl not available: {e}"),
             ),
         }
+    } else if cfg!(target_os = "macos") {
+        let label = spec.launchd_label();
+        let plist = spec.launchd_target_path();
+        match Command::new("/bin/launchctl")
+            .args(["list", label])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let s = String::from_utf8_lossy(&out.stdout);
+                if s.contains("\"PID\"") || (!s.starts_with('{') && !s.starts_with('-')) {
+                    (
+                        OsServiceState::Running,
+                        format!("macOS LaunchAgent '{label}' is loaded and running."),
+                    )
+                } else {
+                    (
+                        OsServiceState::Stopped,
+                        format!("macOS LaunchAgent '{label}' is loaded (stopped)."),
+                    )
+                }
+            }
+            Ok(_) => {
+                if plist.exists() {
+                    (
+                        OsServiceState::Stopped,
+                        format!(
+                            "macOS LaunchAgent plist exists at {} (unloaded).",
+                            plist.display()
+                        ),
+                    )
+                } else {
+                    (
+                        OsServiceState::NotInstalled,
+                        format!("macOS LaunchAgent '{label}' is not installed."),
+                    )
+                }
+            }
+            Err(e) => (
+                OsServiceState::Unknown(e.to_string()),
+                format!("launchctl not available: {e}"),
+            ),
+        }
     } else {
         (
             OsServiceState::NotInstalled,
-            "Service control targets Windows Services (SCM) and Linux systemd.".to_string(),
+            "Service control targets Windows Services (SCM), Linux systemd, and macOS launchd."
+                .to_string(),
         )
     }
 }
@@ -565,8 +703,31 @@ pub fn install_os_service(
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
+    } else if cfg!(target_os = "macos") {
+        let plist = spec.launchd_target_path();
+        write_macos_launchd_plist_file(spec, &plist)?;
+        let _ = Command::new("/bin/launchctl")
+            .args(["unload", &plist.display().to_string()])
+            .output();
+        let out = Command::new("/bin/launchctl")
+            .args(["load", "-w", &plist.display().to_string()])
+            .output()
+            .map_err(|e| format!("launchctl failed: {e}"))?;
+        if out.status.success() {
+            Ok(format!(
+                "Installed & loaded macOS LaunchAgent '{}' at {}.",
+                spec.launchd_label(),
+                plist.display()
+            ))
+        } else {
+            Err(format!(
+                "Wrote {}, but launchctl load returned: {}",
+                plist.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
     } else {
-        Err("Native service installation requires Windows or Linux.".into())
+        Err("Native service installation requires Windows, Linux, or macOS.".into())
     }
 }
 
@@ -657,6 +818,54 @@ pub fn control_os_service(
         } else {
             Err(format!(
                 "systemctl {action} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    } else if cfg!(target_os = "macos") {
+        let label = spec.launchd_label();
+        let plist = spec.launchd_target_path();
+        let plist_s = plist.display().to_string();
+        let out = match action {
+            "start" => {
+                if plist.exists() {
+                    let _ = Command::new("/bin/launchctl")
+                        .args(["load", "-w", &plist_s])
+                        .output();
+                }
+                Command::new("/bin/launchctl")
+                    .args(["start", label])
+                    .output()
+                    .map_err(|e| format!("launchctl error: {e}"))?
+            }
+            "stop" => Command::new("/bin/launchctl")
+                .args(["stop", label])
+                .output()
+                .map_err(|e| format!("launchctl error: {e}"))?,
+            "restart" => {
+                let _ = Command::new("/bin/launchctl")
+                    .args(["stop", label])
+                    .output();
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                Command::new("/bin/launchctl")
+                    .args(["start", label])
+                    .output()
+                    .map_err(|e| format!("launchctl error: {e}"))?
+            }
+            "uninstall" => {
+                let r = Command::new("/bin/launchctl")
+                    .args(["unload", "-w", &plist_s])
+                    .output()
+                    .map_err(|e| format!("launchctl error: {e}"))?;
+                let _ = std::fs::remove_file(&plist);
+                r
+            }
+            _ => return Err(format!("Unknown service action '{action}'")),
+        };
+        if out.status.success() || action == "uninstall" {
+            Ok(format!("macOS LaunchAgent '{label}': {action} succeeded."))
+        } else {
+            Err(format!(
+                "launchctl {action} failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
@@ -908,6 +1117,9 @@ mod tests {
             let ps1 = generate_windows_service_ps1(&spec);
             assert!(ps1.contains(spec.windows_service_name()));
             assert!(ps1.contains("--run-service --web 0.0.0.0:6380"));
+            let plist = generate_macos_launchd_plist(&spec);
+            assert!(plist.contains(spec.launchd_label()));
+            assert!(plist.contains("<string>--headless</string>"));
             assert!(validate_service_spec(&spec).is_ok());
         }
     }

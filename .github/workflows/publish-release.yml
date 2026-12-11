@@ -26,13 +26,20 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: pandora-windows
+            artifact_name: pandora-windows-amd64
             ext: ".exe"
             platform_suffix: windows-amd64.exe
           - os: ubuntu-latest
-            artifact_name: pandora-linux
+            artifact_name: pandora-linux-amd64
             ext: ""
             platform_suffix: linux-amd64
+          - os: macos-14
+            artifact_name: pandora-macos-arm64
+            ext: ""
+            platform_suffix: macos-arm64
+
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
 
     steps:
       - name: Check out source
@@ -87,10 +94,33 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
 
-      - name: Build and smoke-check release binaries
+      - name: Build, verify standalone linkage, and smoke-check release binaries
         shell: bash
         run: |
           cargo build --release --locked -p cal5700-gui --bins
+          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron"; do
+            src="target/release/${bin}${{ matrix.ext }}"
+            if [ "${{ runner.os }}" = "macOS" ]; then
+              file "$src" | grep -q "Mach-O 64-bit executable arm64"
+              echo "=== otool -L $src ==="
+              otool -L "$src"
+              if otool -L "$src" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/Frameworks/|/usr/lib/)'; then
+                echo "::error::Unexpected non-system dynamic library dependency in $src"
+                exit 1
+              fi
+              codesign --force -s - "$src"
+              codesign --verify --verbose "$src"
+            elif [ "${{ runner.os }}" = "Linux" ]; then
+              echo "=== ldd $src ==="
+              ldd "$src"
+              if ldd "$src" | grep -Ei 'not found|libvisa|libudev|libssl|libcrypto|libgtk'; then
+                echo "::error::Unexpected non-base dynamic library dependency in $src"
+                exit 1
+              fi
+            elif [ "${{ runner.os }}" = "Windows" ]; then
+              python -c "import sys; d = open(sys.argv[1], 'rb').read().upper(); assert b'VCRUNTIME140.DLL' not in d and b'MSVCP140.DLL' not in d, 'Dynamic MSVC CRT linked!'" "$src"
+            fi
+          done
           ./target/release/Pandora-57xx${{ matrix.ext }} --smoke
           ./target/release/Pandora-3458A${{ matrix.ext }} --smoke
           ./target/release/Pandora-Datron${{ matrix.ext }} --smoke
@@ -103,10 +133,18 @@ jobs:
             local src="$1"
             local asset="$2"
             cp "$src" "bin_out/$asset"
+            if [ "${{ runner.os }}" != "Windows" ]; then
+              chmod 0755 "bin_out/$asset"
+            fi
+            if [ "${{ runner.os }}" = "macOS" ]; then
+              codesign --force -s - "bin_out/$asset"
+            fi
             (
               cd bin_out
               if command -v sha256sum >/dev/null 2>&1; then
                 sha256sum "$asset" > "${asset}.sha256"
+              elif command -v shasum >/dev/null 2>&1; then
+                shasum -a 256 "$asset" > "${asset}.sha256"
               else
                 certutil -hashfile "$asset" SHA256 | sed -n '2p' \
                   | tr -d ' \r' | awk -v f="$asset" '{print $1"  "f}' \
@@ -170,17 +208,32 @@ jobs:
             - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
 
             ```powershell
+            # Windows (x86-64, statically linked MSVC CRT — no VC++ Redistributable required)
             Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
             Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
             Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
             ```
 
             ```sh
+            # macOS (Apple Silicon ARM64, macOS 11+ — no Homebrew or Xcode packages required)
+            shasum -a 256 -c Pandora-57xx-macos-arm64.sha256
+            shasum -a 256 -c Pandora-Datron-macos-arm64.sha256
+            shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
+            chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+            xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+            ```
+
+            ```sh
+            # Linux (x86-64, base glibc only — no VISA/udev/SSL libraries required to start)
             sha256sum -c Pandora-57xx-linux-amd64.sha256
             sha256sum -c Pandora-Datron-linux-amd64.sha256
             sha256sum -c Pandora-3458A-linux-amd64.sha256
+            chmod +x Pandora-57xx-linux-amd64 Pandora-Datron-linux-amd64 Pandora-3458A-linux-amd64
             ```
 
-            Release binaries are unsigned, so Windows SmartScreen may warn on
-            first run. Verify the checksum above, or build from source with
+            Release binaries carry ad-hoc (macOS ARM64) or unsigned (Windows/Linux)
+            metadata rather than commercial EV/Developer ID certificates, so Windows
+            SmartScreen or macOS Gatekeeper may warn on first run. Verify the SHA-256
+            checksum above (and clear `com.apple.quarantine` via `xattr -cr` on macOS
+            if downloaded in a browser), or build from source with
             `cargo build --release --locked -p cal5700-gui --bins`.

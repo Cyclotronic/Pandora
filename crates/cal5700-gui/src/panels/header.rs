@@ -1669,7 +1669,8 @@ impl HeaderPanel {
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "Fluke 5790A  •  SN {}  (FW {})",
-                                                        fs.serial, fs.main_fw
+                                                        fs.serial,
+                                                        fs.firmware_display()
                                                     ))
                                                     .size(12.5)
                                                     .strong()

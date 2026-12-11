@@ -1131,8 +1131,10 @@ impl EngineWorker {
                             match m5790.identify() {
                                 Ok(st) => {
                                     m5790_desc = Some(format!(
-                                        "Fluke {} SN {} (FW {}/{})",
-                                        st.model, st.serial, st.main_fw, st.inguard_fw
+                                        "Fluke {} SN {} (FW {})",
+                                        st.model,
+                                        st.serial,
+                                        st.firmware_display()
                                     ));
                                     let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st));
                                 }
@@ -2558,11 +2560,10 @@ impl EngineWorker {
                                 .with_io_timeout(tmo);
                             match m5790.identify() {
                                 Ok(st) => lines.push(format!(
-                                    "[OK] Fluke {} SN {} (FW {}/{}, WBND={}) on {} — {:.1} ms",
+                                    "[OK] Fluke {} SN {} (FW {}, WBND={}) on {} — {:.1} ms",
                                     st.model,
                                     st.serial,
-                                    st.main_fw,
-                                    st.inguard_fw,
+                                    st.firmware_display(),
                                     st.has_wbnd,
                                     ep5790.bus_summary(),
                                     t2.elapsed().as_secs_f64() * 1000.0

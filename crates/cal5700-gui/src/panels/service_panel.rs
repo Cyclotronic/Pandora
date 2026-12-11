@@ -8,9 +8,10 @@
 
 use crate::app::Cal5700App;
 use crate::service_manager::{
-    control_os_service, generate_systemd_unit, generate_windows_service_ps1, install_os_service,
-    query_os_service_status, write_systemd_unit_file, write_windows_ps1_file, OsServiceState,
-    ServiceInstallSpec,
+    control_os_service, generate_macos_launchd_plist, generate_systemd_unit,
+    generate_windows_service_ps1, install_os_service, query_os_service_status,
+    write_macos_launchd_plist_file, write_systemd_unit_file, write_windows_ps1_file,
+    OsServiceState, ServiceInstallSpec,
 };
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{LogLevel, DEFAULT_WEB_PIN, DEFAULT_WEB_PORT};
@@ -81,7 +82,7 @@ impl ServicePanel {
                         ));
                         ui.label(
                             RichText::new(
-                                "Configure the embedded HTTP/JSON web interface (default port 6380, PIN 901) and manage Windows Service or Linux systemd installation.",
+                                "Configure the embedded HTTP/JSON web interface (default port 6380, PIN 901) and manage Windows Service, macOS LaunchAgent, or Linux systemd installation.",
                             )
                             .color(pal.text_secondary),
                         );
@@ -449,7 +450,7 @@ impl ServicePanel {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "Runs this binary in headless background service mode (--run-service on Windows SCM, --headless on Linux systemd), serving the Web UI and executing scheduled 3458A stability / GPIB tasks across reboots.",
+                    "Runs this binary in headless background service mode (--run-service on Windows SCM, --headless on macOS launchd and Linux systemd), serving the Web UI and executing scheduled 3458A stability / GPIB tasks across reboots.",
                 )
                 .size(12.2)
                 .color(pal.text_muted),
@@ -526,6 +527,8 @@ impl ServicePanel {
                 let inst_btn = egui::Button::new(
                     RichText::new(if cfg!(windows) {
                         "Install / Update Windows Service"
+                    } else if cfg!(target_os = "macos") {
+                        "Install & Load macOS LaunchAgent"
                     } else {
                         "Install & Enable systemd Service"
                     })
@@ -622,10 +625,11 @@ impl ServicePanel {
             ui.separator();
             ui.add_space(6.0);
 
-            // Exportable systemd .service & Windows .ps1 Preview + Save
+            // Exportable systemd .service, Windows .ps1 & macOS .plist Preview + Save
             let spec = Self::build_service_spec(app);
             let unit_filename = spec.systemd_unit_filename();
             let ps1_filename = format!("{}.ps1", spec.windows_service_name());
+            let plist_filename = spec.launchd_plist_filename();
 
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Service Definition Files:").strong());
@@ -637,7 +641,12 @@ impl ServicePanel {
                 ui.selectable_value(
                     &mut app.service_preview_tab,
                     1,
-                    format!("Windows Service Script ({ps1_filename})"),
+                    format!("Windows Service ({ps1_filename})"),
+                );
+                ui.selectable_value(
+                    &mut app.service_preview_tab,
+                    2,
+                    format!("macOS LaunchAgent ({plist_filename})"),
                 );
 
                 if ui
@@ -668,12 +677,26 @@ impl ServicePanel {
                         Err(e) => app.service_status_message = e,
                     }
                 }
+                if ui
+                    .button(format!("Save {plist_filename} to Working Dir"))
+                    .clicked()
+                {
+                    let out_path = spec.working_dir.join(plist_filename);
+                    match write_macos_launchd_plist_file(&spec, &out_path) {
+                        Ok(p) => {
+                            let m = format!("Wrote macOS LaunchAgent plist -> {}", p.display());
+                            app.push_log(LogLevel::Success, m.clone());
+                            app.service_status_message = m;
+                        }
+                        Err(e) => app.service_status_message = e,
+                    }
+                }
             });
 
-            let preview_text = if app.service_preview_tab == 0 {
-                generate_systemd_unit(&spec)
-            } else {
-                generate_windows_service_ps1(&spec)
+            let preview_text = match app.service_preview_tab {
+                0 => generate_systemd_unit(&spec),
+                1 => generate_windows_service_ps1(&spec),
+                _ => generate_macos_launchd_plist(&spec),
             };
 
             ui.add_space(4.0);
@@ -686,13 +709,16 @@ impl ServicePanel {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(if app.service_preview_tab == 0 {
-                                format!(
+                            RichText::new(match app.service_preview_tab {
+                                0 => format!(
                                     "Generated {} (ready for /etc/systemd/system/ or ~/.config/systemd/user/)",
                                     unit_filename
-                                )
-                            } else {
-                                format!("Generated {} (Administrator PowerShell helper)", ps1_filename)
+                                ),
+                                1 => format!("Generated {} (Administrator PowerShell helper)", ps1_filename),
+                                _ => format!(
+                                    "Generated {} (ready for ~/Library/LaunchAgents/)",
+                                    plist_filename
+                                ),
                             })
                             .size(12.0)
                             .color(Color32::from_rgb(148, 163, 184)),

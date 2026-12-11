@@ -160,7 +160,68 @@ mod win32 {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+mod macos_osascript {
+    use super::DialogOutcome;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn escape_applescript_str(s: &str) -> String {
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
+    pub fn show_json_dialog(
+        save: bool,
+        title: &str,
+        initial_dir: Option<&Path>,
+        default_filename: Option<&str>,
+    ) -> DialogOutcome {
+        let prompt = escape_applescript_str(title);
+        let loc_clause = match initial_dir.filter(|d| d.is_dir()) {
+            Some(dir) => {
+                let d = escape_applescript_str(&dir.display().to_string());
+                format!(" default location (POSIX file \"{d}\")")
+            }
+            None => String::new(),
+        };
+        let script = if save {
+            let def_name = escape_applescript_str(default_filename.unwrap_or("dataset.json"));
+            format!(
+                "POSIX path of (choose file name with prompt \"{prompt}\" default name \"{def_name}\"{loc_clause})"
+            )
+        } else {
+            format!(
+                "POSIX path of (choose file with prompt \"{prompt}\" of type {{\"json\", \"public.json\"}}{loc_clause})"
+            )
+        };
+
+        match Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(&script)
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if s.is_empty() {
+                    DialogOutcome::Cancelled
+                } else {
+                    DialogOutcome::Selected(PathBuf::from(s))
+                }
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                if err.contains("-128") || err.to_ascii_lowercase().contains("canceled") {
+                    DialogOutcome::Cancelled
+                } else {
+                    DialogOutcome::FallbackModalNeeded
+                }
+            }
+            Err(_) => DialogOutcome::FallbackModalNeeded,
+        }
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 mod unix_zenity {
     use super::DialogOutcome;
     use std::path::{Path, PathBuf};
@@ -214,7 +275,16 @@ pub fn pick_save_dataset_json(initial_dir: Option<&Path>, default_filename: &str
             Some(default_filename),
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_osascript::show_json_dialog(
+            true,
+            "Save Calibration Data (.json)",
+            initial_dir,
+            Some(default_filename),
+        )
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         unix_zenity::show_json_dialog(
             true,
@@ -230,7 +300,11 @@ pub fn pick_open_dataset_json(initial_dir: Option<&Path>) -> DialogOutcome {
     {
         win32::show_json_dialog(false, "Load Calibration Data (.json)", initial_dir, None)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_osascript::show_json_dialog(false, "Load Calibration Data (.json)", initial_dir, None)
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         unix_zenity::show_json_dialog(false, "Load Calibration Data (.json)", initial_dir, None)
     }

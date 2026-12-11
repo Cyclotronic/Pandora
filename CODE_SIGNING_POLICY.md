@@ -2,9 +2,11 @@
 
 ## Current status
 
-`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` release binaries published from `Pandora` are
-currently unsigned. Windows may show an Unknown Publisher or Microsoft Defender
-SmartScreen warning on first run.
+`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` release binaries published from `Pandora`
+do not carry commercial Authenticode EV or Apple Developer ID certificates
+(macOS ARM64 binaries carry only the standard linker/ad-hoc signature required
+by Apple Silicon). Windows may show a Microsoft Defender SmartScreen prompt, and
+macOS Gatekeeper may quarantine browser downloads until cleared with `xattr -cr`.
 
 Verify downloads against the SHA-256 checksum published alongside each release
 asset:
@@ -16,6 +18,16 @@ Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
 ```
 
 ```sh
+# macOS Apple Silicon (ARM64)
+shasum -a 256 -c Pandora-57xx-macos-arm64.sha256
+shasum -a 256 -c Pandora-Datron-macos-arm64.sha256
+shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
+chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+```
+
+```sh
+# Linux (x86-64)
 sha256sum -c Pandora-57xx-linux-amd64.sha256
 sha256sum -c Pandora-Datron-linux-amd64.sha256
 sha256sum -c Pandora-3458A-linux-amd64.sha256

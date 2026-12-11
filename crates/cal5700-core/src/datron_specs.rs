@@ -587,7 +587,9 @@ pub fn generate_datron_verification_table(
             (5, "1 V", 1.0, true),
             (6, "10 V", 10.0, true),
             (7, "100 V", 100.0, true),
-            (8, "1000 V", 1000.0, true),
+            // RS2 High Voltage (`1000 V` `R8`): 3458A SENSE HI/LO are rated <= 200 V pk and
+            // unplugged in Lead Setup RS2, so Datron MUST use `S0=` 2-wire Local Sense.
+            (8, "1000 V", 1000.0, false),
         ];
         for &(r, label, fs, rem_sense) in dcv_ranges {
             if r == 8 && !has_hv {
@@ -730,12 +732,12 @@ pub fn generate_datron_verification_table(
             if r == 8 && !has_hv {
                 continue;
             }
-            let rem_sense = r >= 5;
             let lead = if r == 8 || volts > 100.0 {
                 DatronLeadSetup::Rs2HighVoltage
             } else {
                 DatronLeadSetup::Rs1KelvinSense
             };
+            let rem_sense = r >= 5 && lead != DatronLeadSetup::Rs2HighVoltage;
             for &f_hz in freqs {
                 if let Some(spec) =
                     lookup_datron_spec(model, interval, CalFunction::AcVolts, volts, Some(f_hz))
@@ -901,7 +903,7 @@ pub fn generate_datron_autocal_table(
             (2, "1 mV", 0.001, false),
             (1, "100 µV", 0.000_1, false),
             (7, "100 V", 100.0, true),
-            (8, "1000 V", 1000.0, true),
+            (8, "1000 V", 1000.0, false),
         ];
         for &(r, label, fs, rem_sense) in dcv_order {
             if r == 8 && !has_hv {
@@ -1028,7 +1030,7 @@ pub fn generate_datron_autocal_table(
                     negative_polarity: false,
                     true_standard_value: Some(volts),
                     frequency_hz: Some(1_000.0),
-                    remote_sense: r >= 5,
+                    remote_sense: r >= 5 && lead != DatronLeadSetup::Rs2HighVoltage,
                 },
             );
         }
@@ -1306,5 +1308,34 @@ mod tests {
             })
             .collect();
         assert_eq!(cal_dci_ranges, vec![1, 2, 3, 4, 5]);
+
+        // Every RS2 High-Voltage step (> 200 V pk, where 3458A SENSE HI/LO are unplugged)
+        // must enforce 2-wire Local Sense (`S0=`, `remote_sense == false`).
+        for pt in ver
+            .iter()
+            .filter(|p| p.lead_setup == DatronLeadSetup::Rs2HighVoltage)
+        {
+            assert!(
+                !pt.remote_sense && !pt.output_request.remote_sense,
+                "RS2 HV point {} must use S0= local sense",
+                pt.point_id
+            );
+        }
+        for row in cal_rows
+            .iter()
+            .filter(|r| r.lead_setup == DatronLeadSetup::Rs2HighVoltage)
+        {
+            match row.request {
+                DatronAutocalStepRequest::ZeroPrecal { remote_sense, .. }
+                | DatronAutocalStepRequest::GainCalibrate { remote_sense, .. } => {
+                    assert!(
+                        !remote_sense,
+                        "RS2 HV autocal step {} must use S0= local sense",
+                        row.step_id
+                    );
+                }
+                _ => {}
+            }
+        }
     }
 }

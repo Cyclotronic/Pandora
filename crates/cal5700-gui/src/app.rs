@@ -6212,5 +6212,84 @@ mod tests {
                 }
             }
         }
+
+        // 6. Real Fluke 5790A bus log (`Pandora-57xx_debug_20261211_055303Z.log`):
+        //    verify 4-field `+`-joined firmware (`FLUKE,5790A,...,1.7+1.2`) and `RANGE?` / `DFILT?` frames.
+        let log_5790 = std::fs::read_to_string(
+            corpus.join("captures/fluke57xx/Pandora-57xx_debug_20261211_055303Z.log"),
+        )
+        .expect("read real 5790A debug log");
+        let idn_5790_line = log_5790
+            .lines()
+            .find(|l| l.contains("FLUKE,5790A,"))
+            .expect("find real 5790A *IDN? rx line");
+        let idn_payload = idn_5790_line
+            .split("FLUKE,5790A,")
+            .nth(1)
+            .and_then(|s| s.split("\\n").next())
+            .expect("extract 5790A IDN tail");
+        let idn_fields: Vec<&str> = idn_payload.split(',').collect();
+        assert_eq!(
+            idn_fields.len(),
+            2,
+            "Real 5790A returned 4-field IDN (serial, main+inguard): {idn_payload}"
+        );
+        let (m_fw, ig_fw) = idn_fields[1]
+            .split_once('+')
+            .expect("real 5790A FW uses main+inguard");
+        let st_5790 = cal5700_instruments::Fluke5790ALiveState {
+            state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
+            updated_at: Utc::now(),
+            model: "5790A".into(),
+            serial: idn_fields[0].into(),
+            main_fw: m_fw.into(),
+            inguard_fw: ig_fw.into(),
+            has_wbnd: true,
+            active_input: "INPUT1".into(),
+            active_range_v: 1000.0,
+            range_locked: true,
+            ext_guard: true,
+            filter_mode: "MEDIUM".into(),
+            hires: false,
+            extrig: true,
+            isr: 0,
+            latest_volts: 0.0,
+            latest_freq_hz: 0.0,
+            status_code: 0,
+            live_uncert_ppm: None,
+        };
+        assert_eq!(st_5790.firmware_display(), "1.7+1.2");
+
+        // 7. Real 6,732-line Wavetek/Datron 4808 + HP 3458A calibration trace (`example_wavetek4808_calrun_vs_3458.py`):
+        //    verify `RS2` `1000 V` `R8` and `100 MOhm` `R9` use `S0=` local sense (`remote_sense == false`).
+        let w4808_trace = std::fs::read_to_string(
+            corpus.join("captures/datron/example_wavetek4808_calrun_vs_3458.py"),
+        )
+        .expect("read real Wavetek 4808 calibration trace");
+        assert!(w4808_trace.lines().count() > 6000);
+        assert!(
+            w4808_trace.contains("HWR[2]: R9=") && w4808_trace.contains("HWR[2]: R8="),
+            "Wavetek 4808 trace must cover R8 (1000 V) and R9 (100 MOhm)"
+        );
+        let datron_ver = cal5700_core::datron_specs::generate_datron_verification_table(
+            cal5700_instruments::DatronModel::Datron4808,
+            cal5700_core::datron_specs::DatronSpecInterval::Days90,
+            &[],
+            cal5700_instruments::datron4708::DatronResistanceRangeBase::R2ToR9,
+            true,
+        );
+        for pt in &datron_ver {
+            if pt.lead_setup == cal5700_core::datron_specs::DatronLeadSetup::Rs2HighVoltage
+                || (pt.datron_function
+                    == cal5700_instruments::datron4708::DatronFunction::Resistance
+                    && pt.range_code == 9)
+            {
+                assert!(
+                    !pt.remote_sense && !pt.output_request.remote_sense,
+                    "Datron 4808 point {} must enforce S0= local sense per bench trace",
+                    pt.point_id
+                );
+            }
+        }
     }
 }

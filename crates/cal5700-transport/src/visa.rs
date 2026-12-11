@@ -147,7 +147,12 @@ impl VisaLibrary {
                 "visa32.dll",
             ]
         } else if cfg!(target_os = "macos") {
-            vec!["/Library/Frameworks/VISA.framework/VISA"]
+            vec![
+                "/Library/Frameworks/VISA.framework/VISA",
+                "/Library/Frameworks/VISA.framework/Versions/Current/VISA",
+                "/Library/Frameworks/RsVisa.framework/RsVisa",
+                "libvisa.dylib",
+            ]
         } else {
             vec![
                 "libvisa.so",
