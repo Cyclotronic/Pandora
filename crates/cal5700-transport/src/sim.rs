@@ -3578,6 +3578,10 @@ impl Sim3458AState {
                     self.push_error(105, "UNDEFINED PARAMETER RECEIVED");
                 }
             }
+            "NPLC?" => {
+                let s = self.format_q("NPLC", format!("{:.8E}", self.nplc));
+                self.push_meter_reply(s);
+            }
             "NDIG" => {
                 if let Ok(d) = arg_raw.parse::<i32>() {
                     if (3..=8).contains(&d) || d == 9 {
@@ -3637,6 +3641,11 @@ impl Sim3458AState {
             }
             "OCOMP" => {
                 self.ocomp = matches!(arg_raw.to_uppercase().as_str(), "ON" | "1");
+            }
+            "OCOMP?" => {
+                let v = if self.ocomp { "1" } else { "0" };
+                let s = self.format_q("OCOMP", v.to_string());
+                self.push_meter_reply(s);
             }
             "LFILTER" => {
                 self.lfilter = matches!(arg_raw.to_uppercase().as_str(), "ON" | "1");

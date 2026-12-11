@@ -274,6 +274,86 @@ impl Hp3458ADriver {
         self.live_state.last_acal_temp_c = Some(temp_c);
     }
 
+    /// Queries the live hardware configuration of the HP 3458A (`FUNC?`, `NPLC?`, `OCOMP?`,
+    /// `TEMP?`, and `CAL? 175` last ACAL DCV temperature) in `ReadOnly` mode and marks
+    /// `live_state.state_certainty = Verified` once `FUNC?` and `NPLC?` confirm communication.
+    pub fn snapshot_live_state(&mut self) -> Result<&Meter3458ALiveState, MeterError> {
+        self.prepare_for_queries()?;
+        let t = self.io_timeout.max(Duration::from_secs(15));
+
+        let raw_func = self.session.query("FUNC?", t)?;
+        let cleaned_func = raw_func
+            .trim()
+            .strip_prefix("FUNC ")
+            .or_else(|| raw_func.trim().strip_prefix("FUNC"))
+            .unwrap_or(raw_func.trim())
+            .trim();
+        if let Some((f_part, r_part)) = cleaned_func.split_once(',') {
+            let mode = match f_part.trim().to_ascii_uppercase().as_str() {
+                "1" | "DCV" => Some("DCV"),
+                "2" | "ACV" => Some("ACV"),
+                "3" | "ACDCV" => Some("ACDCV"),
+                "4" | "OHM" => Some("OHM"),
+                "5" | "OHMF" => Some("OHMF"),
+                "6" | "DCI" => Some("DCI"),
+                "7" | "ACI" => Some("ACI"),
+                "8" | "ACDCI" => Some("ACDCI"),
+                _ => None,
+            };
+            if let Some(m) = mode {
+                self.live_state.active_function = m.to_string();
+            }
+            if let Ok(rng) = r_part.trim().parse::<f64>() {
+                if rng.is_finite() && rng > 0.0 {
+                    self.live_state.meter_range = rng;
+                }
+            }
+        }
+
+        let raw_nplc = self.session.query("NPLC?", t)?;
+        let cleaned_nplc = raw_nplc
+            .trim()
+            .strip_prefix("NPLC ")
+            .or_else(|| raw_nplc.trim().strip_prefix("NPLC"))
+            .unwrap_or(raw_nplc.trim())
+            .trim();
+        if let Ok(nplc_val) = cleaned_nplc.parse::<f64>() {
+            if nplc_val.is_finite() && nplc_val > 0.0 {
+                self.live_state.nplc = nplc_val;
+            }
+        }
+
+        if let Ok(raw_ocomp) = self.session.query("OCOMP?", t) {
+            let cleaned_oc = raw_ocomp
+                .trim()
+                .strip_prefix("OCOMP ")
+                .or_else(|| raw_ocomp.trim().strip_prefix("OCOMP"))
+                .unwrap_or(raw_ocomp.trim())
+                .trim();
+            self.live_state.ocomp_on = cleaned_oc == "1" || cleaned_oc.eq_ignore_ascii_case("ON");
+        }
+
+        let _ = self.query_temp_c();
+
+        if let Ok(raw_c175) = self.session.query("CAL? 175", t) {
+            let cleaned_c175 = raw_c175
+                .trim()
+                .strip_prefix("CAL ")
+                .or_else(|| raw_c175.trim().strip_prefix("CAL"))
+                .unwrap_or(raw_c175.trim())
+                .trim();
+            if let Ok(acal_t) = cleaned_c175.parse::<f64>() {
+                if acal_t.is_finite() && (5.0..=80.0).contains(&acal_t) {
+                    self.live_state.last_acal_temp_c = Some(acal_t);
+                }
+            }
+        }
+
+        self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
+        self.live_state.updated_at = Utc::now();
+        Ok(&self.live_state)
+    }
+
     pub fn session(&self) -> &dyn GpibSession {
         &*self.session
     }

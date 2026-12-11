@@ -154,6 +154,37 @@ pub struct Meter3458ALiveState {
 }
 
 impl Meter3458ALiveState {
+    /// Constructs an unverified `Meter3458ALiveState` carrying an explicit `Unknown` reason.
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        Self {
+            state_certainty: HardwareStateCertainty::Unknown {
+                reason: reason.into(),
+            },
+            acv_mode: "SETACV SYNC".to_string(),
+            lfilter_on: false,
+            acband_hz: None,
+            ocomp_on: false,
+            delay_secs: None,
+            updated_at: Utc::now(),
+            id_string: String::new(),
+            active_function: "DCV".to_string(),
+            meter_range: 10.0,
+            nplc: 10.0,
+            target_reads: 0,
+            current_read_index: 0,
+            latest_reading: None,
+            rolling_mean: None,
+            rolling_stdev: None,
+            spread_ppm: None,
+            rolling_median: None,
+            rolling_min: None,
+            rolling_max: None,
+            measured_sample_ms: None,
+            internal_temp_c: None,
+            last_acal_temp_c: None,
+        }
+    }
+
     /// Returns `true` when the 3458A internal temperature has drifted >= 1.0 C since last `ACAL`.
     pub fn acal_recommended(&self) -> bool {
         match (self.internal_temp_c, self.last_acal_temp_c) {

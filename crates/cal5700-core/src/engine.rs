@@ -959,106 +959,66 @@ impl EngineWorker {
                                             .send(EngineEvent::CalibratorState(state.clone()));
                                     }
                                 }
-                                Err(e) => self.emit_error(
-                                    &format!(
-                                        "Calibrator identify ({})",
-                                        config.calibrator_endpoint.bus_summary()
-                                    ),
-                                    e.to_string(),
-                                ),
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    self.emit_error(
+                                        &format!(
+                                            "Calibrator identify ({})",
+                                            config.calibrator_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
                             }
                         } else {
                             let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
                             match datron.identify() {
                                 Ok(id) => {
-                                    let v0_pair =
-                                        datron.query_output_v0().unwrap_or((0.0, "V".to_string()));
                                     fluke_desc = Some(format!(
                                         "{} (FW {}, Stamp '{}')",
                                         id.model.display_name(),
                                         id.firmware_v3,
                                         id.cal_message_x8.trim()
                                     ));
-                                    let res_base =
-                                        datron.cached_resistance_base().unwrap_or_default();
-                                    let cal_fn = id
-                                        .status_v2
-                                        .function
-                                        .to_cal_function(id.status_v2.remote_sense);
-                                    let spec_intv = match config.ref_spec_interval {
-                                        manual_specs::CalInterval::Hours24 => {
-                                            crate::datron_specs::DatronSpecInterval::Hours24
-                                        }
-                                        manual_specs::CalInterval::Days90 => {
-                                            crate::datron_specs::DatronSpecInterval::Days90
-                                        }
-                                        _ => crate::datron_specs::DatronSpecInterval::Year1,
-                                    };
-                                    let live_unc = crate::datron_specs::lookup_datron_spec(
-                                        id.model, spec_intv, cal_fn, v0_pair.0, None,
-                                    )
-                                    .and_then(|s| s.total_ppm);
-                                    let synth = CalibratorLiveState {
-                                        state_certainty:
-                                            cal5700_instruments::HardwareStateCertainty::Verified,
-                                        live_uncert_ppm: live_unc,
-                                        cur_post: "FRONT".to_string(),
-                                        updated_at: Utc::now(),
-                                        model: match id.model {
-                                            DatronModel::Datron4808 => CalibratorModel::Datron4808,
-                                            DatronModel::Datron4708 => CalibratorModel::Datron4708,
-                                        },
-                                        serial: id.model.display_name().to_string(),
-                                        firmware: id.firmware_v3.clone(),
-                                        operate: id.status_v2.operate,
-                                        high_voltage_active: id.stb.high_voltage_active,
-                                        function: Some(cal_fn),
-                                        output_value: v0_pair.0,
-                                        output_unit: v0_pair.1,
-                                        frequency_hz: 0.0,
-                                        active_range: id
-                                            .status_v2
-                                            .function
-                                            .format_range_human(
-                                                id.status_v2.range_code,
-                                                id.status_v2.autorange,
-                                                res_base,
-                                            )
-                                            .split('(')
-                                            .next()
-                                            .unwrap()
-                                            .trim()
-                                            .to_string(),
-                                        range_locked: !id.status_v2.autorange,
-                                        ext_sense: id.status_v2.remote_sense,
-                                        ext_guard: id.status_v2.remote_guard,
-                                        boost_5725a: false,
-                                        cal_switch_enabled: Some(id.status_v2.cal_enabled_w1),
-                                        cal_temp_c: None,
-                                        last_fault: id
-                                            .stb
-                                            .error_code
-                                            .map(|c| (u16::from(c), format!("Datron STB Err {c}"))),
-                                    };
+                                    let synth = Self::synthesize_datron_live_state(
+                                        &mut datron,
+                                        &id,
+                                        &config,
+                                    );
                                     let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
                                 }
-                                Err(e) => self.emit_error(
-                                    &format!(
-                                        "Datron identify ({})",
-                                        config.calibrator_endpoint.bus_summary()
-                                    ),
-                                    e.to_string(),
-                                ),
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    self.emit_error(
+                                        &format!(
+                                            "Datron identify ({})",
+                                            config.calibrator_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
                             }
                         }
                     }
-                    Err(e) => self.emit_error(
-                        &format!(
-                            "Calibrator connect ({})",
-                            config.calibrator_endpoint.bus_summary()
-                        ),
-                        e.to_string(),
-                    ),
+                    Err(e) => {
+                        let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                            target: "calibrator".to_string(),
+                            reason: e.to_string(),
+                        });
+                        self.emit_error(
+                            &format!(
+                                "Calibrator connect ({})",
+                                config.calibrator_endpoint.bus_summary()
+                            ),
+                            e.to_string(),
+                        );
+                    }
                 }
 
                 let mut meter_desc = None;
@@ -1078,25 +1038,48 @@ impl EngineWorker {
                                 Ok((id, rev)) => {
                                     meter_desc = Some(format!("{id} (REV {rev})"));
                                     let _ = meter.drain_errors();
-                                    let _ = meter.query_temp_c();
+                                    if let Err(e) = meter.snapshot_live_state() {
+                                        meter.mark_state_unknown(e.to_string());
+                                        self.emit_error(
+                                            &format!(
+                                                "HP 3458A poll ({})",
+                                                config.meter_endpoint.bus_summary()
+                                            ),
+                                            e.to_string(),
+                                        );
+                                    }
                                     let _ = self
                                         .ev_tx
                                         .send(EngineEvent::MeterState(meter.live_state().clone()));
                                 }
-                                Err(e) => self.emit_error(
-                                    &format!(
-                                        "HP 3458A identify ({})",
-                                        config.meter_endpoint.bus_summary()
-                                    ),
-                                    e.to_string(),
-                                ),
+                                Err(e) => {
+                                    meter.mark_state_unknown(e.to_string());
+                                    let _ = self
+                                        .ev_tx
+                                        .send(EngineEvent::MeterState(meter.live_state().clone()));
+                                    self.emit_error(
+                                        &format!(
+                                            "HP 3458A identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
                             }
                             meter.release_to_free_run();
                         }
-                        Err(e) => self.emit_error(
-                            &format!("HP 3458A connect ({})", config.meter_endpoint.bus_summary()),
-                            e.to_string(),
-                        ),
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::MeterState(
+                                cal5700_instruments::Meter3458ALiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "HP 3458A connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
                     }
                 } else if config.meter_5790a_endpoint.is_some() {
                     self.log(
@@ -1138,16 +1121,28 @@ impl EngineWorker {
                                     ));
                                     let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st));
                                 }
-                                Err(e) => self.emit_error(
-                                    &format!("Fluke 5790A identify ({})", ep5790.bus_summary()),
-                                    e.to_string(),
-                                ),
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "meter_5790a".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    self.emit_error(
+                                        &format!("Fluke 5790A identify ({})", ep5790.bus_summary()),
+                                        e.to_string(),
+                                    );
+                                }
                             }
                         }
-                        Err(e) => self.emit_error(
-                            &format!("Fluke 5790A connect ({})", ep5790.bus_summary()),
-                            e.to_string(),
-                        ),
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                target: "meter_5790a".to_string(),
+                                reason: e.to_string(),
+                            });
+                            self.emit_error(
+                                &format!("Fluke 5790A connect ({})", ep5790.bus_summary()),
+                                e.to_string(),
+                            );
+                        }
                     }
                 }
 
@@ -2431,16 +2426,28 @@ impl EngineWorker {
                         if config.calibrator_family.is_fluke() {
                             let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
                             match fluke.identify() {
-                                Ok(st) => lines.push(format!(
-                                    "[OK] Calibrator {} SN {} (FW {}) on {} — {:.1} ms",
-                                    crate::protocol::model_display_str(st.model),
-                                    st.serial,
-                                    st.firmware,
-                                    config.calibrator_endpoint.bus_summary(),
-                                    t0.elapsed().as_secs_f64() * 1000.0
-                                )),
+                                Ok(st) => {
+                                    let _ = fluke.snapshot_metadata();
+                                    if let Some(live) = fluke.live_state() {
+                                        let _ = self
+                                            .ev_tx
+                                            .send(EngineEvent::CalibratorState(live.clone()));
+                                    }
+                                    lines.push(format!(
+                                        "[OK] Calibrator {} SN {} (FW {}) on {} — {:.1} ms",
+                                        crate::protocol::model_display_str(st.model),
+                                        st.serial,
+                                        st.firmware,
+                                        config.calibrator_endpoint.bus_summary(),
+                                        t0.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
                                 Err(e) => {
                                     ok = false;
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
                                     lines.push(format!(
                                         "[FAIL] Calibrator on {}: {e}",
                                         config.calibrator_endpoint.bus_summary()
@@ -2450,15 +2457,27 @@ impl EngineWorker {
                         } else {
                             let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
                             match datron.identify() {
-                                Ok(id) => lines.push(format!(
-                                    "[OK] {} (FW {}) on {} — {:.1} ms",
-                                    id.model.display_name(),
-                                    id.firmware_v3,
-                                    config.calibrator_endpoint.bus_summary(),
-                                    t0.elapsed().as_secs_f64() * 1000.0
-                                )),
+                                Ok(id) => {
+                                    let synth = Self::synthesize_datron_live_state(
+                                        &mut datron,
+                                        &id,
+                                        &config,
+                                    );
+                                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                                    lines.push(format!(
+                                        "[OK] {} (FW {}) on {} — {:.1} ms",
+                                        id.model.display_name(),
+                                        id.firmware_v3,
+                                        config.calibrator_endpoint.bus_summary(),
+                                        t0.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
                                 Err(e) => {
                                     ok = false;
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
                                     lines.push(format!(
                                         "[FAIL] Datron on {}: {e}",
                                         config.calibrator_endpoint.bus_summary()
@@ -2469,6 +2488,10 @@ impl EngineWorker {
                     }
                     Err(e) => {
                         ok = false;
+                        let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                            target: "calibrator".to_string(),
+                            reason: e.to_string(),
+                        });
                         lines.push(format!(
                             "[FAIL] Calibrator gateway {}: {e}",
                             config.calibrator_endpoint.bus_summary()
@@ -2492,8 +2515,13 @@ impl EngineWorker {
                             let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                             match meter.identify_with_timeout(tmo) {
                                 Ok((id, rev)) => {
-                                    let temp = meter.query_temp_c().ok();
+                                    let _ = meter.drain_errors();
+                                    let _ = meter.snapshot_live_state();
+                                    let temp = meter.live_state().internal_temp_c;
                                     let front = meter.query_terminals_front().unwrap_or(true);
+                                    let _ = self
+                                        .ev_tx
+                                        .send(EngineEvent::MeterState(meter.live_state().clone()));
                                     lines.push(format!(
                                         "[OK] {} (REV {rev}, TEMP={:.1}°C, TERM={}) on {} — {:.1} ms",
                                         id,
@@ -2513,6 +2541,10 @@ impl EngineWorker {
                                 }
                                 Err(e) => {
                                     ok = false;
+                                    meter.mark_state_unknown(e.to_string());
+                                    let _ = self
+                                        .ev_tx
+                                        .send(EngineEvent::MeterState(meter.live_state().clone()));
                                     lines.push(format!(
                                         "[FAIL] HP 3458A on {}: {e}",
                                         config.meter_endpoint.bus_summary()
@@ -2522,6 +2554,9 @@ impl EngineWorker {
                         }
                         Err(e) => {
                             ok = false;
+                            let _ = self.ev_tx.send(EngineEvent::MeterState(
+                                cal5700_instruments::Meter3458ALiveState::unknown(e.to_string()),
+                            ));
                             lines.push(format!(
                                 "[FAIL] HP 3458A gateway {}: {e}",
                                 config.meter_endpoint.bus_summary()
@@ -2559,17 +2594,24 @@ impl EngineWorker {
                             let mut m5790 = cal5700_instruments::Fluke5790ADriver::new(sess)
                                 .with_io_timeout(tmo);
                             match m5790.identify() {
-                                Ok(st) => lines.push(format!(
-                                    "[OK] Fluke {} SN {} (FW {}, WBND={}) on {} — {:.1} ms",
-                                    st.model,
-                                    st.serial,
-                                    st.firmware_display(),
-                                    st.has_wbnd,
-                                    ep5790.bus_summary(),
-                                    t2.elapsed().as_secs_f64() * 1000.0
-                                )),
+                                Ok(st) => {
+                                    lines.push(format!(
+                                        "[OK] Fluke {} SN {} (FW {}, WBND={}) on {} — {:.1} ms",
+                                        st.model,
+                                        st.serial,
+                                        st.firmware_display(),
+                                        st.has_wbnd,
+                                        ep5790.bus_summary(),
+                                        t2.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st));
+                                }
                                 Err(e) => {
                                     ok = false;
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "meter_5790a".to_string(),
+                                        reason: e.to_string(),
+                                    });
                                     lines.push(format!(
                                         "[FAIL] Fluke 5790A on {}: {e}",
                                         ep5790.bus_summary()
@@ -2579,6 +2621,10 @@ impl EngineWorker {
                         }
                         Err(e) => {
                             ok = false;
+                            let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                target: "meter_5790a".to_string(),
+                                reason: e.to_string(),
+                            });
                             lines.push(format!(
                                 "[FAIL] Fluke 5790A gateway {}: {e}",
                                 ep5790.bus_summary()
@@ -2596,6 +2642,64 @@ impl EngineWorker {
                 });
             }
             _ => {}
+        }
+    }
+
+    fn synthesize_datron_live_state(
+        datron: &mut Datron4708Driver<'_>,
+        id: &cal5700_instruments::datron4708::DatronIdentity,
+        config: &RunConfiguration,
+    ) -> CalibratorLiveState {
+        let v0_pair = datron.query_output_v0().unwrap_or((0.0, "V".to_string()));
+        let res_base = datron.cached_resistance_base().unwrap_or_default();
+        let cal_fn = id
+            .status_v2
+            .function
+            .to_cal_function(id.status_v2.remote_sense);
+        let spec_intv = match config.ref_spec_interval {
+            manual_specs::CalInterval::Hours24 => crate::datron_specs::DatronSpecInterval::Hours24,
+            manual_specs::CalInterval::Days90 => crate::datron_specs::DatronSpecInterval::Days90,
+            _ => crate::datron_specs::DatronSpecInterval::Year1,
+        };
+        let live_unc =
+            crate::datron_specs::lookup_datron_spec(id.model, spec_intv, cal_fn, v0_pair.0, None)
+                .and_then(|s| s.total_ppm);
+        CalibratorLiveState {
+            state_certainty: cal5700_instruments::HardwareStateCertainty::Verified,
+            live_uncert_ppm: live_unc,
+            cur_post: "FRONT".to_string(),
+            updated_at: Utc::now(),
+            model: match id.model {
+                DatronModel::Datron4808 => CalibratorModel::Datron4808,
+                DatronModel::Datron4708 => CalibratorModel::Datron4708,
+            },
+            serial: id.model.display_name().to_string(),
+            firmware: id.firmware_v3.clone(),
+            operate: id.status_v2.operate,
+            high_voltage_active: id.stb.high_voltage_active,
+            function: Some(cal_fn),
+            output_value: v0_pair.0,
+            output_unit: v0_pair.1,
+            frequency_hz: 0.0,
+            active_range: id
+                .status_v2
+                .function
+                .format_range_human(id.status_v2.range_code, id.status_v2.autorange, res_base)
+                .split('(')
+                .next()
+                .unwrap()
+                .trim()
+                .to_string(),
+            range_locked: !id.status_v2.autorange,
+            ext_sense: id.status_v2.remote_sense,
+            ext_guard: id.status_v2.remote_guard,
+            boost_5725a: false,
+            cal_switch_enabled: Some(id.status_v2.cal_enabled_w1),
+            cal_temp_c: None,
+            last_fault: id
+                .stb
+                .error_code
+                .map(|c| (u16::from(c), format!("Datron STB Err {c}"))),
         }
     }
 
@@ -10109,7 +10213,14 @@ mod tests {
         while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(3)) {
             if let EngineEvent::MeterState(st) = ev {
                 assert_eq!(st.id_string, "HP3458A");
+                assert_eq!(
+                    st.state_certainty,
+                    cal5700_instruments::HardwareStateCertainty::Verified,
+                    "ConnectAndPoll must mark 3458A state_certainty as Verified, never Unknown(Init)"
+                );
                 assert!(st.internal_temp_c.is_some());
+                assert!(st.last_acal_temp_c.is_some());
+                assert_eq!(st.active_function, "DCV");
                 saw_meter_id = true;
                 break;
             }
@@ -11836,5 +11947,156 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn precheck_and_connect_verify_certainty_across_fluke_datron_3458a_and_5790a() {
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub.clone());
+
+        // 1. Pandora-57xx: PrecheckBench ("Test Bench Connection") verifies Fluke 5720A + HP 3458A + Fluke 5790A
+        let mut cfg_fluke = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            meter_3458a_enabled: true,
+            meter_5790a_endpoint: Some(EndpointConfig::Simulated {
+                profile: "fluke5790a".into(),
+                pad: 6,
+            }),
+            ..RunConfiguration::default()
+        };
+        let _ = &mut cfg_fluke;
+        hub.sim_bench.lock().meter.emulate_cold_power_on();
+
+        ch.cmd_tx
+            .send(EngineCommand::PrecheckBench {
+                config: cfg_fluke.clone(),
+            })
+            .unwrap();
+
+        let mut got_cal = None;
+        let mut got_3458a = None;
+        let mut got_5790a = None;
+        let mut precheck_ok = None;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+            match ev {
+                EngineEvent::CalibratorState(s) => got_cal = Some(s),
+                EngineEvent::MeterState(s) => got_3458a = Some(s),
+                EngineEvent::Meter5790AState(s) => got_5790a = Some(s),
+                EngineEvent::PrecheckCompleted { ok, .. } => {
+                    precheck_ok = Some(ok);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(precheck_ok, Some(true));
+        assert_eq!(
+            got_cal.expect("Fluke CalibratorState").state_certainty,
+            cal5700_instruments::HardwareStateCertainty::Verified
+        );
+        let m3458 = got_3458a.expect("HP 3458A MeterState");
+        assert_eq!(
+            m3458.state_certainty,
+            cal5700_instruments::HardwareStateCertainty::Verified
+        );
+        assert_eq!(m3458.active_function, "DCV");
+        assert!(m3458.internal_temp_c.is_some());
+        assert_eq!(
+            got_5790a
+                .expect("Fluke 5790A Meter5790AState")
+                .state_certainty,
+            cal5700_instruments::HardwareStateCertainty::Verified
+        );
+
+        // 2. Pandora-Datron: PrecheckBench AND ConnectAndPoll verify Datron 4708 + HP 3458A
+        let mut cfg_datron = RunConfiguration {
+            calibrator_family: CalibratorFamily::Datron4708,
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "datron4708".into(),
+                pad: 16,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            meter_3458a_enabled: true,
+            ..RunConfiguration::default()
+        };
+        let _ = &mut cfg_datron;
+        hub.sim_bench.lock().meter.emulate_cold_power_on();
+
+        ch.cmd_tx
+            .send(EngineCommand::PrecheckBench {
+                config: cfg_datron.clone(),
+            })
+            .unwrap();
+
+        let mut datron_cal = None;
+        let mut datron_3458 = None;
+        let mut datron_precheck_ok = None;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+            match ev {
+                EngineEvent::CalibratorState(s) => datron_cal = Some(s),
+                EngineEvent::MeterState(s) => datron_3458 = Some(s),
+                EngineEvent::PrecheckCompleted { ok, .. } => {
+                    datron_precheck_ok = Some(ok);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(datron_precheck_ok, Some(true));
+        let dc = datron_cal.expect("Datron CalibratorState on PrecheckBench");
+        assert_eq!(
+            dc.state_certainty,
+            cal5700_instruments::HardwareStateCertainty::Verified
+        );
+        assert_eq!(dc.model, CalibratorModel::Datron4708);
+        assert_eq!(
+            datron_3458
+                .expect("Datron-bench 3458A MeterState")
+                .state_certainty,
+            cal5700_instruments::HardwareStateCertainty::Verified
+        );
+
+        // 3. GPIB Bus Scanner across all 3 tools identifies cold/free-running 3458A cleanly without sending `*IDN?`
+        hub.sim_bench.lock().meter.emulate_cold_power_on();
+        ch.cmd_tx
+            .send(EngineCommand::ScanGpibBus {
+                template_endpoint: EndpointConfig::Simulated {
+                    profile: "hp3458a".into(),
+                    pad: 22,
+                },
+                start_pad: 22,
+                end_pad: 22,
+                probe_idn: true,
+                timeout_ms: 500,
+            })
+            .unwrap();
+
+        let mut scan_hits = None;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+            if let EngineEvent::GpibScanCompleted { hits, .. } = ev {
+                scan_hits = Some(hits);
+                break;
+            }
+        }
+        let hits = scan_hits.expect("GpibScanCompleted");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, cal5700_instruments::GpibScannedKind::Hp3458A);
+        assert_eq!(hits[0].id_string, "HP3458A");
+        assert!(
+            hub.sim_bench.lock().meter.errors.is_empty(),
+            "GPIB scanner must never leave *IDN? syntax error 103 in HP 3458A error queue"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
     }
 }

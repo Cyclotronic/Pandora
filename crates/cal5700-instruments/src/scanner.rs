@@ -92,50 +92,72 @@ where
         let ep = endpoint_with_pad(base_endpoint, pad);
         let mut found: Option<GpibScanHit> = None;
 
+        // Step 1: Probe with `"3458"` in `target_name` so VISA enables `\n` termination even on a
+        // cold power-on 3458A (`END OFF`), and skip up to 3 queued autonomous `TARM AUTO` readings
+        // so a free-running 3458A is always identified cleanly without falling through to `*IDN?`
+        // (which would push HPL syntax error `101` onto a physical 3458A).
         if let Ok(mut sess) = hub.open_session_with_timeout(
-            &format!("scan_pad_{pad}"),
+            &format!("scan_3458a_pad_{pad}"),
             ep.clone(),
             WriteGateMode::ReadOnly,
             t,
         ) {
+            let _ = sess.clear();
             let t0 = Instant::now();
-            if let Ok(id_raw) = sess.query("END ALWAYS; ID?", t) {
-                let id_clean = id_raw.trim();
-                if id_clean.to_ascii_uppercase().contains("3458A") {
-                    let elapsed_ms = t0.elapsed().as_millis() as u64;
-                    let rev = sess
-                        .query("REV?", t)
-                        .ok()
-                        .map(|s| {
+            if sess.write("END ALWAYS; ID?", t).is_ok() {
+                for _ in 0..4 {
+                    let Ok(id_raw) = sess.read_to_eoi(t) else {
+                        break;
+                    };
+                    let id_clean = id_raw.trim();
+                    if id_clean.to_ascii_uppercase().contains("3458A") {
+                        let elapsed_ms = t0.elapsed().as_millis() as u64;
+                        let rev = sess
+                            .query("REV?", t)
+                            .ok()
+                            .map(|s| {
+                                s.trim()
+                                    .strip_prefix("REV ")
+                                    .unwrap_or(s.trim())
+                                    .trim()
+                                    .to_string()
+                            })
+                            .unwrap_or_default();
+                        let temp_c = sess.query("TEMP?", t).ok().and_then(|s| {
                             s.trim()
-                                .strip_prefix("REV ")
+                                .strip_prefix("TEMP ")
                                 .unwrap_or(s.trim())
                                 .trim()
-                                .to_string()
-                        })
-                        .unwrap_or_default();
-                    let temp_c = sess.query("TEMP?", t).ok().and_then(|s| {
-                        s.trim()
-                            .strip_prefix("TEMP ")
-                            .unwrap_or(s.trim())
-                            .trim()
-                            .parse::<f64>()
-                            .ok()
-                    });
-                    let _ = sess.go_local();
-                    found = Some(GpibScanHit {
-                        pad,
-                        endpoint: ep.clone(),
-                        kind: GpibScannedKind::Hp3458A,
-                        id_string: id_clean.to_string(),
-                        firmware_or_rev: rev,
-                        temp_c,
-                        response_ms: elapsed_ms,
-                    });
+                                .parse::<f64>()
+                                .ok()
+                        });
+                        let _ = sess.go_local();
+                        found = Some(GpibScanHit {
+                            pad,
+                            endpoint: ep.clone(),
+                            kind: GpibScannedKind::Hp3458A,
+                            id_string: id_clean.to_string(),
+                            firmware_or_rev: rev,
+                            temp_c,
+                            response_ms: elapsed_ms,
+                        });
+                        break;
+                    }
+                    if id_clean.parse::<f64>().is_ok() {
+                        continue;
+                    }
+                    break;
                 }
             }
+        }
 
-            if found.is_none() && probe_scpi_idn && !cancel.load(Ordering::Relaxed) {
+        if found.is_none() && probe_scpi_idn && !cancel.load(Ordering::Relaxed) {
+            if let Ok(mut sess) = hub.open_session_with_timeout(
+                &format!("scan_scpi_pad_{pad}"),
+                ep.clone(),
+                WriteGateMode::ReadOnly,
+                t,
+            ) {
                 let _ = sess.clear();
                 let t1 = Instant::now();
                 if let Ok(idn_raw) = sess.query("*IDN?", t) {
