@@ -8,7 +8,8 @@ use crate::AppFlavor;
 use cal5700_core::manual_specs::{CalInterval, Meter3458ARefTier};
 use cal5700_core::{
     protocol::Meter5790AInputChoice, Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig,
-    CalibratorFamily, ExtendedStandardsConfig, OperationMode, WebSecurityConfig,
+    CalibratorFamily, EnvSensorConfig, ExtendedStandardsConfig, InstrumentUserTags, OperationMode,
+    WebSecurityConfig,
 };
 use cal5700_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,16 @@ pub struct SavedBenchPreset {
     pub name: String,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
+    #[serde(default = "default_true")]
+    pub meter_3458a_enabled: bool,
+    #[serde(default = "default_meter_5790a_form")]
+    pub meter_5790a: EndpointFormState,
+    #[serde(default)]
+    pub meter_5790a_enabled: bool,
+    #[serde(default)]
+    pub env_sensor: EnvSensorConfig,
+    #[serde(default)]
+    pub user_tags: InstrumentUserTags,
     pub meter_has_opt002: bool,
     #[serde(default)]
     pub meter_ref_tier: Meter3458ARefTier,
@@ -96,10 +107,16 @@ pub struct LastSessionSnapshot {
     pub raw_scientific_readout: bool,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
+    #[serde(default = "default_true")]
+    pub meter_3458a_enabled: bool,
     #[serde(default = "default_meter_5790a_form")]
     pub meter_5790a: EndpointFormState,
     #[serde(default)]
     pub meter_5790a_enabled: bool,
+    #[serde(default)]
+    pub env_sensor: EnvSensorConfig,
+    #[serde(default)]
+    pub user_tags: InstrumentUserTags,
     #[serde(default)]
     pub use_5790a_for_acv: bool,
     #[serde(default)]
@@ -170,6 +187,10 @@ pub struct LastSessionSnapshot {
 }
 
 fn default_datron_installed_opt() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -257,6 +278,11 @@ impl UserProfilesStore {
                     name: format!("Host VISA (Factory PAD {pad_lbl})"),
                     calibrator: visa_cal,
                     meter: visa_meter,
+                    meter_3458a_enabled: true,
+                    meter_5790a: default_meter_5790a_form(),
+                    meter_5790a_enabled: false,
+                    env_sensor: EnvSensorConfig::default(),
+                    user_tags: InstrumentUserTags::default(),
                     meter_has_opt002: false,
                     meter_ref_tier: Meter3458ARefTier::Standard,
                     meter_ocomp_mode: MeterOcompMode::On,
@@ -273,6 +299,11 @@ impl UserProfilesStore {
                     name: format!("Prologix TCP (Factory PAD {pad_lbl})"),
                     calibrator: plx_cal,
                     meter: plx_meter,
+                    meter_3458a_enabled: true,
+                    meter_5790a: default_meter_5790a_form(),
+                    meter_5790a_enabled: false,
+                    env_sensor: EnvSensorConfig::default(),
+                    user_tags: InstrumentUserTags::default(),
                     meter_has_opt002: false,
                     meter_ref_tier: Meter3458ARefTier::Standard,
                     meter_ocomp_mode: MeterOcompMode::On,
@@ -489,6 +520,20 @@ mod tests {
             name: "Bench A".into(),
             calibrator: cal.clone(),
             meter: dmm.clone(),
+            meter_3458a_enabled: true,
+            meter_5790a: default_meter_5790a_form(),
+            meter_5790a_enabled: true,
+            env_sensor: EnvSensorConfig {
+                enabled: true,
+                host: "192.0.2.65".into(),
+                port: 10002,
+            },
+            user_tags: InstrumentUserTags {
+                calibrator: "Bench-5720A".into(),
+                meter_3458a: "Gold-3458A".into(),
+                meter_5790a: "AC-5790A".into(),
+                thp_sensor: "Lab-THP".into(),
+            },
             meter_has_opt002: true,
             meter_ref_tier: Meter3458ARefTier::Hfl,
             meter_ocomp_mode: MeterOcompMode::On,
@@ -509,6 +554,20 @@ mod tests {
             name: "bench a".into(),
             calibrator: cal,
             meter: dmm,
+            meter_3458a_enabled: false,
+            meter_5790a: default_meter_5790a_form(),
+            meter_5790a_enabled: true,
+            env_sensor: EnvSensorConfig {
+                enabled: true,
+                host: "192.0.2.66".into(),
+                port: 10005,
+            },
+            user_tags: InstrumentUserTags {
+                calibrator: "Primary-5720A".into(),
+                meter_3458a: "Ref-3458A".into(),
+                meter_5790a: "Std-5790A".into(),
+                thp_sensor: "Probe-THP".into(),
+            },
             meter_has_opt002: false,
             meter_ref_tier: Meter3458ARefTier::Standard,
             meter_ocomp_mode: MeterOcompMode::On,
@@ -565,6 +624,17 @@ mod tests {
         store.save_to(&tmp).expect("save local presets");
         let loaded = UserProfilesStore::load_from(&tmp);
         assert_eq!(loaded.bench_presets.len(), 1);
+        assert!(!loaded.bench_presets[0].meter_3458a_enabled);
+        assert!(loaded.bench_presets[0].meter_5790a_enabled);
+        assert!(loaded.bench_presets[0].env_sensor.enabled);
+        assert_eq!(loaded.bench_presets[0].env_sensor.host, "192.0.2.66");
+        assert_eq!(loaded.bench_presets[0].env_sensor.port, 10005);
+        assert_eq!(
+            loaded.bench_presets[0].user_tags.calibrator,
+            "Primary-5720A"
+        );
+        assert_eq!(loaded.bench_presets[0].user_tags.meter_5790a, "Std-5790A");
+        assert_eq!(loaded.bench_presets[0].user_tags.thp_sensor, "Probe-THP");
         assert_eq!(loaded.workflow_presets.len(), 1);
         assert_eq!(loaded.workflow_presets[0].nplc, 100.0);
 

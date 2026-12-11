@@ -4,6 +4,7 @@
 //! - `Pandora-3458A`: Pandora - 3458A Stability Lab
 
 pub mod app;
+pub mod file_dialog;
 pub mod formatting;
 pub mod panels;
 pub mod presets;
@@ -121,15 +122,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.style_dirty = true;
         match flavor {
             AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                for ws in [
-                    WorkspaceTab::Connect,
-                    WorkspaceTab::Workflow,
-                    WorkspaceTab::GraphAndResults,
-                    WorkspaceTab::ServiceAndLinearity,
-                    WorkspaceTab::Vault,
-                    WorkspaceTab::GpibMonitor,
-                    WorkspaceTab::WebAndService,
-                ] {
+                for ws in WorkspaceTab::ALL_CALIBRATOR {
                     app.active_workspace = ws;
                     for p_tab in 0..5 {
                         app.plot_tab = p_tab;

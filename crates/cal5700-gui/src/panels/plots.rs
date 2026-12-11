@@ -170,6 +170,14 @@ impl PlotsPanel {
                         ui.selectable_value(&mut app.gum_hist_in_ppm, true, "ppm");
                         ui.selectable_value(&mut app.gum_hist_in_ppm, false, "SI Units");
                         ui.checkbox(&mut app.show_spec_lines, "±Spec");
+                        if app.phase_status.3
+                            && app.selected_result_idx.is_some()
+                            && (!app.live_pre_samples.is_empty()
+                                || !app.live_post_samples.is_empty())
+                            && ui.small_button("Follow Live Capture").clicked()
+                        {
+                            app.selected_result_idx = None;
+                        }
                         if let Some(sel_pt) = app
                             .focused_result_idx()
                             .map(|i| app.completed_results[i].clone())
@@ -259,18 +267,32 @@ impl PlotsPanel {
     }
 
     fn show_point(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if app.plot_tab == Self::OVERVIEW
+            && app.gum_view_mode == 1
+            && app.phase_status.3
+            && app.selected_result_idx.is_none()
+            && (!app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty())
+        {
+            Self::show_live_gum_mc_plot(app, ui, pal);
+            return;
+        }
+
         let Some(r) = app
             .focused_result_idx()
             .map(|i| app.completed_results[i].clone())
         else {
-            if !app.live_pre_samples.is_empty() {
-                Self::show_strip_chart(app, ui, pal);
+            if !app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty() {
+                if app.plot_tab == Self::OVERVIEW && app.gum_view_mode == 1 {
+                    Self::show_live_gum_mc_plot(app, ui, pal);
+                } else {
+                    Self::show_strip_chart(app, ui, pal);
+                }
                 return;
             }
             ui.heading("Error vs Specification & Point Inspection");
             ui.label(
                 RichText::new(
-                    "Completed verification and range-adjustment points appear here with ±U(k=2) uncertainty bars against ±30% / ±60% / ±100% specification limits.",
+                    "Completed calibration points appear here with ±U(k=2) uncertainty bars against ±30% / ±60% / ±100% specification limits.",
                 )
                 .color(pal.text_muted),
             );
@@ -340,19 +362,19 @@ impl PlotsPanel {
             );
             return;
         };
-        let u_meas = r
-            .measurement_uncert_ppm(selected)
-            .map(|u| format!("±{u:.2} ppm"))
-            .unwrap_or_else(|| "—".into());
+        let err_disp = r.format_error_with_unit(selected, false);
+        let u_meas = r.format_dmm_unc_with_unit(selected, false);
+        let spec_disp = r.format_uut_spec_with_unit(selected, false);
+        let tot_disp = r.format_total_unc_with_unit(selected, false);
         let tur = r
             .stage_tur(selected)
             .map(|t| format!("  •  TUR {t:.2}:1"))
             .unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
             for (name, value) in [
-                ("Error", format!("{:+.2} ppm", selected.mean_ppm)),
+                ("Error", err_disp),
                 ("DMM uncert.", u_meas),
-                ("Limit (UUT spec)", format!("±{:.2} ppm", r.spec_ppm)),
+                ("Limit (UUT spec)", spec_disp),
             ] {
                 ui.label(RichText::new(name).color(pal.text_muted));
                 ui.label(RichText::new(value).monospace().size(15.0).strong());
@@ -360,9 +382,8 @@ impl PlotsPanel {
             }
             ui.label(
                 RichText::new(format!(
-                    "Median {:+.2}  •  Total (RSS) ±{:.2}{tur}  •  kept {}, rejected {}",
+                    "Median {:+.2} ppm  •  Total (RSS) {tot_disp}{tur}  •  kept {}, rejected {}",
                     selected.median_ppm,
-                    r.total_uncertainty_ppm(selected),
                     selected.effective_kept_count(),
                     selected.effective_discarded_count(),
                 ))
@@ -1448,7 +1469,7 @@ impl PlotsPanel {
             ui.add_space(24.0);
             ui.label(
                 RichText::new(
-                    "Capture a 5700/5720A EEPROM backup in '4. Calibration Constants' to plot constant shifts.",
+                    "Capture an EEPROM backup in '8. Service & Backups' to plot calibration constant shifts.",
                 )
                 .color(pal.text_muted),
             );
@@ -1509,6 +1530,86 @@ impl PlotsPanel {
         }
     }
 
+    fn draw_hatched_danger_rect(ui: &egui::Ui, zone_rect: egui::Rect) {
+        if zone_rect.width() < 1.5 || zone_rect.height() < 4.0 || !ui.is_rect_visible(zone_rect) {
+            return;
+        }
+        let p = ui.painter().with_clip_rect(zone_rect);
+        p.rect_filled(
+            zone_rect,
+            0.0,
+            Color32::from_rgba_unmultiplied(239, 68, 68, 18),
+        );
+        let hatch_stroke =
+            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(239, 68, 68, 56));
+        let h = zone_rect.height();
+        let w = zone_rect.width();
+        let step = 14.0_f32;
+        let mut offset = -h;
+        while offset <= w + h {
+            p.line_segment(
+                [
+                    egui::pos2(zone_rect.left() + offset, zone_rect.bottom()),
+                    egui::pos2(zone_rect.left() + offset + h, zone_rect.top()),
+                ],
+                hatch_stroke,
+            );
+            offset += step;
+        }
+    }
+
+    fn show_live_gum_mc_plot(app: &Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let mut combined_live =
+            Vec::with_capacity(app.live_pre_samples.len() + app.live_post_samples.len());
+        combined_live.extend(app.live_pre_samples.iter().cloned());
+        combined_live.extend(app.live_post_samples.iter().cloned());
+
+        let Some(last) = combined_live.last() else {
+            return;
+        };
+        let ref_u = last
+            .tur
+            .filter(|&t| t > 0.0)
+            .map(|t| last.spec_ppm.abs() / t);
+        let Some(dist) = cal5700_core::gum_mc::compute_live_samples_gum_mc(
+            &combined_live,
+            app.gum_hist_in_ppm,
+            "",
+            None,
+            ref_u,
+        ) else {
+            return;
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Live Capture: {} ({})",
+                    last.point_label, last.function
+                ))
+                .size(17.0)
+                .strong(),
+            );
+            draw_pill(
+                ui,
+                &format!(
+                    "Streaming Sample {}/{}",
+                    last.sample_index + 1,
+                    last.target_samples.max(dist.sample_count)
+                ),
+                Color32::WHITE,
+                pal.accent,
+            );
+        });
+
+        let live_nonce = 0x4C49_5645_0000_0000_u64
+            ^ ((dist.sample_count as u64) << 8)
+            ^ ((app.show_spec_lines as u64) << 2)
+            ^ (app.gum_hist_in_ppm as u64)
+            ^ app.cal72_plot_bounds_nonce;
+        Self::render_gum_mc_distribution(app, &dist, last.spec_ppm, live_nonce, ui, pal);
+    }
+
     fn show_gum_mc_plot(
         app: &Cal5700App,
         r: &cal5700_core::RangePointResult,
@@ -1544,67 +1645,62 @@ impl PlotsPanel {
                 computed
             });
 
+        let gum_nonce = ((r.index as u64) << 12)
+            ^ ((use_post as u64) << 4)
+            ^ ((app.show_spec_lines as u64) << 2)
+            ^ (app.gum_hist_in_ppm as u64)
+            ^ app.cal72_plot_bounds_nonce;
+        Self::render_gum_mc_distribution(app, &dist, r.spec_ppm, gum_nonce, ui, pal);
+    }
+
+    fn render_gum_mc_distribution(
+        app: &Cal5700App,
+        dist: &cal5700_core::gum_mc::GumMcDistribution,
+        spec_ppm: f64,
+        gum_nonce: u64,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+    ) {
         let prec = if app.gum_hist_in_ppm { 3 } else { 7 };
         let uc_dual_lbl = match dist.combined_std_uncert_ppm {
             Some(uc_ppm) => format!("{} ({:.3} ppm)", dist.combined_std_uncert_si_text, uc_ppm),
             None => dist.combined_std_uncert_si_text.clone(),
         };
-        ui.label(
-            RichText::new(format!(
-                "μ = {:+.*} {u}  •  u_c = {uc_dual_lbl}  •  95% GUM: [{:+.*}, {:+.*}] {u}  •  99% GUM: [{:+.*}, {:+.*}] {u}  •  n = {} (ν_eff = {:.0})",
-                prec,
-                dist.mean_value,
-                prec,
-                dist.interval_95.0,
-                prec,
-                dist.interval_95.1,
-                prec,
-                dist.interval_99.0,
-                prec,
-                dist.interval_99.1,
-                dist.sample_count,
-                dist.effective_dof.min(9999.0),
-                u = dist.unit_label
-            ))
-            .monospace()
-            .size(11.4)
-            .color(pal.text_secondary),
-        );
-
-        if !dist.sufficient_samples {
-            ui.add_space(6.0);
-            let avail = ui.available_size();
-            let canvas_h = avail.y.max(120.0);
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(avail.x, canvas_h), egui::Sense::hover());
-            let p = ui.painter();
-            p.rect(
-                rect,
-                egui::CornerRadius::same(6),
-                pal.plot_bg,
-                egui::Stroke::new(1.0_f32, pal.border),
-                egui::StrokeKind::Inside,
-            );
-            p.text(
-                egui::pos2(rect.center().x, rect.center().y - 9.0),
-                egui::Align2::CENTER_CENTER,
-                "Please use more samples for this analysis",
-                egui::FontId::proportional(15.5),
-                pal.text_primary,
-            );
-            p.text(
-                egui::pos2(rect.center().x, rect.center().y + 13.0),
-                egui::Align2::CENTER_CENTER,
-                format!(
-                    "Captured {} sample(s) on this point — at least {} samples are required for real-sample histogram & GUM density analysis.",
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "μ = {:+.*} {u}  •  u_c = {uc_dual_lbl}  •  95% GUM: [{:+.*}, {:+.*}] {u}  •  99% GUM: [{:+.*}, {:+.*}] {u}  •  n = {} (ν_eff = {:.0})",
+                    prec,
+                    dist.mean_value,
+                    prec,
+                    dist.interval_95.0,
+                    prec,
+                    dist.interval_95.1,
+                    prec,
+                    dist.interval_99.0,
+                    prec,
+                    dist.interval_99.1,
                     dist.sample_count,
-                    cal5700_core::gum_mc::MIN_GUM_HISTOGRAM_SAMPLES
-                ),
-                egui::FontId::proportional(12.2),
-                pal.text_muted,
+                    dist.effective_dof.min(9999.0),
+                    u = dist.unit_label
+                ))
+                .monospace()
+                .size(11.8)
+                .color(pal.text_secondary),
             );
-            return;
-        }
+            if !dist.sufficient_samples {
+                draw_pill(
+                    ui,
+                    &format!(
+                        "Collecting samples ({}/{} for stable histogram)",
+                        dist.sample_count,
+                        cal5700_core::gum_mc::MIN_GUM_HISTOGRAM_SAMPLES
+                    ),
+                    pal.text_primary,
+                    pal.card_alt_bg,
+                );
+            }
+        });
 
         // Shift plotted X coordinates by `x_origin` (`nominal_value` in SI Units, `0.0` in ppm)
         // so negative/large setpoints (e.g. -5.000005 V, ±1000 V) retain full sub-ppm f64 precision
@@ -1629,7 +1725,7 @@ impl PlotsPanel {
             .unwrap_or(dist.mean_value)
             .max(dist.interval_99.1)
             + dist.bin_width;
-        if app.show_spec_lines && r.spec_ppm > 0.0 {
+        if app.show_spec_lines && spec_ppm > 0.0 {
             x_lo_raw = x_lo_raw.min(dist.uut_spec_limits.0);
             x_hi_raw = x_hi_raw.max(dist.uut_spec_limits.1);
         }
@@ -1643,26 +1739,22 @@ impl PlotsPanel {
             .copied()
             .chain(dist.gum_curve_points.iter().map(|p| p[1]))
             .fold(0.0_f64, f64::max)
-            .max(1e-9);
+            .max(1.0);
 
-        let gum_nonce = ((r.index as u64) << 12)
-            ^ ((use_post as u64) << 4)
-            ^ ((app.show_spec_lines as u64) << 2)
-            ^ (app.gum_hist_in_ppm as u64)
-            ^ app.cal72_plot_bounds_nonce;
         let x_lbl = if app.gum_hist_in_ppm {
             "Deviation from Nominal (ppm)".to_string()
         } else {
             format!("Measured Value ({})", dist.unit_label)
         };
 
+        let bar_w = dist.bin_width.abs().max(x_span * 0.02) * 0.90;
         let bars: Vec<Bar> = dist
             .bin_centers
             .iter()
             .zip(dist.mc_density.iter())
-            .map(|(&cx, &dens)| {
-                Bar::new(cx - x_origin, dens)
-                    .width(dist.bin_width * 0.90)
+            .map(|(&cx, &cnt)| {
+                Bar::new(cx - x_origin, cnt)
+                    .width(bar_w)
                     .fill(pal.accent.gamma_multiply(0.42))
                     .stroke(egui::Stroke::new(0.6_f32, pal.accent.gamma_multiply(0.75)))
             })
@@ -1684,10 +1776,11 @@ impl PlotsPanel {
                         .background_alpha(0.72),
                 );
             }
-            plot.grid_spacing(16.0..=32.0)
+            let plot_resp = plot
+                .grid_spacing(16.0..=32.0)
                 .y_axis_min_width(48.0)
                 .x_axis_label(x_lbl)
-                .y_axis_label("Density")
+                .y_axis_label("Sample Count (per bin)")
                 .x_axis_formatter(move |mark, _range| {
                     let v = mark.value + x_origin;
                     if in_ppm_fmt {
@@ -1703,9 +1796,12 @@ impl PlotsPanel {
                 .label_formatter(move |name, val| {
                     let v = val.x + x_origin;
                     if name.is_empty() {
-                        format!("{v:+.7} {unit_for_fmt}\nDensity: {:.3}", val.y)
+                        format!("{v:+.7} {unit_for_fmt}\nSamples / bin: {:.2}", val.y)
                     } else {
-                        format!("{name}\n{v:+.7} {unit_for_fmt}\nDensity: {:.3}", val.y)
+                        format!(
+                            "{name}\n{v:+.7} {unit_for_fmt}\nSamples / bin: {:.2}",
+                            val.y
+                        )
                     }
                 })
                 .show(ui, |plot_ui| {
@@ -1713,25 +1809,29 @@ impl PlotsPanel {
                         plot_ui,
                         "cal5700_gum_mc_plot",
                         gum_nonce,
-                        (x_lo_rel - 0.10 * x_span, x_hi_rel + 0.10 * x_span),
+                        (x_lo_rel - 0.14 * x_span, x_hi_rel + 0.14 * x_span),
                         (0.0, y_peak * 1.18),
                         None,
                         None,
                     );
-                    plot_ui.bar_chart(
-                        BarChart::new(bars)
-                            .name(format!("Captured Samples (n={})", dist.sample_count))
-                            .color(pal.accent),
-                    );
-                    plot_ui.line(
-                        Line::new(shifted_curve)
-                            .name(format!(
-                                "GUM PDF (ν_eff={:.0})",
-                                dist.effective_dof.min(999.0)
-                            ))
-                            .width(2.2_f32)
-                            .color(pal.cyan),
-                    );
+                    if !bars.is_empty() {
+                        plot_ui.bar_chart(
+                            BarChart::new(bars)
+                                .name(format!("Sample Count (n={})", dist.sample_count))
+                                .color(pal.accent),
+                        );
+                    }
+                    if !shifted_curve.is_empty() {
+                        plot_ui.line(
+                            Line::new(shifted_curve)
+                                .name(format!(
+                                    "GUM Expected Count (ν_eff={:.0})",
+                                    dist.effective_dof.min(999.0)
+                                ))
+                                .width(2.2_f32)
+                                .color(pal.cyan),
+                        );
+                    }
                     plot_ui.vline(
                         VLine::new(dist.interval_68.0 - x_origin)
                             .name("68% Coverage")
@@ -1771,22 +1871,56 @@ impl PlotsPanel {
                             .width(1.3_f32)
                             .color(pal.weak),
                     );
-                    if app.show_spec_lines && r.spec_ppm > 0.0 {
+                    if app.show_spec_lines && spec_ppm > 0.0 {
                         plot_ui.vline(
                             VLine::new(dist.uut_spec_limits.0 - x_origin)
                                 .name("±UUT Spec")
                                 .style(LineStyle::Dashed { length: 8.0 })
-                                .width(1.4_f32)
+                                .width(1.5_f32)
                                 .color(pal.bad),
                         );
                         plot_ui.vline(
                             VLine::new(dist.uut_spec_limits.1 - x_origin)
                                 .style(LineStyle::Dashed { length: 8.0 })
-                                .width(1.4_f32)
+                                .width(1.5_f32)
                                 .color(pal.bad),
                         );
                     }
                 });
+
+            // Overlay sparse diagonal faint red hatched out-of-tolerance danger zones outside ±UUT Spec (#15)
+            if app.show_spec_lines
+                && spec_ppm > 0.0
+                && dist.uut_spec_limits.0 < dist.uut_spec_limits.1
+            {
+                let tf = &plot_resp.transform;
+                let frame_rect = *tf.frame();
+                let lo_px = tf
+                    .position_from_point(&egui_plot::PlotPoint::new(
+                        dist.uut_spec_limits.0 - x_origin,
+                        0.0,
+                    ))
+                    .x
+                    .clamp(frame_rect.left(), frame_rect.right());
+                let hi_px = tf
+                    .position_from_point(&egui_plot::PlotPoint::new(
+                        dist.uut_spec_limits.1 - x_origin,
+                        0.0,
+                    ))
+                    .x
+                    .clamp(frame_rect.left(), frame_rect.right());
+
+                let left_zone = egui::Rect::from_min_max(
+                    egui::pos2(frame_rect.left(), frame_rect.top()),
+                    egui::pos2(lo_px, frame_rect.bottom()),
+                );
+                let right_zone = egui::Rect::from_min_max(
+                    egui::pos2(hi_px, frame_rect.top()),
+                    egui::pos2(frame_rect.right(), frame_rect.bottom()),
+                );
+                Self::draw_hatched_danger_rect(ui, left_zone);
+                Self::draw_hatched_danger_rect(ui, right_zone);
+            }
         });
     }
 
@@ -1795,7 +1929,7 @@ impl PlotsPanel {
             ui.add_space(18.0);
             ui.label(
                 RichText::new(
-                    "No ambient THP telemetry recorded in the current results. Enable the external Temperature / Humidity / Pressure sensor in '1. Connect & Setup' to log ambient conditions per test point.",
+                    "No ambient THP telemetry recorded in the current results. Enable the LAN THP Environmental Sensor in '1. Bench Connection' to log Temperature, Humidity, and Pressure with ±1σ spread per test point.",
                 )
                 .color(pal.text_muted),
             );
@@ -1823,39 +1957,68 @@ impl PlotsPanel {
                     pal.card_alt_bg,
                 );
             }
+            draw_pill(
+                ui,
+                "Whiskers: ±1σ per point",
+                pal.text_secondary,
+                pal.card_alt_bg,
+            );
         });
         ui.add_space(3.0);
 
-        let temp_pts: Vec<[f64; 2]> = app
+        // (point_x, mean_val, std_val) triples for all 3 environmental channels (#1)
+        let temp_pts: Vec<(f64, f64, f64)> = app
             .completed_results
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_temp_c?]))
+            .filter_map(|(i, r)| {
+                Some((
+                    (i + 1) as f64,
+                    r.env_temp_c?,
+                    r.env_temp_std_c.unwrap_or(0.0).abs(),
+                ))
+            })
             .collect();
-        let rh_pts: Vec<[f64; 2]> = app
+        let rh_pts: Vec<(f64, f64, f64)> = app
             .completed_results
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_rh_pct?]))
+            .filter_map(|(i, r)| {
+                Some((
+                    (i + 1) as f64,
+                    r.env_rh_pct?,
+                    r.env_rh_std_pct.unwrap_or(0.0).abs(),
+                ))
+            })
             .collect();
-        let press_pts: Vec<[f64; 2]> = app
+        let press_pts: Vec<(f64, f64, f64)> = app
             .completed_results
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| Some([(i + 1) as f64, r.env_pressure_hpa?]))
+            .filter_map(|(i, r)| {
+                Some((
+                    (i + 1) as f64,
+                    r.env_pressure_hpa?,
+                    r.env_pressure_std_hpa.unwrap_or(0.0).abs(),
+                ))
+            })
             .collect();
 
         let x_max = (app.completed_results.len().max(4) as f64) + 1.0;
-        let bounds_for = |pts: &[[f64; 2]], min_half_span: f64, fallback_mid: f64| -> (f64, f64) {
-            if pts.is_empty() {
-                return (fallback_mid - min_half_span, fallback_mid + min_half_span);
-            }
-            let lo = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
-            let hi = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
-            let mid = 0.5 * (lo + hi);
-            let half = ((hi - lo) * 0.62).max(min_half_span);
-            (mid - half, mid + half)
-        };
+        let bounds_for =
+            |pts: &[(f64, f64, f64)], min_half_span: f64, fallback_mid: f64| -> (f64, f64) {
+                if pts.is_empty() {
+                    return (fallback_mid - min_half_span, fallback_mid + min_half_span);
+                }
+                let lo = pts.iter().map(|p| p.1 - p.2).fold(f64::INFINITY, f64::min);
+                let hi = pts
+                    .iter()
+                    .map(|p| p.1 + p.2)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let mid = 0.5 * (lo + hi);
+                let half = ((hi - lo) * 0.65).max(min_half_span);
+                (mid - half, mid + half)
+            };
         let t_bounds = bounds_for(&temp_pts, 0.35, env.mean_temp_c);
         let rh_bounds = bounds_for(&rh_pts, 1.5, env.mean_rh_pct);
         let pr_bounds = bounds_for(
@@ -1872,12 +2035,13 @@ impl PlotsPanel {
         let draw_one_thp = |ui: &mut egui::Ui,
                             id_str: &'static str,
                             title: &str,
-                            y_lbl: &str,
-                            pts: Vec<[f64; 2]>,
+                            y_lbl: &'static str,
+                            pts: Vec<(f64, f64, f64)>,
                             yb: (f64, f64),
                             col: Color32| {
             ui.label(RichText::new(title).size(12.2).strong().color(col));
             let h = (ui.available_height() - 2.0).max(96.0);
+            let pts_for_tip = pts.clone();
             with_subtle_plot_grid(ui, pal, |ui| {
                 interactive_plot(id_str, nonce)
                     .height(h)
@@ -1887,6 +2051,19 @@ impl PlotsPanel {
                     .y_axis_min_width(48.0)
                     .x_axis_label("Point #")
                     .y_axis_label(y_lbl)
+                    .label_formatter(move |name, val| {
+                        let nearest = pts_for_tip
+                            .iter()
+                            .min_by(|a, b| (a.0 - val.x).abs().total_cmp(&(b.0 - val.x).abs()));
+                        if let Some(&(px, py, ps)) = nearest.filter(|p| (p.0 - val.x).abs() <= 0.45)
+                        {
+                            format!("Point #{:.0}\n{py:.3} ± {ps:.3} {y_lbl}", px)
+                        } else if name.is_empty() {
+                            format!("Pt {:.1}: {:.3} {y_lbl}", val.x, val.y)
+                        } else {
+                            format!("{name}\nPt {:.1}: {:.3} {y_lbl}", val.x, val.y)
+                        }
+                    })
                     .show(ui, |plot_ui| {
                         apply_time_plot_zoom_and_bounds(
                             plot_ui,
@@ -1898,9 +2075,35 @@ impl PlotsPanel {
                             None,
                         );
                         if !pts.is_empty() {
+                            let cap_dx = (x_max / 85.0).clamp(0.08, 0.25);
+                            let whisker_col = col.gamma_multiply(0.75);
+                            let mut named_err = false;
+                            for &(x, y, s) in &pts {
+                                if s > 0.0 {
+                                    let mut stem = Line::new(vec![[x, y - s], [x, y + s]])
+                                        .color(whisker_col)
+                                        .width(1.4_f32);
+                                    if !named_err {
+                                        stem = stem.name("±1σ Spread");
+                                        named_err = true;
+                                    }
+                                    plot_ui.line(stem);
+                                    plot_ui.line(
+                                        Line::new(vec![[x - cap_dx, y - s], [x + cap_dx, y - s]])
+                                            .color(whisker_col)
+                                            .width(1.25_f32),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![[x - cap_dx, y + s], [x + cap_dx, y + s]])
+                                            .color(whisker_col)
+                                            .width(1.25_f32),
+                                    );
+                                }
+                            }
+                            let xy: Vec<[f64; 2]> = pts.iter().map(|&(x, y, _)| [x, y]).collect();
                             plot_ui
-                                .line(Line::new(pts.clone()).name(title).width(2.0_f32).color(col));
-                            plot_ui.points(Points::new(pts).radius(4.2_f32).color(col));
+                                .line(Line::new(xy.clone()).name(title).width(2.0_f32).color(col));
+                            plot_ui.points(Points::new(xy).radius(4.2_f32).color(col));
                         }
                     });
             });

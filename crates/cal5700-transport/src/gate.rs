@@ -106,6 +106,7 @@ fn check_single_subcommand(
                 "OUT?",
                 "RANGE?",
                 "STATE?",
+                "DIAGFLT?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -170,6 +171,7 @@ fn check_single_subcommand(
                 "CAL_SLST? ",
                 "CAL_RPT?",
                 "CAL_SHIFT?",
+                "CAL_SPEC? ",
                 "MREAD ",
             ];
             let ok = exact_allowed.contains(&uc.as_str())
@@ -187,9 +189,9 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "*WAI", "*CLS", "PRESET", "RESET", "END",
-                "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP",
-                "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
+                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS", "PRESET",
+                "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ",
+                "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
                 "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI",
                 "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT",
                 "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
@@ -209,6 +211,7 @@ fn check_single_subcommand(
                 "OUT?",
                 "RANGE?",
                 "STATE?",
+                "DIAGFLT?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -273,6 +276,7 @@ fn check_single_subcommand(
                 "CAL_SLST? ",
                 "CAL_RPT?",
                 "CAL_SHIFT?",
+                "CAL_SPEC? ",
                 "MREAD ",
             ];
             let ok = allowed_verbs.contains(&base)
@@ -298,9 +302,9 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "*WAI", "*CLS", "PRESET", "RESET", "END",
-                "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP",
-                "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
+                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS", "PRESET",
+                "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ",
+                "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
                 "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI",
                 "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT",
                 "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
@@ -320,6 +324,7 @@ fn check_single_subcommand(
                 "OUT?",
                 "RANGE?",
                 "STATE?",
+                "DIAGFLT?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -384,6 +389,7 @@ fn check_single_subcommand(
                 "CAL_SLST? ",
                 "CAL_RPT?",
                 "CAL_SHIFT?",
+                "CAL_SPEC? ",
                 "MREAD ",
             ];
             let ok = allowed_verbs.contains(&base)
@@ -532,6 +538,8 @@ fn check_single_subcommand(
                 "*ESE",
                 "*OPC",
                 "*TST",
+                "DIAG",
+                "DIAGFLT",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -548,6 +556,7 @@ fn check_single_subcommand(
                 "OUT?",
                 "RANGE?",
                 "STATE?",
+                "DIAGFLT?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -601,6 +610,7 @@ fn check_single_subcommand(
                 "CAL_SLST? ",
                 "CAL_RPT?",
                 "CAL_SHIFT?",
+                "CAL_SPEC? ",
                 "MREAD ",
             ];
             let ok = allowed_cal_verbs.contains(&base)
@@ -833,6 +843,29 @@ fn check_3458a_input_envelope(
     };
 
     match base {
+        "DIAG" => {
+            let is_console = matches!(mode, WriteGateMode::InteractiveConsole { .. });
+            let ok = if is_console && tokens.len() == 1 {
+                true
+            } else {
+                tokens.len() == 2
+                    && matches!(
+                        tokens[1],
+                        "ALL" | "D5700" | "DV5725" | "DI5725" | "CONT" | "ABORT"
+                    )
+            };
+            if !ok {
+                return refuse(
+                    "`DIAG` requires one of `ALL`, `D5700`, `DV5725`, `DI5725`, `CONT`, or `ABORT`"
+                        .into(),
+                );
+            }
+        }
+        "DIAGFLT" => {
+            if tokens.len() != 2 || !matches!(tokens[1], "HALT" | "ABORT" | "CONT") {
+                return refuse("`DIAGFLT` requires one of `HALT`, `ABORT`, or `CONT`".into());
+            }
+        }
         "INCR" => {
             let Some(raw_d) = tokens.get(1).copied() else {
                 return refuse("`INCR` missing numeric delta".into());
@@ -1769,6 +1802,33 @@ mod tests {
         assert!(check_gate("*TST?", ext).is_ok());
         assert!(check_gate("*TST?", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("CAL_CHK", WriteGateMode::ReadOnly).is_err());
+
+        // DIAGFLT? and STATE? allowed in ReadOnly; DIAG and DIAGFLT allowed in VerificationOutput,
+        // ExtendedStandardOutput, and CalibrationUnlocked with strict keyword validation.
+        assert!(check_gate("DIAGFLT?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("STATE?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("CAL_SPEC? INPUT2,10.0,0.0", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("DIAG D5700", WriteGateMode::ReadOnly).is_err());
+        assert!(check_gate("DIAGFLT HALT", WriteGateMode::ReadOnly).is_err());
+
+        let cal_unl = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: false,
+            allow_wizard_cco: false,
+        };
+        for m in [verify, ext, cal_unl] {
+            assert!(check_gate("DIAGFLT?", m).is_ok());
+            assert!(check_gate("CAL_SPEC? INPUT2,10.0,0.0", m).is_ok());
+            for sub in ["HALT", "ABORT", "CONT"] {
+                assert!(check_gate(&format!("DIAGFLT {sub}"), m).is_ok());
+            }
+            for sub in ["ALL", "D5700", "DV5725", "DI5725", "CONT", "ABORT"] {
+                assert!(check_gate(&format!("DIAG {sub}"), m).is_ok());
+            }
+            assert!(check_gate("DIAG INVALID", m).is_err());
+            assert!(check_gate("DIAG", m).is_err());
+            assert!(check_gate("DIAGFLT INVALID", m).is_err());
+            assert!(check_gate("DIAGFLT", m).is_err());
+        }
     }
 
     #[test]

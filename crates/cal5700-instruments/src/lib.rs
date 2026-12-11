@@ -15,10 +15,18 @@ pub mod units;
 pub use cal5700_transport::rom_tables;
 pub use cal5700_transport::TransportError;
 pub use datron4708::DatronModel;
+pub use fluke5700::parse_state_reply;
 pub use fluke5790a::{
+    covering_5790a_range_v, default_a40b_shunt_ohms_for_current, format_5790a_range_label,
     Fluke5790ADriver, Fluke5790AError, Fluke5790AInput, Fluke5790ALiveState, Fluke5790AReading,
+    FLUKE_5790A_MIN_MEASURABLE_V, FLUKE_5790A_RANGES_V, FLUKE_5790A_RANGE_LABELS,
+};
+pub use hp3458a::{
+    covering_3458a_range, format_3458a_range_label, HP3458A_ACI_RANGES_A, HP3458A_ACV_RANGES_V,
+    HP3458A_DCI_RANGES_A, HP3458A_DCV_RANGES_V, HP3458A_OHM_RANGES,
 };
 pub use scanner::{scan_gpib_bus, GpibScanHit, GpibScannedKind};
+pub use units::human_calibrator_range_label;
 
 /// Hardware state truthfulness indicator: never show cached values when hardware state is unverified.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

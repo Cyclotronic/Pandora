@@ -176,6 +176,28 @@ impl Meter5790AInputChoice {
     }
 }
 
+/// Persistent operator-entered instrument nicknames ("User tag") documented in UI headers, logs, CSV/JSON, and PDF reports.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstrumentUserTags {
+    #[serde(default)]
+    pub calibrator: String,
+    #[serde(default)]
+    pub meter_3458a: String,
+    #[serde(default)]
+    pub meter_5790a: String,
+    #[serde(default)]
+    pub thp_sensor: String,
+}
+
+impl InstrumentUserTags {
+    pub fn is_empty(&self) -> bool {
+        self.calibrator.trim().is_empty()
+            && self.meter_3458a.trim().is_empty()
+            && self.meter_5790a.trim().is_empty()
+            && self.thp_sensor.trim().is_empty()
+    }
+}
+
 /// Optional LAN Temperature / Humidity / Barometric Pressure (THP) sensor configuration (`host:port`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnvSensorConfig {
@@ -373,31 +395,93 @@ pub fn default_editable_points_for_profile(
     }
 }
 
+/// Backfills any missing standard function suites (such as `OHM2W`) into an existing custom point table
+/// (e.g. migrated from an older `.local.json` file) without modifying any existing user-edited rows.
+pub fn backfill_missing_custom_point_functions(
+    points: &mut Vec<EditableTestPoint>,
+    profile: VerificationPointProfile,
+) {
+    if points.is_empty() {
+        return;
+    }
+    let defaults = default_editable_points_for_profile(profile);
+    for fn_code in ["DCV", "OHM", "OHM2W", "ACV", "DCI", "ACI"] {
+        let has_fn = points
+            .iter()
+            .any(|p| p.function.trim().eq_ignore_ascii_case(fn_code));
+        if !has_fn {
+            points.extend(
+                defaults
+                    .iter()
+                    .filter(|p| p.function.trim().eq_ignore_ascii_case(fn_code))
+                    .cloned(),
+            );
+        }
+    }
+}
+
+fn sample_std_dev(values: &[f64]) -> f64 {
+    if values.len() < 2 {
+        return 0.0;
+    }
+    let mean = values.iter().sum::<f64>() / (values.len() as f64);
+    let ssd: f64 = values.iter().map(|&v| (v - mean) * (v - mean)).sum();
+    (ssd / ((values.len() - 1) as f64)).sqrt()
+}
+
 /// Aggregated lab environmental summary (`T`, `RH`, `P`) captured across a calibration session.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct LabEnvSummary {
     pub mean_temp_c: f64,
     pub min_temp_c: f64,
     pub max_temp_c: f64,
+    #[serde(default)]
+    pub std_temp_c: f64,
     pub mean_rh_pct: f64,
+    #[serde(default)]
+    pub std_rh_pct: f64,
     pub mean_pressure_hpa: f64,
+    #[serde(default)]
+    pub std_pressure_hpa: f64,
     pub sample_count: usize,
 }
 
 impl LabEnvSummary {
-    /// Aggregates `env_temp_c`, `env_rh_pct`, and `env_pressure_hpa` across completed `RangePointResult`s.
+    /// Aggregates `env_temp_c`, `env_rh_pct`, and `env_pressure_hpa` (including per-sample vectors when recorded)
+    /// across completed `RangePointResult`s.
     pub fn from_results(results: &[RangePointResult]) -> Option<Self> {
         let mut temps = Vec::new();
         let mut rhs = Vec::new();
         let mut pressures = Vec::new();
         for r in results {
-            if let Some(t) = r.env_temp_c.filter(|v| v.is_finite()) {
+            if !r.env_temp_samples_c.is_empty() {
+                temps.extend(
+                    r.env_temp_samples_c
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite()),
+                );
+            } else if let Some(t) = r.env_temp_c.filter(|v| v.is_finite()) {
                 temps.push(t);
             }
-            if let Some(rh) = r.env_rh_pct.filter(|v| v.is_finite()) {
+            if !r.env_rh_samples_pct.is_empty() {
+                rhs.extend(
+                    r.env_rh_samples_pct
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite()),
+                );
+            } else if let Some(rh) = r.env_rh_pct.filter(|v| v.is_finite()) {
                 rhs.push(rh);
             }
-            if let Some(p) = r.env_pressure_hpa.filter(|v| v.is_finite()) {
+            if !r.env_pressure_samples_hpa.is_empty() {
+                pressures.extend(
+                    r.env_pressure_samples_hpa
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite()),
+                );
+            } else if let Some(p) = r.env_pressure_hpa.filter(|v| v.is_finite()) {
                 pressures.push(p);
             }
         }
@@ -408,22 +492,28 @@ impl LabEnvSummary {
         let mean_temp_c = temps.iter().sum::<f64>() / (n as f64);
         let min_temp_c = temps.iter().copied().fold(f64::INFINITY, f64::min);
         let max_temp_c = temps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let std_temp_c = sample_std_dev(&temps);
         let mean_rh_pct = if rhs.is_empty() {
             0.0
         } else {
             rhs.iter().sum::<f64>() / (rhs.len() as f64)
         };
+        let std_rh_pct = sample_std_dev(&rhs);
         let mean_pressure_hpa = if pressures.is_empty() {
             0.0
         } else {
             pressures.iter().sum::<f64>() / (pressures.len() as f64)
         };
+        let std_pressure_hpa = sample_std_dev(&pressures);
         Some(Self {
             mean_temp_c,
             min_temp_c,
             max_temp_c,
+            std_temp_c,
             mean_rh_pct,
+            std_rh_pct,
             mean_pressure_hpa,
+            std_pressure_hpa,
             sample_count: n,
         })
     }
@@ -497,6 +587,11 @@ impl Default for Artifact3458AConfig {
 pub struct RunConfiguration {
     pub calibrator_endpoint: EndpointConfig,
     pub meter_endpoint: EndpointConfig,
+    /// When `false`, HP 3458A is omitted from bench connection/polling and Fluke 5790A serves as the sole reference meter (for DCV >= 600 µV, ACV, and ACI; resistance suites are disabled).
+    #[serde(default = "default_true")]
+    pub meter_3458a_enabled: bool,
+    #[serde(default)]
+    pub user_tags: InstrumentUserTags,
     #[serde(default)]
     pub operation_mode: OperationMode,
     #[serde(default = "default_io_timeout_secs")]
@@ -607,6 +702,8 @@ impl Default for RunConfiguration {
         Self {
             calibrator_endpoint: EndpointConfig::default_calibrator_visa(),
             meter_endpoint: EndpointConfig::default_meter_3458a_visa(),
+            meter_3458a_enabled: true,
+            user_tags: InstrumentUserTags::default(),
             operation_mode: OperationMode::BasicCalibration,
             io_timeout_secs: default_io_timeout_secs(),
             serial_override: None,
@@ -861,6 +958,13 @@ pub enum OperatorGate {
     /// Review `CAL_RPT? CHECK` / `CAL_SHIFT?` output shifts before `CAL_STORE` overwrites `PREVIOUS`
     /// and resets `TW1..TW60` range constants to `1.0`.
     ConfirmCalStore { shift_report: String },
+    /// Calibrator internal `DIAG` halted on a detected self-test fault (`STATE? == 2`),
+    /// prompting the operator whether to continue (`DIAG CONT` -> `GateDecision::Proceed`)
+    /// or abort (`DIAG ABORT` -> `GateDecision::AbortToStandby`).
+    DiagnosticFaultHalt {
+        substate: String,
+        faults: Vec<(u16, String)>,
+    },
 }
 
 /// Which calibrator a pending gate belongs to, so a front end shows only that instrument's wiring.
@@ -974,6 +1078,20 @@ pub struct RangePointResult {
     pub env_rh_pct: Option<f64>,
     #[serde(default)]
     pub env_pressure_hpa: Option<f64>,
+    #[serde(default)]
+    pub env_temp_std_c: Option<f64>,
+    #[serde(default)]
+    pub env_rh_std_pct: Option<f64>,
+    #[serde(default)]
+    pub env_pressure_std_hpa: Option<f64>,
+    #[serde(default)]
+    pub env_sample_count: usize,
+    #[serde(default)]
+    pub env_temp_samples_c: Vec<f64>,
+    #[serde(default)]
+    pub env_rh_samples_pct: Vec<f64>,
+    #[serde(default)]
+    pub env_pressure_samples_hpa: Vec<f64>,
     #[serde(default)]
     pub measured_freq_hz: Option<f64>,
 }
@@ -1232,6 +1350,180 @@ impl RangePointResult {
         let u_meas = self.measurement_uncert_ppm(stats)?;
         crate::manual_specs::compute_tur(self.spec_ppm, u_meas)
     }
+
+    /// True when this point is a zero-amplitude test point (`0 V`, `0 Ω`, `0 A`), where deviations
+    /// and uncertainties must be presented in physical SI units rather than relative `ppm`.
+    pub fn is_zero_point(&self) -> bool {
+        self.nominal_setpoint.unwrap_or(self.nominal).abs() <= 1e-15
+            || self.pre_stats.is_zero_nominal
+    }
+
+    /// Full-scale denominator used internally for zero-point normalization (`zero_ref_scale`).
+    pub fn zero_scale(&self, stats: &SampleBurstStats) -> f64 {
+        stats
+            .zero_ref_scale
+            .filter(|v| v.is_finite() && v.abs() > 1e-15)
+            .map(f64::abs)
+            .unwrap_or(1.0)
+    }
+
+    /// Human-readable DUT calibrator range label (e.g. `220 mV`, `11 V`, `1.9 kΩ`, `2.2 A`).
+    pub fn human_cal_range(&self, ascii_units: bool) -> String {
+        let raw = if self.range_token.starts_with('R') {
+            let cal_fn = match self.function.trim().to_ascii_uppercase().as_str() {
+                "ACV" => CalFunction::AcVolts,
+                "DCI" => CalFunction::DcCurrent,
+                "ACI" => CalFunction::AcCurrent,
+                "OHM2W" | "RES2W" => CalFunction::Resistance2W,
+                "OHM" | "OHMF" | "RES4W" => CalFunction::Resistance4W,
+                _ => CalFunction::DcVolts,
+            };
+            cal5700_instruments::units::human_datron_range_label(cal_fn, &self.range_token)
+        } else {
+            cal5700_instruments::units::human_calibrator_range_label(&self.range_token)
+        };
+        if ascii_units {
+            raw.replace('Ω', "Ohm").replace('µ', "u")
+        } else {
+            raw
+        }
+    }
+
+    /// Non-truncated two-line label `(nominal_or_freq, "(cal_range)")` for chart X-axis ticks.
+    pub fn chart_tick_two_lines(&self, ascii_units: bool) -> (String, String) {
+        let target = self.nominal_setpoint.unwrap_or(self.nominal);
+        let base = format_si_nominal(target, &self.unit, ascii_units);
+        let line1 = if self.freq_hz > 0.0 {
+            format!(
+                "{base} @{}",
+                format_freq_compact(self.freq_hz).replace(' ', "")
+            )
+        } else {
+            base
+        };
+        let line2 = format!("({})", self.human_cal_range(ascii_units));
+        (line1, line2)
+    }
+
+    fn zero_unit_scale_and_label(
+        &self,
+        stats: &SampleBurstStats,
+        ascii_units: bool,
+    ) -> (f64, String, usize) {
+        let z_scale = self.zero_scale(stats);
+        let abs_spec = (self.spec_ppm.abs() * 1e-6) * z_scale;
+        let ref_mag = abs_spec.max(stats.mean.abs());
+        let ohm = if ascii_units { "Ohm" } else { "Ω" };
+        let mu = if ascii_units { "u" } else { "µ" };
+        let u_up = self.unit.trim().to_ascii_uppercase();
+        if u_up == "OHM" || u_up == "Ω" {
+            if ref_mag > 0.0 && ref_mag < 1e-3 {
+                (1e-6, format!("{mu}{ohm}"), 2)
+            } else if ref_mag < 1.0 {
+                (1e-3, format!("m{ohm}"), 3)
+            } else {
+                (1.0, ohm.to_string(), 4)
+            }
+        } else if u_up == "A" {
+            if ref_mag > 0.0 && ref_mag < 1e-9 {
+                (1e-12, "pA".to_string(), 2)
+            } else if ref_mag < 1e-6 {
+                (1e-9, "nA".to_string(), 2)
+            } else if ref_mag < 1e-3 {
+                (1e-6, format!("{mu}A"), 3)
+            } else {
+                (1e-3, "mA".to_string(), 4)
+            }
+        } else if ref_mag > 0.0 && ref_mag < 1e-7 {
+            (1e-9, "nV".to_string(), 2)
+        } else if ref_mag < 1e-3 {
+            (1e-6, format!("{mu}V"), 2)
+        } else if ref_mag < 1.0 {
+            (1e-3, "mV".to_string(), 3)
+        } else {
+            (1.0, "V".to_string(), 4)
+        }
+    }
+
+    /// Formats a relative ppm value with explicit `ppm` or `%` (`> 500 ppm` -> `%`).
+    pub fn format_rel_ppm_or_pct(v_ppm: f64, signed: bool, ascii_units: bool) -> String {
+        let pm = if ascii_units { "+/-" } else { "±" };
+        if v_ppm.abs() > 500.0 {
+            let pct = v_ppm / 10_000.0;
+            let dec = if pct.abs() >= 1.0 { 3 } else { 4 };
+            if signed {
+                format!("{pct:+.dec$} %")
+            } else {
+                format!("{pm}{:.dec$} %", pct.abs())
+            }
+        } else if signed {
+            format!("{v_ppm:+.2} ppm")
+        } else {
+            format!("{pm}{:.2} ppm", v_ppm.abs())
+        }
+    }
+
+    /// Formats test point deviation in absolute SI units on zero points, `%` above `±500 ppm`, or `ppm`.
+    pub fn format_error_with_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        if self.is_zero_point() {
+            let (scale, u_lbl, dec) = self.zero_unit_scale_and_label(stats, ascii_units);
+            let val = stats.mean / scale;
+            if self.freq_hz > 0.0 {
+                format!("{val:.dec$} {u_lbl}")
+            } else {
+                format!("{val:+.dec$} {u_lbl}")
+            }
+        } else {
+            Self::format_rel_ppm_or_pct(stats.mean_ppm, true, ascii_units)
+        }
+    }
+
+    /// Formats DMM/standard measurement uncertainty ($k=2$) with explicit unit (`µV`/`mΩ`/`nA`, `%`, or `ppm`).
+    pub fn format_dmm_unc_with_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        let Some(u_ppm) = self.measurement_uncert_ppm(stats) else {
+            return "—".to_string();
+        };
+        let pm = if ascii_units { "+/-" } else { "±" };
+        if self.is_zero_point() {
+            let z_scale = self.zero_scale(stats);
+            let abs_u = (u_ppm.abs() * 1e-6) * z_scale;
+            let (scale, u_lbl, dec) = self.zero_unit_scale_and_label(stats, ascii_units);
+            format!("{pm}{:.dec$} {u_lbl}", abs_u / scale)
+        } else {
+            Self::format_rel_ppm_or_pct(u_ppm.abs(), false, ascii_units)
+        }
+    }
+
+    /// Formats UUT specification limit with explicit unit (`µV`/`mΩ`/`nA`, `%`, or `ppm`).
+    pub fn format_uut_spec_with_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        let pm = if ascii_units { "+/-" } else { "±" };
+        if self.is_zero_point() {
+            let z_scale = self.zero_scale(stats);
+            let abs_spec = (self.spec_ppm.abs() * 1e-6) * z_scale;
+            let (scale, u_lbl, dec) = self.zero_unit_scale_and_label(stats, ascii_units);
+            format!("{pm}{:.dec$} {u_lbl}", abs_spec / scale)
+        } else {
+            Self::format_rel_ppm_or_pct(self.spec_ppm.abs(), false, ascii_units)
+        }
+    }
+
+    /// Formats RSS Total Uncertainty with explicit unit (`µV`/`mΩ`/`nA`, `%`, or `ppm`).
+    pub fn format_total_unc_with_unit(
+        &self,
+        stats: &SampleBurstStats,
+        ascii_units: bool,
+    ) -> String {
+        let tot_ppm = self.total_uncertainty_ppm(stats);
+        let pm = if ascii_units { "+/-" } else { "±" };
+        if self.is_zero_point() {
+            let z_scale = self.zero_scale(stats);
+            let abs_tot = (tot_ppm.abs() * 1e-6) * z_scale;
+            let (scale, u_lbl, dec) = self.zero_unit_scale_and_label(stats, ascii_units);
+            format!("{pm}{:.dec$} {u_lbl}", abs_tot / scale)
+        } else {
+            Self::format_rel_ppm_or_pct(tot_ppm.abs(), false, ascii_units)
+        }
+    }
 }
 
 /// Logical grouping of a 5700/5720A calibration constant for Vault filtering and plotting.
@@ -1399,6 +1691,57 @@ pub enum ManualBusOp {
     Query,
 }
 
+/// Primary reference meter selection for `DUT Linearity` and `DUT AC Flatness` sweeps.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinearityRefMeter {
+    #[default]
+    Hp3458A,
+    Fluke5790A,
+}
+
+impl LinearityRefMeter {
+    pub const ALL: [Self; 2] = [Self::Hp3458A, Self::Fluke5790A];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hp3458A => "HP 3458A",
+            Self::Fluke5790A => "Fluke 5790A",
+        }
+    }
+}
+
+/// Truncates a continuous setpoint `val` inside `±full_scale` to the resolution of a `source_digits`
+/// display (e.g. `+5.49281895 V` on `full_scale = 10.0 V` limited to `5.5` digits -> `+5.492800 V`).
+pub fn truncate_to_source_digits(val: f64, full_scale: f64, source_digits: f32) -> f64 {
+    if !val.is_finite() || val == 0.0 {
+        return 0.0;
+    }
+    let fs = full_scale.abs().max(1e-12);
+    let sd = source_digits.clamp(3.5, 8.5) as f64;
+    let has_half_digit = sd.fract() >= 0.25;
+    let lsd_exp = if has_half_digit {
+        let top_exp = (fs / 3.000_001).log10().ceil() as i32;
+        top_exp - (sd.floor() as i32)
+    } else {
+        let top_exp = fs.log10().floor() as i32;
+        top_exp - ((sd.round() as i32) - 1)
+    };
+    let step = 10f64.powi(lsd_exp);
+    let scaled = val / step;
+    let q = if scaled >= 0.0 {
+        (scaled + 1e-9).floor()
+    } else {
+        (scaled - 1e-9).ceil()
+    };
+    if lsd_exp < 0 {
+        let inv = 10f64.powi(-lsd_exp);
+        q / inv
+    } else {
+        q * step
+    }
+}
+
 fn default_linearity_source_digits() -> f32 {
     7.5
 }
@@ -1429,6 +1772,14 @@ pub struct LinearitySweepConfig {
     #[serde(default)]
     pub dmm_range_override: Option<f64>,
     #[serde(default)]
+    pub ref_meter: LinearityRefMeter,
+    #[serde(default)]
+    pub meter_5790a_input: Meter5790AInputChoice,
+    #[serde(default)]
+    pub meter_5790a_ext_guard: bool,
+    #[serde(default)]
+    pub meter_5790a_hires: bool,
+    #[serde(default)]
     pub aux_meters: Vec<LinearityAuxMeter>,
 }
 
@@ -1453,6 +1804,10 @@ impl Default for LinearitySweepConfig {
             smoothing_window: 1,
             source_digits: 7.5,
             dmm_range_override: None,
+            ref_meter: LinearityRefMeter::Hp3458A,
+            meter_5790a_input: Meter5790AInputChoice::Input1,
+            meter_5790a_ext_guard: false,
+            meter_5790a_hires: false,
             aux_meters: Vec::new(),
         }
     }
@@ -1615,6 +1970,341 @@ pub fn export_linearity_records(
     Ok(())
 }
 
+/// Two-parameter (`Amplitude × Frequency`) sweep configuration for `7. DUT AC Flatness`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcFlatnessSweepConfig {
+    pub function: String,
+    pub range_token: String,
+    pub unit: String,
+    pub amp_start: f64,
+    pub amp_stop: f64,
+    pub amp_step: f64,
+    pub freq_start_hz: f64,
+    pub freq_stop_hz: f64,
+    pub freq_step_hz: f64,
+    pub ref_freq_hz: f64,
+    #[serde(default)]
+    pub ref_meter: LinearityRefMeter,
+    pub range_lock: bool,
+    pub soak_secs: f64,
+    pub samples_per_step: usize,
+    pub reject_first_samples: usize,
+    pub nplc: f64,
+    #[serde(default)]
+    pub pre_acal: LinearityPreAcal,
+    #[serde(default)]
+    pub dmm_range_override: Option<f64>,
+    #[serde(default)]
+    pub meter_5790a_input: Meter5790AInputChoice,
+    #[serde(default)]
+    pub meter_5790a_ext_guard: bool,
+    #[serde(default)]
+    pub meter_5790a_hires: bool,
+}
+
+impl Default for AcFlatnessSweepConfig {
+    fn default() -> Self {
+        Self {
+            function: "ACV".to_string(),
+            range_token: "AUTO".to_string(),
+            unit: "V".to_string(),
+            amp_start: 1.0,
+            amp_stop: 10.0,
+            amp_step: 3.0,
+            freq_start_hz: 100.0,
+            freq_stop_hz: 10_000.0,
+            freq_step_hz: 1_000.0,
+            ref_freq_hz: 1_000.0,
+            ref_meter: LinearityRefMeter::Fluke5790A,
+            range_lock: false,
+            soak_secs: 4.0,
+            samples_per_step: 8,
+            reject_first_samples: 2,
+            nplc: 10.0,
+            pre_acal: LinearityPreAcal::Off,
+            dmm_range_override: None,
+            meter_5790a_input: Meter5790AInputChoice::Input1,
+            meter_5790a_ext_guard: false,
+            meter_5790a_hires: false,
+        }
+    }
+}
+
+fn generate_linear_axis(start: f64, stop: f64, step: f64, max_steps: usize) -> Vec<f64> {
+    if !start.is_finite() || !stop.is_finite() {
+        return Vec::new();
+    }
+    let span = stop - start;
+    if span.abs() <= 1e-12 || !step.is_finite() || step.abs() <= 1e-12 {
+        return vec![start];
+    }
+    let dir = span.signum();
+    let eff_step = step.abs() * dir;
+    let mut vals = Vec::new();
+    for k in 0..max_steps {
+        let v = start + (k as f64) * eff_step;
+        if (dir > 0.0 && v > stop + step.abs() * 1e-6)
+            || (dir < 0.0 && v < stop - step.abs() * 1e-6)
+        {
+            break;
+        }
+        vals.push(v);
+    }
+    if let Some(&last) = vals.last() {
+        if (last - stop).abs() > step.abs() * 1e-4 && vals.len() < max_steps {
+            vals.push(stop);
+        }
+    }
+    vals
+}
+
+impl AcFlatnessSweepConfig {
+    pub fn generate_amplitudes(&self) -> Vec<f64> {
+        generate_linear_axis(
+            self.amp_start.abs().max(1e-6),
+            self.amp_stop.abs().max(1e-6),
+            self.amp_step,
+            100,
+        )
+    }
+
+    pub fn generate_frequencies_hz(&self) -> Vec<f64> {
+        generate_linear_axis(
+            self.freq_start_hz.max(10.0),
+            self.freq_stop_hz.max(10.0),
+            self.freq_step_hz,
+            250,
+        )
+    }
+}
+
+/// Completed `(Amplitude, Frequency)` measurement point from `7. DUT AC Flatness`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcFlatnessPointRecord {
+    pub point_index: usize,
+    pub amp_index: usize,
+    pub freq_index: usize,
+    pub completed_at: DateTime<Utc>,
+    pub function: String,
+    pub range_token: String,
+    pub programmed_amplitude: f64,
+    pub unit: String,
+    pub programmed_freq_hz: f64,
+    #[serde(default)]
+    pub measured_freq_hz: Option<f64>,
+    pub measured_mean: f64,
+    pub measured_median: f64,
+    pub abs_error: f64,
+    pub error_ppm: f64,
+    pub error_pct: f64,
+    pub error_db: f64,
+    #[serde(default)]
+    pub flatness_vs_ref_ppm: Option<f64>,
+    pub stdev_ppm: f64,
+    #[serde(default)]
+    pub ref_uncert_ppm: Option<f64>,
+    #[serde(default)]
+    pub uut_spec_ppm: Option<f64>,
+    #[serde(default)]
+    pub pct_of_spec: Option<f64>,
+    pub kept_samples: usize,
+    pub discarded_samples: usize,
+    #[serde(default)]
+    pub meter_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_temp_c: Option<f64>,
+    #[serde(default)]
+    pub env_rh_pct: Option<f64>,
+    #[serde(default)]
+    pub env_pressure_hpa: Option<f64>,
+}
+
+/// Recomputes `flatness_vs_ref_ppm` at each `amp_index` relative to the point closest to `ref_freq_hz`.
+pub fn recompute_ac_flatness_relative_metrics(
+    records: &mut [AcFlatnessPointRecord],
+    ref_freq_hz: f64,
+) {
+    let max_amp = records.iter().map(|r| r.amp_index).max().unwrap_or(0);
+    for a_idx in 0..=max_amp {
+        let ref_meas = records
+            .iter()
+            .filter(|r| {
+                r.amp_index == a_idx && r.measured_mean.is_finite() && r.measured_mean > 0.0
+            })
+            .min_by(|a, b| {
+                (a.programmed_freq_hz - ref_freq_hz)
+                    .abs()
+                    .total_cmp(&(b.programmed_freq_hz - ref_freq_hz).abs())
+            })
+            .map(|r| (r.programmed_amplitude, r.measured_mean));
+        if let Some((prog_a, ref_m)) = ref_meas {
+            let denom = prog_a.abs().max(1e-12);
+            let ref_gain_err_ppm = ((ref_m - prog_a) / denom) * 1e6;
+            for r in records.iter_mut().filter(|r| r.amp_index == a_idx) {
+                r.flatness_vs_ref_ppm = Some(r.error_ppm - ref_gain_err_ppm);
+            }
+        }
+    }
+}
+
+/// Exports `AcFlatnessPointRecord` 2D sweep data to CSV (`,`) or DSV (`;`).
+pub fn export_ac_flatness_records(
+    records: &[AcFlatnessPointRecord],
+    path: &Path,
+    semicolon_dsv: bool,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let sep = if semicolon_dsv { ';' } else { ',' };
+    let mut w = BufWriter::new(std::fs::File::create(path)?);
+    writeln!(
+        w,
+        "point_index{sep}amp_index{sep}freq_index{sep}completed_at_utc{sep}function{sep}range_token{sep}programmed_amplitude{sep}unit{sep}programmed_freq_hz{sep}measured_freq_hz{sep}measured_mean{sep}measured_median{sep}abs_error{sep}error_ppm{sep}error_pct{sep}error_db{sep}flatness_vs_ref_ppm{sep}stdev_ppm{sep}ref_uncert_ppm{sep}uut_spec_ppm{sep}pct_of_spec{sep}kept_samples{sep}discarded_samples{sep}meter_temp_c{sep}env_temp_c{sep}env_rh_pct{sep}env_pressure_hpa"
+    )?;
+    for r in records {
+        writeln!(
+            w,
+            "{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{:.9e}{sep}{}{sep}{:.3}{sep}{}{sep}{:.10e}{sep}{:.10e}{sep}{:+.10e}{sep}{:+.4}{sep}{:+.6}{sep}{:+.6}{sep}{}{sep}{:.4}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}",
+            r.point_index,
+            r.amp_index,
+            r.freq_index,
+            r.completed_at.to_rfc3339(),
+            r.function,
+            r.range_token,
+            r.programmed_amplitude,
+            r.unit,
+            r.programmed_freq_hz,
+            r.measured_freq_hz.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            r.measured_mean,
+            r.measured_median,
+            r.abs_error,
+            r.error_ppm,
+            r.error_pct,
+            r.error_db,
+            r.flatness_vs_ref_ppm.map(|v| format!("{v:+.4}")).unwrap_or_default(),
+            r.stdev_ppm,
+            r.ref_uncert_ppm.map(|v| format!("{v:.4}")).unwrap_or_default(),
+            r.uut_spec_ppm.map(|v| format!("{v:.4}")).unwrap_or_default(),
+            r.pct_of_spec.map(|v| format!("{v:+.3}")).unwrap_or_default(),
+            r.kept_samples,
+            r.discarded_samples,
+            r.meter_temp_c.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            r.env_temp_c.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            r.env_rh_pct.map(|v| format!("{v:.2}")).unwrap_or_default(),
+            r.env_pressure_hpa.map(|v| format!("{v:.2}")).unwrap_or_default(),
+        )?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
+/// Portable calibration dataset file saved/loaded via `Save Data` / `Load Data` in `4. Results & Plots`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibrationDatasetFile {
+    #[serde(default = "default_dataset_schema_version")]
+    pub schema_version: u32,
+    pub saved_at_utc: DateTime<Utc>,
+    #[serde(default)]
+    pub calibrator_id: String,
+    #[serde(default)]
+    pub meter_id: String,
+    #[serde(default)]
+    pub user_tags: InstrumentUserTags,
+    #[serde(default)]
+    pub lab_env_summary: Option<LabEnvSummary>,
+    pub results: Vec<RangePointResult>,
+}
+
+fn default_dataset_schema_version() -> u32 {
+    1
+}
+
+/// Saves captured `RangePointResult` records to a JSON dataset file.
+pub fn save_calibration_results_file(
+    results: &[RangePointResult],
+    calibrator_id: &str,
+    meter_id: &str,
+    user_tags: &InstrumentUserTags,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    let actual_path = cal5700_transport::resolve_app_path(path);
+    if let Some(parent) = actual_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory: {e}"))?;
+        }
+    }
+    let payload = CalibrationDatasetFile {
+        schema_version: 1,
+        saved_at_utc: Utc::now(),
+        calibrator_id: calibrator_id.to_string(),
+        meter_id: meter_id.to_string(),
+        user_tags: user_tags.clone(),
+        lab_env_summary: LabEnvSummary::from_results(results),
+        results: results.to_vec(),
+    };
+    let file =
+        std::fs::File::create(&actual_path).map_err(|e| format!("Failed to create file: {e}"))?;
+    serde_json::to_writer_pretty(BufWriter::new(file), &payload)
+        .map_err(|e| format!("Failed to write JSON dataset: {e}"))?;
+    Ok(actual_path)
+}
+
+/// Loads captured `RangePointResult` records from either a `CalibrationDatasetFile` JSON
+/// (including `ExportCsvJson` bundles with a `results` array) or a raw `Vec<RangePointResult>` JSON array.
+pub fn load_calibration_results_file(path: &Path) -> Result<CalibrationDatasetFile, String> {
+    let actual_path = cal5700_transport::resolve_app_path(path);
+    let content = std::fs::read_to_string(&actual_path)
+        .map_err(|e| format!("Failed to read {}: {e}", actual_path.display()))?;
+    if let Ok(ds) = serde_json::from_str::<CalibrationDatasetFile>(&content) {
+        return Ok(ds);
+    }
+    #[derive(Deserialize)]
+    struct ExportBundleCompat {
+        #[serde(default)]
+        generated_at_utc: Option<DateTime<Utc>>,
+        #[serde(default)]
+        config: Option<RunConfiguration>,
+        #[serde(default)]
+        lab_env_summary: Option<LabEnvSummary>,
+        results: Vec<RangePointResult>,
+    }
+    if let Ok(bundle) = serde_json::from_str::<ExportBundleCompat>(&content) {
+        let tags = bundle
+            .config
+            .as_ref()
+            .map(|c| c.user_tags.clone())
+            .unwrap_or_default();
+        let env_sum = bundle
+            .lab_env_summary
+            .or_else(|| LabEnvSummary::from_results(&bundle.results));
+        return Ok(CalibrationDatasetFile {
+            schema_version: 1,
+            saved_at_utc: bundle.generated_at_utc.unwrap_or_else(Utc::now),
+            calibrator_id: String::new(),
+            meter_id: String::new(),
+            user_tags: tags,
+            lab_env_summary: env_sum,
+            results: bundle.results,
+        });
+    }
+    let vec_results: Vec<RangePointResult> = serde_json::from_str(&content)
+        .map_err(|e| format!("Invalid calibration results JSON: {e}"))?;
+    let env_sum = LabEnvSummary::from_results(&vec_results);
+    Ok(CalibrationDatasetFile {
+        schema_version: 1,
+        saved_at_utc: Utc::now(),
+        calibrator_id: String::new(),
+        meter_id: String::new(),
+        user_tags: InstrumentUserTags::default(),
+        lab_env_summary: env_sum,
+        results: vec_results,
+    })
+}
+
 /// Commands sent from the `egui` UI thread (or headless integration tests) to the Engine worker.
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
@@ -1770,10 +2460,15 @@ pub enum EngineCommand {
     RunSelfTest {
         config: RunConfiguration,
     },
-    /// Execute an automated DAC / Amplifier INL Linearity or AC Flatness sweep.
+    /// Execute an automated DAC / Amplifier INL Linearity sweep.
     StartLinearitySweep {
         config: RunConfiguration,
         sweep: LinearitySweepConfig,
+    },
+    /// Execute a 2D `(Amplitude × Frequency)` AC Flatness sweep.
+    StartAcFlatnessSweep {
+        config: RunConfiguration,
+        sweep: AcFlatnessSweepConfig,
     },
     /// Shut down the worker thread cleanly.
     Shutdown,
@@ -1882,6 +2577,11 @@ pub enum EngineEvent {
     LinearityPointCompleted(LinearityPointRecord),
     LinearitySweepCompleted {
         records: Vec<LinearityPointRecord>,
+        aborted: bool,
+    },
+    AcFlatnessPointCompleted(AcFlatnessPointRecord),
+    AcFlatnessSweepCompleted {
+        records: Vec<AcFlatnessPointRecord>,
         aborted: bool,
     },
     Error {
@@ -2074,5 +2774,152 @@ mod tests {
         assert_eq!(imported[0].samples_override, Some(20));
         assert_eq!(imported[0].dmm_range_override, None);
         let _ = std::fs::remove_file(out_path);
+    }
+
+    #[test]
+    fn test_truncate_to_source_digits_exact_cases() {
+        // Exact user test case (#24): +5.49281895 V in [-10, +10] V limited to 5.5 digits -> +5.492800 V
+        assert!((truncate_to_source_digits(5.49281895, 10.0, 5.5) - 5.4928).abs() < 1e-12);
+        assert!((truncate_to_source_digits(-5.49281895, 10.0, 5.5) + 5.4928).abs() < 1e-12);
+        assert!((truncate_to_source_digits(5.49281895, 10.0, 7.5) - 5.492818).abs() < 1e-12);
+        assert!((truncate_to_source_digits(1.23456789, 2.2, 7.5) - 1.2345678).abs() < 1e-12);
+        assert!((truncate_to_source_digits(123.456789, 220.0, 7.5) - 123.45678).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_zero_point_and_relative_unit_formatting() {
+        let zero_stats = SampleBurstStats::compute_with_discard_and_scale(
+            0.0,
+            Some(0.22),
+            vec![0.42e-6, 0.38e-6, 0.40e-6, 0.40e-6],
+            0,
+            Some(1.0),
+        );
+        let zero_pt = RangePointResult {
+            index: 0,
+            completed_at: Utc::now(),
+            phase: CalibrationPhase::PerformanceVerification,
+            function: "DCV".to_string(),
+            range_token: "DC220MV".to_string(),
+            point_label: "0 V (Locked DC220MV)".to_string(),
+            nominal_setpoint: Some(0.0),
+            nominal: 0.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            spec_ppm: 15.909, // ~3.50 uV on 220 mV
+            ref_uncert_ppm: Some(1.0),
+            tur: Some(4.0),
+            pre_stats: zero_stats,
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: SpecGrade::Good,
+            post_grade: None,
+            pct_of_spec_pre: 11.4,
+            pct_of_spec_post: None,
+            notes: String::new(),
+            spec_source: "90d".to_string(),
+            skipped_reason: None,
+            env_temp_c: Some(23.1),
+            env_rh_pct: Some(44.0),
+            env_pressure_hpa: Some(1012.0),
+            env_temp_std_c: Some(0.02),
+            env_rh_std_pct: Some(0.1),
+            env_pressure_std_hpa: Some(0.05),
+            env_sample_count: 4,
+            env_temp_samples_c: vec![23.08, 23.10, 23.12, 23.10],
+            env_rh_samples_pct: vec![44.0, 44.1, 43.9, 44.0],
+            env_pressure_samples_hpa: vec![1012.0, 1012.05, 1011.95, 1012.0],
+            measured_freq_hz: None,
+        };
+        assert!(zero_pt.is_zero_point());
+        assert_eq!(zero_pt.human_cal_range(false), "220 mV");
+        assert_eq!(
+            zero_pt.chart_tick_two_lines(false),
+            ("0 V".to_string(), "(220 mV)".to_string())
+        );
+        let err_s = zero_pt.format_error_with_unit(&zero_pt.pre_stats, false);
+        let spec_s = zero_pt.format_uut_spec_with_unit(&zero_pt.pre_stats, false);
+        assert!(err_s.ends_with("µV"), "expected µV, got {err_s}");
+        assert!(spec_s.ends_with("µV"), "expected µV, got {spec_s}");
+
+        // Non-zero <= 500 ppm vs > 500 ppm (#20)
+        assert_eq!(
+            RangePointResult::format_rel_ppm_or_pct(0.123, true, false),
+            "+0.12 ppm"
+        );
+        assert_eq!(
+            RangePointResult::format_rel_ppm_or_pct(3.5, false, false),
+            "±3.50 ppm"
+        );
+        assert_eq!(
+            RangePointResult::format_rel_ppm_or_pct(-620.0, true, false),
+            "-0.0620 %"
+        );
+        assert_eq!(
+            RangePointResult::format_rel_ppm_or_pct(1500.0, false, false),
+            "±0.1500 %"
+        );
+
+        // Save & Load dataset round-trip (#21)
+        let ds_path = std::env::temp_dir().join("pandora_test_dataset_roundtrip.json");
+        let tags = InstrumentUserTags {
+            calibrator: "Lab-5720A".to_string(),
+            meter_3458a: "Gold-3458A".to_string(),
+            meter_5790a: String::new(),
+            thp_sensor: "Bench-BME280".to_string(),
+        };
+        save_calibration_results_file(
+            std::slice::from_ref(&zero_pt),
+            "FLUKE,5720A,0000100,1.8",
+            "HP3458A",
+            &tags,
+            &ds_path,
+        )
+        .unwrap();
+        let loaded = load_calibration_results_file(&ds_path).unwrap();
+        assert_eq!(loaded.results.len(), 1);
+        assert_eq!(loaded.user_tags.calibrator, "Lab-5720A");
+        assert!(loaded.lab_env_summary.unwrap().std_temp_c > 0.0);
+        let _ = std::fs::remove_file(ds_path);
+    }
+
+    #[test]
+    fn test_backfill_missing_custom_point_functions() {
+        let mut partial = vec![EditableTestPoint {
+            enabled: true,
+            function: "DCV".to_string(),
+            range_token: "DC11V".to_string(),
+            value: 10.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: Some(12),
+            reject_override: None,
+        }];
+        backfill_missing_custom_point_functions(
+            &mut partial,
+            VerificationPointProfile::ServiceManual,
+        );
+        assert_eq!(partial[0].samples_override, Some(12));
+        assert!(partial.iter().any(|p| p.function == "OHM2W"));
+        assert!(partial.iter().any(|p| p.function == "ACV"));
+    }
+
+    #[test]
+    fn test_ac_flatness_grid_and_relative_metrics() {
+        let cfg = AcFlatnessSweepConfig {
+            amp_start: 1.0,
+            amp_stop: 3.0,
+            amp_step: 1.0,
+            freq_start_hz: 1000.0,
+            freq_stop_hz: 3000.0,
+            freq_step_hz: 1000.0,
+            ref_freq_hz: 1000.0,
+            ..Default::default()
+        };
+        assert_eq!(cfg.generate_amplitudes(), vec![1.0, 2.0, 3.0]);
+        assert_eq!(cfg.generate_frequencies_hz(), vec![1000.0, 2000.0, 3000.0]);
     }
 }

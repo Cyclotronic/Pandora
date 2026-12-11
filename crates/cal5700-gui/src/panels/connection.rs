@@ -45,14 +45,23 @@ impl ConnectionPanel {
         subtitle: &str,
         visa_hint: &str,
         connected_badge: Option<String>,
+        enabled_opt: Option<(&mut bool, &str)>,
+        user_tag: &mut String,
+        user_tag_hint: &str,
         form: &mut EndpointFormState,
         discovered_visa: &[DiscoveredResource],
-    ) {
+    ) -> bool {
+        let mut meta_changed = false;
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let (badge, badge_fg, badge_bg) = match &connected_badge {
-                Some(lbl) => (lbl.as_str(), Color32::WHITE, pal.good),
-                None => ("Not Polled", pal.text_muted, pal.card_alt_bg),
+            let is_enabled = enabled_opt.as_ref().map_or(true, |(flag, _)| **flag);
+            let (badge, badge_fg, badge_bg) = if !is_enabled {
+                ("Disabled (5790A Mode)", pal.text_muted, pal.card_alt_bg)
+            } else {
+                match &connected_badge {
+                    Some(lbl) => (lbl.as_str(), Color32::WHITE, pal.good),
+                    None => ("Not Polled", pal.text_muted, pal.card_alt_bg),
+                }
             };
             let width = |text: &str, size: f32| {
                 ui.painter()
@@ -81,7 +90,42 @@ impl ConnectionPanel {
                 ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
             }
 
-            ui.add_space(10.0);
+            if let Some((flag, toggle_lbl)) = enabled_opt {
+                ui.add_space(6.0);
+                if ui
+                    .checkbox(flag, RichText::new(toggle_lbl).size(13.0).strong())
+                    .changed()
+                {
+                    meta_changed = true;
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("User tag:").size(12.5).strong());
+                let tag_resp = ui.add(
+                    egui::TextEdit::singleline(user_tag)
+                        .hint_text(user_tag_hint)
+                        .desired_width((ui.available_width() - 4.0).max(120.0)),
+                );
+                if tag_resp.lost_focus() || tag_resp.changed() {
+                    meta_changed = true;
+                }
+            });
+
+            if !is_enabled {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "HP 3458A disabled — Fluke 5790A AC/DC Transfer Mode active (DCV >= 600 µV, ACV, ACI; OHM / OHM 2W unavailable).",
+                    )
+                    .size(12.0)
+                    .color(pal.text_muted),
+                );
+                return;
+            }
+
+            ui.add_space(8.0);
             ui.label(RichText::new("Transport Backend").strong());
             let idx = form.backend_idx.min(4);
             egui::ComboBox::from_id_salt(format!("{id_prefix}_backend"))
@@ -224,6 +268,104 @@ impl ConnectionPanel {
                 }
             }
         });
+        meta_changed
+    }
+
+    fn show_lan_thp_sensor_card(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        card_num: usize,
+    ) -> bool {
+        let mut changed = false;
+        let latest_env = app
+            .live_post_samples
+            .last()
+            .or_else(|| app.live_pre_samples.last())
+            .and_then(|s| Some((s.env_temp_c?, s.env_rh_pct?, s.env_pressure_hpa?)))
+            .or_else(|| {
+                app.completed_results
+                    .last()
+                    .and_then(|r| Some((r.env_temp_c?, r.env_rh_pct?, r.env_pressure_hpa?)))
+            });
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let title = format!("{card_num}. LAN THP Environmental Sensor");
+            let subtitle =
+                "Network SCPI Temperature / Humidity / Barometric Pressure Probe (READ? -> °C, %RH, hPa)";
+            let (pill_txt, pill_fg, pill_bg) = if !app.config.env_sensor.enabled {
+                ("Disabled".to_string(), pal.text_muted, pal.card_alt_bg)
+            } else if let Some((t, rh, p)) = latest_env {
+                (
+                    format!("{t:.2}°C • {rh:.1}%RH • {p:.1} hPa"),
+                    Color32::WHITE,
+                    pal.good,
+                )
+            } else {
+                (
+                    format!(
+                        "Enabled • {}:{}",
+                        app.config.env_sensor.host, app.config.env_sensor.port
+                    ),
+                    pal.accent_fg(),
+                    pal.accent_soft_bg,
+                )
+            };
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(title).size(15.5).strong());
+                draw_pill(ui, &pill_txt, pill_fg, pill_bg);
+            });
+            ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
+            ui.add_space(6.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(
+                        &mut app.config.env_sensor.enabled,
+                        RichText::new("Enable LAN THP Sensor").strong(),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(10.0);
+                ui.add_enabled_ui(app.config.env_sensor.enabled, |ui| {
+                    ui.label("Host / IP:");
+                    let h_resp = ui.add(
+                        egui::TextEdit::singleline(&mut app.config.env_sensor.host)
+                            .hint_text("e.g. 192.0.2.80 or thp-sensor.local")
+                            .desired_width(185.0),
+                    );
+                    if h_resp.lost_focus() || h_resp.changed() {
+                        changed = true;
+                    }
+                    ui.label("Port:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut app.config.env_sensor.port)
+                                .range(1..=65535)
+                                .speed(1),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                ui.add_space(10.0);
+                ui.label(RichText::new("User tag:").size(12.5).strong());
+                let t_resp = ui.add(
+                    egui::TextEdit::singleline(&mut app.config.user_tags.thp_sensor)
+                        .hint_text("e.g. Bench North THP")
+                        .desired_width(180.0),
+                );
+                if t_resp.lost_focus() || t_resp.changed() {
+                    changed = true;
+                }
+            });
+        });
+        changed
     }
 
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -245,6 +387,8 @@ impl ConnectionPanel {
                 let cal_form_before = app.cal_ep_form.clone();
                 let meter_form_before = app.meter_ep_form.clone();
                 let m5790a_form_before = app.meter_5790a_form.clone();
+                let m3458a_en_before = app.config.meter_3458a_enabled;
+                let mut meta_changed = false;
 
                 let is_datron = app.flavor == crate::AppFlavor::Datron4708;
                 let (cal_sub, cal_visa_hint) = if is_datron {
@@ -259,7 +403,7 @@ impl ConnectionPanel {
                     )
                 };
                 ui.columns(2, |cols| {
-                    Self::show_endpoint_card(
+                    meta_changed |= Self::show_endpoint_card(
                         &mut cols[0],
                         pal,
                         "cal",
@@ -267,11 +411,14 @@ impl ConnectionPanel {
                         cal_sub,
                         cal_visa_hint,
                         cal_badge,
+                        None,
+                        &mut app.config.user_tags.calibrator,
+                        "e.g. Lab Calibrator #1 / Asset ID",
                         &mut app.cal_ep_form,
                         &app.discovered_visa,
                     );
                     cols[1].vertical(|ui| {
-                        Self::show_endpoint_card(
+                        meta_changed |= Self::show_endpoint_card(
                             ui,
                             pal,
                             "dmm",
@@ -279,33 +426,64 @@ impl ConnectionPanel {
                             "HP / Agilent / Keysight 3458A (HPL Protocol)",
                             "e.g. GPIB0::22::INSTR",
                             meter_badge,
+                            Some((
+                                &mut app.config.meter_3458a_enabled,
+                                "Enable HP 3458A Reference Meter",
+                            )),
+                            &mut app.config.user_tags.meter_3458a,
+                            "e.g. Primary 3458A Opt 002",
                             &mut app.meter_ep_form,
                             &app.discovered_visa,
                         );
                     });
                 });
+                if m3458a_en_before && !app.config.meter_3458a_enabled && !is_datron {
+                    app.meter_5790a_enabled = true;
+                    app.active_meter_bezel_5790a = true;
+                }
                 ui.add_space(10.0);
 
                 if !is_datron {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut app.meter_5790a_enabled, RichText::new("3. Fluke 5790A AC Measurement Standard (Optional / Extended ACV & ACI)").strong());
+                        if ui
+                            .checkbox(
+                                &mut app.meter_5790a_enabled,
+                                RichText::new(
+                                    "3. Fluke 5790A AC Measurement Standard (Optional / Standalone AC-DC Transfer)",
+                                )
+                                .strong(),
+                            )
+                            .changed()
+                        {
+                            meta_changed = true;
+                        }
                     });
                     if app.meter_5790a_enabled {
                         ui.add_space(4.0);
-                        let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| format!("Connected • SN {}", s.serial));
-                        Self::show_endpoint_card(
+                        let m5790a_badge = app
+                            .meter_5790a_state
+                            .as_ref()
+                            .map(|s| format!("Connected • SN {}", s.serial));
+                        meta_changed |= Self::show_endpoint_card(
                             ui,
                             pal,
                             "dmm_5790a",
                             "Fluke 5790A AC Measurement Standard",
-                            "Fluke 5790A AC Voltmeter (Secondary ACV/ACI Reference)",
+                            "Fluke 5790A AC/DC Transfer Standard (ACV, ACI, & DCV >= 600 µV)",
                             "e.g. GPIB0::6::INSTR",
                             m5790a_badge,
+                            None,
+                            &mut app.config.user_tags.meter_5790a,
+                            "e.g. Lab 5790A AC Standard",
                             &mut app.meter_5790a_form,
                             &app.discovered_visa,
                         );
                     }
+                    ui.add_space(10.0);
                 }
+
+                let thp_card_num = if is_datron { 3 } else { 4 };
+                meta_changed |= Self::show_lan_thp_sensor_card(app, ui, pal, thp_card_num);
 
                 if app.cal_ep_form != cal_form_before {
                     if let Some(ref mut cs) = app.calibrator_state {
@@ -330,52 +508,57 @@ impl ConnectionPanel {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("HP 3458A Metrology Settings").size(14.5).strong());
                     ui.add_space(6.0);
-                    egui::Grid::new("conn_3458a_settings_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 7.0])
-                        .show(ui, |ui| {
-                            ui.label("Reference Spec Tier:");
-                            egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
-                                .selected_text(app.config.meter_ref_tier.label())
-                                .width(235.0)
-                                .show_ui(ui, |ui| {
-                                    for tier in [
-                                        Meter3458ARefTier::Standard,
-                                        Meter3458ARefTier::Opt002,
-                                        Meter3458ARefTier::Hfl,
-                                    ] {
+                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                        egui::Grid::new("conn_3458a_settings_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 7.0])
+                            .show(ui, |ui| {
+                                ui.label("Reference Spec Tier:");
+                                egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
+                                    .selected_text(app.config.meter_ref_tier.label())
+                                    .width(235.0)
+                                    .show_ui(ui, |ui| {
+                                        for tier in [
+                                            Meter3458ARefTier::Standard,
+                                            Meter3458ARefTier::Opt002,
+                                            Meter3458ARefTier::Hfl,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut app.config.meter_ref_tier,
+                                                tier,
+                                                tier.label(),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("4W Ohms OCOMP & DELAY:");
+                                ui.horizontal(|ui| {
+                                    for m in MeterOcompMode::ALL {
                                         ui.selectable_value(
-                                            &mut app.config.meter_ref_tier,
-                                            tier,
-                                            tier.label(),
+                                            &mut app.config.meter_ocomp_mode,
+                                            m,
+                                            m.label(),
                                         );
                                     }
-                                });
-                            ui.end_row();
-
-                            ui.label("4W Ohms OCOMP & DELAY:");
-                            ui.horizontal(|ui| {
-                                for m in MeterOcompMode::ALL {
-                                    ui.selectable_value(
-                                        &mut app.config.meter_ocomp_mode,
-                                        m,
-                                        m.label(),
+                                    ui.add_enabled(
+                                        app.config.meter_ocomp_mode != MeterOcompMode::Off,
+                                        egui::DragValue::new(&mut app.config.meter_ocomp_delay_secs)
+                                            .speed(0.05)
+                                            .range(0.0..=5.0)
+                                            .fixed_decimals(2)
+                                            .prefix("DELAY ")
+                                            .suffix(" s"),
                                     );
-                                }
-                                ui.add_enabled(
-                                    app.config.meter_ocomp_mode != MeterOcompMode::Off,
-                                    egui::DragValue::new(&mut app.config.meter_ocomp_delay_secs)
-                                        .speed(0.05)
-                                        .range(0.0..=5.0)
-                                        .fixed_decimals(2)
-                                        .prefix("DELAY ")
-                                        .suffix(" s"),
-                                );
+                                });
+                                ui.end_row();
                             });
-                            ui.end_row();
-                        });
+                    });
                 });
                 app.sync_config_from_forms();
+                if meta_changed {
+                    app.persist_local_state();
+                }
 
                 ui.add_space(14.0);
 
@@ -383,8 +566,13 @@ impl ConnectionPanel {
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
+                        let connect_lbl = if app.config.meter_3458a_enabled {
+                            "Connect & Verify Both Instruments"
+                        } else {
+                            "Connect & Verify Calibrator + 5790A"
+                        };
                         let connect_btn = egui::Button::new(
-                            RichText::new("Connect & Verify Both Instruments")
+                            RichText::new(connect_lbl)
                                 .size(15.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -444,15 +632,20 @@ impl ConnectionPanel {
                             });
                         }
 
-                        if app.calibrator_state.is_some() && app.meter_state.is_some() {
+                        let meter_ready = if app.config.meter_3458a_enabled {
+                            app.meter_state.is_some()
+                        } else {
+                            app.meter_5790a_enabled && app.meter_5790a_state.is_some()
+                        };
+                        if app.calibrator_state.is_some() && meter_ready {
                             let next_btn = egui::Button::new(
-                                RichText::new("Continue to 2. Calibration & Verify  ->")
+                                RichText::new("Continue to 2. Calibration Settings  ->")
                                     .size(15.0)
                                     .strong()
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.good)
-                            .min_size(egui::vec2(280.0, 42.0));
+                            .min_size(egui::vec2(290.0, 42.0));
                             if ui.add(next_btn).clicked() {
                                 app.active_workspace = WorkspaceTab::Workflow;
                             }

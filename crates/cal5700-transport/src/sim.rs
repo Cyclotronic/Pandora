@@ -428,6 +428,13 @@ pub struct Sim5720AState {
     active_cal_rng: Option<(String, f64, f64)>,
     pending_incr_delta: f64,
 
+    /// Remote self-diagnostics fault response (`HALT`, `ABORT`, or `CONT`) and fault injection hook.
+    pub diagflt_mode: String,
+    pub diag_inject_fault_at_step: Option<(usize, u16)>,
+    diag_steps_queue: VecDeque<(u16, String)>,
+    diag_current_step_idx: usize,
+    diag_halted_step: Option<String>,
+
     rng: SimRng,
     tx_queue: VecDeque<SimReply>,
 }
@@ -568,6 +575,11 @@ impl Sim5720AState {
             resistor_char_ppm,
             active_cal_rng: None,
             pending_incr_delta: 0.0,
+            diagflt_mode: "ABORT".to_string(),
+            diag_inject_fault_at_step: None,
+            diag_steps_queue: VecDeque::new(),
+            diag_current_step_idx: 0,
+            diag_halted_step: None,
             rng,
             tx_queue: VecDeque::new(),
         }
@@ -833,6 +845,9 @@ impl Sim5720AState {
                 self.locked_range = None;
                 self.active_cal_rng = None;
                 self.pending_incr_delta = 0.0;
+                self.diag_steps_queue.clear();
+                self.diag_current_step_idx = 0;
+                self.diag_halted_step = None;
                 self.value = 0.0;
                 self.unit = "V".to_string();
                 self.freq_hz = 0.0;
@@ -866,15 +881,119 @@ impl Sim5720AState {
                 self.tx_queue.push_back(SimReply::Message(r));
             }
             "STATE?" => {
-                let desc = match self.active_function() {
-                    "DCV" => "DC voltage ",
-                    "ACV" => "AC voltage ",
-                    "DCI" => "DC current ",
-                    "ACI" => "AC current ",
-                    _ => "Resistance ",
-                };
+                if let Some(ref halted_sub) = self.diag_halted_step {
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("2,\"{halted_sub}\"")));
+                } else if let Some((gross, sub)) = self.diag_steps_queue.pop_front() {
+                    let step_idx = self.diag_current_step_idx;
+                    self.diag_current_step_idx += 1;
+                    if let Some((inj_idx, fault_code)) = self.diag_inject_fault_at_step {
+                        if inj_idx == step_idx {
+                            self.push_fault(fault_code);
+                            match self.diagflt_mode.as_str() {
+                                "HALT" => {
+                                    self.diag_halted_step = Some(sub.clone());
+                                    self.tx_queue
+                                        .push_back(SimReply::Message(format!("2,\"{sub}\"")));
+                                }
+                                "ABORT" => {
+                                    self.diag_steps_queue.clear();
+                                    self.tx_queue.push_back(SimReply::Message(
+                                        "0,\"Operating\"".to_string(),
+                                    ));
+                                }
+                                _ => {
+                                    self.tx_queue
+                                        .push_back(SimReply::Message(format!("{gross},\"{sub}\"")));
+                                }
+                            }
+                        } else {
+                            self.tx_queue
+                                .push_back(SimReply::Message(format!("{gross},\"{sub}\"")));
+                        }
+                    } else {
+                        self.tx_queue
+                            .push_back(SimReply::Message(format!("{gross},\"{sub}\"")));
+                    }
+                } else {
+                    let desc = match self.active_function() {
+                        "DCV" => "DC voltage ",
+                        "ACV" => "AC voltage ",
+                        "DCI" => "DC current ",
+                        "ACI" => "AC current ",
+                        _ => "Resistance ",
+                    };
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("0,\"{desc}\"")));
+                }
+            }
+            "DIAGFLT?" => {
                 self.tx_queue
-                    .push_back(SimReply::Message(format!("0,\"{desc}\"")));
+                    .push_back(SimReply::Message(self.diagflt_mode.clone()));
+            }
+            "DIAGFLT" => {
+                let up = arg_raw.trim().to_uppercase();
+                if matches!(up.as_str(), "HALT" | "ABORT" | "CONT") {
+                    self.diagflt_mode = up;
+                } else {
+                    self.push_fault(2203);
+                }
+            }
+            "DIAG" => {
+                let up = arg_raw.trim().to_uppercase();
+                match up.as_str() {
+                    "D5700" => {
+                        self.operate = false;
+                        self.diag_current_step_idx = 0;
+                        self.diag_halted_step = None;
+                        self.diag_steps_queue = VecDeque::from([
+                            (1, "Switching Matrix".to_string()),
+                            (1, "DC Volt Module".to_string()),
+                            (1, "AC Volt Module".to_string()),
+                            (1, "220V & 1100V/2A Modules".to_string()),
+                            (1, "Current & Ohms Modules".to_string()),
+                        ]);
+                    }
+                    "ALL" => {
+                        self.operate = false;
+                        self.diag_current_step_idx = 0;
+                        self.diag_halted_step = None;
+                        self.diag_steps_queue = VecDeque::from([
+                            (1, "Switching Matrix".to_string()),
+                            (1, "DC Volt Module".to_string()),
+                            (1, "AC Volt Module".to_string()),
+                            (1, "220V & 1100V/2A Modules".to_string()),
+                            (1, "Current & Ohms Modules".to_string()),
+                            (14, "5725A Voltage Diagnostics".to_string()),
+                            (15, "5725A Current Diagnostics".to_string()),
+                        ]);
+                    }
+                    "DV5725" => {
+                        self.operate = false;
+                        self.diag_current_step_idx = 0;
+                        self.diag_halted_step = None;
+                        self.diag_steps_queue =
+                            VecDeque::from([(14, "5725A Voltage Diagnostics".to_string())]);
+                    }
+                    "DI5725" => {
+                        self.operate = false;
+                        self.diag_current_step_idx = 0;
+                        self.diag_halted_step = None;
+                        self.diag_steps_queue =
+                            VecDeque::from([(15, "5725A Current Diagnostics".to_string())]);
+                    }
+                    "CONT" => {
+                        self.diag_halted_step = None;
+                    }
+                    "ABORT" => {
+                        self.operate = false;
+                        self.diag_steps_queue.clear();
+                        self.diag_halted_step = None;
+                    }
+                    _ => {
+                        self.push_fault(2203);
+                    }
+                }
             }
             "CUR_POST?" => {
                 self.tx_queue
@@ -1174,54 +1293,41 @@ impl Sim5720AState {
                 }
             }
             "CAL_RPT?" => {
-                let up = arg_raw.to_uppercase();
+                let up = arg_raw.trim().to_uppercase();
                 if up == "CAL" || up == "CHECK" {
-                    let src = if up == "CHECK" {
-                        &self.calcheck
-                    } else {
-                        &self.eeprom_active
-                    };
-                    let ref_map = if up == "CHECK" {
-                        &self.eeprom_active
-                    } else {
-                        &self.eeprom_prev
-                    };
-                    let mut report = format!(
-                        "FLUKE {} CALIBRATION REPORT ({})\nSN: {}  CAL DATE: {}  TEMP: {:.1} C\n",
-                        self.model, up, self.serial, self.cal_date_cal, self.cal_temp_cal_c
-                    );
-                    for key in ["D3P", "D3M", "KV6", "KV13", "A6FJ", "A6FK", "A6FL"] {
-                        let cur = src.get(key).copied().unwrap_or(0.0);
-                        let old = ref_map.get(key).copied().unwrap_or(cur);
-                        let shift_ppm = if old.abs() > 1e-12 {
-                            ((cur - old) / old.abs()) * 1e6
-                        } else {
-                            0.0
-                        };
-                        report.push_str(&format!(
-                            "{key:<8} NEW={cur:+.8E} REF={old:+.8E} SHIFT={shift_ppm:+.2} PPM\n"
-                        ));
-                    }
-                    self.tx_queue
-                        .push_back(SimReply::Message(report.trim_end().to_string()));
+                    let report = self.format_realistic_cal_report(&up);
+                    self.tx_queue.push_back(SimReply::Message(report));
                 } else {
+                    self.push_fault(2203);
                     self.tx_queue.push_back(SimReply::SilentTimeout);
                 }
             }
             "CAL_SHIFT?" => {
-                let mut out = String::new();
-                for key in ["KV6", "KV13", "D3P", "A6FJ", "A6FK", "A6FL"] {
-                    let chk = self.calcheck.get(key).copied().unwrap_or(1.0);
-                    let act = self.eeprom_active.get(key).copied().unwrap_or(1.0);
-                    let ppm = if act.abs() > 1e-12 {
-                        ((chk - act) / act.abs()) * 1e6
+                // Series II Remote Programming Guide PN 601655 p. 11:
+                // `CAL_SHIFT? <CAL|CHECK>, <range_identifier>` requires 2 parameters.
+                // Bare `CAL_SHIFT?` or 1-parameter calls raise Fault 2201 ("Invalid Number Of Parameters").
+                let parts: Vec<&str> = arg_raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parts.len() != 2 {
+                    self.push_fault(2201);
+                    self.tx_queue.push_back(SimReply::SilentTimeout);
+                } else {
+                    let mode_kw = parts[0].to_uppercase();
+                    let target_kw = parts[1].to_uppercase();
+                    if mode_kw != "CAL" && mode_kw != "CHECK" {
+                        self.push_fault(2203);
+                        self.tx_queue.push_back(SimReply::SilentTimeout);
+                    } else if let Some(ppm) = self.lookup_cal_shift_ppm(&mode_kw, &target_kw) {
+                        self.tx_queue
+                            .push_back(SimReply::Message(format!("\"{target_kw},{ppm:+.3},PPM\"")));
                     } else {
-                        0.0
-                    };
-                    out.push_str(&format!("{key},{ppm:+.3},PPM\n"));
+                        self.push_fault(2204);
+                        self.tx_queue.push_back(SimReply::SilentTimeout);
+                    }
                 }
-                self.tx_queue
-                    .push_back(SimReply::Message(out.trim_end().to_string()));
             }
 
             // --- Per-Range Adjustment (`CAL_RNG`, `INCR`, `FORMAT RNG`) ---
@@ -1432,6 +1538,357 @@ impl Sim5720AState {
                 }
             }
         }
+    }
+
+    fn lookup_cal_shift_ppm(&self, mode_kw: &str, target_kw: &str) -> Option<f64> {
+        let (src, ref_map) = if mode_kw == "CHECK" {
+            (&self.calcheck, &self.eeprom_active)
+        } else {
+            (&self.eeprom_active, &self.eeprom_prev)
+        };
+        if let Some(&cur) = src.get(target_kw) {
+            let old = ref_map.get(target_kw).copied().unwrap_or(cur);
+            let ppm = if old.abs() > 1e-12 {
+                ((cur - old) / old.abs()) * 1e6
+            } else {
+                0.0
+            };
+            return Some(ppm);
+        }
+        if let Some(tw) = tw_name_for_range(target_kw) {
+            let cur_tw = src.get(tw).copied().unwrap_or(1.0);
+            let old_tw = ref_map.get(tw).copied().unwrap_or(1.0);
+            let tw_ppm = ((cur_tw - old_tw) / old_tw.abs().max(1e-12)) * 1e6;
+            let ref_cur = src.get("KV6").copied().unwrap_or(6.75);
+            let ref_old = ref_map.get("KV6").copied().unwrap_or(ref_cur);
+            let ref_ppm = ((ref_cur - ref_old) / ref_old.abs().max(1e-12)) * 1e6;
+            return Some(tw_ppm + ref_ppm);
+        }
+        if crate::rom_tables::lookup_range_token(target_kw).is_some() {
+            return Some(0.0);
+        }
+        None
+    }
+
+    fn format_realistic_cal_report(&self, kind: &str) -> String {
+        let sn = if self.serial.trim().is_empty() || self.serial.trim() == "0" {
+            "0000100"
+        } else {
+            self.serial.trim()
+        };
+        let (src, ref_map) = if kind == "CHECK" {
+            (&self.calcheck, &self.eeprom_active)
+        } else {
+            (&self.eeprom_active, &self.eeprom_prev)
+        };
+        let const_shift = |key: &str| -> (f64, f64, f64) {
+            let cur = src.get(key).copied().unwrap_or(1.0).abs();
+            let old = ref_map.get(key).copied().unwrap_or(cur).abs();
+            let ppm = if old > 1e-12 {
+                ((cur - old) / old) * 1e6
+            } else {
+                0.0
+            };
+            (cur, old, ppm)
+        };
+        let (_, _, kv6_ppm) = const_shift("KV6");
+        let (_, _, kv13_ppm) = const_shift("KV13");
+        let (_, _, r10k_ppm) = const_shift("A6FK");
+        let (_, _, r1_ppm) = const_shift("A6FL");
+
+        let banner_kind = if kind == "CHECK" {
+            format!("{} CALIBRATION CHECK", self.model)
+        } else {
+            format!("{} OUTPUT CALIBRATION", self.model)
+        };
+
+        let mut out = String::with_capacity(8192);
+        out.push_str("\"\n\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(&format!(
+            "    FLUKE CORPORATION             S/N {sn:<12}   {banner_kind:>23}\n"
+        ));
+        out.push_str(&format!(
+            "    PRINTED ON 12/11/26 AT 12:00:00 {}\n",
+            self.rpt_str
+        ));
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                                MODULES PRESENT\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(&format!("    Software Revision {}\n", self.firmware));
+        out.push_str("    Switching Matrix\n    DC Volt Module  \n    AC Volt Module  \n    220V Module     \n    1100V/2A Module \n    Current Module  \n    Ohms Module     \n    Hires Osc Module\n    Rear Panel      \n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                   ARTIFACT CALIBRATION DATES AND TEMPERATURES\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(&format!(
+            "    Specification Interval:    {:>4}day         Confidence:     {}\n\n",
+            self.cal_intv, self.cal_conf
+        ));
+        out.push_str(&format!(
+            "    MAIN OUTPUT:   (Most recent)  {},  {:.1} Degrees C\n",
+            self.cal_date_cal, self.cal_temp_cal_c
+        ));
+        out.push_str("           (Days since last cal)  65\n\n");
+        out.push_str(&format!(
+            "    ZERO:          (Most recent)  {}\n           (Days since last cal)  64\n",
+            self.cal_date_zero
+        ));
+
+        if kind == "CAL" {
+            let v_std = src.get("A6FJ").copied().unwrap_or(-10.000018).abs();
+            let r10k_std = src.get("A6FK").copied().unwrap_or(-10000.042).abs() / 1000.0;
+            let r1_std = src.get("A6FL").copied().unwrap_or(-1.000006).abs();
+            out.push_str(
+                "    ------------------------------------------------------------------------\n",
+            );
+            out.push_str("                                 STANDARDS USED\n");
+            out.push_str(
+                "    ------------------------------------------------------------------------\n",
+            );
+            out.push_str("    STANDARD         NUMBER             CERT. DATE\n\n");
+            out.push_str(&format!(
+                "    VOLTAGE      ______________       ______________      {v_std:.6} V\n\n"
+            ));
+            out.push_str(&format!(
+                "    10 kOhm      ______________       ______________      {r10k_std:.6} kOhm\n\n"
+            ));
+            out.push_str(&format!(
+                "    1 Ohm        ______________       ______________      {r1_std:.7} Ohm\n\n"
+            ));
+        }
+
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                    EXTERNALLY CALIBRATED INTERNAL REFERENCES\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        if kind == "CHECK" {
+            out.push_str("\n                     USED AS CHECK STANDARDS FOR THIS REPORT\n\n");
+        } else {
+            let (kv6_c, kv6_p, _) = const_shift("KV6");
+            let (kv13_c, kv13_p, _) = const_shift("KV13");
+            let rref_c = src.get("A6FK").copied().unwrap_or(-10000.042).abs() / 10000.0;
+            let rref_p = ref_map.get("A6FK").copied().unwrap_or(-10000.035).abs() / 10000.0;
+            let (r1_c, r1_p, _) = const_shift("A6FL");
+            let r19_c = r1_c * 1.8999;
+            let r19_p = r1_p * 1.8999;
+            out.push_str(
+                "        REFERENCE            Most Recent          Previous       Shift (ppm)\n",
+            );
+            out.push_str(&format!(
+                "    6.5 V DC Reference          {kv6_c:8.6}          {kv6_p:8.6}          {kv6_ppm:8.2}\n"
+            ));
+            out.push_str(&format!(
+                "    13 V  DC Reference         {kv13_c:9.6}         {kv13_p:9.6}          {kv13_ppm:8.2}\n"
+            ));
+            out.push_str(&format!(
+                "    Resistance Reference       {rref_c:9.7}         {rref_p:9.7}          {r10k_ppm:8.2}\n"
+            ));
+            out.push_str(&format!(
+                "    1.0 Ohm Resistor           {r1_c:9.7}         {r1_p:9.7}          {r1_ppm:8.2}\n"
+            ));
+            out.push_str(&format!(
+                "    1.9 Ohm Resistor           {r19_c:9.7}         {r19_p:9.7}          {r1_ppm:8.2}\n\n"
+            ));
+        }
+
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                            DC VOLTAGE OUTPUT SHIFTS\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(
+            "    RANGE Point     Zero Shift       Full Scale Shift          Spec   Shift  \n",
+        );
+        out.push_str(
+            "                                                              (+/-) (% spec)\n\n",
+        );
+        for &(tok, label, unit, fs_val, spec_ppm) in &[
+            ("DC220MV", "220 mV", "mV", 220.0, 7.27),
+            ("DC2_2V", "  2.2V", " V", 2.2, 3.86),
+            ("DC11V", "   11V", " V", 11.0, 2.77),
+            ("DC22V", "   22V", " V", 22.0, 2.73),
+            ("DC220V", "  220V", " V", 220.0, 3.73),
+            ("DC1100V", " 1100V", " V", 1100.0, 5.45),
+        ] {
+            let p_ppm = self.lookup_cal_shift_ppm(kind, tok).unwrap_or(kv6_ppm);
+            let n_ppm = -p_ppm * 0.92;
+            let p_abs = fs_val * p_ppm * 1e-6;
+            let n_abs = fs_val * n_ppm * 1e-6;
+            let p_pct = (p_ppm / spec_ppm) * 100.0;
+            let n_pct = (n_ppm / spec_ppm) * 100.0;
+            out.push_str(&format!(
+                "    {label} +FS     0.00000 {unit}   {p_abs:10.5} {unit} {p_ppm:6.2}   ppm {spec_ppm:6.2} ppm {p_pct:7.2}\n"
+            ));
+            out.push_str(&format!(
+                "           -FS     0.00000 {unit}   {n_abs:10.5} {unit} {n_ppm:6.2}   ppm {spec_ppm:6.2} ppm {n_pct:7.2}\n\n"
+            ));
+        }
+
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                            AC VOLTAGE OUTPUT SHIFTS\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(
+            "    RANGE        Point            Full Scale Shift            Spec   Shift  \n",
+        );
+        out.push_str(
+            "                                                              (+/-) (% spec)\n\n",
+        );
+        let ac2m_ppm = self
+            .lookup_cal_shift_ppm(kind, "AC2_2MV")
+            .unwrap_or(kv6_ppm);
+        let ac2m_pct = ac2m_ppm / 10_000.0;
+        out.push_str(&format!(
+            "    2.2 mV      FS           0.000001 mV   {ac2m_pct:8.4} %       0.24 %    {:6.2}\n",
+            (ac2m_pct / 0.24) * 100.0
+        ));
+        out.push_str(&format!(
+            "            1.0000  MHz     -0.000002 mV   {:8.4} %       1.43 %     -0.01\n",
+            -ac2m_pct
+        ));
+        for &(tok, label, unit, spec_ppm) in &[
+            ("AC22MV", " 22 mV", "mV", 312.27),
+            ("AC220MV", "220 mV", "mV", 121.36),
+            ("AC2_2V", "  2.2V", " V", 49.55),
+            ("AC22V", "   22V", " V", 48.18),
+            ("AC220V", "  220V", " V", 60.18),
+            ("AC1100V", " 1100V", " V", 73.64),
+        ] {
+            let s_ppm = self.lookup_cal_shift_ppm(kind, tok).unwrap_or(kv6_ppm);
+            out.push_str(&format!(
+                "    {label}      FS            0.00001 {unit}   {s_ppm:6.2}   ppm {spec_ppm:6.2} ppm {:7.2}\n\n",
+                (s_ppm / spec_ppm) * 100.0
+            ));
+        }
+
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                            DC CURRENT OUTPUT SHIFTS\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(
+            "    RANGE Point     Zero Shift       Full Scale Shift          Spec   Shift  \n",
+        );
+        out.push_str(
+            "                                                              (+/-) (% spec)\n\n",
+        );
+        for &(tok, label, unit, spec_ppm) in &[
+            ("DC220UA", "220 uA", "uA", 71.82),
+            ("DC2_2MA", "2.2 mA", "mA", 33.64),
+            ("DC22MA", " 22 mA", "mA", 32.27),
+            ("DC220MA", "220 mA", "mA", 53.32),
+            ("DC2_2A", "  2.2A", " A", 115.22),
+        ] {
+            let p_ppm = self.lookup_cal_shift_ppm(kind, tok).unwrap_or(kv6_ppm);
+            let n_ppm = -p_ppm * 0.90;
+            out.push_str(&format!(
+                "    {label} +FS      0.0000 {unit}      0.0000 {unit} {p_ppm:6.2}   ppm {spec_ppm:6.2} ppm {:7.2}\n",
+                (p_ppm / spec_ppm) * 100.0
+            ));
+            out.push_str(&format!(
+                "           -FS      0.0000 {unit}      0.0000 {unit} {n_ppm:6.2}   ppm {spec_ppm:6.2} ppm {:7.2}\n\n",
+                (n_ppm / spec_ppm) * 100.0
+            ));
+        }
+
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                            AC CURRENT OUTPUT SHIFTS\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(
+            "    RANGE        Point            Full Scale Shift            Spec   Shift  \n",
+        );
+        out.push_str(
+            "                                                              (+/-) (% spec)\n\n",
+        );
+        for &(tok, label, unit, spec_ppm) in &[
+            ("AC220UA", "220 uA", "uA", 165.45),
+            ("AC2_2MA", "2.2 mA", "mA", 138.18),
+            ("AC22MA", " 22 mA", "mA", 138.18),
+            ("AC220MA", "220 mA", "mA", 133.64),
+            ("AC2_2A", "  2.2A", " A", 308.18),
+        ] {
+            let s_ppm = self.lookup_cal_shift_ppm(kind, tok).unwrap_or(kv6_ppm);
+            let hf_pct = s_ppm / 10_000.0;
+            out.push_str(&format!(
+                "    {label}      FS              0.000 {unit}   {s_ppm:6.2}   ppm {spec_ppm:6.2} ppm {:7.2}\n",
+                (s_ppm / spec_ppm) * 100.0
+            ));
+            out.push_str(&format!(
+                "            10.000  kHz         0.000 {unit}   {hf_pct:8.4} %       0.14 %    {:6.2}\n\n",
+                (hf_pct / 0.14) * 100.0
+            ));
+        }
+
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str("                            RESISTANCE OUTPUT SHIFTS\n");
+        out.push_str(
+            "    ------------------------------------------------------------------------\n",
+        );
+        out.push_str(
+            "            Point             Full Scale Shift                Spec   Shift  \n",
+        );
+        out.push_str(
+            "                                                              (+/-) (% spec)\n\n",
+        );
+        out.push_str(
+            "     0.0000000  Ohm      0.0000000  Ohm   0.00   Ohm         0.00 Ohm    0.00\n",
+        );
+        for &(tok, pt_str, unit, spec_ppm) in &[
+            ("OHM1", " 0.9999820", " Ohm", 85.0),
+            ("OHM1_9", " 1.8999620", " Ohm", 85.0),
+            ("OHM10", " 10.000180", " Ohm", 23.0),
+            ("OHM19", " 18.999650", " Ohm", 23.0),
+            ("OHM100", "  99.99850", " Ohm", 10.0),
+            ("OHM190", " 189.99720", " Ohm", 10.0),
+            ("OHM1K", " 0.9999850", "kOhm", 8.0),
+            ("OHM1_9K", " 1.8999740", "kOhm", 8.0),
+            ("OHM10K", "  9.999960", "kOhm", 8.0),
+            ("OHM19K", " 18.999910", "kOhm", 9.0),
+            ("OHM100K", "  99.99910", "kOhm", 9.0),
+            ("OHM190K", " 190.00120", "kOhm", 9.0),
+            ("OHM1M", " 0.9999780", "MOhm", 16.0),
+            ("OHM1_9M", " 1.9000120", "MOhm", 17.0),
+            ("OHM10M", "  9.999640", "MOhm", 33.0),
+            ("OHM19M", " 19.000180", "MOhm", 43.0),
+            ("OHM100M", " 100.00150", "MOhm", 100.0),
+        ] {
+            let s_ppm = self.lookup_cal_shift_ppm(kind, tok).unwrap_or(r10k_ppm);
+            out.push_str(&format!(
+                "    {pt_str} {unit}      0.0000000 {unit} {s_ppm:6.2}   ppm     {spec_ppm:6.2} ppm {:7.2}\n",
+                (s_ppm / spec_ppm) * 100.0
+            ));
+        }
+        out.push_str("\n\"");
+        out
     }
 
     fn populate_internal_calcheck_shifts(&mut self) {
@@ -3288,8 +3745,10 @@ impl Sim3458AState {
             let v = v.abs();
             // Snap upward to standard 3458A full-scale decade ranges (0.1, 1, 10, 100, 1000, ...).
             let decades: &[f64] = match mode {
-                "DCV" | "ACV" => &[0.1, 1.0, 10.0, 100.0, 1000.0],
-                "DCI" | "ACI" => &[1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1.0],
+                "DCV" => &[0.1, 1.0, 10.0, 100.0, 1000.0],
+                "ACV" => &[0.01, 0.1, 1.0, 10.0, 100.0, 1000.0],
+                "DCI" => &[1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1.0],
+                "ACI" => &[1e-4, 1e-3, 1e-2, 0.1, 1.0],
                 _ => &[10.0, 100.0, 1e3, 10e3, 100e3, 1e6, 10e6, 100e3 * 1e3, 1e9],
             };
             let snapped = decades
@@ -3702,14 +4161,21 @@ impl GpibSession for SimSession {
                 b.datron.handle_command_chain(cmd);
             } else if self.is_5790a() {
                 let (cal_out, cal_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                    let is_dc = b.calibrator.freq_hz == 0.0;
+                    let signed_cv = if is_dc { cv } else { cv.abs() };
                     let v = if b.calibrator.unit.eq_ignore_ascii_case("A") {
-                        b.external_shunt_ohms.unwrap_or(0.5) * cv.abs()
+                        b.external_shunt_ohms.unwrap_or(0.5) * signed_cv
                     } else {
-                        cv.abs()
+                        signed_cv
                     };
                     (Some(v), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
-                    (Some(dv.abs()), b.datron.freq_hz)
+                    let v = if b.datron.freq_hz == 0.0 {
+                        dv
+                    } else {
+                        dv.abs()
+                    };
+                    (Some(v), b.datron.freq_hz)
                 } else {
                     (None, 0.0)
                 };
@@ -3944,9 +4410,37 @@ impl Sim5790AState {
                             self.locked = false;
                         } else if tokens[1] == "LOCK" {
                             self.locked = true;
-                        } else if let Ok(v) = tokens[1].trim_end_matches('V').parse::<f64>() {
-                            self.range_val = v;
-                            self.locked = true;
+                        } else {
+                            let val_str = tokens[1];
+                            let parsed_v = if let Some(s) = val_str.strip_suffix("MV") {
+                                s.parse::<f64>().ok().map(|x| x * 1e-3)
+                            } else if let Some(s) = val_str.strip_suffix("UV") {
+                                s.parse::<f64>().ok().map(|x| x * 1e-6)
+                            } else if let Some(s) = val_str.strip_suffix("KV") {
+                                s.parse::<f64>().ok().map(|x| x * 1e3)
+                            } else {
+                                val_str.trim_end_matches('V').parse::<f64>().ok().map(|x| {
+                                    match tokens.get(2).copied() {
+                                        Some("MV") => x * 1e-3,
+                                        Some("UV") => x * 1e-6,
+                                        Some("KV") => x * 1e3,
+                                        _ => x,
+                                    }
+                                })
+                            };
+                            if let Some(v) = parsed_v.filter(|v| v.is_finite() && *v > 0.0) {
+                                const RANGES_5790: [f64; 13] = [
+                                    0.0022, 0.007, 0.022, 0.07, 0.22, 0.7, 2.2, 7.0, 22.0, 70.0,
+                                    220.0, 700.0, 1000.0,
+                                ];
+                                let snapped = RANGES_5790
+                                    .iter()
+                                    .copied()
+                                    .find(|&r| v.abs() <= r * 1.01)
+                                    .unwrap_or(1000.0);
+                                self.range_val = snapped;
+                                self.locked = true;
+                            }
                         }
                     }
                 }
@@ -3991,19 +4485,68 @@ impl Sim5790AState {
                 )),
                 "*OPC?" => self.tx_queue.push_back(SimReply::Message("1".to_string())),
                 "MEAS?" | "VAL?" => {
-                    let v = cal_out.unwrap_or(0.0);
-                    let f = cal_freq;
-                    let st = if cal_out.is_some() { 0 } else { 7 };
+                    const MIN_MEASURABLE_V: f64 = 600e-6;
+                    let (v, f, st) = match cal_out {
+                        None => (0.0, 0.0, 7u8),
+                        Some(v_in) => {
+                            let abs_v = v_in.abs();
+                            if self.input.eq_ignore_ascii_case("WBND") && cal_freq == 0.0 {
+                                // Wideband input is AC-only (10 Hz..30 MHz): DC triggers status 1 (freq underrange)
+                                (0.0, 0.0, 1)
+                            } else if abs_v < MIN_MEASURABLE_V {
+                                // Inputs below the 600 µV thermal RMS floor return status 5 (Value Underrange)
+                                (v_in, cal_freq, 5)
+                            } else if self.locked && abs_v > self.range_val * 1.05 {
+                                (v_in, cal_freq, 6)
+                            } else {
+                                let v_meas = if cal_freq == 0.0 { v_in } else { abs_v };
+                                (v_meas, cal_freq, 0)
+                            }
+                        }
+                    };
                     self.tx_queue
                         .push_back(SimReply::Message(format!("{v:+.6E},{f:+.6E},{st}")));
                 }
                 "TRIG" | "*TRG" => {}
-                "UNCERT?" => self
-                    .tx_queue
-                    .push_back(SimReply::Message("2.4000E+01,PPM,365".to_string())),
-                "CAL_SPEC?" => self
-                    .tx_queue
-                    .push_back(SimReply::Message("2.4000E+01".to_string())),
+                "UNCERT?" => {
+                    // Per Fluke 5790A Remote Programmer's Guide PN 893375: UNCERT? returns 0 on DC (0 Hz)
+                    // and on SHUNT; callers query CAL_SPEC? <input>,<val>,<freq> as fallback.
+                    let uncert_ppm = if cal_freq == 0.0
+                        || self.input.eq_ignore_ascii_case("SHUNT")
+                        || cal_out.map(|v| v.abs() < 600e-6).unwrap_or(true)
+                    {
+                        0.0
+                    } else {
+                        24.0
+                    };
+                    let msg = if uncert_ppm == 0.0 {
+                        "0,PPM,365".to_string()
+                    } else {
+                        format!("{uncert_ppm:.4E},PPM,365")
+                    };
+                    self.tx_queue.push_back(SimReply::Message(msg));
+                }
+                "CAL_SPEC?" => {
+                    let inp = tokens.get(1).copied().unwrap_or("INPUT2");
+                    let val_abs = tokens
+                        .get(2)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(10.0)
+                        .abs();
+                    let freq = tokens
+                        .get(3)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let spec_ppm = if inp == "SHUNT" || val_abs < 600e-6 {
+                        0.0
+                    } else if (0.6..=22.5).contains(&val_abs) && freq <= 20_000.0 {
+                        18.0
+                    } else {
+                        24.0
+                    };
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{spec_ppm:.4E}")));
+                }
                 "REFSET" => self.ref_val = cal_out,
                 "REFCLR" => self.ref_val = None,
                 "DUNIT" => {
@@ -4263,11 +4806,17 @@ mod tests {
         assert_eq!(cal.query("*OPC?", t).unwrap(), "1");
 
         let rpt = cal.query("CAL_RPT? CHECK", t).unwrap();
-        assert!(rpt.contains("A6FJ"));
-        let shift = cal.query("CAL_SHIFT?", t).unwrap();
-        assert!(shift.contains("KV6"));
+        assert!(rpt.contains("FLUKE CORPORATION") && rpt.contains("DC VOLTAGE OUTPUT SHIFTS"));
+        let shift = cal.query("CAL_SHIFT? CHECK, DC11V", t).unwrap();
+        assert!(shift.contains("DC11V,") && shift.contains(",PPM"));
 
         cal.write("CAL_STORE; *WAI", t).unwrap();
+        let rpt_cal = cal.query("CAL_RPT? CAL", t).unwrap();
+        assert!(
+            rpt_cal.contains("EXTERNALLY CALIBRATED INTERNAL REFERENCES")
+                && rpt_cal.contains("6.5 V DC Reference")
+                && rpt_cal.contains("STANDARDS USED")
+        );
         assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
         assert_eq!(cal.query("CAL_DATE? CAL", t).unwrap(), "261203");
         assert_eq!(cal.query("CAL_TEMP? CAL", t).unwrap(), "+23.4");
@@ -4733,10 +5282,121 @@ mod tests {
 
         assert_eq!(cal.query("*TST?", t).unwrap(), "0\n");
         cal.write("CAL_CHK; *WAI", t).unwrap();
-        let shift = cal.query("CAL_SHIFT?", t).unwrap();
+
+        // Bare CAL_SHIFT? without 2 parameters queues Fault 2201 ("Invalid Number Of Parameters")
+        cal.write("CAL_SHIFT?", t).unwrap();
+        assert!(matches!(
+            cal.read_to_eoi(Duration::from_millis(20)),
+            Err(TransportError::Timeout(_))
+        ));
+        cal.clear().unwrap();
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "2201");
+        assert_eq!(
+            cal.query("EXPLAIN? 2201", t).unwrap(),
+            "\"Invalid Number Of Parameters\""
+        );
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "0");
+
+        // Valid 2-parameter CAL_SHIFT? CHECK, <range_or_const> succeeds cleanly
+        let shift = cal.query("CAL_SHIFT? CHECK, KV6", t).unwrap();
         assert!(shift.contains("KV6,+0.340,PPM"), "got {shift}");
         let rpt = cal.query("CAL_RPT? CHECK", t).unwrap();
-        assert!(rpt.contains("KV6") && rpt.contains("SHIFT=+0.34 PPM"));
+        assert!(
+            rpt.contains("S/N 0000100")
+                && rpt.contains("DC VOLTAGE OUTPUT SHIFTS")
+                && rpt.contains("AC VOLTAGE OUTPUT SHIFTS")
+                && rpt.contains("RESISTANCE OUTPUT SHIFTS")
+        );
+    }
+
+    #[test]
+    fn fluke5720a_diag_state_machine_and_5790a_dc_and_underrange() {
+        let t = Duration::from_secs(1);
+        let verify = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let (bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
+
+        // 1. Clean DIAG D5700 steps STATE? through 1,"..." -> 0,"..."
+        assert_eq!(cal.query("DIAGFLT?", t).unwrap(), "ABORT");
+        cal.write("DIAGFLT HALT", t).unwrap();
+        assert_eq!(cal.query("DIAGFLT?", t).unwrap(), "HALT");
+        cal.write("DIAG D5700", t).unwrap();
+        let mut seen_steps = Vec::new();
+        for _ in 0..10 {
+            let st = cal.query("STATE?", t).unwrap();
+            if st.starts_with("0,") {
+                break;
+            }
+            seen_steps.push(st);
+        }
+        assert_eq!(seen_steps.len(), 5);
+        assert!(seen_steps[0].starts_with("1,\"Switching Matrix\""));
+
+        // 2. Fault injection halts at STATE? = 2,"..." until DIAG CONT or DIAG ABORT
+        bench.lock().calibrator.diag_inject_fault_at_step = Some((1, 201));
+        cal.write("DIAG ALL", t).unwrap();
+        assert!(cal.query("STATE?", t).unwrap().starts_with("1,"));
+        let halted = cal.query("STATE?", t).unwrap();
+        assert!(halted.starts_with("2,\"DC Volt Module\""), "got {halted}");
+        // Stays halted at 2 until DIAG CONT or DIAG ABORT
+        assert!(cal.query("STATE?", t).unwrap().starts_with("2,"));
+        assert_eq!(cal.query("FAULT?", t).unwrap(), "201");
+        cal.write("DIAG CONT", t).unwrap();
+        let mut saw_5725 = false;
+        for _ in 0..10 {
+            let st = cal.query("STATE?", t).unwrap();
+            if st.starts_with("14,") || st.starts_with("15,") {
+                saw_5725 = true;
+            }
+            if st.starts_with("0,") {
+                break;
+            }
+        }
+        assert!(saw_5725, "DIAG ALL must include 5725A states 14/15");
+        bench.lock().calibrator.diag_inject_fault_at_step = None;
+
+        // 3. Simulated 5790A handles signed DC (0 Hz), <600 uV status=5, UNCERT?=0 on DC, and CAL_SPEC?
+        let mut m5790 = SimSession::new(
+            "fluke5790a",
+            EndpointConfig::Simulated {
+                profile: "5790A".into(),
+                pad: 6,
+            },
+            verify,
+            bench.clone(),
+            6,
+        );
+        cal.write("OUT -10 V, 0 HZ; OPER", t).unwrap();
+        m5790
+            .write("INPUT INPUT2; RANGE 22 V; EXTRIG ON", t)
+            .unwrap();
+        let meas_dc = m5790.query("MEAS?", t).unwrap();
+        let parts: Vec<&str> = meas_dc.split(',').collect();
+        let v_dc: f64 = parts[0].parse().unwrap();
+        let f_dc: f64 = parts[1].parse().unwrap();
+        assert!(
+            (v_dc - (-10.0)).abs() < 1e-2,
+            "expected -10V DC, got {v_dc}"
+        );
+        assert_eq!(f_dc, 0.0);
+        assert_eq!(parts[2], "0");
+        assert_eq!(m5790.query("UNCERT?", t).unwrap(), "0,PPM,365");
+        let spec_dc: f64 = m5790
+            .query("CAL_SPEC? INPUT2,10.0,0.0", t)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(spec_dc > 0.0);
+
+        // Near-zero 0 V DC (< 600 uV floor) returns status 5 (Value Underrange)
+        cal.write("OUT 0 V, 0 HZ; OPER", t).unwrap();
+        m5790.write("INPUT INPUT2; RANGE 2.2 MV", t).unwrap();
+        let meas_zero = m5790.query("MEAS?", t).unwrap();
+        assert!(
+            meas_zero.ends_with(",5"),
+            "expected status 5, got {meas_zero}"
+        );
     }
 
     #[test]

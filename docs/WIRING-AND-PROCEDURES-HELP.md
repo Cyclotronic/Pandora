@@ -63,14 +63,16 @@ on the 3458A set to `FRONT`):
 
 ### Phase 2: External artifact calibration (`10 V`, `10 kΩ`, `1 Ω`)
 
-1. `+10 V` DC (`Fluke 732B` normal polarity): leave `MFC OUTPUT HI` and `OUTPUT
-   LO` **OPEN** (disconnected) per Service Manual Rev. 2 Fig. 7-3. Connect
-   low-thermal tellurium-copper spade leads from `732B +10 V` to `MFC SENSE HI`,
-   `732B LO` to `MFC SENSE LO`, and `732B GUARD/CHASSIS` to `MFC V-GUARD`, then
-   wait at least 2 minutes for thermal EMF decay.
-2. `-10 V` DC (`Fluke 732B` reversed polarity): keep `MFC OUTPUT HI` and
-   `OUTPUT LO` open, reverse polarity at the `732B` binding posts, and wait at
-   least 2 minutes for thermal EMFs to stabilize.
+1. `+10 V` DC (`Fluke 732B` normal polarity): leave `MFC SENSE HI` and `SENSE
+   LO` **OPEN** (disconnected) per Series II Operators Manual Ch. 7 Fig. 7-3.
+   Connect low-thermal tellurium-copper spade leads from `732B +10V HI` to
+   `MFC OUTPUT HI`, `732B 10V COM (LO)` to `MFC OUTPUT LO`, and `732B GUARD` to
+   `MFC V-GUARD`, then wait at least 2 minutes for thermal EMF decay.
+2. `-10 V` DC (`Fluke 732B` reversed polarity): keep `MFC SENSE HI` and `SENSE
+   LO` open, swap the `+10V` and `COM` wires at the calibrator `OUTPUT HI /
+   OUTPUT LO` binding posts (`732B +10V HI` to `MFC OUTPUT LO`, `732B 10V COM
+   (LO)` to `MFC OUTPUT HI`, `732B GUARD` to `MFC V-GUARD`), and wait at least
+   2 minutes for thermal EMFs to stabilize.
 3. `10 kΩ` and `1 Ω` 4-wire standards (`Fluke 742A-10k` and `742A-1`): connect
    `MFC OUTPUT HI/LO` to the standard's outer current posts (`I+` / `I-`), `MFC
    SENSE HI/LO` to the inner potential posts (`V+` / `V-`), and `MFC V-GUARD` to

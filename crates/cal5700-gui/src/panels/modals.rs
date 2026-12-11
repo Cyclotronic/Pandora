@@ -10,8 +10,8 @@ use cal5700_core::{
     GateDecision, OperatorGate, WiringGroup,
 };
 use eframe::egui::{
-    self, epaint::CubicBezierShape, Align2, Color32, CornerRadius, FontId, Frame, Margin, Order,
-    Pos2, Rect, RichText, Stroke, StrokeKind,
+    self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Order, Pos2, Rect, RichText,
+    Stroke, StrokeKind,
 };
 
 pub struct Modals;
@@ -93,49 +93,123 @@ fn draw_binding_post_below(painter: &egui::Painter, pos: Pos2, ring_col: Color32
     );
 }
 
-fn draw_lead_curve(painter: &egui::Painter, p0: Pos2, p3: Pos2, col: Color32) {
-    let dx = ((p3.x - p0.x).abs() * 0.44).max(36.0);
-    let p1 = Pos2::new(p0.x + dx, p0.y);
-    let p2 = Pos2::new(p3.x - dx, p3.y);
-    painter.add(CubicBezierShape::from_points_stroke(
-        [p0, p1, p2, p3],
-        false,
-        Color32::TRANSPARENT,
+/// Uniform orthogonal rounded-corner schematic wire router.
+/// Every 90-degree elbow is rounded with a smooth quarter-circle arc (7 points)
+/// and stroked with a dark halo under the colored core.
+fn draw_schematic_lead(painter: &egui::Painter, points: &[Pos2], corner_radius: f32, col: Color32) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut routed = Vec::with_capacity(points.len() * 7);
+    routed.push(points[0]);
+
+    for i in 1..points.len() - 1 {
+        let prev = points[i - 1];
+        let curr = points[i];
+        let next = points[i + 1];
+
+        let v1 = curr - prev;
+        let v2 = next - curr;
+        let len1 = v1.length();
+        let len2 = v2.length();
+        if len1 < 0.5 || len2 < 0.5 {
+            continue;
+        }
+        let u1 = v1 / len1;
+        let u2 = v2 / len2;
+
+        // Collinear segments need no corner arc.
+        if u1.dot(u2).abs() > 0.999 {
+            routed.push(curr);
+            continue;
+        }
+
+        let r = corner_radius.min(len1 * 0.45).min(len2 * 0.45);
+        if r < 1.0 {
+            routed.push(curr);
+            continue;
+        }
+
+        let p_start = curr - u1 * r;
+        let p_end = curr + u2 * r;
+        const ARC_STEPS: usize = 6;
+        if u1.dot(u2).abs() < 0.05 {
+            // Exact quarter-circle arc for orthogonal 90-degree elbows.
+            let center = p_start + u2 * r;
+            let va = p_start - center;
+            let vb = p_end - center;
+            for step in 0..=ARC_STEPS {
+                let angle = (step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
+                routed.push(center + va * angle.cos() + vb * angle.sin());
+            }
+        } else {
+            for step in 0..=ARC_STEPS {
+                let t = step as f32 / ARC_STEPS as f32;
+                let omt = 1.0 - t;
+                routed.push(Pos2::new(
+                    omt * omt * p_start.x + 2.0 * omt * t * curr.x + t * t * p_end.x,
+                    omt * omt * p_start.y + 2.0 * omt * t * curr.y + t * t * p_end.y,
+                ));
+            }
+        }
+    }
+
+    routed.push(points[points.len() - 1]);
+
+    painter.add(egui::Shape::line(
+        routed.clone(),
         Stroke::new(5.0_f32, Color32::from_rgb(15, 23, 36)),
     ));
-    painter.add(CubicBezierShape::from_points_stroke(
-        [p0, p1, p2, p3],
-        false,
-        Color32::TRANSPARENT,
-        Stroke::new(2.8_f32, col),
-    ));
+    painter.add(egui::Shape::line(routed, Stroke::new(2.8_f32, col)));
 }
 
-/// A lead from a bottom-row calibrator post (AUX, V-GUARD) leaves through a lane above that row, so
-/// it never crosses another jack and reads as connected to it.
+/// Routes a wire from `from` to `to` through a dedicated vertical channel `channel_x`
+/// using uniform rounded 90-degree elbows.
+fn draw_lead_channel(painter: &egui::Painter, from: Pos2, to: Pos2, channel_x: f32, col: Color32) {
+    if (from.y - to.y).abs() < 1.0 {
+        draw_schematic_lead(painter, &[from, to], 9.0, col);
+    } else {
+        draw_schematic_lead(
+            painter,
+            &[
+                from,
+                Pos2::new(channel_x, from.y),
+                Pos2::new(channel_x, to.y),
+                to,
+            ],
+            9.0,
+            col,
+        );
+    }
+}
+
+/// A lead from a bottom-row calibrator post (AUX, V-GUARD, GND) leaves vertically into a
+/// horizontal corridor above that row, then turns into `channel_x` to reach `to` with
+/// uniform rounded 90-degree elbows.
 fn draw_row3_lead(
     painter: &egui::Painter,
     from: Pos2,
     to: Pos2,
     col: Color32,
     lane_rise: f32,
-    box_right: f32,
+    channel_x: f32,
 ) {
     let lane = from.y - lane_rise;
-    let exit = Pos2::new(box_right + 4.0, lane);
-    let mut run = vec![from, Pos2::new(from.x + 14.0, lane), exit];
-    // A target just past the box has no room for a curve.
-    let short = to.x - exit.x < 72.0;
-    if short {
-        run.push(to);
-    }
-    painter.add(egui::Shape::line(
-        run.clone(),
-        Stroke::new(5.0_f32, Color32::from_rgb(15, 23, 36)),
-    ));
-    painter.add(egui::Shape::line(run, Stroke::new(2.8_f32, col)));
-    if !short {
-        draw_lead_curve(painter, exit, to, col);
+    if (lane - to.y).abs() < 1.0 {
+        draw_schematic_lead(painter, &[from, Pos2::new(from.x, lane), to], 9.0, col);
+    } else {
+        draw_schematic_lead(
+            painter,
+            &[
+                from,
+                Pos2::new(from.x, lane),
+                Pos2::new(channel_x, lane),
+                Pos2::new(channel_x, to.y),
+                to,
+            ],
+            9.0,
+            col,
+        );
     }
 }
 
@@ -357,10 +431,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             WiringGroup::OpenTerminals => ("", ""),
             WiringGroup::Artifact10V {
                 reversed_polarity: false,
-            } => ("FLUKE 732B / 732C 10 V", "SENSE ONLY • OUTPUT OPEN"),
+            } => ("FLUKE 732B / 732C 10 V", "OUTPUT ONLY • SENSE OPEN"),
             WiringGroup::Artifact10V {
                 reversed_polarity: true,
-            } => ("FLUKE 732B / 732C 10 V", "REV -10 V • SENSE ONLY"),
+            } => ("FLUKE 732B / 732C 10 V", "REV -10 V • SWAP AT OUTPUT"),
             WiringGroup::ArtifactResistance4W { nominal_ohms } => (
                 if nominal_ohms >= 1000 {
                     "FLUKE 742A-10k STD"
@@ -384,7 +458,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             } => ("HP 3458A FRONT", "MFC AUX -> 3458A AMPS (1A)"),
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: Some(_),
-            } => ("HP 3458A FRONT (DCV/ACV)", "4-TERMINAL EXT SHUNT"),
+            } => ("HP 3458A FRONT (DCV/ACV)", "4-WIRE EXT SHUNT"),
             WiringGroup::DmmPentahose5Wire => ("HP 3458A FRONT", "5-WIRE HARNESS (AUX -> I)"),
             WiringGroup::DmmHexahose6Wire => ("HP 3458A FRONT", "6-WIRE GUARDED HARNESS"),
             WiringGroup::Extended752ADivider {
@@ -417,30 +491,41 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             Color32::from_rgb(163, 174, 191),
         );
 
+        let gap_w = right_box.left() - left_box.right();
+        let gap_c1 = left_box.right() + gap_w * 0.30;
+        let gap_c2 = left_box.right() + gap_w * 0.50;
+        let gap_c3 = left_box.right() + gap_w * 0.70;
+
         match group {
             WiringGroup::Artifact10V { reversed_polarity } => {
-                // SM Rev 2 Fig. 7-3: 732B connects ONLY to SENSE HI/LO + V-GUARD; OUTPUT HI/LO stay OPEN!
-                act_sns_hi = true;
-                act_sns_lo = true;
+                // Series II Operators Manual Ch. 7 Fig. 7-3:
+                // 732B connects to OUTPUT HI/LO + V-GUARD; SENSE HI/LO stay OPEN.
+                // For -10 V, swap +10V HI and 10V COM (LO) at the calibrator OUTPUT HI/LO posts.
+                act_out_hi = true;
+                act_out_lo = true;
                 act_guard = true;
                 let r_hi = Pos2::new(rx, ry(0) + 12.0);
                 let r_lo = Pos2::new(rx, ry(1) + 22.0);
                 let r_grd = Pos2::new(rx, ry(3) + 16.0);
                 if !reversed_polarity {
-                    draw_lead_curve(&painter, l_sns_hi, r_hi, col_shi);
-                    draw_lead_curve(&painter, l_sns_lo, r_lo, col_slo);
+                    draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                    draw_lead_channel(&painter, l_out_lo, r_lo, gap_c2, col_lo);
                 } else {
-                    draw_lead_curve(&painter, l_sns_hi, r_lo, col_shi);
-                    draw_lead_curve(&painter, l_sns_lo, r_hi, col_slo);
+                    draw_lead_channel(&painter, l_out_hi, r_lo, gap_c1, col_lo);
+                    draw_lead_channel(&painter, l_out_lo, r_hi, gap_c2, col_hi);
                 }
-                draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, left_box.right());
-                draw_binding_post(&painter, r_hi, col_hi, "+10 V HI", false);
-                draw_binding_post(&painter, r_lo, col_lo, "10 V LO", false);
-                draw_binding_post(&painter, r_grd, col_grd, "GUARD / CHASSIS", false);
+                draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, gap_c3);
+                draw_binding_post(&painter, r_hi, col_hi, "+10V HI", false);
+                draw_binding_post(&painter, r_lo, col_lo, "10V COM (LO)", false);
+                draw_binding_post(&painter, r_grd, col_grd, "GUARD", false);
                 painter.text(
                     Pos2::new(right_box.left() + 12.0, right_box.bottom() - 18.0),
                     Align2::LEFT_CENTER,
-                    "Leave 57xx OUTPUT HI/LO OPEN!",
+                    if reversed_polarity {
+                        "Swap at OUTPUT HI/LO • SENSE OPEN!"
+                    } else {
+                        "Leave 57xx SENSE HI/LO OPEN!"
+                    },
                     FontId::monospace(12.0),
                     Color32::from_rgb(251, 191, 36),
                 );
@@ -457,15 +542,15 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 let r_im = Pos2::new(rx, ry(2) - 4.0);
                 let r_vm = Pos2::new(rx, ry(3) - 4.0);
                 let r_case = Pos2::new(rx, ry(4) - 4.0);
-                draw_lead_curve(&painter, l_out_hi, r_ip, col_hi);
-                draw_lead_curve(&painter, l_sns_hi, r_vp, col_shi);
-                draw_lead_curve(&painter, l_sns_lo, r_vm, col_slo);
-                draw_lead_curve(&painter, l_out_lo, r_im, col_lo);
-                draw_row3_lead(&painter, l_guard, r_case, col_grd, 14.0, left_box.right());
+                draw_lead_channel(&painter, l_out_hi, r_ip, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_sns_hi, r_vp, gap_c2, col_shi);
+                draw_lead_channel(&painter, l_out_lo, r_im, gap_c1 + 14.0, col_lo);
+                draw_lead_channel(&painter, l_sns_lo, r_vm, gap_c2 + 14.0, col_slo);
+                draw_row3_lead(&painter, l_guard, r_case, col_grd, 14.0, gap_c3);
                 draw_binding_post(&painter, r_ip, col_hi, "I+ (Current HI)", false);
                 draw_binding_post(&painter, r_vp, col_shi, "V+ (Sense HI)", false);
-                draw_binding_post(&painter, r_vm, col_slo, "V- (Sense LO)", false);
                 draw_binding_post(&painter, r_im, col_lo, "I- (Current LO)", false);
+                draw_binding_post(&painter, r_vm, col_slo, "V- (Sense LO)", false);
                 draw_binding_post(&painter, r_case, col_grd, "CASE / GUARD", false);
             }
             WiringGroup::DmmVoltageLeads => {
@@ -494,7 +579,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(shield_rect.left() + 8.0, shield_rect.bottom() - 4.0),
                     col_grd,
                     14.0,
-                    left_box.right(),
+                    left_box.right() + 10.0,
                 );
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 36.0),
@@ -514,12 +599,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(
                     &painter,
                     Pos2::new(shield_rect.right() - 8.0, shield_rect.bottom() - 4.0),
                     r_grd,
+                    right_box.left() - 14.0,
                     col_grd,
                 );
                 draw_dmm_3458a_posts(
@@ -534,8 +620,8 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
@@ -584,7 +670,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(sh_out.left() + 6.0, sh_out.bottom() - 3.0),
                     col_grd,
                     14.0,
-                    left_box.right(),
+                    left_box.right() + 8.0,
                 );
                 draw_row3_lead(
                     &painter,
@@ -592,7 +678,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(sh_sns.left() + 6.0, sh_sns.bottom() - 3.0),
                     col_grd,
                     14.0,
-                    left_box.right(),
+                    left_box.right() + 14.0,
                 );
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 20.0),
@@ -606,14 +692,15 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
                     false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
-                draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
-                draw_lead_curve(
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_sns_hi, r_shi, gap_c2, col_shi);
+                draw_lead_channel(&painter, l_sns_lo, r_slo, gap_c2, col_slo);
+                draw_lead_channel(
                     &painter,
                     Pos2::new(sh_out.right() - 6.0, sh_out.bottom() - 3.0),
                     r_grd,
+                    right_box.left() - 14.0,
                     col_grd,
                 );
                 draw_dmm_3458a_posts(
@@ -651,9 +738,9 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, left_box.right());
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, gap_c2);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
@@ -668,8 +755,8 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
                     false, false,
                 );
-                draw_row3_lead(&painter, l_aux_i, r_amps, col_aux, 28.0, left_box.right());
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
+                draw_row3_lead(&painter, l_aux_i, r_amps, col_aux, 28.0, gap_c2);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
                     false, false,
@@ -707,13 +794,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, dmm_grd, col_shi, col_slo, col_aux,
                     is_hex, false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
-                draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
-                draw_row3_lead(&painter, l_aux_i, r_amps, col_aux, 28.0, left_box.right());
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_sns_hi, r_shi, gap_c2, col_shi);
+                draw_lead_channel(&painter, l_sns_lo, r_slo, gap_c2, col_slo);
+                draw_row3_lead(&painter, l_aux_i, r_amps, col_aux, 28.0, gap_c1);
                 if is_hex {
-                    draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, left_box.right());
+                    draw_row3_lead(&painter, l_guard, r_grd, col_grd, 14.0, gap_c3);
                 }
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, dmm_grd, col_shi, col_slo, col_aux,
@@ -727,54 +814,56 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 act_out_lo = true;
                 let mid = rect.center();
                 let shunt_rect =
-                    Rect::from_center_size(mid + egui::vec2(0.0, 8.0), egui::vec2(92.0, 54.0));
+                    Rect::from_center_size(mid + egui::vec2(0.0, 10.0), egui::vec2(118.0, 104.0));
+                let s_ip = Pos2::new(shunt_rect.left() + 10.0, shunt_rect.top() + 54.0);
+                let s_im = Pos2::new(shunt_rect.left() + 10.0, shunt_rect.top() + 86.0);
+                let s_vp = Pos2::new(shunt_rect.right() - 10.0, shunt_rect.top() + 54.0);
+                let s_vm = Pos2::new(shunt_rect.right() - 10.0, shunt_rect.top() + 86.0);
+                let ch_left_1 = left_box.right() + (shunt_rect.left() - left_box.right()) * 0.40;
+                let ch_left_2 = left_box.right() + (shunt_rect.left() - left_box.right()) * 0.70;
+                let ch_right_1 =
+                    shunt_rect.right() + (right_box.left() - shunt_rect.right()) * 0.35;
+                let ch_right_2 =
+                    shunt_rect.right() + (right_box.left() - shunt_rect.right()) * 0.65;
+
                 let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
                 );
-                draw_row3_lead(
-                    &painter,
-                    l_aux_i,
-                    Pos2::new(shunt_rect.left(), shunt_rect.top() + 14.0),
-                    col_aux,
-                    28.0,
-                    left_box.right(),
-                );
-                // Level over each column of jacks, bending only in the gap, so no label is crossed.
-                let lead_via = |from: Pos2, bend_from: Pos2, bend_to: Pos2, to: Pos2, col| {
-                    painter.line_segment([from, bend_from], Stroke::new(2.8_f32, col));
-                    draw_lead_curve(&painter, bend_from, bend_to, col);
-                    painter.line_segment([bend_to, to], Stroke::new(2.8_f32, col));
-                };
-                let out_lo_exit = Pos2::new(left_box.right(), l_out_lo.y);
-                let shunt_in = Pos2::new(shunt_rect.left(), shunt_rect.bottom() - 14.0);
-                lead_via(l_out_lo, out_lo_exit, shunt_in, shunt_in, col_lo);
-                for (y, post, col) in [
-                    (shunt_rect.top() + 14.0, r_hi, col_hi),
-                    (shunt_rect.bottom() - 14.0, r_lo, col_lo),
-                ] {
-                    let tap = Pos2::new(shunt_rect.right(), y);
-                    let entry = Pos2::new(right_box.left(), post.y);
-                    lead_via(tap, tap, entry, post, col);
-                }
+                draw_row3_lead(&painter, l_aux_i, s_ip, col_aux, 28.0, ch_left_1);
+                draw_lead_channel(&painter, l_out_lo, s_im, ch_left_2, col_lo);
+                draw_lead_channel(&painter, s_vp, r_hi, ch_right_1, col_hi);
+                draw_lead_channel(&painter, s_vm, r_lo, ch_right_2, col_lo);
+
                 painter.rect_filled(
                     shunt_rect,
-                    CornerRadius::same(5),
+                    CornerRadius::same(6),
                     Color32::from_rgb(30, 41, 59),
                 );
                 painter.rect_stroke(
                     shunt_rect,
-                    CornerRadius::same(5),
+                    CornerRadius::same(6),
                     Stroke::new(1.2_f32, col_aux),
                     StrokeKind::Inside,
                 );
                 painter.text(
-                    shunt_rect.center(),
+                    Pos2::new(shunt_rect.center().x, shunt_rect.top() + 14.0),
                     Align2::CENTER_CENTER,
-                    format!("4T SHUNT\n{ohms} Ω"),
-                    FontId::monospace(12.0),
+                    "4-WIRE SHUNT",
+                    FontId::monospace(11.5),
                     col_aux,
                 );
+                painter.text(
+                    Pos2::new(shunt_rect.center().x, shunt_rect.top() + 29.0),
+                    Align2::CENTER_CENTER,
+                    format!("{ohms} Ω"),
+                    FontId::monospace(11.5),
+                    Color32::from_rgb(226, 232, 240),
+                );
+                draw_binding_post(&painter, s_ip, col_aux, "I+", false);
+                draw_binding_post(&painter, s_im, col_lo, "I-", false);
+                draw_binding_post(&painter, s_vp, col_hi, "V+", true);
+                draw_binding_post(&painter, s_vm, col_lo, "V-", true);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
@@ -787,20 +876,29 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 let mid = rect.center();
                 let div_rect =
                     Rect::from_center_size(mid + egui::vec2(0.0, 8.0), egui::vec2(98.0, 62.0));
+                let ch_left_1 = left_box.right() + (div_rect.left() - left_box.right()) * 0.30;
+                let ch_left_2 = left_box.right() + (div_rect.left() - left_box.right()) * 0.55;
+                let ch_left_3 = left_box.right() + (div_rect.left() - left_box.right()) * 0.80;
+                let ch_right_1 = div_rect.right() + (right_box.left() - div_rect.right()) * 0.28;
+                let ch_right_2 = div_rect.right() + (right_box.left() - div_rect.right()) * 0.54;
+                let ch_right_3 = div_rect.right() + (right_box.left() - div_rect.right()) * 0.80;
+
                 let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
                     &painter, right_box, col_shi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
                 );
-                draw_lead_curve(
+                draw_lead_channel(
                     &painter,
                     l_out_hi,
                     Pos2::new(div_rect.left(), div_rect.top() + 14.0),
+                    ch_left_1,
                     col_hi,
                 );
-                draw_lead_curve(
+                draw_lead_channel(
                     &painter,
                     l_out_lo,
                     Pos2::new(div_rect.left(), div_rect.bottom() - 22.0),
+                    ch_left_2,
                     col_lo,
                 );
                 draw_row3_lead(
@@ -809,24 +907,27 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     Pos2::new(div_rect.left(), div_rect.bottom() - 8.0),
                     col_grd,
                     14.0,
-                    left_box.right(),
+                    ch_left_3,
                 );
-                draw_lead_curve(
+                draw_lead_channel(
                     &painter,
                     Pos2::new(div_rect.right(), div_rect.top() + 14.0),
                     r_hi,
+                    ch_right_1,
                     col_shi,
                 );
-                draw_lead_curve(
+                draw_lead_channel(
                     &painter,
                     Pos2::new(div_rect.right(), div_rect.bottom() - 22.0),
                     r_lo,
+                    ch_right_2,
                     col_lo,
                 );
-                draw_lead_curve(
+                draw_lead_channel(
                     &painter,
                     Pos2::new(div_rect.right(), div_rect.bottom() - 8.0),
                     r_grd,
+                    ch_right_3,
                     col_grd,
                 );
                 painter.rect_filled(
@@ -894,8 +995,8 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                         caption_font.clone(),
                         col_slo,
                     );
-                    draw_lead_curve(&painter, l_out_hi, p_inp1_hi, col_hi);
-                    draw_lead_curve(&painter, l_out_lo, p_inp1_lo, col_lo);
+                    draw_lead_channel(&painter, l_out_hi, p_inp1_hi, gap_c1, col_hi);
+                    draw_lead_channel(&painter, l_out_lo, p_inp1_lo, gap_c2, col_lo);
                 } else {
                     painter.text(
                         Pos2::new(rect.center().x, rect.bottom() - 20.0),
@@ -904,10 +1005,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                         caption_font.clone(),
                         col_shi,
                     );
-                    draw_lead_curve(&painter, l_out_hi, p_inp2_hi, col_hi);
-                    draw_lead_curve(&painter, l_out_lo, p_inp2_lo, col_lo);
+                    draw_lead_channel(&painter, l_out_hi, p_inp2_hi, gap_c1, col_hi);
+                    draw_lead_channel(&painter, l_out_lo, p_inp2_lo, gap_c2, col_lo);
                 }
-                draw_lead_curve(&painter, l_gnd, p_grd, col_grd);
+                draw_row3_lead(&painter, l_gnd, p_grd, col_grd, 14.0, gap_c3);
 
                 draw_binding_post(
                     &painter,
@@ -970,10 +1071,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     false,
                     rear_terminals,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_grd);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_grd);
-                draw_lead_curve(&painter, l_sns_hi, r_shi, col_grd);
-                draw_lead_curve(&painter, l_sns_lo, r_slo, col_grd);
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_grd);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_grd);
+                draw_lead_channel(&painter, l_sns_hi, r_shi, gap_c2, col_grd);
+                draw_lead_channel(&painter, l_sns_lo, r_slo, gap_c2, col_grd);
                 draw_dmm_3458a_posts(
                     &painter,
                     right_box,
@@ -992,9 +1093,9 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_guard, r_grd, col_grd);
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_guard, r_grd, gap_c2, col_grd);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, true,
                     false,
@@ -1005,11 +1106,11 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
                     false,
                 );
-                draw_lead_curve(&painter, l_out_hi, r_hi, col_hi);
-                draw_lead_curve(&painter, l_out_lo, r_lo, col_lo);
-                draw_lead_curve(&painter, l_sns_hi, r_shi, col_shi);
-                draw_lead_curve(&painter, l_sns_lo, r_slo, col_slo);
-                draw_lead_curve(&painter, l_guard, r_grd, col_grd);
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_sns_hi, r_shi, gap_c2, col_shi);
+                draw_lead_channel(&painter, l_sns_lo, r_slo, gap_c2, col_slo);
+                draw_lead_channel(&painter, l_guard, r_grd, gap_c3, col_grd);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
                     false,
@@ -1426,7 +1527,7 @@ impl Modals {
                                 for line in [
                                     "• FLUKE 5725A AMPLIFIER: Selects CUR_POST IB5725 and confirms CUR_POST? readback before energized current steps (5725A Instruction Manual Sec. 2, 3, 5).",
                                     "• FLUKE 5790A AC STANDARD: Locks RANGE 1000; EXTGUARD OFF immediately on connect, run completion, and local release to protect the thermal sensor; sends *IDN? and *OPT? as sole IAD queries; refreshes EXTGUARD OFF; EXTGUARD ON above 220 V; reads UNCERT? and AC frequency.",
-                                    "• FLUKE 752A / 732B / 742A / A40B: Complete 752A bridge balance before 10:1 (100 V) and 100:1 (1000 V) DCV division; leave 57xx OUTPUT HI/LO open on 732B 10 V CAL_REF (SENSE + V-GUARD only); use 4W Kelvin + case guard on 742A; match A40B shunt to current/frequency.",
+                                    "• FLUKE 752A / 732B / 742A / A40B: Complete 752A bridge balance before 10:1 (100 V) and 100:1 (1000 V) DCV division; connect 732B +10V HI and 10V COM (LO) to 57xx OUTPUT HI/LO + V-GUARD (SENSE HI/LO open) and swap at OUTPUT HI/LO for -10 V; use 4W Kelvin + case guard on 742A; match A40B 4-wire shunt to current/frequency.",
                                     "• SANDIA SUNCAL (suncalf CLI): Exports YAML with explicit signed scientific exponents and separated Type A + u_ref Type B terms, and invokes the unmodified external 'suncalf' CLI (PDF with Pandoc+LaTeX, or portable HTML).",
                                 ] {
                                     ui.label(RichText::new(line).size(12.8).color(pal.text_primary));
@@ -1503,8 +1604,8 @@ impl Modals {
                             },
                             &[
                                 "1. ABOVE 1.05 A (2.2 A / 5725A 11 A): Exceeds the HP 3458A 1 A fused input.",
-                                "2. Route 57xx current output (AUX or 5725A + OUTPUT LO) through an external 4-terminal current shunt (e.g. Fluke A40B / Guildline 7320).",
-                                "3. Connect the shunt potential sense terminals to 3458A Front INPUT HI/LO (unplug 3458A SENSE HI/LO).",
+                                "2. Route 57xx current output (AUX or 5725A + OUTPUT LO) through an external 4-wire shunt (e.g. Fluke A40B / Guildline 7320) via its I+ and I- current terminals.",
+                                "3. Connect the shunt V+ and V- Kelvin sense terminals to 3458A Front INPUT HI/LO (unplug 3458A SENSE HI/LO).",
                             ],
                         ),
                         7 => (
@@ -1528,9 +1629,9 @@ impl Modals {
                                 reversed_polarity: false,
                             },
                             &[
-                                "1. SM REV 2 FIG. 7-3 (SENSE ONLY): Leave 5700/5720A OUTPUT HI and OUTPUT LO OPEN (disconnected)!",
-                                "2. Connect Fluke 732B/732C +10 V -> 57xx SENSE HI, 732B LO -> 57xx SENSE LO, and 732B GUARD/CHASSIS -> 57xx V-GUARD via tellurium-copper spade leads.",
-                                "3. Allow >= 2 minutes thermal EMF settling after handling binding posts (and again after reversing polarity for -10 V).",
+                                "1. SERIES II OM FIG. 7-3 (OUTPUT + GUARD, SENSE OPEN): Leave 5700/5720A SENSE HI and SENSE LO OPEN (disconnected)!",
+                                "2. Connect Fluke 732B/732C +10V HI -> 57xx OUTPUT HI, 10V COM (LO) -> 57xx OUTPUT LO, and 732B GUARD -> 57xx V-GUARD via tellurium-copper spade leads. For -10 V, swap the +10V and COM wires at the calibrator OUTPUT HI/LO binding posts.",
+                                "3. Allow >= 2 minutes thermal EMF settling after handling binding posts (and again after swapping polarity for -10 V).",
                             ],
                         ),
                         10 => (
@@ -2071,6 +2172,85 @@ impl Modals {
                         )
                         .fill(pal.hv_danger)
                         .min_size(egui::vec2(120.0, 40.0));
+                        if ui.add(abort_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::AbortToStandby,
+                            });
+                            app.pending_gate = None;
+                        }
+                    });
+                }
+                OperatorGate::DiagnosticFaultHalt { substate, faults } => {
+                    draw_pill(
+                        ui,
+                        "SELF-DIAGNOSTIC FAULT HALT (DIAGFLT HALT)",
+                        Color32::WHITE,
+                        pal.hv_danger,
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Calibrator Halted on Self-Diagnostic Fault")
+                            .strong()
+                            .size(18.0),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Active diagnostic substate: {substate}. Choose whether to continue remaining self-test steps (DIAG CONT) or abort to STANDBY (DIAG ABORT)."
+                        ))
+                        .color(pal.text_secondary),
+                    );
+                    ui.add_space(8.0);
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    if faults.is_empty() {
+                                        ui.label(
+                                            RichText::new("STATE? = 2 (Halted on fault; fault queue drained)")
+                                                .monospace()
+                                                .size(12.5),
+                                        );
+                                    } else {
+                                        for (code, desc) in faults {
+                                            ui.label(
+                                                RichText::new(format!("Fault {code}: {desc}"))
+                                                    .monospace()
+                                                    .size(12.5)
+                                                    .color(pal.hv_danger),
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        let cont_btn = egui::Button::new(
+                            RichText::new("Continue Diagnostics (DIAG CONT)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.good)
+                        .min_size(egui::vec2(260.0, 40.0));
+                        if ui.add(cont_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::Proceed,
+                            });
+                            app.pending_gate = None;
+                        }
+                        let abort_btn = egui::Button::new(
+                            RichText::new("Abort Diagnostics (DIAG ABORT)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.hv_danger)
+                        .min_size(egui::vec2(230.0, 40.0));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,

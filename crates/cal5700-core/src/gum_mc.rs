@@ -1,4 +1,4 @@
-use crate::protocol::{LinearityPointRecord, RangePointResult};
+use crate::protocol::{LinearityPointRecord, LiveSampleEvent, RangePointResult};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -120,6 +120,105 @@ fn student_t_two_sided_k(confidence: f64, eff_df: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
+/// Computes a live streaming `GumMcDistribution` from incoming `LiveSampleEvent` samples
+/// while a point burst is actively collecting.
+pub fn compute_live_samples_gum_mc(
+    samples: &[LiveSampleEvent],
+    in_ppm: bool,
+    unit_hint: &str,
+    zero_ref_scale: Option<f64>,
+    ref_uncert_ppm: Option<f64>,
+) -> Option<GumMcDistribution> {
+    if samples.is_empty() {
+        return None;
+    }
+    let has_post = samples
+        .iter()
+        .any(|s| s.stage == crate::protocol::SampleStage::Post);
+    let has_pre = samples
+        .iter()
+        .any(|s| s.stage == crate::protocol::SampleStage::Pre);
+    let active_samples: Vec<&LiveSampleEvent> = if has_post {
+        samples
+            .iter()
+            .filter(|s| s.stage == crate::protocol::SampleStage::Post)
+            .collect()
+    } else if has_pre {
+        samples
+            .iter()
+            .filter(|s| s.stage == crate::protocol::SampleStage::Pre)
+            .collect()
+    } else {
+        samples.iter().collect()
+    };
+    let last = *active_samples.last()?;
+    let raw_readings: Vec<f64> = active_samples.iter().map(|s| s.raw_reading).collect();
+    if raw_readings.is_empty() {
+        return None;
+    }
+
+    let unit = if !unit_hint.trim().is_empty() {
+        unit_hint.trim().to_string()
+    } else {
+        match last.function.trim().to_ascii_uppercase().as_str() {
+            "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W" => "OHM".to_string(),
+            "DCI" | "ACI" => "A".to_string(),
+            _ => "V".to_string(),
+        }
+    };
+
+    let pre_stats = crate::SampleBurstStats::compute_with_discard_and_scale(
+        last.nominal,
+        zero_ref_scale,
+        raw_readings,
+        0,
+        ref_uncert_ppm,
+    );
+    let pct_pre = if last.spec_ppm.abs() > 1e-12 {
+        (pre_stats.mean_ppm / last.spec_ppm.abs()) * 100.0
+    } else {
+        0.0
+    };
+    let tmp_pt = RangePointResult {
+        index: 0,
+        completed_at: chrono::Utc::now(),
+        phase: crate::CalibrationPhase::PerformanceVerification,
+        function: last.function.clone(),
+        range_token: String::new(),
+        point_label: last.point_label.clone(),
+        nominal_setpoint: Some(last.nominal),
+        nominal: last.nominal,
+        unit,
+        freq_hz: last.measured_freq_hz.unwrap_or(0.0),
+        spec_ppm: last.spec_ppm,
+        ref_uncert_ppm,
+        tur: last.tur,
+        pre_stats,
+        post_stats: None,
+        applied_adjustment: None,
+        pre_grade: crate::SpecGrade::from_pct_of_spec(pct_pre),
+        post_grade: None,
+        pct_of_spec_pre: pct_pre,
+        pct_of_spec_post: None,
+        notes: String::new(),
+        spec_source: String::new(),
+        skipped_reason: None,
+        env_temp_c: last.env_temp_c,
+        env_rh_pct: last.env_rh_pct,
+        env_pressure_hpa: last.env_pressure_hpa,
+        env_temp_std_c: None,
+        env_rh_std_pct: None,
+        env_pressure_std_hpa: None,
+        env_sample_count: 0,
+        env_temp_samples_c: Vec::new(),
+        env_rh_samples_pct: Vec::new(),
+        env_pressure_samples_hpa: Vec::new(),
+        measured_freq_hz: last.measured_freq_hz,
+    };
+
+    Some(compute_point_gum_mc(&tmp_pt, false, in_ppm, 0))
+}
+
 pub fn compute_point_gum_mc(
     point: &RangePointResult,
     use_post: bool,
@@ -164,7 +263,7 @@ pub fn compute_point_gum_mc(
     let combined_std_uncert_ppm =
         (ref_scale_si > 1e-15).then_some((u_c_raw_si / ref_scale_si) * 1e6);
 
-    let use_ppm_axis = in_ppm && (raw_nom.abs() > 1e-15 || stats.zero_ref_scale.is_some());
+    let use_ppm_axis = in_ppm && !point.is_zero_point();
 
     let (mean, nominal, uut_abs, type_a, type_b, unit_label, x_axis_exponent, real_samples) =
         if use_ppm_axis {
@@ -185,7 +284,14 @@ pub fn compute_point_gum_mc(
                 stats.errors_ppm.clone(),
             )
         } else {
-            let abs_ref = ref_scale_si.max(stats.mean.abs()).max(raw_std_si);
+            let abs_ref = if point.is_zero_point() {
+                raw_spec_abs
+                    .max(stats.mean.abs())
+                    .max(raw_std_si)
+                    .max(u_c_raw_si * 3.0)
+            } else {
+                ref_scale_si.max(stats.mean.abs()).max(raw_std_si)
+            };
             let (scale, prefix, exp) = if abs_ref >= 1e6 {
                 (1e-6, "M", 6)
             } else if abs_ref >= 1e3 {
@@ -267,14 +373,10 @@ pub fn compute_point_gum_mc(
                 (((s - hist_lo) / bw).floor() as isize).clamp(0, (bins - 1) as isize) as usize;
             density[idx] += 1.0;
         }
-        let norm_hist = (real_samples.len() as f64 * bw).max(1e-30);
-        for d in &mut density {
-            *d /= norm_hist;
-        }
         (centers, bw, density, d_min, d_max)
     };
 
-    // Evaluate analytical GUM Student-t PDF (nu = eff_df) normalized via quadrature
+    // Evaluate analytical GUM Student-t PDF (nu = eff_df) scaled to expected sample count per bin
     let unnorm_t = |z: f64| -> f64 {
         if eff_df >= 200.0 {
             (-0.5 * z * z).exp()
@@ -291,6 +393,12 @@ pub fn compute_point_gum_mc(
         area_z += unnorm_t(zq);
     }
     let norm = 1.0 / ((area_z * dz * u_c).max(1e-30));
+    let eff_bw = if real_samples.is_empty() {
+        (0.6 * u_c).max(1e-15)
+    } else {
+        bin_width
+    };
+    let count_scale = (real_samples.len().max(1) as f64) * eff_bw;
 
     let curve_lo = (mean - 4.2 * u_c).min(interval_99.0).min(data_lo);
     let curve_hi = (mean + 4.2 * u_c).max(interval_99.1).max(data_hi);
@@ -299,7 +407,7 @@ pub fn compute_point_gum_mc(
     for i in 0..curve_pts_n {
         let x = curve_lo + (i as f64 / (curve_pts_n - 1) as f64) * (curve_hi - curve_lo);
         let z = (x - mean) / u_c;
-        let y = norm * unnorm_t(z);
+        let y = count_scale * norm * unnorm_t(z);
         gum_curve_points.push([x, y]);
     }
 
@@ -412,13 +520,13 @@ pub fn export_suncal_yaml_stage(
     // UUT specification tolerance (`spec_ppm`) is a conformance limit, NOT a random measurement input.
     let base_si = if nom.abs() > 1e-15 {
         nom.abs()
+    } else if let Some(zs) = stats
+        .zero_ref_scale
+        .filter(|v| v.is_finite() && v.abs() > 1e-15)
+    {
+        zs.abs()
     } else {
-        stats
-            .zero_ref_scale
-            .unwrap_or(0.0)
-            .abs()
-            .max(mean.abs())
-            .max(1.0)
+        mean.abs().max(1.0)
     };
     let type_b_expanded_k2 = (ref_ppm.abs() / 1e6) * base_si;
 
@@ -469,9 +577,9 @@ pub fn export_suncal_yaml_stage(
         format_yaml_sci(eff_ref_k2)
     ));
 
-    let nom_expr = format!("({})", format_yaml_sci(nom));
+    let nom_s = format_yaml_sci(nom);
     let yaml = format!(
-        "- mode: uncertainty\n  name: \"{title}\"\n  desc: \"{desc}\"\n  samples: 100000\n  seed: 42\n  functions:\n    - name: err\n      expr: x_std - {nom_expr}\n      units: {pint_u}\n      desc: \"Signed Measurement Error (Reference Standard - Programmed Nominal)\"\n  inputs:\n    - name: x_std\n      mean: {}\n      units: {pint_u}\n      desc: \"Reference Standard Reading\"\n{x_std_extra}      uncerts:\n{x_std_uncerts}",
+        "- mode: uncertainty\n  name: \"{title}\"\n  desc: \"{desc}\"\n  samples: 100000\n  seed: 42\n  functions:\n    - name: err\n      expr: x_std - x_setpoint\n      units: {pint_u}\n      desc: \"Signed Measurement Error (Reference Standard - Programmed Nominal)\"\n  inputs:\n    - name: x_std\n      mean: {}\n      units: {pint_u}\n      desc: \"Reference Standard Reading\"\n{x_std_extra}      uncerts:\n{x_std_uncerts}    - name: x_setpoint\n      mean: {nom_s}\n      units: {pint_u}\n      desc: \"Nominal programmed setpoint\"\n      uncerts: []\n",
         format_yaml_sci(mean)
     );
     std::fs::write(&p, yaml)?;
@@ -525,10 +633,10 @@ pub fn export_linearity_suncal_yaml(
         format_yaml_sci(ref_k2_si)
     ));
 
-    // Half-LSD quantization half-width for 6.5-digit (0.5 ppm FS) source resolution
+    // Half-LSD quantization half-width (`a:`) for 6.5-digit (0.5 ppm FS) source resolution
     let half_lsd_si = (fs * 0.5e-6).max(1e-12);
     let yaml = format!(
-        "- mode: uncertainty\n  name: \"{title}\"\n  desc: \"{title} (Kept n={}, Rej={}; raw step error, distinct from multi-point best-fit INL residual)\"\n  samples: 100000\n  seed: 42\n  functions:\n    - name: step_err\n      expr: x_std - x_setpoint\n      units: {pint_u}\n      desc: \"Step Error (Measured Mean - Programmed Setpoint)\"\n  inputs:\n    - name: x_std\n      mean: {}\n      units: {pint_u}\n      desc: \"Reference DMM Step Mean\"\n      uncerts:\n{x_std_uncerts}    - name: x_setpoint\n      mean: {}\n      units: {pint_u}\n      desc: \"Programmed Calibrator Setpoint\"\n      uncerts:\n        - name: u_src_lsd\n          desc: \"Source Setpoint Quantization Half-Width\"\n          dist: uniform\n          unc: {}\n          units: {pint_u}\n",
+        "- mode: uncertainty\n  name: \"{title}\"\n  desc: \"{title} (Kept n={}, Rej={}; raw step error, distinct from multi-point best-fit INL residual)\"\n  samples: 100000\n  seed: 42\n  functions:\n    - name: step_err\n      expr: x_std - x_setpoint\n      units: {pint_u}\n      desc: \"Step Error (Measured Mean - Programmed Setpoint)\"\n  inputs:\n    - name: x_std\n      mean: {}\n      units: {pint_u}\n      desc: \"Reference DMM Step Mean\"\n      uncerts:\n{x_std_uncerts}    - name: x_setpoint\n      mean: {}\n      units: {pint_u}\n      desc: \"Programmed Calibrator Setpoint\"\n      uncerts:\n        - name: u_src_lsd\n          desc: \"Source Setpoint Quantization Half-Width\"\n          dist: uniform\n          a: {}\n          units: {pint_u}\n",
         rec.kept_samples,
         rec.discarded_samples,
         format_yaml_sci(rec.measured_mean),
@@ -725,20 +833,7 @@ pub fn run_host_suncal_on_yaml_with_python(
         let _ = std::fs::remove_file(&pdf_p);
         let _ = std::fs::remove_file(&html_p);
 
-        let mut ver_cmd = Command::new(bin);
-        configure_headless_cmd(&mut ver_cmd);
-        ver_cmd.arg("--version");
-        let version_str = match run_command_bounded(ver_cmd, std::time::Duration::from_secs(10)) {
-            Ok(v_out) if v_out.status.success() => {
-                let s = String::from_utf8_lossy(&v_out.stdout).trim().to_string();
-                if s.is_empty() {
-                    "suncalf".to_string()
-                } else {
-                    s.lines().next().unwrap_or("suncalf").trim().to_string()
-                }
-            }
-            _ => "suncalf".to_string(),
-        };
+        let version_str = "suncalf CLI".to_string();
 
         let mut pdf_cmd = Command::new(bin);
         configure_headless_cmd(&mut pdf_cmd);
@@ -895,11 +990,32 @@ mod tests {
             env_temp_c: Some(23.1),
             env_rh_pct: Some(44.0),
             env_pressure_hpa: Some(1013.2),
+            env_temp_std_c: None,
+            env_rh_std_pct: None,
+            env_pressure_std_hpa: None,
+            env_sample_count: 0,
+            env_temp_samples_c: Vec::new(),
+            env_rh_samples_pct: Vec::new(),
+            env_pressure_samples_hpa: Vec::new(),
         };
 
         let dist_ppm = compute_point_gum_mc(&pt, false, true, 50_000);
         assert!(dist_ppm.combined_std_uncert > 0.0);
         assert_eq!(dist_ppm.bin_centers.len(), dist_ppm.mc_density.len());
+        let sum_counts: f64 = dist_ppm.mc_density.iter().sum();
+        assert!(
+            (sum_counts - 6.0).abs() < 1e-9,
+            "Histogram bars must report integer sample counts summing to N=6, got {sum_counts}"
+        );
+        let max_curve_y = dist_ppm
+            .gum_curve_points
+            .iter()
+            .map(|p| p[1])
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_curve_y > 0.0 && max_curve_y <= 6.5,
+            "Analytical Student-t curve must be scaled to expected sample count per bin, got peak {max_curve_y}"
+        );
         assert!(!dist_ppm.gum_curve_points.is_empty());
         assert!(dist_ppm.interval_99.0 < dist_ppm.interval_95.0);
         assert!(dist_ppm.interval_95.0 < dist_ppm.interval_68.0);
@@ -916,10 +1032,10 @@ mod tests {
         let written = export_suncal_yaml(&pt, &out_yaml).unwrap();
         let text = std::fs::read_to_string(&written).unwrap();
         assert!(text.contains("- mode: uncertainty"));
-        assert!(
-            text.contains("expr: x_std - (+1.000000000000e+04)")
-                || text.contains("expr: x_std - (1.000000000000e+04)")
-        );
+        assert!(text.contains("expr: x_std - x_setpoint"));
+        assert!(text.contains("- name: x_setpoint"));
+        assert!(text.contains("mean: 1.000000000000e+04"));
+        assert!(text.contains("uncerts: []"));
         assert!(!text.contains("u_uut_spec"));
         assert!(text.contains("units: ohm"));
         // Verify explicit exponent signs (`e+04`, `e-02`) so PyYAML / SunCAL never read floats as strings
@@ -1028,5 +1144,255 @@ mod tests {
         assert!((neg_si.uut_spec_limits.1 - (-5.0 + 17.5e-6)).abs() < 1e-12);
         assert!(neg_si.combined_std_uncert_ppm.unwrap() > 0.0);
         assert!(neg_si.combined_std_uncert_si_text.contains('V'));
+    }
+
+    #[test]
+    fn live_streaming_gum_and_zero_point_si_and_real_suncalf_execution() {
+        use crate::protocol::SampleStage;
+
+        // 1. Live streaming GUM with < 8 samples grows sample-by-sample and returns integer bin counts
+        assert!(compute_live_samples_gum_mc(&[], true, "V", None, Some(1.0)).is_none());
+        let mut live = Vec::new();
+        for (i, &val) in [10.000_002, 10.000_004, 10.000_001, 10.000_003]
+            .iter()
+            .enumerate()
+        {
+            live.push(LiveSampleEvent {
+                point_label: "10 V".to_string(),
+                function: "DCV".to_string(),
+                stage: SampleStage::Pre,
+                sample_index: i + 1,
+                target_samples: 10,
+                elapsed_secs: (i + 1) as f64 * 0.2,
+                nominal: 10.0,
+                raw_reading: val,
+                error_ppm: ((val - 10.0) / 10.0) * 1e6,
+                spec_ppm: 3.5,
+                tur: Some(3.5),
+                meter_temp_c: Some(36.0),
+                env_temp_c: Some(23.0),
+                env_rh_pct: Some(45.0),
+                env_pressure_hpa: Some(1013.0),
+                measured_freq_hz: None,
+            });
+            let d = compute_live_samples_gum_mc(&live, true, "V", None, Some(1.0))
+                .expect("live distribution must be produced from sample #1 onward");
+            assert_eq!(d.sample_count, i + 1);
+            assert!(!d.sufficient_samples);
+            assert_eq!(d.unit_label, "ppm");
+            let total_bar_count: f64 = d.mc_density.iter().sum();
+            assert!((total_bar_count - (i + 1) as f64).abs() < 1e-9);
+            assert!(!d.gum_curve_points.is_empty());
+        }
+
+        // 2. Zero point (`0 V` on `220 mV` range) forces SI physical units (`µV`) even when `in_ppm == true`
+        let live_zero = vec![
+            LiveSampleEvent {
+                point_label: "0 V (Locked DC220MV)".to_string(),
+                function: "DCV".to_string(),
+                stage: SampleStage::Pre,
+                sample_index: 1,
+                target_samples: 4,
+                elapsed_secs: 0.2,
+                nominal: 0.0,
+                raw_reading: 0.35e-6,
+                error_ppm: 1.59,
+                spec_ppm: 15.909,
+                tur: Some(4.0),
+                meter_temp_c: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                measured_freq_hz: None,
+            },
+            LiveSampleEvent {
+                point_label: "0 V (Locked DC220MV)".to_string(),
+                function: "DCV".to_string(),
+                stage: SampleStage::Pre,
+                sample_index: 2,
+                target_samples: 4,
+                elapsed_secs: 0.4,
+                nominal: 0.0,
+                raw_reading: 0.41e-6,
+                error_ppm: 1.86,
+                spec_ppm: 15.909,
+                tur: Some(4.0),
+                meter_temp_c: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                measured_freq_hz: None,
+            },
+        ];
+        let z_live = compute_live_samples_gum_mc(&live_zero, true, "V", Some(0.22), Some(1.0))
+            .expect("zero live distribution");
+        assert_eq!(
+            z_live.unit_label, "µV",
+            "Zero-amplitude live GUM must use physical SI units (µV), never ppm"
+        );
+
+        // 3. Export SunCAL YAML for (a) -19 mV DCV, (b) 0 V DCV zero point, (c) 10 kOhm OHM, (d) linearity YAML
+        let dir = std::env::temp_dir().join("pandora_suncalf_real_cli_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_pt = |idx: usize,
+                       fn_code: &str,
+                       range_tok: &str,
+                       lbl: &str,
+                       nom: f64,
+                       unit: &str,
+                       zero_scale: Option<f64>,
+                       readings: Vec<f64>,
+                       spec_ppm: f64,
+                       ref_ppm: f64|
+         -> RangePointResult {
+            let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
+                nom,
+                zero_scale,
+                readings,
+                0,
+                Some(ref_ppm),
+            );
+            RangePointResult {
+                index: idx,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::PerformanceVerification,
+                function: fn_code.to_string(),
+                range_token: range_tok.to_string(),
+                point_label: lbl.to_string(),
+                nominal_setpoint: Some(nom),
+                nominal: nom,
+                unit: unit.to_string(),
+                freq_hz: 0.0,
+                measured_freq_hz: None,
+                spec_ppm,
+                ref_uncert_ppm: Some(ref_ppm),
+                tur: Some(3.5),
+                pre_stats,
+                post_stats: None,
+                applied_adjustment: None,
+                pre_grade: SpecGrade::Good,
+                post_grade: None,
+                pct_of_spec_pre: 12.0,
+                pct_of_spec_post: None,
+                notes: String::new(),
+                spec_source: "90d".to_string(),
+                skipped_reason: None,
+                env_temp_c: Some(23.0),
+                env_rh_pct: Some(45.0),
+                env_pressure_hpa: Some(1013.0),
+                env_temp_std_c: None,
+                env_rh_std_pct: None,
+                env_pressure_std_hpa: None,
+                env_sample_count: 0,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
+            }
+        };
+
+        let pt_neg19mv = make_pt(
+            0,
+            "DCV",
+            "DC220MV",
+            "-19 mV",
+            -0.019,
+            "V",
+            None,
+            vec![-0.019_000_04, -0.019_000_02, -0.019_000_05, -0.019_000_03],
+            25.0,
+            4.5,
+        );
+        let pt_zero = make_pt(
+            1,
+            "DCV",
+            "DC220MV",
+            "0 V (Locked DC220MV)",
+            0.0,
+            "V",
+            Some(0.22),
+            vec![0.38e-6, 0.42e-6, 0.39e-6, 0.41e-6],
+            15.909,
+            2.0,
+        );
+        let pt_10k = make_pt(
+            2,
+            "OHM",
+            "OHM10K",
+            "10 kΩ",
+            10_000.0,
+            "OHM",
+            None,
+            vec![10_000.011, 10_000.013, 10_000.010, 10_000.012],
+            8.5,
+            2.4,
+        );
+
+        // Zero point through compute_point_gum_mc with in_ppm = true must still be physical SI (µV)
+        let z_dist = compute_point_gum_mc(&pt_zero, false, true, 0);
+        assert_eq!(z_dist.unit_label, "µV");
+
+        let y_a = export_suncal_yaml_stage(&pt_neg19mv, Some(false), &dir.join("pt_neg19mv.yaml"))
+            .unwrap();
+        let y_b =
+            export_suncal_yaml_stage(&pt_zero, Some(false), &dir.join("pt_zero.yaml")).unwrap();
+        let y_c = export_suncal_yaml_stage(&pt_10k, Some(false), &dir.join("pt_10k.yaml")).unwrap();
+
+        let lin_rec = LinearityPointRecord {
+            step_index: 2,
+            sweep_order_index: 2,
+            completed_at: Utc::now(),
+            function: "DCV".to_string(),
+            range_token: "DC11V".to_string(),
+            pct_full_scale: 50.0,
+            nominal: 5.0,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            measured_mean: 5.000_000_8,
+            measured_median: 5.000_000_8,
+            raw_error_ppm_fs: 0.08,
+            inl_residual_ppm_fs: 0.02,
+            stdev_ppm_fs: 0.03,
+            kept_samples: 12,
+            discarded_samples: 2,
+            meter_temp_c: Some(35.8),
+            env_temp_c: Some(23.1),
+            env_rh_pct: Some(44.5),
+            env_pressure_hpa: Some(1013.1),
+            aux_readings: Vec::new(),
+        };
+        let y_d =
+            export_linearity_suncal_yaml(&lin_rec, 10.0, 0.8, &dir.join("lin_step.yaml")).unwrap();
+
+        for yp in [&y_a, &y_b, &y_c] {
+            let txt = std::fs::read_to_string(yp).unwrap();
+            assert!(txt.contains("expr: x_std - x_setpoint"));
+            assert!(txt.contains("- name: x_setpoint"));
+            assert!(txt.contains("uncerts: []"));
+        }
+        let lin_txt = std::fs::read_to_string(&y_d).unwrap();
+        assert!(lin_txt.contains("expr: x_std - x_setpoint"));
+        assert!(lin_txt.contains("dist: uniform\n          a: "));
+
+        if let Ok(bin_str) = std::env::var("PANDORA_SUNCAL_BIN") {
+            let bin_path = PathBuf::from(bin_str.trim());
+            if bin_path.is_file() {
+                for yp in [&y_a, &y_b, &y_c, &y_d] {
+                    let art = run_host_suncal_on_yaml_with_python(yp, Some(&bin_path))
+                        .unwrap_or_else(|e| panic!("real suncalf failed on {}: {e}", yp.display()));
+                    assert!(
+                        art.pdf_path.is_file(),
+                        "report missing: {}",
+                        art.pdf_path.display()
+                    );
+                    let sz = std::fs::metadata(&art.pdf_path).unwrap().len();
+                    assert!(sz > 256, "report unexpectedly small ({sz} B)");
+                    assert_eq!(art.suncal_version, "suncalf CLI");
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

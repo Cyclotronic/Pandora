@@ -1,11 +1,13 @@
-//! Workspace 3 (Bottom Half): Color-Graded Metrological Results Matrix + Separate As-Found / As-Returned
-//! Vector PDF Certificate & CSV/JSON Exporters.
+//! Workspace 4 (Bottom Half): Color-Graded Metrological Results Matrix + Separate As-Found / As-Returned
+//! Vector PDF Certificate, CSV/JSON Exporters, Native Explorer Save/Load Dataset (`.json`) with Append,
+//! Explicit Clear All Data Results, Cal Range column, physical SI units on zero points, and selectable/copyable cells.
 
 use crate::app::Cal5700App;
+use crate::file_dialog::{pick_open_dataset_json, pick_save_dataset_json, DialogOutcome};
 use crate::panels::stage::{stage_label, stage_stats};
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::report::CertificateStage;
-use cal5700_core::{model_display_str, EngineCommand, SpecGrade};
+use cal5700_core::{EngineCommand, SpecGrade};
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -62,6 +64,7 @@ impl ResultsPanel {
                 .iter()
                 .any(|r| r.post_stats.is_some());
             let as_returned = app.results_stage_as_returned;
+            let is_running = app.phase_status.3;
 
             let mut c_good = 0usize;
             let mut c_pass = 0usize;
@@ -172,12 +175,12 @@ impl ResultsPanel {
                 }
             });
 
+            // Action & Dataset Toolbar (Save PDF, Export CSV+JSON, Save Data, Load Data + Append, Clear All)
             ui.horizontal_wrapped(|ui| {
                 let stage_has_data = app
                     .completed_results
                     .iter()
                     .any(|r| stage_stats(r, as_returned).is_some());
-                // `Some(None)` asks for both certificates, `Some(Some(_))` for one stage.
                 let mut pdf_request = None;
                 let pdf_btn = egui::Button::new(
                     RichText::new(format!("Save PDF: {}", stage_label(as_returned)))
@@ -228,16 +231,8 @@ impl ResultsPanel {
                         ),
                         Vec::new(),
                     ));
-                    let cal_id = app
-                        .calibrator_state
-                        .as_ref()
-                        .map(|s| format!("{} SN {}", model_display_str(s.model), s.serial))
-                        .unwrap_or_else(|| "Fluke 5700/5720A".to_string());
-                    let meter_id = app
-                        .meter_state
-                        .as_ref()
-                        .map(|s| s.id_string.clone())
-                        .unwrap_or_else(|| "HP 3458A".to_string());
+                    let cal_id = app.formatted_calibrator_id();
+                    let meter_id = app.formatted_meter_id(false);
                     let _ = app.channels.cmd_tx.send(EngineCommand::GeneratePdfReport {
                         results: app.completed_results.clone(),
                         config: app.config.clone(),
@@ -251,10 +246,10 @@ impl ResultsPanel {
                 if ui
                     .add_enabled(
                         !app.completed_results.is_empty(),
-                        egui::Button::new("Export CSV + JSON (all stages)"),
+                        egui::Button::new("Export CSV + JSON"),
                     )
                     .on_hover_text(
-                        "One CSV and one JSON holding every point; As-Found and As-Returned values are in separately named columns and fields",
+                        "Exports one CSV and one JSON holding every point into your Reports directory",
                     )
                     .clicked()
                 {
@@ -273,6 +268,118 @@ impl ResultsPanel {
                         csv_path,
                         json_path,
                     });
+                }
+
+                ui.separator();
+
+                // Save Data... (#21)
+                if ui
+                    .add_enabled(
+                        !app.completed_results.is_empty(),
+                        egui::Button::new(RichText::new("Save Data...").strong()),
+                    )
+                    .on_hover_text(
+                        "Choose a destination .json file in Explorer to save all captured calibration points and user tags",
+                    )
+                    .clicked()
+                {
+                    app.sync_config_from_forms();
+                    let out_dir = cal5700_transport::resolve_app_path(&app.config.output_dir);
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let def_name = format!("{}_data_{ts}.json", app.flavor.bin_name());
+                    match pick_save_dataset_json(Some(&out_dir), &def_name) {
+                        DialogOutcome::Selected(chosen) => {
+                            if let Err(err) = app.save_results_dataset_to_path(&chosen) {
+                                app.last_export_banner = Some((false, err, Vec::new()));
+                            }
+                        }
+                        DialogOutcome::FallbackModalNeeded => {
+                            app.dataset_file_modal_is_save = true;
+                            app.dataset_file_path_text = out_dir.join(def_name).display().to_string();
+                            app.dataset_file_modal_open = true;
+                        }
+                        DialogOutcome::Cancelled => {}
+                    }
+                }
+
+                // Load Data... + Append data? (#21)
+                if ui
+                    .add_enabled(
+                        !is_running,
+                        egui::Button::new(RichText::new("Load Data...").strong()),
+                    )
+                    .on_hover_text(
+                        "Open a saved Pandora .json calibration dataset for inspection, plotting, or certificate export",
+                    )
+                    .clicked()
+                {
+                    app.sync_config_from_forms();
+                    let out_dir = cal5700_transport::resolve_app_path(&app.config.output_dir);
+                    match pick_open_dataset_json(Some(&out_dir)) {
+                        DialogOutcome::Selected(chosen) => {
+                            let append = app.append_loaded_results;
+                            if let Err(err) = app.load_results_dataset_from_path(&chosen, append) {
+                                app.last_export_banner = Some((false, err, Vec::new()));
+                            }
+                        }
+                        DialogOutcome::FallbackModalNeeded => {
+                            app.dataset_file_modal_is_save = false;
+                            if app.dataset_file_path_text.trim().is_empty() {
+                                app.dataset_file_path_text = out_dir
+                                    .join("pandora_results.json")
+                                    .display()
+                                    .to_string();
+                            }
+                            app.dataset_file_modal_open = true;
+                        }
+                        DialogOutcome::Cancelled => {}
+                    }
+                }
+                ui.checkbox(&mut app.append_loaded_results, "Append data?")
+                    .on_hover_text(
+                        "When checked, 'Load Data...' appends loaded points to existing results instead of replacing them",
+                    );
+
+                ui.separator();
+
+                // Explicit Clear All Data Results (#28)
+                let can_clear = !is_running && !app.completed_results.is_empty();
+                if !app.confirm_clear_results_armed {
+                    if ui
+                        .add_enabled(
+                            can_clear,
+                            egui::Button::new(
+                                RichText::new("Clear All Data Results").color(if can_clear {
+                                    pal.bad
+                                } else {
+                                    pal.text_muted
+                                }),
+                            ),
+                        )
+                        .on_hover_text(
+                            "Clears all recorded results from the table and plots (disabled while a measurement run is active)",
+                        )
+                        .clicked()
+                    {
+                        app.confirm_clear_results_armed = true;
+                    }
+                } else {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Confirm Clear All")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.hv_danger),
+                        )
+                        .clicked()
+                    {
+                        app.clear_all_data_results();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        app.confirm_clear_results_armed = false;
+                    }
                 }
 
                 if let Some(sel_pt) = app
@@ -326,8 +433,7 @@ impl ResultsPanel {
                 }
             });
 
-            // Below the action rows, so saving never moves the buttons.
-            // Visual confirmation banner when PDF certificates or CSV/JSON files are saved
+            // Visual confirmation banner when PDF certificates or CSV/JSON/Dataset files are saved/loaded
             let mut clear_banner = false;
             if let Some((ok, ref msg, ref paths)) = app.last_export_banner {
                 let border_col = if ok { pal.good } else { pal.hv_danger };
@@ -347,7 +453,7 @@ impl ResultsPanel {
                         ui.horizontal_wrapped(|ui| {
                             draw_pill(
                                 ui,
-                                if ok { "REPORT SAVED" } else { "EXPORT ERROR" },
+                                if ok { "DATA / REPORT" } else { "ERROR" },
                                 Color32::WHITE,
                                 border_col,
                             );
@@ -378,13 +484,13 @@ impl ResultsPanel {
                 app.last_export_banner = None;
             }
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
             if app.completed_results.is_empty() {
-                ui.add_space(18.0);
+                ui.add_space(16.0);
                 ui.label(
                     RichText::new(
-                        "No test points completed yet. Start a run in '2. Calibrate & Verify', then click a row here to inspect its readings above.",
+                        "No test points recorded yet. Start a run in '2. Calibration Settings' or '3. Test Point Protocol', or click 'Load Data...' above to open a saved calibration dataset.",
                     )
                     .color(pal.text_muted),
                 );
@@ -416,84 +522,55 @@ impl ResultsPanel {
             let mut deferred_open_pdf: Option<std::path::PathBuf> = None;
             let mut deferred_run_suncal_idx: Option<usize> = None;
             let mut deferred_export_yaml_idx: Option<usize> = None;
+            let mut deferred_select_idx: Option<usize> = None;
 
             let focused = app.focused_result_idx();
-            // Ctrl+C copies the focused result row as TSV when no TextEdit holds focus.
-            if let Some(f_idx) = focused {
-                let copy_requested = !ui.ctx().wants_keyboard_input()
-                    && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-                if copy_requested {
-                    if let Some(r) = app.completed_results.get(f_idx) {
-                        let st = stage_stats(r, as_returned);
-                        let (uut_s, std_s) = st
-                            .map(|s| r.format_uut_and_standard(s, false))
-                            .unwrap_or_else(|| ("—".into(), "—".into()));
-                        let err_s = st
-                            .map(|s| format!("{:+.2} ppm", s.mean_ppm))
-                            .unwrap_or_else(|| "—".into());
-                        let unc_s = st
-                            .and_then(|s| r.measurement_uncert_ppm(s))
-                            .map(|u| format!("±{u:.2} ppm"))
-                            .unwrap_or_else(|| "—".into());
-                        let tsv = format!(
-                            "#{}\t{}\t{}\t{}\t{}\t±{:.2} ppm\t{}\t{}",
-                            r.index + 1,
-                            r.human_function_name(),
-                            r.clean_test_point(false),
-                            err_s,
-                            unc_s,
-                            r.spec_ppm,
-                            uut_s,
-                            std_s
-                        );
-                        ui.ctx().copy_text(tsv);
-                    }
-                }
-            }
-            // The table is wider than a narrow pane: it scrolls inside its own area.
+
+            // Enable native text drag-selection & Ctrl+C inside table cells (#16) without row-sense stealing mouse drags!
             egui::ScrollArea::horizontal()
+                .id_salt("results_matrix_hscroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // Disable text-selection I-beam inside table cells so clicking anywhere on a row
-                    // immediately selects that point, while right-click / Ctrl+C copies clean values.
-                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.style_mut().interaction.selectable_labels = true;
                     TableBuilder::new(ui)
-                        .sense(egui::Sense::click())
+                        .id_salt("results_matrix_tbl")
                         .striped(true)
                         .resizable(true)
                         .min_scrolled_height(50.0)
                         .max_scroll_height(f32::INFINITY)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::initial(30.0))
-                        .column(Column::initial(86.0))
-                        .column(Column::initial(98.0))
+                        .column(Column::initial(42.0))
                         .column(Column::initial(92.0))
-                        .column(Column::initial(88.0))
+                        .column(Column::initial(102.0))
                         .column(Column::initial(84.0))
-                        .column(Column::initial(68.0))
+                        .column(Column::initial(96.0))
+                        .column(Column::initial(94.0))
+                        .column(Column::initial(92.0))
+                        .column(Column::initial(70.0))
                         .column(Column::initial(66.0))
                         .column(Column::initial(104.0))
                         .column(Column::initial(60.0))
-                        .column(Column::initial(120.0))
-                        .column(Column::initial(124.0))
+                        .column(Column::initial(122.0))
+                        .column(Column::initial(126.0))
                         .column(Column::initial(66.0))
                         .column(Column::initial(60.0))
                         .column(Column::initial(76.0))
-                        .column(Column::initial(250.0))
+                        .column(Column::initial(240.0))
                         .header(26.0, |mut header| {
                             for (title, tip) in [
-                                ("#", "Point sequence number"),
+                                ("#", "Click # button to focus this point in the plot above"),
                                 ("Function", "Calibrated electrical function"),
-                                ("Test Point", "Nominal verification / adjustment point"),
-                                ("Error", "Signed relative deviation in ppm: (Standard - UUT) / UUT * 1e6"),
-                                ("DMM Uncert.", "Expanded (k=2, 95%) measurement uncertainty from Reference DMM spec + Type A repeatability"),
-                                ("UUT Spec", "Calibrator (UUT) specification limit in ppm: the limit the verdict is judged against"),
-                                ("Verdict", "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict (PASS, PASS*, INDET, FAIL*, FAIL, SKIP)"),
-                                ("% Total", "Error as % of Total Uncertainty (drives the Good / Pass / Weak grade)"),
+                                ("Test Point", "Nominal calibration point"),
+                                ("Cal Range", "Active DUT calibrator hardware range"),
+                                ("Error", "Deviation from nominal (physical SI units on zero points, % above 500 ppm, else ppm)"),
+                                ("DMM Uncert.", "Expanded (k=2, 95%) measurement uncertainty with explicit unit"),
+                                ("UUT Spec", "Calibrator (UUT) specification limit with explicit unit"),
+                                ("Verdict", "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict (click to focus plot)"),
+                                ("% Total", "Error as % of Total Uncertainty"),
                                 ("Total Uncertainty", "RSS-combined uncertainty: sqrt(UUT Spec² + DMM Uncert.²)"),
                                 ("TUR", "Test Uncertainty Ratio: UUT Spec / DMM Uncert."),
-                                ("UUT Output", "Calibrator actual output readback (OUT?)"),
-                                ("Standard Reading", "Reference DMM (3458A) measured reading in identical units"),
+                                ("UUT Output", "Calibrator actual output readback (drag-select or right-click to copy)"),
+                                ("Standard Reading", "Reference DMM / 5790A measured reading (drag-select or right-click to copy)"),
                                 ("Temp (°C)", "Lab ambient temperature"),
                                 ("RH (%)", "Lab relative humidity"),
                                 ("Press (hPa)", "Lab barometric pressure"),
@@ -513,95 +590,388 @@ impl ResultsPanel {
                                 let r = &app.completed_results[orig_idx];
                                 let stats = stage_stats(r, as_returned);
                                 let dash = || "—".to_string();
+                                let cal_rng_str = r.human_cal_range(false);
                                 let (uut_str, std_str) = stats
                                     .map(|s| r.format_uut_and_standard(s, false))
                                     .unwrap_or_else(|| (dash(), dash()));
+                                let err_str = stats
+                                    .map(|s| r.format_error_with_unit(s, false))
+                                    .unwrap_or_else(dash);
+                                let dmm_u_str = stats
+                                    .map(|s| r.format_dmm_unc_with_unit(s, false))
+                                    .unwrap_or_else(dash);
+                                let spec_str = r.format_uut_spec_with_unit(
+                                    stats.unwrap_or(&r.pre_stats),
+                                    false,
+                                );
+                                let tot_u_str = stats
+                                    .map(|s| r.format_total_unc_with_unit(s, false))
+                                    .unwrap_or_else(dash);
+                                let pct_tot_str = stats
+                                    .map(|s| format!("{:+.1}%", r.stage_pct_of_total_uncert(s)))
+                                    .unwrap_or_else(dash);
                                 let tur = stats.and_then(|s| r.stage_tur(s));
+                                let tur_str =
+                                    tur.map(|t| format!("{t:.2}:1")).unwrap_or_else(dash);
+                                let temp_str = r
+                                    .env_temp_c
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_else(dash);
+                                let rh_str = r
+                                    .env_rh_pct
+                                    .map(|v| format!("{v:.1}"))
+                                    .unwrap_or_else(dash);
+                                let press_str = r
+                                    .env_pressure_hpa
+                                    .map(|v| format!("{v:.1}"))
+                                    .unwrap_or_else(dash);
 
-                                row.set_selected(focused == Some(orig_idx));
+                                let is_sel = focused == Some(orig_idx);
+                                row.set_selected(is_sel);
+
+                                let row_pdf_opt =
+                                    app.suncal_reports.get(&(r.index, as_returned)).cloned();
+                                let can_suncal = stats.is_some();
+                                let busy_suncal = app.suncal_running_point.is_some();
+                                let pt_hdr = format!(
+                                    "Point #{}: {} [{}] ({}) {}",
+                                    r.index + 1,
+                                    r.clean_test_point(false),
+                                    cal_rng_str,
+                                    r.human_function_name(),
+                                    stage_label(as_returned)
+                                );
+                                let copy_tsv = format!(
+                                    "#{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                                    r.index + 1,
+                                    r.human_function_name(),
+                                    r.clean_test_point(false),
+                                    cal_rng_str,
+                                    err_str,
+                                    dmm_u_str,
+                                    spec_str,
+                                    tot_u_str,
+                                    uut_str,
+                                    std_str
+                                );
+
+                                let attach_menu = |resp: egui::Response,
+                                                   cell_val: &str,
+                                                   sel_out: &mut Option<usize>,
+                                                   sun_out: &mut Option<usize>,
+                                                   yml_out: &mut Option<usize>,
+                                                   pdf_out: &mut Option<std::path::PathBuf>| {
+                                    let cell_owned = cell_val.to_string();
+                                    let std_owned = std_str.clone();
+                                    let tsv_owned = copy_tsv.clone();
+                                    let hdr_owned = pt_hdr.clone();
+                                    let pdf_clone = row_pdf_opt.clone();
+                                    resp.context_menu(move |ui| {
+                                        ui.label(RichText::new(&hdr_owned).strong());
+                                        ui.separator();
+                                        if ui.button("Select Point for Plot").clicked() {
+                                            *sel_out = Some(orig_idx);
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .button(format!("Copy Value ({cell_owned})"))
+                                            .clicked()
+                                        {
+                                            ui.ctx().copy_text(cell_owned.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Copy Standard Reading").clicked() {
+                                            ui.ctx().copy_text(std_owned.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Copy Row (TSV)").clicked() {
+                                            ui.ctx().copy_text(tsv_owned.clone());
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .add_enabled(
+                                                !busy_suncal && can_suncal,
+                                                egui::Button::new("Run Host Suncal -> PDF"),
+                                            )
+                                            .clicked()
+                                        {
+                                            *sun_out = Some(orig_idx);
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_suncal,
+                                                egui::Button::new("Export Suncal (.yaml)"),
+                                            )
+                                            .clicked()
+                                        {
+                                            *yml_out = Some(orig_idx);
+                                            ui.close_menu();
+                                        }
+                                        if let Some((_, pdf_p)) = pdf_clone {
+                                            if pdf_p.exists()
+                                                && ui.button("📄 Open Suncal PDF").clicked()
+                                            {
+                                                *pdf_out = Some(pdf_p);
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                };
+
+                                // 1. `#` Index selector button (click to focus plot!)
                                 row.col(|ui| {
-                                    ui.label((r.index + 1).to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.label(r.human_function_name());
-                                });
-                                row.col(|ui| {
-                                    ui.label(r.clean_test_point(false));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(
-                                        stats
-                                            .map(|s| format!("{:+.2} ppm", s.mean_ppm))
-                                            .unwrap_or_else(dash),
-                                    );
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(
-                                        stats
-                                            .and_then(|s| r.measurement_uncert_ppm(s))
-                                            .map(|u| format!("±{u:.2} ppm"))
-                                            .unwrap_or_else(dash),
-                                    );
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format!("±{:.2} ppm", r.spec_ppm));
-                                });
-                                row.col(|ui| match stats {
-                                    Some(s) => {
-                                        let verdict = r.stage_verdict(s);
-                                        draw_pill(
-                                            ui,
-                                            verdict.short_label(),
-                                            Color32::WHITE,
-                                            verdict_color(verdict, pal),
-                                        );
+                                    let idx_lbl = format!("{}", r.index + 1);
+                                    let btn = egui::Button::new(
+                                        RichText::new(&idx_lbl)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(if is_sel {
+                                                Color32::WHITE
+                                            } else {
+                                                pal.accent_fg()
+                                            }),
+                                    )
+                                    .fill(if is_sel {
+                                        pal.accent
+                                    } else {
+                                        pal.card_alt_bg
+                                    });
+                                    let resp = ui
+                                        .add(btn)
+                                        .on_hover_text("Click to focus this test point in the plot above");
+                                    if resp.clicked() {
+                                        deferred_select_idx = Some(orig_idx);
                                     }
-                                    None => {
-                                        draw_pill(ui, "NO DATA", pal.text_primary, pal.card_alt_bg);
+                                    attach_menu(
+                                        resp,
+                                        &idx_lbl,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 2. Function (clickable link-style or selectable text)
+                                row.col(|ui| {
+                                    let fn_s = r.human_function_name();
+                                    let resp = ui.label(fn_s);
+                                    if resp.clicked() {
+                                        deferred_select_idx = Some(orig_idx);
                                     }
+                                    attach_menu(
+                                        resp,
+                                        fn_s,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
                                 });
+
+                                // 3. Test Point
                                 row.col(|ui| {
-                                    ui.monospace(
-                                        stats
-                                            .map(|s| format!("{:+.1}%", r.stage_pct_of_total_uncert(s)))
-                                            .unwrap_or_else(dash),
+                                    let tp_s = r.clean_test_point(false);
+                                    let resp = ui.label(&tp_s);
+                                    attach_menu(
+                                        resp,
+                                        &tp_s,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 4. Cal Range (#19)
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&cal_rng_str);
+                                    attach_menu(
+                                        resp,
+                                        &cal_rng_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 5. Error (#12)
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&err_str);
+                                    attach_menu(
+                                        resp,
+                                        &err_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 6. DMM Uncert. (#12)
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&dmm_u_str);
+                                    attach_menu(
+                                        resp,
+                                        &dmm_u_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 7. UUT Spec (#12)
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&spec_str);
+                                    attach_menu(
+                                        resp,
+                                        &spec_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 8. Verdict pill (clickable to select point for plot)
+                                row.col(|ui| {
+                                    let (v_lbl, v_fg, v_bg) = match stats {
+                                        Some(s) => {
+                                            let verdict = r.stage_verdict(s);
+                                            (
+                                                verdict.short_label(),
+                                                Color32::WHITE,
+                                                verdict_color(verdict, pal),
+                                            )
+                                        }
+                                        None => ("NO DATA", pal.text_primary, pal.card_alt_bg),
+                                    };
+                                    let btn = egui::Button::new(
+                                        RichText::new(v_lbl).size(12.0).strong().color(v_fg),
+                                    )
+                                    .fill(v_bg)
+                                    .corner_radius(CornerRadius::same(5));
+                                    let resp = ui
+                                        .add(btn)
+                                        .on_hover_text("Click to focus this point in the plot above");
+                                    if resp.clicked() {
+                                        deferred_select_idx = Some(orig_idx);
+                                    }
+                                    attach_menu(
+                                        resp,
+                                        v_lbl,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 9. % Total
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&pct_tot_str);
+                                    attach_menu(
+                                        resp,
+                                        &pct_tot_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 10. Total Uncertainty (#12)
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&tot_u_str);
+                                    attach_menu(
+                                        resp,
+                                        &tot_u_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 11. TUR
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&tur_str);
+                                    attach_menu(
+                                        resp,
+                                        &tur_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 12. UUT Output
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&uut_str);
+                                    attach_menu(
+                                        resp,
+                                        &uut_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 13. Standard Reading
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&std_str);
+                                    attach_menu(
+                                        resp,
+                                        &std_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
+                                    );
+                                });
+
+                                // 14..16. THP
+                                row.col(|ui| {
+                                    let resp = ui.monospace(&temp_str);
+                                    attach_menu(
+                                        resp,
+                                        &temp_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
                                     );
                                 });
                                 row.col(|ui| {
-                                    ui.monospace(
-                                        stats
-                                            .map(|s| format!("±{:.2} ppm", r.total_uncertainty_ppm(s)))
-                                            .unwrap_or_else(dash),
+                                    let resp = ui.monospace(&rh_str);
+                                    attach_menu(
+                                        resp,
+                                        &rh_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
                                     );
                                 });
                                 row.col(|ui| {
-                                    ui.monospace(
-                                        tur.map(|t| format!("{t:.2}:1")).unwrap_or_else(dash),
+                                    let resp = ui.monospace(&press_str);
+                                    attach_menu(
+                                        resp,
+                                        &press_str,
+                                        &mut deferred_select_idx,
+                                        &mut deferred_run_suncal_idx,
+                                        &mut deferred_export_yaml_idx,
+                                        &mut deferred_open_pdf,
                                     );
                                 });
-                                row.col(|ui| {
-                                    ui.monospace(&uut_str);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(&std_str);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(
-                                        r.env_temp_c.map(|v| format!("{v:.1}")).unwrap_or_else(dash),
-                                    );
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(
-                                        r.env_rh_pct.map(|v| format!("{v:.1}")).unwrap_or_else(dash),
-                                    );
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(
-                                        r.env_pressure_hpa
-                                            .map(|v| format!("{v:.1}"))
-                                            .unwrap_or_else(dash),
-                                    );
-                                });
+
+                                // 17. Flags / Notes
                                 row.col(|ui| {
                                     ui.horizontal(|ui| {
                                         if let Some((yaml_p, pdf_p)) =
@@ -611,7 +981,7 @@ impl ResultsPanel {
                                                 && ui
                                                     .add(egui::Link::new(
                                                         RichText::new("[📄 Suncal PDF]")
-                                                            .size(11.8)
+                                                            .size(12.0)
                                                             .strong()
                                                             .color(pal.accent_fg()),
                                                     ))
@@ -666,87 +1036,25 @@ impl ResultsPanel {
                                         } else {
                                             (flg.trim().to_string(), pal.text_secondary)
                                         };
-                                        ui.label(RichText::new(text).size(12.0).color(color));
+                                        let resp =
+                                            ui.label(RichText::new(&text).size(12.0).color(color));
+                                        attach_menu(
+                                            resp,
+                                            &text,
+                                            &mut deferred_select_idx,
+                                            &mut deferred_run_suncal_idx,
+                                            &mut deferred_export_yaml_idx,
+                                            &mut deferred_open_pdf,
+                                        );
                                     });
-                                });
-
-                                let resp = row.response();
-                                if resp.clicked() {
-                                    app.selected_result_idx = Some(orig_idx);
-                                }
-                                let row_pdf_opt =
-                                    app.suncal_reports.get(&(r.index, as_returned)).cloned();
-                                let can_suncal = stats.is_some();
-                                let busy_suncal = app.suncal_running_point.is_some();
-                                let copy_std = std_str.clone();
-                                let copy_tsv = format!(
-                                    "#{}\t{}\t{}\t{}\t{}\t±{:.2} ppm\t{}\t{}",
-                                    r.index + 1,
-                                    r.human_function_name(),
-                                    r.clean_test_point(false),
-                                    stats
-                                        .map(|s| format!("{:+.2} ppm", s.mean_ppm))
-                                        .unwrap_or_else(dash),
-                                    stats
-                                        .and_then(|s| r.measurement_uncert_ppm(s))
-                                        .map(|u| format!("±{u:.2} ppm"))
-                                        .unwrap_or_else(dash),
-                                    r.spec_ppm,
-                                    uut_str,
-                                    std_str
-                                );
-                                resp.context_menu(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Point #{}: {} ({}) {}",
-                                            r.index + 1,
-                                            r.clean_test_point(false),
-                                            r.human_function_name(),
-                                            stage_label(as_returned)
-                                        ))
-                                        .strong(),
-                                    );
-                                    ui.separator();
-                                    if ui.button("Copy Standard Reading").clicked() {
-                                        ui.ctx().copy_text(copy_std.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Copy Row (TSV / Ctrl+C)").clicked() {
-                                        ui.ctx().copy_text(copy_tsv.clone());
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui
-                                        .add_enabled(
-                                            !busy_suncal && can_suncal,
-                                            egui::Button::new("Run Host Suncal -> PDF"),
-                                        )
-                                        .clicked()
-                                    {
-                                        deferred_run_suncal_idx = Some(orig_idx);
-                                        ui.close_menu();
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            can_suncal,
-                                            egui::Button::new("Export Suncal (.yaml)"),
-                                        )
-                                        .clicked()
-                                    {
-                                        deferred_export_yaml_idx = Some(orig_idx);
-                                        ui.close_menu();
-                                    }
-                                    if let Some((_, pdf_p)) = row_pdf_opt {
-                                        if pdf_p.exists() && ui.button("📄 Open Suncal PDF").clicked() {
-                                            deferred_open_pdf = Some(pdf_p);
-                                            ui.close_menu();
-                                        }
-                                    }
                                 });
                             });
                         });
                 });
 
+            if let Some(idx) = deferred_select_idx {
+                app.selected_result_idx = Some(idx);
+            }
             if let Some(pdf_p) = deferred_open_pdf {
                 Cal5700App::open_file_with_os_default(&pdf_p);
             }

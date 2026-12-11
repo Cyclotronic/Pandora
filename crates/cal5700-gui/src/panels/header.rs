@@ -425,34 +425,22 @@ impl HeaderPanel {
                 app.open_wiring_help_guide(&ctx, "#overview");
             }
 
-            // Inline Top-Bar Run / Service / Pause Status Pill (keeps CentralPanel fixed without vertical jumping)
+            // Inline Top-Bar Passive Run / Service / Pause Status Pill (#14: passive indicator, never a clickable Resume button)
             if app.campaign_paused {
-                let resume_btn = egui::Button::new(
-                    RichText::new("⏸ PAUSED — Click to Resume")
-                        .size(11.8)
-                        .strong()
-                        .color(if pal.is_dark {
-                            Color32::from_rgb(254, 243, 199)
-                        } else {
-                            Color32::from_rgb(120, 53, 15)
-                        }),
-                )
-                .fill(if pal.is_dark {
-                    Color32::from_rgb(92, 45, 12)
-                } else {
-                    Color32::from_rgb(254, 243, 199)
-                })
-                .stroke(Stroke::new(1.1_f32, pal.weak));
-                if ui
-                    .add(resume_btn)
-                    .on_hover_text(
-                        "Current hardware measurement point finished cleanly; click to resume campaign",
-                    )
-                    .clicked()
-                {
-                    app.channels.set_paused(false);
-                    app.campaign_paused = false;
-                }
+                draw_pill(
+                    ui,
+                    "⏸ PAUSED",
+                    if pal.is_dark {
+                        Color32::from_rgb(254, 243, 199)
+                    } else {
+                        Color32::from_rgb(120, 53, 15)
+                    },
+                    if pal.is_dark {
+                        Color32::from_rgb(92, 45, 12)
+                    } else {
+                        Color32::from_rgb(254, 243, 199)
+                    },
+                );
             } else if let Some((ref op_lbl, el_s, est_s)) = app.service_op_progress {
                 let pill_txt = format!("⏺ {} ({}s / ~{}s)", Self::truncate_bar_text(op_lbl, 34), el_s, est_s);
                 draw_pill(
@@ -470,33 +458,20 @@ impl HeaderPanel {
                 if let Some((_, rem, _)) = app.settling_countdown {
                     run_txt.push_str(&format!(" ({rem:.0}s)"));
                 }
-                let run_btn = egui::Button::new(
-                    RichText::new(format!("⏺ {run_txt}  ⏸"))
-                        .size(11.8)
-                        .strong()
-                        .color(if pal.is_dark {
-                            Color32::from_rgb(209, 250, 229)
-                        } else {
-                            Color32::from_rgb(6, 78, 59)
-                        }),
-                )
-                .fill(if pal.is_dark {
-                    Color32::from_rgb(12, 58, 38)
-                } else {
-                    Color32::from_rgb(209, 250, 229)
-                })
-                .stroke(Stroke::new(1.1_f32, pal.good));
-                if ui
-                    .add(run_btn)
-                    .on_hover_text(format!(
-                        "RUNNING: {}\nClick to pause cleanly after the current hardware point",
-                        app.phase_status.1
-                    ))
-                    .clicked()
-                {
-                    app.campaign_paused = true;
-                    app.channels.set_paused(true);
-                }
+                draw_pill(
+                    ui,
+                    &format!("⏺ {run_txt}"),
+                    if pal.is_dark {
+                        Color32::from_rgb(209, 250, 229)
+                    } else {
+                        Color32::from_rgb(6, 78, 59)
+                    },
+                    if pal.is_dark {
+                        Color32::from_rgb(12, 58, 38)
+                    } else {
+                        Color32::from_rgb(209, 250, 229)
+                    },
+                );
             } else if app.cal72_active {
                 let c72_txt = format!(
                     "⏺ {}",
@@ -836,22 +811,1058 @@ impl HeaderPanel {
         }
     }
 
-    /// Renders the Fluke 5700/5720/5730A + HP 3458A calibration readout bezels and Emergency Standby.
+    /// Renders the Fluke 5700/5720/5730A + HP 3458A / Fluke 5790A calibration readout bezels and Emergency Standby.
+    /// Statelessly sized to fit available width with 5 px margins/gaps, >= 12.0 pt fonts, and zero horizontal scrollbar.
     pub fn show_calibration_deck(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let total_w = ui.available_width();
-        let spacing = ui.spacing().item_spacing.x;
+        let gap = 5.0_f32;
         let tight = total_w < 1100.0;
-        let ctrl_w = if tight { 196.0_f32 } else { 232.0_f32 };
-        // 24 px of slack covers the two cards' frame margins and strokes.
-        let slack = if tight { 24.0 } else { 0.0 };
-        let inst_w = ((total_w - ctrl_w - spacing * 2.0 - slack) * 0.5).max(260.0);
+        let ctrl_w = if tight { 188.0_f32 } else { 220.0_f32 };
+        let cards_avail = (total_w - ctrl_w - gap * 2.0).max(360.0);
+        let inst_w = (cards_avail * 0.5).floor();
         // Pure stateless equal height for BOTH instrument bezels (never stacked, never fed back!).
-        let deck_h = 124.0_f32;
-        // Exact vertical Frame overhead = inner_margin (7 + 7 = 14.0) + stroke (1.2 + 1.2 = 2.4) = 16.4 px
-        let inner_min_h = deck_h - 16.4_f32;
+        let deck_h = 136.0_f32;
+        // Frame overhead = inner_margin(Margin::symmetric(12, 8)) + stroke(1.2) = 26.4 px W, 18.4 px H
+        let inner_w = (inst_w - 26.4_f32).max(160.0);
+        let inner_min_h = deck_h - 18.4_f32;
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-            // 1. Bench Local Release + Compact Emergency Standby Cluster (aligned top-to-bottom with bezels)
+        let cal_tag = app.config.user_tags.calibrator.trim().to_string();
+        let m3458a_tag = app.config.user_tags.meter_3458a.trim().to_string();
+        let m5790a_tag = app.config.user_tags.meter_5790a.trim().to_string();
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+
+            // 1. Source Instrument Card — Fluke 5700 / 5720 / 5730A or Datron 4708 / 4808
+            ui.allocate_ui_with_layout(
+                egui::vec2(inst_w, deck_h),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_max_width(inst_w);
+                    Frame::NONE
+                        .fill(pal.readout_bg)
+                        .stroke(Stroke::new(1.2_f32, pal.border_strong))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_size(egui::vec2(inner_w, inner_min_h));
+                            ui.set_max_size(egui::vec2(inner_w, inner_min_h));
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+
+                            if let Some(cs) = &app.calibrator_state {
+                                let is_unknown = matches!(
+                                    cs.state_certainty,
+                                    cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                                ) || app.calibrator_unknown_reason.is_some();
+                                let is_local_unpolled = matches!(
+                                    cs.state_certainty,
+                                    cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
+                                );
+
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(inner_w, 22.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if is_unknown {
+                                            draw_pill(ui, "STATE UNKNOWN", Color32::WHITE, pal.bad);
+                                        } else if is_local_unpolled {
+                                            draw_pill(
+                                                ui,
+                                                "LOCAL (UNPOLLED)",
+                                                Color32::from_rgb(20, 20, 20),
+                                                pal.weak,
+                                            );
+                                        } else if cs.high_voltage_active {
+                                            draw_pill(ui, "HV >100 V", Color32::WHITE, pal.bad);
+                                        } else if cs.operate {
+                                            draw_pill(
+                                                ui,
+                                                "OPERATE",
+                                                Color32::from_rgb(20, 20, 20),
+                                                pal.weak,
+                                            );
+                                        } else {
+                                            draw_pill(
+                                                ui,
+                                                "STANDBY",
+                                                Color32::from_rgb(10, 30, 18),
+                                                pal.good,
+                                            );
+                                        }
+                                        if !cal_tag.is_empty() {
+                                            draw_pill(
+                                                ui,
+                                                &Self::truncate_bar_text(&cal_tag, 18),
+                                                pal.accent_fg(),
+                                                pal.accent_soft_bg,
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                let cal_hdr_lbl = if cs.serial.starts_with("Datron")
+                                                    || matches!(
+                                                        cs.model,
+                                                        cal5700_core::CalibratorModel::Datron4808
+                                                            | cal5700_core::CalibratorModel::Datron4708
+                                                    ) {
+                                                    format!(
+                                                        "{}  •  FW {}",
+                                                        model_display_str(cs.model),
+                                                        cs.firmware
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{}  •  SN {}  ({})",
+                                                        model_display_str(cs.model),
+                                                        cs.serial,
+                                                        cs.firmware
+                                                    )
+                                                };
+                                                ui.label(
+                                                    RichText::new(cal_hdr_lbl)
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(pal.text_secondary),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+
+                                if is_unknown {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("STATE UNKNOWN")
+                                            .monospace()
+                                            .size(20.0)
+                                            .strong()
+                                            .color(pal.bad),
+                                    );
+                                    let reason = match &cs.state_certainty {
+                                        cal5700_instruments::HardwareStateCertainty::Unknown {
+                                            reason,
+                                        } => reason.clone(),
+                                        _ => app
+                                            .calibrator_unknown_reason
+                                            .clone()
+                                            .unwrap_or_default(),
+                                    };
+                                    ui.label(
+                                        RichText::new(Self::format_unknown_prompt(&reason))
+                                            .size(12.8)
+                                            .color(pal.bad),
+                                    );
+                                } else if is_local_unpolled {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("LOCAL CONTROL — STATE UNKNOWN")
+                                            .monospace()
+                                            .size(20.0)
+                                            .strong()
+                                            .color(pal.weak),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Front panel unlocked (GTL) — Poll Bench to read active state",
+                                        )
+                                        .size(12.8)
+                                        .color(pal.weak),
+                                    );
+                                } else {
+                                    ui.add_space(4.0);
+                                    let card_avail_w = ui.available_width();
+                                    ui.horizontal(|ui| {
+                                        let left_resp = ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            let disp_u =
+                                                cal5700_instruments::units::display_unit_symbol(
+                                                    &cs.output_unit,
+                                                );
+                                            let val_txt = if app.raw_scientific_readout {
+                                                format_metrology_reading(
+                                                    cs.output_value,
+                                                    disp_u,
+                                                    8,
+                                                    true,
+                                                    true,
+                                                )
+                                            } else {
+                                                format_setpoint(cs.output_value, disp_u)
+                                            };
+                                            let digit_col = if cs.high_voltage_active {
+                                                pal.bad
+                                            } else {
+                                                pal.source_digits
+                                            };
+
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(val_txt)
+                                                        .monospace()
+                                                        .size(20.5)
+                                                        .strong()
+                                                        .color(digit_col),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Extend),
+                                            );
+                                            if !cs.output_unit.eq_ignore_ascii_case("OHM")
+                                                && !cs.output_unit.eq_ignore_ascii_case("Ω")
+                                            {
+                                                ui.label(
+                                                    RichText::new(format_frequency(cs.frequency_hz))
+                                                        .size(12.5)
+                                                        .color(pal.text_secondary),
+                                                );
+                                            }
+                                        });
+
+                                        let left_w = left_resp.response.rect.width();
+                                        let center_gap =
+                                            ((card_avail_w * 0.42) - left_w).clamp(12.0, 72.0);
+                                        ui.add_space(center_gap);
+
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.style_mut().wrap_mode =
+                                                Some(egui::TextWrapMode::Truncate);
+                                            let human_range =
+                                                cal5700_instruments::units::human_calibrator_range_label(
+                                                    &cs.active_range,
+                                                );
+                                            let range_lbl = if cs.range_locked {
+                                                RichText::new(format!(
+                                                    "Range: {} [LOCKED]",
+                                                    human_range
+                                                ))
+                                                .color(pal.good)
+                                            } else {
+                                                RichText::new(format!(
+                                                    "Range: {} [AUTO]",
+                                                    human_range
+                                                ))
+                                                .color(pal.weak)
+                                            };
+                                            ui.label(range_lbl.size(12.5));
+
+                                            let sense_lbl = if cs.ext_sense {
+                                                "4W Ext"
+                                            } else {
+                                                "2W Int"
+                                            };
+                                            let guard_lbl = if cs.ext_guard {
+                                                "Ext"
+                                            } else {
+                                                "Int"
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Sense: {} • Guard: {}",
+                                                    sense_lbl, guard_lbl
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+
+                                            let uncert_lbl = if let Some(u) = cs.live_uncert_ppm {
+                                                format!("±{:.2} ppm", u)
+                                            } else {
+                                                "UNKNOWN".to_string()
+                                            };
+                                            if cs.serial.starts_with("Datron")
+                                                || app.flavor == AppFlavor::Datron4708
+                                            {
+                                                let w_lbl = match cs.cal_switch_enabled {
+                                                    Some(true) => "W1 (Cal)",
+                                                    Some(false) => "W0 (Run)",
+                                                    None => "UNKNOWN",
+                                                };
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Uncert: {} • {}",
+                                                        uncert_lbl, w_lbl
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Uncert: {} • {}",
+                                                        uncert_lbl, cs.cur_post
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                                );
+                                            }
+                                        });
+                                    });
+                                }
+                            } else {
+                                let offline_title = match app.flavor {
+                                    AppFlavor::Datron4708 => {
+                                        "Datron / Wavetek 4708 / 4808 Calibrator"
+                                    }
+                                    _ => "Fluke 5700 / 5720 / 5730A Calibrator",
+                                };
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(inner_w, 22.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        draw_pill(
+                                            ui,
+                                            "OFFLINE",
+                                            pal.text_secondary,
+                                            pal.border_strong,
+                                        );
+                                        if !cal_tag.is_empty() {
+                                            draw_pill(
+                                                ui,
+                                                &Self::truncate_bar_text(&cal_tag, 18),
+                                                pal.accent_fg(),
+                                                pal.accent_soft_bg,
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                ui.label(
+                                                    RichText::new(offline_title)
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(pal.text_secondary),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Not Connected")
+                                        .monospace()
+                                        .size(20.5)
+                                        .color(pal.text_muted),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Configure gateway in '1. Bench Connection' and Poll Bench.",
+                                    )
+                                    .size(12.2)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                },
+            );
+
+            // 2. Reference Meter Card — HP / Keysight 3458A or Fluke 5790A
+            ui.allocate_ui_with_layout(
+                egui::vec2(inst_w, deck_h),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_max_width(inst_w);
+                    Frame::NONE
+                        .fill(pal.readout_bg)
+                        .stroke(Stroke::new(1.2_f32, pal.border_strong))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_size(egui::vec2(inner_w, inner_min_h));
+                            ui.set_max_size(egui::vec2(inner_w, inner_min_h));
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+
+                            let both_meters_available = app.config.meter_3458a_enabled
+                                && app.meter_state.is_some()
+                                && app.meter_5790a_state.is_some();
+                            let prefer_5790a_only =
+                                !app.config.meter_3458a_enabled && app.meter_5790a_enabled;
+                            let show_5790a_now = prefer_5790a_only
+                                || (app.active_meter_bezel_5790a
+                                    && app.meter_5790a_state.is_some())
+                                || (app.meter_state.is_none() && app.meter_5790a_state.is_some());
+                            let ref_nom_opt = app
+                                .calibrator_state
+                                .as_ref()
+                                .filter(|c| c.operate)
+                                .map(|c| c.output_value)
+                                .or_else(|| app.live_pre_samples.last().map(|s| s.nominal));
+
+                            if !show_5790a_now {
+                                if let Some(ms) = &app.meter_state {
+                                    let is_unknown = matches!(
+                                        ms.state_certainty,
+                                        cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                                    );
+                                    let is_local_unpolled = matches!(
+                                        ms.state_certainty,
+                                        cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
+                                    );
+
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(inner_w, 22.0),
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if both_meters_available
+                                                && ui
+                                                    .add(egui::Button::new(
+                                                        RichText::new("5790A ⇄").size(12.0),
+                                                    ))
+                                                    .on_hover_text(
+                                                        "Switch meter bezel view to Fluke 5790A",
+                                                    )
+                                                    .clicked()
+                                            {
+                                                app.active_meter_bezel_5790a = true;
+                                            }
+                                            if is_unknown {
+                                                draw_pill(
+                                                    ui,
+                                                    "STATE UNKNOWN",
+                                                    Color32::WHITE,
+                                                    pal.bad,
+                                                );
+                                            } else if is_local_unpolled {
+                                                draw_pill(
+                                                    ui,
+                                                    "LOCAL (UNPOLLED)",
+                                                    Color32::from_rgb(20, 20, 20),
+                                                    pal.weak,
+                                                );
+                                            } else if let Some(t) = ms.internal_temp_c {
+                                                if ms.acal_recommended() {
+                                                    draw_pill(
+                                                        ui,
+                                                        &format!("{t:.1}°C • ACAL DUE"),
+                                                        Color32::from_rgb(20, 20, 20),
+                                                        pal.weak,
+                                                    );
+                                                } else {
+                                                    draw_pill(
+                                                        ui,
+                                                        &format!("{t:.1}°C • ACAL OK"),
+                                                        Color32::from_rgb(10, 30, 18),
+                                                        pal.good,
+                                                    );
+                                                }
+                                            }
+                                            if !m3458a_tag.is_empty() {
+                                                draw_pill(
+                                                    ui,
+                                                    &Self::truncate_bar_text(&m3458a_tag, 16),
+                                                    pal.accent_fg(),
+                                                    pal.accent_soft_bg,
+                                                );
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.style_mut().wrap_mode =
+                                                        Some(egui::TextWrapMode::Truncate);
+                                                    ui.label(
+                                                        RichText::new(if ms.id_string.is_empty() {
+                                                            "HP 3458A"
+                                                        } else {
+                                                            &ms.id_string
+                                                        })
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(pal.text_secondary),
+                                                    );
+                                                    if !is_unknown && !is_local_unpolled {
+                                                        let is_high_z = ms.active_function == "DCV"
+                                                            && ms.meter_range <= 10.0;
+                                                        let zin_txt = if is_high_z {
+                                                            "Zin >10 GΩ"
+                                                        } else {
+                                                            "Zin 10 MΩ"
+                                                        };
+                                                        let zin_col = if is_high_z {
+                                                            pal.good
+                                                        } else {
+                                                            pal.text_secondary
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(format!("• {zin_txt}"))
+                                                                .size(12.0)
+                                                                .color(zin_col),
+                                                        );
+                                                        let rng_str =
+                                                            cal5700_instruments::units::format_trimmed_value(
+                                                                ms.meter_range,
+                                                                6,
+                                                            );
+                                                        let hdr_detail = if ms.target_reads > 0 {
+                                                            format!(
+                                                                "• {} ({} NPLC) • Rng {} • {}/{}",
+                                                                ms.active_function,
+                                                                ms.nplc,
+                                                                rng_str,
+                                                                ms.current_read_index,
+                                                                ms.target_reads
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "• {} ({} NPLC) • Rng {}",
+                                                                ms.active_function,
+                                                                ms.nplc,
+                                                                rng_str
+                                                            )
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(hdr_detail)
+                                                                .size(12.0)
+                                                                .strong()
+                                                                .color(pal.text_primary),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
+
+                                    if is_unknown {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("STATE UNKNOWN")
+                                                .monospace()
+                                                .size(20.0)
+                                                .strong()
+                                                .color(pal.bad),
+                                        );
+                                        let reason = match &ms.state_certainty {
+                                            cal5700_instruments::HardwareStateCertainty::Unknown {
+                                                reason,
+                                            } => reason.clone(),
+                                            _ => String::new(),
+                                        };
+                                        ui.label(
+                                            RichText::new(Self::format_unknown_prompt(&reason))
+                                                .size(12.8)
+                                                .color(pal.bad),
+                                        );
+                                    } else if is_local_unpolled {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("LOCAL CONTROL — STATE UNKNOWN")
+                                                .monospace()
+                                                .size(20.0)
+                                                .strong()
+                                                .color(pal.weak),
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                "Front panel unlocked (GTL) — Poll Bench to read active state",
+                                            )
+                                            .size(12.8)
+                                            .color(pal.weak),
+                                        );
+                                    } else {
+                                        ui.add_space(3.0);
+                                        let has_stats =
+                                            ms.rolling_mean.is_some() && ms.latest_reading.is_some();
+                                        let unit_hint = match ms.active_function.as_str() {
+                                            "OHM" | "OHMF" => "OHM",
+                                            "DCI" | "ACI" => "A",
+                                            _ => "V",
+                                        };
+
+                                        let rdg_txt = match ms.latest_reading {
+                                            Some(v) => format_metrology_reading(
+                                                v,
+                                                unit_hint,
+                                                9,
+                                                true,
+                                                app.raw_scientific_readout,
+                                            ),
+                                            None => "Armed (Wait)".to_string(),
+                                        };
+                                        let stat_with_rel = |name: &str, value: Option<f64>| {
+                                            value.map(|v| {
+                                                let abs_s = format_metrology_reading(
+                                                    v,
+                                                    unit_hint,
+                                                    8,
+                                                    true,
+                                                    app.raw_scientific_readout,
+                                                );
+                                                let rel_s =
+                                                    Self::format_relative_stat(v, ref_nom_opt);
+                                                format!("{name:<6}{abs_s}{rel_s}")
+                                            })
+                                        };
+                                        let mono_width = |ui: &egui::Ui, text: &str, size: f32| {
+                                            ui.painter()
+                                                .layout_no_wrap(
+                                                    text.to_string(),
+                                                    egui::FontId::monospace(size),
+                                                    pal.text_primary,
+                                                )
+                                                .size()
+                                                .x
+                                        };
+                                        let stats_beside = has_stats && {
+                                            let widest = stat_with_rel("Max:", ms.rolling_max)
+                                                .map_or(0.0, |s| mono_width(ui, &s, 12.0));
+                                            mono_width(ui, &rdg_txt, 20.0)
+                                                + 12.0
+                                                + ui.spacing().item_spacing.x * 2.0
+                                                + widest
+                                                <= ui.available_width()
+                                        };
+
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 3.5;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(rdg_txt)
+                                                            .monospace()
+                                                            .size(20.0)
+                                                            .strong()
+                                                            .color(pal.meter_digits),
+                                                    )
+                                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                                );
+
+                                                let mut sub_bits = Vec::new();
+                                                if has_stats {
+                                                    if let Some(sp) = ms.spread_ppm {
+                                                        sub_bits.push(format!("Spread ±{sp:.2} ppm"));
+                                                    }
+                                                }
+                                                if ms.active_function == "ACV"
+                                                    || ms.active_function == "ACI"
+                                                {
+                                                    if let Some(fh) = app
+                                                        .latest_measured_freq_hz
+                                                        .filter(|&f| f > 0.0)
+                                                    {
+                                                        sub_bits.push(format!(
+                                                            "Freq {}",
+                                                            format_frequency(fh)
+                                                        ));
+                                                    }
+                                                }
+                                                if !sub_bits.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(sub_bits.join("  •  "))
+                                                            .size(12.2)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                }
+
+                                                let line_hz = 60.0_f64;
+                                                let aperture_ms = ms.nplc * 1000.0 / line_hz;
+                                                let mut timing_str =
+                                                    if let Some(actual_ms) = ms.measured_sample_ms {
+                                                        format!(
+                                                            "{} NPLC ({:.1} ms/sa)",
+                                                            ms.nplc, actual_ms
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{} NPLC ({:.1} ms)",
+                                                            ms.nplc, aperture_ms
+                                                        )
+                                                    };
+                                                if ms.ocomp_on {
+                                                    timing_str.push_str(" • OCOMP");
+                                                }
+                                                if ms.active_function == "ACV"
+                                                    || ms.active_function == "ACI"
+                                                {
+                                                    timing_str
+                                                        .push_str(&format!(" • {}", ms.acv_mode));
+                                                }
+                                                ui.label(
+                                                    RichText::new(timing_str)
+                                                        .size(12.0)
+                                                        .color(pal.text_secondary),
+                                                );
+                                            });
+
+                                            if stats_beside {
+                                                ui.add_space(10.0);
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                                    ui.style_mut().wrap_mode =
+                                                        Some(egui::TextWrapMode::Truncate);
+                                                    for (opt_line, col) in [
+                                                        (
+                                                            stat_with_rel("Mean:", ms.rolling_mean),
+                                                            pal.text_primary,
+                                                        ),
+                                                        (
+                                                            stat_with_rel(
+                                                                "Med:",
+                                                                ms.rolling_median,
+                                                            ),
+                                                            pal.source_digits,
+                                                        ),
+                                                        (
+                                                            stat_with_rel("Min:", ms.rolling_min),
+                                                            pal.source_digits,
+                                                        ),
+                                                        (
+                                                            stat_with_rel("Max:", ms.rolling_max),
+                                                            pal.source_digits,
+                                                        ),
+                                                    ] {
+                                                        if let Some(s) = opt_line {
+                                                            ui.label(
+                                                                RichText::new(s)
+                                                                    .monospace()
+                                                                    .size(12.0)
+                                                                    .color(col),
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            } else if has_stats {
+                                                if let Some(mean_s) =
+                                                    stat_with_rel("Mean:", ms.rolling_mean)
+                                                {
+                                                    let tip_lines: Vec<String> = [
+                                                        stat_with_rel("Med:", ms.rolling_median),
+                                                        stat_with_rel("Min:", ms.rolling_min),
+                                                        stat_with_rel("Max:", ms.rolling_max),
+                                                    ]
+                                                    .into_iter()
+                                                    .flatten()
+                                                    .collect();
+                                                    ui.label(
+                                                        RichText::new(mean_s)
+                                                            .monospace()
+                                                            .size(12.0)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .on_hover_text(tip_lines.join("\n"));
+                                                }
+                                            }
+                                        });
+                                    }
+                                } else {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(inner_w, 22.0),
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            draw_pill(
+                                                ui,
+                                                if app.config.meter_3458a_enabled {
+                                                    "OFFLINE"
+                                                } else {
+                                                    "DISABLED"
+                                                },
+                                                pal.text_secondary,
+                                                pal.border_strong,
+                                            );
+                                            if !m3458a_tag.is_empty() {
+                                                draw_pill(
+                                                    ui,
+                                                    &Self::truncate_bar_text(&m3458a_tag, 18),
+                                                    pal.accent_fg(),
+                                                    pal.accent_soft_bg,
+                                                );
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.style_mut().wrap_mode =
+                                                        Some(egui::TextWrapMode::Truncate);
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "HP / Keysight 3458A Reference DMM",
+                                                        )
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(pal.text_secondary),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(if app.config.meter_3458a_enabled {
+                                            "Not Connected"
+                                        } else {
+                                            "3458A Disabled"
+                                        })
+                                        .monospace()
+                                        .size(20.5)
+                                        .color(pal.text_muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "HPL mode (ID?, TEMP?, ACAL, 8.5-digit TARM SGL)",
+                                        )
+                                        .size(12.2)
+                                        .color(pal.text_muted),
+                                    );
+                                }
+                            } else if let Some(fs) = &app.meter_5790a_state {
+                                let is_unknown = matches!(
+                                    fs.state_certainty,
+                                    cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                                );
+                                let is_local_unpolled = matches!(
+                                    fs.state_certainty,
+                                    cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
+                                );
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(inner_w, 22.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if both_meters_available
+                                            && ui
+                                                .add(egui::Button::new(
+                                                    RichText::new("3458A ⇄").size(12.0),
+                                                ))
+                                                .on_hover_text(
+                                                    "Switch meter bezel view to HP 3458A",
+                                                )
+                                                .clicked()
+                                        {
+                                            app.active_meter_bezel_5790a = false;
+                                        }
+                                        if is_unknown {
+                                            draw_pill(ui, "STATE UNKNOWN", Color32::WHITE, pal.bad);
+                                        } else if is_local_unpolled {
+                                            draw_pill(
+                                                ui,
+                                                "LOCAL (UNPOLLED)",
+                                                Color32::from_rgb(20, 20, 20),
+                                                pal.weak,
+                                            );
+                                        } else if fs.status_code != 0 {
+                                            draw_pill(
+                                                ui,
+                                                &format!("FAULT {}", fs.status_code),
+                                                Color32::WHITE,
+                                                pal.bad,
+                                            );
+                                        } else {
+                                            draw_pill(
+                                                ui,
+                                                "ACTIVE AC STD",
+                                                Color32::from_rgb(10, 30, 18),
+                                                pal.good,
+                                            );
+                                        }
+                                        if !m5790a_tag.is_empty() {
+                                            draw_pill(
+                                                ui,
+                                                &Self::truncate_bar_text(&m5790a_tag, 16),
+                                                pal.accent_fg(),
+                                                pal.accent_soft_bg,
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Fluke 5790A  •  SN {}  (FW {})",
+                                                        fs.serial, fs.main_fw
+                                                    ))
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(pal.text_secondary),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+
+                                if is_unknown {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("STATE UNKNOWN")
+                                            .monospace()
+                                            .size(20.0)
+                                            .strong()
+                                            .color(pal.bad),
+                                    );
+                                    let reason = match &fs.state_certainty {
+                                        cal5700_instruments::HardwareStateCertainty::Unknown {
+                                            reason,
+                                        } => reason.clone(),
+                                        _ => String::new(),
+                                    };
+                                    ui.label(
+                                        RichText::new(Self::format_unknown_prompt(&reason))
+                                            .size(12.8)
+                                            .color(pal.bad),
+                                    );
+                                } else if is_local_unpolled {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("LOCAL CONTROL — STATE UNKNOWN")
+                                            .monospace()
+                                            .size(20.0)
+                                            .strong()
+                                            .color(pal.weak),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Front panel unlocked (GTL) — Poll Bench to read active state",
+                                        )
+                                        .size(12.8)
+                                        .color(pal.weak),
+                                    );
+                                } else {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            let val_txt = format_metrology_reading(
+                                                fs.latest_volts,
+                                                "V",
+                                                8,
+                                                true,
+                                                app.raw_scientific_readout,
+                                            );
+                                            let rel_txt = Self::format_relative_stat(
+                                                fs.latest_volts,
+                                                ref_nom_opt,
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(val_txt)
+                                                        .monospace()
+                                                        .size(20.5)
+                                                        .strong()
+                                                        .color(pal.meter_digits),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Extend),
+                                            );
+                                            let freq_line = if fs.latest_freq_hz > 0.0 {
+                                                format!(
+                                                    "Freq: {}{}",
+                                                    format_frequency(fs.latest_freq_hz),
+                                                    rel_txt
+                                                )
+                                            } else if !rel_txt.is_empty() {
+                                                format!("Dev:{rel_txt}")
+                                            } else {
+                                                "DC / Standby".to_string()
+                                            };
+                                            ui.label(
+                                                RichText::new(freq_line)
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                            );
+                                        });
+                                        ui.add_space(16.0);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.style_mut().wrap_mode =
+                                                Some(egui::TextWrapMode::Truncate);
+                                            let range_lbl = if fs.range_locked {
+                                                format!("{} V [LOCKED]", fs.active_range_v)
+                                            } else {
+                                                format!("{} V [AUTO]", fs.active_range_v)
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Input: {} • Range: {}",
+                                                    fs.active_input, range_lbl
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_primary),
+                                            );
+                                            let ext_guard = if fs.ext_guard {
+                                                "EXTGUARD"
+                                            } else {
+                                                "INTGUARD"
+                                            };
+                                            let hires_lbl =
+                                                if fs.hires { "HIRES ON" } else { "HIRES OFF" };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "DFILT: {} • {} • {}",
+                                                    fs.filter_mode, ext_guard, hires_lbl
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+                                            let uncert_str = if let Some(u) = fs.live_uncert_ppm {
+                                                format!("±{:.2} ppm", u)
+                                            } else {
+                                                "UNKNOWN".to_string()
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "5790A UNCERT?: {uncert_str}"
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+                                        });
+                                    });
+                                }
+                            } else {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(inner_w, 22.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        draw_pill(
+                                            ui,
+                                            "OFFLINE",
+                                            pal.text_secondary,
+                                            pal.border_strong,
+                                        );
+                                        if !m5790a_tag.is_empty() {
+                                            draw_pill(
+                                                ui,
+                                                &Self::truncate_bar_text(&m5790a_tag, 18),
+                                                pal.accent_fg(),
+                                                pal.accent_soft_bg,
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Fluke 5790A AC Measurement Standard",
+                                                    )
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(pal.text_secondary),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Not Connected")
+                                        .monospace()
+                                        .size(20.5)
+                                        .color(pal.text_muted),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Configure Fluke 5790A in '1. Bench Connection' and Poll Bench.",
+                                    )
+                                    .size(12.2)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                },
+            );
+
+            // 3. Bench Local Release + Compact Emergency Standby Column (aligned top-to-bottom with bezels)
             ui.allocate_ui_with_layout(
                 egui::vec2(ctrl_w, deck_h),
                 egui::Layout::top_down(egui::Align::Center),
@@ -865,9 +1876,9 @@ impl HeaderPanel {
                         .add_enabled(
                             any_connected && !is_locked,
                             egui::Button::new(
-                                RichText::new("Release Bench to Local (GTL)").size(11.8),
+                                RichText::new("Release to Local (GTL)").size(12.0),
                             )
-                            .min_size(egui::vec2(ui.available_width(), 34.0)),
+                            .min_size(egui::vec2(ctrl_w, 34.0)),
                         )
                         .on_hover_text(
                             "Places calibrator in STBY, parks 5790A at 1000 V, restores 3458A TARM AUTO, and sends IEEE-488 GTL",
@@ -888,7 +1899,7 @@ impl HeaderPanel {
                     )
                     .fill(pal.hv_danger)
                     .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ui.available_width(), deck_h - 40.0));
+                    .min_size(egui::vec2(ctrl_w, deck_h - 40.0));
 
                     if ui
                         .add(stby_btn)
@@ -901,849 +1912,6 @@ impl HeaderPanel {
                     }
                 },
             );
-
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-                // A floating scrollbar takes no height from the cards.
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-                egui::ScrollArea::horizontal()
-                    .id_salt("deck_cards")
-                    .show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            // 2. Source Instrument Card — Fluke 5700 / 5720 / 5730A or Datron 4708 / 4808
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(inst_w, deck_h),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.set_max_width(inst_w);
-                                    Frame::NONE
-                                        .fill(pal.readout_bg)
-                                        .stroke(Stroke::new(1.2_f32, pal.border_strong))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(14, 7))
-                                        .show(ui, |ui| {
-                                            ui.set_width((inst_w - 28.0).max(200.0));
-                                            ui.set_min_height(inner_min_h);
-                                            ui.set_max_height(inner_min_h);
-                                            if let Some(cs) = &app.calibrator_state {
-                                                let is_unknown = matches!(cs.state_certainty, cal5700_instruments::HardwareStateCertainty::Unknown { .. }) || app.calibrator_unknown_reason.is_some();
-                                                let is_local_unpolled = matches!(cs.state_certainty, cal5700_instruments::HardwareStateCertainty::LocalControlUnknown);
-
-                                                ui.horizontal(|ui| {
-                                                    let cal_hdr_lbl = if cs.serial.starts_with("Datron") || matches!(cs.model, cal5700_core::CalibratorModel::Datron4808 | cal5700_core::CalibratorModel::Datron4708) {
-                                                        format!("{}  •  FW {}", model_display_str(cs.model), cs.firmware)
-                                                    } else {
-                                                        format!(
-                                                            "{}  •  SN {}  ({})",
-                                                            model_display_str(cs.model),
-                                                            cs.serial,
-                                                            cs.firmware
-                                                        )
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(cal_hdr_lbl)
-                                                        .size(12.2)
-                                                        .strong()
-                                                        .color(pal.text_secondary),
-                                                    );
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            if is_unknown {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "STATE UNKNOWN",
-                                                                    Color32::WHITE,
-                                                                    pal.bad,
-                                                                );
-                                                            } else if is_local_unpolled {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "LOCAL (UNPOLLED)",
-                                                                    Color32::from_rgb(20, 20, 20),
-                                                                    pal.weak,
-                                                                );
-                                                            } else if cs.high_voltage_active {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "HV >100 V",
-                                                                    Color32::WHITE,
-                                                                    pal.bad,
-                                                                );
-                                                            } else if cs.operate {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "OPERATE",
-                                                                    Color32::from_rgb(20, 20, 20),
-                                                                    pal.weak,
-                                                                );
-                                                            } else {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "STANDBY",
-                                                                    Color32::from_rgb(10, 30, 18),
-                                                                    pal.good,
-                                                                );
-                                                            }
-                                                        },
-                                                    );
-                                                });
-
-                                                if is_unknown {
-                                                    ui.label(
-                                                        RichText::new("STATE UNKNOWN")
-                                                            .monospace()
-                                                            .size(20.0)
-                                                            .strong()
-                                                            .color(pal.bad),
-                                                    );
-                                                    let reason = match &cs.state_certainty {
-                                                        cal5700_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
-                                                        _ => app.calibrator_unknown_reason.clone().unwrap_or_default(),
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(Self::format_unknown_prompt(&reason))
-                                                            .size(13.2)
-                                                            .color(pal.bad),
-                                                    );
-                                                } else if is_local_unpolled {
-                                                    ui.label(
-                                                        RichText::new("LOCAL CONTROL — STATE UNKNOWN")
-                                                            .monospace()
-                                                            .size(20.0)
-                                                            .strong()
-                                                            .color(pal.weak),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new("Front panel unlocked (GTL) — Poll Bench to read active state")
-                                                            .size(13.2)
-                                                            .color(pal.weak),
-                                                    );
-                                                } else {
-                                                    ui.add_space(4.0);
-                                                    let card_avail_w = ui.available_width();
-                                                    ui.horizontal(|ui| {
-                                                        let left_resp = ui.vertical(|ui| {
-                                                            ui.spacing_mut().item_spacing.y = 5.0;
-                                                            let disp_u =
-                                                                cal5700_instruments::units::display_unit_symbol(
-                                                                    &cs.output_unit,
-                                                                );
-                                                            let val_txt = if app.raw_scientific_readout {
-                                                                format_metrology_reading(
-                                                                    cs.output_value,
-                                                                    disp_u,
-                                                                    8,
-                                                                    true,
-                                                                    true,
-                                                                )
-                                                            } else {
-                                                                format_setpoint(cs.output_value, disp_u)
-                                                            };
-                                                            let digit_col = if cs.high_voltage_active {
-                                                                pal.bad
-                                                            } else {
-                                                                pal.source_digits
-                                                            };
-
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(val_txt)
-                                                                        .monospace()
-                                                                        .size(21.0)
-                                                                        .strong()
-                                                                        .color(digit_col),
-                                                                )
-                                                                .wrap_mode(egui::TextWrapMode::Extend),
-                                                            );
-                                                            if !cs.output_unit.eq_ignore_ascii_case("OHM")
-                                                                && !cs.output_unit.eq_ignore_ascii_case("Ω")
-                                                            {
-                                                                ui.label(
-                                                                    RichText::new(format_frequency(
-                                                                        cs.frequency_hz,
-                                                                    ))
-                                                                    .size(12.5)
-                                                                    .color(pal.text_secondary),
-                                                                );
-                                                            }
-                                                        });
-
-                                                        let left_w = left_resp.response.rect.width();
-                                                        let center_gap = ((card_avail_w * 0.44) - left_w).clamp(16.0, 96.0);
-                                                        ui.add_space(center_gap);
-
-                                                        ui.vertical(|ui| {
-                                                            ui.spacing_mut().item_spacing.y = 5.0;
-                                                            let human_range = cal5700_instruments::units::human_calibrator_range_label(
-                                                                &cs.active_range,
-                                                            );
-                                                            let range_lbl = if cs.range_locked {
-                                                                RichText::new(format!(
-                                                                    "Range: {} [LOCKED]",
-                                                                    human_range
-                                                                ))
-                                                                .color(pal.good)
-                                                            } else {
-                                                                RichText::new(format!(
-                                                                    "Range: {} [AUTO]",
-                                                                    human_range
-                                                                ))
-                                                                .color(pal.weak)
-                                                            };
-                                                            ui.label(range_lbl.size(12.8));
-
-                                                            let sense_lbl = if cs.ext_sense { "4W External" } else { "2W Internal" };
-                                                            let guard_lbl = if cs.ext_guard { "External" } else { "Internal" };
-                                                            ui.label(RichText::new(format!("Sense: {}  •  Guard: {}", sense_lbl, guard_lbl)).size(12.8).color(pal.text_secondary));
-
-                                                            let uncert_lbl = if let Some(u) = cs.live_uncert_ppm {
-                                                                format!("±{:.2} ppm", u)
-                                                            } else {
-                                                                "UNKNOWN".to_string()
-                                                            };
-                                                            if cs.serial.starts_with("Datron")
-                                                                || app.flavor == AppFlavor::Datron4708
-                                                            {
-                                                                let w_lbl = match cs.cal_switch_enabled {
-                                                                    Some(true) => "W1 (Cal Enable)",
-                                                                    Some(false) => "W0 (Run)",
-                                                                    None => "UNKNOWN",
-                                                                };
-                                                                ui.label(
-                                                                    RichText::new(format!(
-                                                                        "Source Uncert: {}  •  Mode: {}",
-                                                                        uncert_lbl, w_lbl
-                                                                    ))
-                                                                    .size(12.8)
-                                                                    .color(pal.text_secondary),
-                                                                );
-                                                            } else {
-                                                                ui.label(
-                                                                    RichText::new(format!(
-                                                                        "Source Uncert: {}  •  Post: {}",
-                                                                        uncert_lbl, cs.cur_post
-                                                                    ))
-                                                                    .size(12.8)
-                                                                    .color(pal.text_secondary),
-                                                                );
-                                                            }
-                                                        });
-                                                    });
-                                                }
-                                            } else {
-                                                let offline_title = match app.flavor {
-                                                    AppFlavor::Datron4708 => "Datron / Wavetek 4708 / 4808 Calibrator",
-                                                    _ => "Fluke 5700 / 5720 / 5730A Calibrator",
-                                                };
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(offline_title)
-                                                            .size(12.2)
-                                                            .strong()
-                                                            .color(pal.text_secondary),
-                                                    );
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            draw_pill(
-                                                                ui,
-                                                                "OFFLINE",
-                                                                pal.text_secondary,
-                                                                pal.border_strong,
-                                                            );
-                                                        },
-                                                    );
-                                                });
-                                                ui.label(
-                                                    RichText::new("Not Connected")
-                                                        .monospace()
-                                                        .size(21.0)
-                                                        .color(pal.text_muted),
-                                                );
-                                                ui.label(
-                                                    RichText::new(
-                                                        "Configure gateway in '1. Bench Connection' and Poll Bench.",
-                                                    )
-                                                    .size(12.0)
-                                                    .color(pal.text_muted),
-                                                );
-                                            }
-                                        });
-                                },
-                            );
-
-                            // 2. Reference DMM Card — HP / Keysight 3458A
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(inst_w, deck_h),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.set_max_width(inst_w);
-                                    Frame::NONE
-                                        .fill(pal.readout_bg)
-                                        .stroke(Stroke::new(1.2_f32, pal.border_strong))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(14, 7))
-                                        .show(ui, |ui| {
-                                            ui.set_width((inst_w - 28.0).max(200.0));
-                                            ui.set_min_height(inner_min_h);
-                                            ui.set_max_height(inner_min_h);
-                                            // Single Reference Meter Bezel: auto-follows active meter (3458A vs 5790A) with 1-click toggle when both exist
-                                            let both_meters_available =
-                                                app.meter_state.is_some() && app.meter_5790a_state.is_some();
-                                            let show_5790a_now = (app.active_meter_bezel_5790a
-                                                && app.meter_5790a_state.is_some())
-                                                || (app.meter_state.is_none()
-                                                    && app.meter_5790a_state.is_some());
-                                            let ref_nom_opt = app
-                                                .calibrator_state
-                                                .as_ref()
-                                                .filter(|c| c.operate)
-                                                .map(|c| c.output_value)
-                                                .or_else(|| app.live_pre_samples.last().map(|s| s.nominal));
-
-                                            if !show_5790a_now {
-                                                if let Some(ms) = &app.meter_state {
-                                                    let is_unknown = matches!(
-                                                        ms.state_certainty,
-                                                        cal5700_instruments::HardwareStateCertainty::Unknown { .. }
-                                                    );
-                                                    let is_local_unpolled = matches!(
-                                                        ms.state_certainty,
-                                                        cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
-                                                    );
-
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(ui.available_width(), 20.0),
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            if both_meters_available
-                                                                && ui
-                                                                    .small_button("5790A ⇄")
-                                                                    .on_hover_text("Switch meter bezel view to Fluke 5790A")
-                                                                    .clicked()
-                                                            {
-                                                                app.active_meter_bezel_5790a = true;
-                                                            }
-                                                            if is_unknown {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "STATE UNKNOWN",
-                                                                    Color32::WHITE,
-                                                                    pal.bad,
-                                                                );
-                                                            } else if is_local_unpolled {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "LOCAL (UNPOLLED)",
-                                                                    Color32::from_rgb(20, 20, 20),
-                                                                    pal.weak,
-                                                                );
-                                                            } else if let Some(t) = ms.internal_temp_c {
-                                                                if ms.acal_recommended() {
-                                                                    draw_pill(
-                                                                        ui,
-                                                                        &format!("{t:.1}°C • ACAL DUE"),
-                                                                        Color32::from_rgb(20, 20, 20),
-                                                                        pal.weak,
-                                                                    );
-                                                                } else {
-                                                                    draw_pill(
-                                                                        ui,
-                                                                        &format!("{t:.1}°C • ACAL OK"),
-                                                                        Color32::from_rgb(10, 30, 18),
-                                                                        pal.good,
-                                                                    );
-                                                                }
-                                                            }
-                                                            ui.with_layout(
-                                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                                |ui| {
-                                                                    ui.style_mut().wrap_mode =
-                                                                        Some(egui::TextWrapMode::Truncate);
-                                                                    ui.label(
-                                                                        RichText::new(if ms.id_string.is_empty() {
-                                                                            "HP 3458A"
-                                                                        } else {
-                                                                            &ms.id_string
-                                                                        })
-                                                                        .size(12.2)
-                                                                        .strong()
-                                                                        .color(pal.text_secondary),
-                                                                    );
-                                                                    if !is_unknown && !is_local_unpolled {
-                                                                        let is_high_z = ms.active_function == "DCV"
-                                                                            && ms.meter_range <= 10.0;
-                                                                        let zin_txt = if is_high_z {
-                                                                            "Zin >10 GΩ"
-                                                                        } else {
-                                                                            "Zin 10 MΩ"
-                                                                        };
-                                                                        let zin_col = if is_high_z {
-                                                                            pal.good
-                                                                        } else {
-                                                                            pal.text_secondary
-                                                                        };
-                                                                        ui.label(
-                                                                            RichText::new(format!("• {zin_txt}"))
-                                                                                .size(12.0)
-                                                                                .color(zin_col),
-                                                                        );
-                                                                        let rng_str =
-                                                                            cal5700_instruments::units::format_trimmed_value(
-                                                                                ms.meter_range,
-                                                                                6,
-                                                                            );
-                                                                        let hdr_detail = if ms.target_reads > 0 {
-                                                                            format!(
-                                                                                "• {} ({} NPLC) • Rng {} • {}/{}",
-                                                                                ms.active_function,
-                                                                                ms.nplc,
-                                                                                rng_str,
-                                                                                ms.current_read_index,
-                                                                                ms.target_reads
-                                                                            )
-                                                                        } else {
-                                                                            format!(
-                                                                                "• {} ({} NPLC) • Rng {}",
-                                                                                ms.active_function, ms.nplc, rng_str
-                                                                            )
-                                                                        };
-                                                                        ui.label(
-                                                                            RichText::new(hdr_detail)
-                                                                                .size(12.0)
-                                                                                .strong()
-                                                                                .color(pal.text_primary),
-                                                                        );
-                                                                    }
-                                                                },
-                                                            );
-                                                        },
-                                                    );
-
-                                                    if is_unknown {
-                                                        ui.label(
-                                                            RichText::new("STATE UNKNOWN")
-                                                                .monospace()
-                                                                .size(20.0)
-                                                                .strong()
-                                                                .color(pal.bad),
-                                                        );
-                                                        let reason = match &ms.state_certainty {
-                                                            cal5700_instruments::HardwareStateCertainty::Unknown {
-                                                                reason,
-                                                            } => reason.clone(),
-                                                            _ => String::new(),
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(Self::format_unknown_prompt(&reason))
-                                                                .size(13.0)
-                                                                .color(pal.bad),
-                                                        );
-                                                    } else if is_local_unpolled {
-                                                        ui.label(
-                                                            RichText::new("LOCAL CONTROL — STATE UNKNOWN")
-                                                                .monospace()
-                                                                .size(20.0)
-                                                                .strong()
-                                                                .color(pal.weak),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(
-                                                                "Front panel unlocked (GTL) — Poll Bench to read active state",
-                                                            )
-                                                            .size(13.0)
-                                                            .color(pal.weak),
-                                                        );
-                                                    } else {
-                                                        let has_stats =
-                                                            ms.rolling_mean.is_some() && ms.latest_reading.is_some();
-                                                        let unit_hint = match ms.active_function.as_str() {
-                                                            "OHM" | "OHMF" => "OHM",
-                                                            "DCI" | "ACI" => "A",
-                                                            _ => "V",
-                                                        };
-
-                                                        let rdg_txt = match ms.latest_reading {
-                                                            Some(v) => format_metrology_reading(
-                                                                v,
-                                                                unit_hint,
-                                                                9,
-                                                                true,
-                                                                app.raw_scientific_readout,
-                                                            ),
-                                                            None => "Armed (Wait)".to_string(),
-                                                        };
-                                                        let stat_with_rel = |name: &str, value: Option<f64>| {
-                                                            value.map(|v| {
-                                                                let abs_s = format_metrology_reading(
-                                                                    v,
-                                                                    unit_hint,
-                                                                    8,
-                                                                    true,
-                                                                    app.raw_scientific_readout,
-                                                                );
-                                                                let rel_s = Self::format_relative_stat(v, ref_nom_opt);
-                                                                format!("{name:<7}{abs_s}{rel_s}")
-                                                            })
-                                                        };
-                                                        let mono_width = |ui: &egui::Ui, text: &str, size: f32| {
-                                                            ui.painter()
-                                                                .layout_no_wrap(
-                                                                    text.to_string(),
-                                                                    egui::FontId::monospace(size),
-                                                                    pal.text_primary,
-                                                                )
-                                                                .size()
-                                                                .x
-                                                        };
-                                                        let stats_beside = has_stats && {
-                                                            let widest = stat_with_rel("Max:", ms.rolling_max)
-                                                                .map_or(0.0, |s| mono_width(ui, &s, 11.4));
-                                                            mono_width(ui, &rdg_txt, 20.5)
-                                                                + 12.0
-                                                                + ui.spacing().item_spacing.x * 2.0
-                                                                + widest
-                                                                <= ui.available_width()
-                                                        };
-
-                                                        ui.horizontal(|ui| {
-                                                            ui.vertical(|ui| {
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        RichText::new(rdg_txt)
-                                                                            .monospace()
-                                                                            .size(20.5)
-                                                                            .strong()
-                                                                            .color(pal.meter_digits),
-                                                                    )
-                                                                    .wrap_mode(egui::TextWrapMode::Extend),
-                                                                );
-
-                                                                let mut sub_bits = Vec::new();
-                                                                if has_stats {
-                                                                    if let Some(sp) = ms.spread_ppm {
-                                                                        sub_bits.push(format!("Spread ±{sp:.2} ppm"));
-                                                                    }
-                                                                }
-                                                                if ms.active_function == "ACV"
-                                                                    || ms.active_function == "ACI"
-                                                                {
-                                                                    if let Some(fh) = app
-                                                                        .latest_measured_freq_hz
-                                                                        .filter(|&f| f > 0.0)
-                                                                    {
-                                                                        sub_bits.push(format!(
-                                                                            "Freq {}",
-                                                                            format_frequency(fh)
-                                                                        ));
-                                                                    }
-                                                                }
-                                                                if !sub_bits.is_empty() {
-                                                                    ui.label(
-                                                                        RichText::new(sub_bits.join("  •  "))
-                                                                            .size(12.2)
-                                                                            .color(pal.text_secondary),
-                                                                    );
-                                                                }
-
-                                                                let line_hz = 60.0_f64;
-                                                                let aperture_ms = ms.nplc * 1000.0 / line_hz;
-                                                                let mut timing_str =
-                                                                    if let Some(actual_ms) = ms.measured_sample_ms {
-                                                                        format!(
-                                                                            "{} NPLC ({:.1} ms/sa)",
-                                                                            ms.nplc, actual_ms
-                                                                        )
-                                                                    } else {
-                                                                        format!(
-                                                                            "{} NPLC ({:.1} ms)",
-                                                                            ms.nplc, aperture_ms
-                                                                        )
-                                                                    };
-                                                                if ms.ocomp_on {
-                                                                    timing_str.push_str(" • OCOMP");
-                                                                }
-                                                                if ms.active_function == "ACV"
-                                                                    || ms.active_function == "ACI"
-                                                                {
-                                                                    timing_str.push_str(&format!(" • {}", ms.acv_mode));
-                                                                }
-                                                                ui.label(
-                                                                    RichText::new(timing_str)
-                                                                        .size(11.8)
-                                                                        .color(pal.text_secondary),
-                                                                );
-                                                            });
-
-                                                            if stats_beside {
-                                                                ui.add_space(12.0);
-                                                                ui.vertical(|ui| {
-                                                                    ui.spacing_mut().item_spacing.y = 1.5;
-                                                                    for (opt_line, col) in [
-                                                                        (stat_with_rel("Mean:", ms.rolling_mean), pal.text_primary),
-                                                                        (stat_with_rel("Med:", ms.rolling_median), pal.source_digits),
-                                                                        (stat_with_rel("Min:", ms.rolling_min), pal.source_digits),
-                                                                        (stat_with_rel("Max:", ms.rolling_max), pal.source_digits),
-                                                                    ] {
-                                                                        if let Some(s) = opt_line {
-                                                                            ui.label(
-                                                                                RichText::new(s)
-                                                                                    .monospace()
-                                                                                    .size(11.4)
-                                                                                    .color(col),
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                });
-                                                            } else if has_stats {
-                                                                if let Some(mean_s) =
-                                                                    stat_with_rel("Mean:", ms.rolling_mean)
-                                                                {
-                                                                    let tip_lines: Vec<String> = [
-                                                                        stat_with_rel("Med:", ms.rolling_median),
-                                                                        stat_with_rel("Min:", ms.rolling_min),
-                                                                        stat_with_rel("Max:", ms.rolling_max),
-                                                                    ]
-                                                                    .into_iter()
-                                                                    .flatten()
-                                                                    .collect();
-                                                                    ui.label(
-                                                                        RichText::new(mean_s)
-                                                                            .monospace()
-                                                                            .size(11.4)
-                                                                            .color(pal.text_primary),
-                                                                    )
-                                                                    .on_hover_text(tip_lines.join("\n"));
-                                                                }
-                                                            }
-                                                        });
-                                                    }
-                                                } else {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new("HP / Keysight 3458A Reference DMM")
-                                                                .size(12.2)
-                                                                .strong()
-                                                                .color(pal.text_secondary),
-                                                        );
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(egui::Align::Center),
-                                                            |ui| {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "OFFLINE",
-                                                                    pal.text_secondary,
-                                                                    pal.border_strong,
-                                                                );
-                                                            },
-                                                        );
-                                                    });
-                                                    ui.label(
-                                                        RichText::new("Not Connected")
-                                                            .monospace()
-                                                            .size(21.0)
-                                                            .color(pal.text_muted),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(
-                                                            "HPL mode (ID?, TEMP?, ACAL, 8.5-digit TARM SGL)",
-                                                        )
-                                                        .size(12.0)
-                                                        .color(pal.text_muted),
-                                                    );
-                                                }
-                                            } else if let Some(fs) = &app.meter_5790a_state {
-                                                let is_unknown = matches!(
-                                                    fs.state_certainty,
-                                                    cal5700_instruments::HardwareStateCertainty::Unknown { .. }
-                                                );
-                                                let is_local_unpolled = matches!(
-                                                    fs.state_certainty,
-                                                    cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
-                                                );
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "Fluke 5790A  •  SN {}  (FW {})",
-                                                            fs.serial, fs.main_fw
-                                                        ))
-                                                        .size(12.2)
-                                                        .strong()
-                                                        .color(pal.text_secondary),
-                                                    );
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            if both_meters_available
-                                                                && ui
-                                                                    .small_button("3458A ⇄")
-                                                                    .on_hover_text("Switch meter bezel view to HP 3458A")
-                                                                    .clicked()
-                                                            {
-                                                                app.active_meter_bezel_5790a = false;
-                                                            }
-                                                            if is_unknown {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "STATE UNKNOWN",
-                                                                    Color32::WHITE,
-                                                                    pal.bad,
-                                                                );
-                                                            } else if is_local_unpolled {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "LOCAL (UNPOLLED)",
-                                                                    Color32::from_rgb(20, 20, 20),
-                                                                    pal.weak,
-                                                                );
-                                                            } else if fs.status_code != 0 {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    &format!("FAULT {}", fs.status_code),
-                                                                    Color32::WHITE,
-                                                                    pal.bad,
-                                                                );
-                                                            } else {
-                                                                draw_pill(
-                                                                    ui,
-                                                                    "ACTIVE AC STD",
-                                                                    Color32::from_rgb(10, 30, 18),
-                                                                    pal.good,
-                                                                );
-                                                            }
-                                                        },
-                                                    );
-                                                });
-
-                                                if is_unknown {
-                                                    ui.label(
-                                                        RichText::new("STATE UNKNOWN")
-                                                            .monospace()
-                                                            .size(20.0)
-                                                            .strong()
-                                                            .color(pal.bad),
-                                                    );
-                                                    let reason = match &fs.state_certainty {
-                                                        cal5700_instruments::HardwareStateCertainty::Unknown {
-                                                            reason,
-                                                        } => reason.clone(),
-                                                        _ => String::new(),
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(Self::format_unknown_prompt(&reason))
-                                                            .size(13.0)
-                                                            .color(pal.bad),
-                                                    );
-                                                } else if is_local_unpolled {
-                                                    ui.label(
-                                                        RichText::new("LOCAL CONTROL — STATE UNKNOWN")
-                                                            .monospace()
-                                                            .size(20.0)
-                                                            .strong()
-                                                            .color(pal.weak),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(
-                                                            "Front panel unlocked (GTL) — Poll Bench to read active state",
-                                                        )
-                                                        .size(13.0)
-                                                        .color(pal.weak),
-                                                    );
-                                                } else {
-                                                    ui.add_space(4.0);
-                                                    ui.horizontal(|ui| {
-                                                        ui.vertical(|ui| {
-                                                            ui.spacing_mut().item_spacing.y = 4.5;
-                                                            let val_txt = format_metrology_reading(
-                                                                fs.latest_volts,
-                                                                "V",
-                                                                8,
-                                                                true,
-                                                                app.raw_scientific_readout,
-                                                            );
-                                                            let rel_txt =
-                                                                Self::format_relative_stat(fs.latest_volts, ref_nom_opt);
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(val_txt)
-                                                                        .monospace()
-                                                                        .size(21.0)
-                                                                        .strong()
-                                                                        .color(pal.meter_digits),
-                                                                )
-                                                                .wrap_mode(egui::TextWrapMode::Extend),
-                                                            );
-                                                            let freq_line = if fs.latest_freq_hz > 0.0 {
-                                                                format!(
-                                                                    "Measured Freq: {}{}",
-                                                                    format_frequency(fs.latest_freq_hz),
-                                                                    rel_txt
-                                                                )
-                                                            } else if !rel_txt.is_empty() {
-                                                                format!("Dev:{rel_txt}")
-                                                            } else {
-                                                                "DC / Standby".to_string()
-                                                            };
-                                                            ui.label(
-                                                                RichText::new(freq_line)
-                                                                    .size(12.5)
-                                                                    .color(pal.text_secondary),
-                                                            );
-                                                        });
-                                                        ui.add_space(18.0);
-                                                        ui.vertical(|ui| {
-                                                            ui.spacing_mut().item_spacing.y = 4.5;
-                                                            let range_lbl = if fs.range_locked {
-                                                                format!("{} V [LOCKED]", fs.active_range_v)
-                                                            } else {
-                                                                format!("{} V [AUTO]", fs.active_range_v)
-                                                            };
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "Input: {}  •  Range: {}",
-                                                                    fs.active_input, range_lbl
-                                                                ))
-                                                                .size(12.8)
-                                                                .color(pal.text_primary),
-                                                            );
-                                                            let ext_guard = if fs.ext_guard {
-                                                                "EXTGUARD"
-                                                            } else {
-                                                                "INTGUARD"
-                                                            };
-                                                            let hires_lbl = if fs.hires {
-                                                                "HIRES ON"
-                                                            } else {
-                                                                "HIRES OFF"
-                                                            };
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "DFILT: {}  •  {}  •  {}",
-                                                                    fs.filter_mode, ext_guard, hires_lbl
-                                                                ))
-                                                                .size(12.6)
-                                                                .color(pal.text_secondary),
-                                                            );
-                                                            let uncert_str = if let Some(u) = fs.live_uncert_ppm {
-                                                                format!("±{:.2} ppm", u)
-                                                            } else {
-                                                                "UNKNOWN".to_string()
-                                                            };
-                                                            ui.label(
-                                                                RichText::new(format!("5790A UNCERT?: {uncert_str}"))
-                                                                    .size(12.6)
-                                                                    .color(pal.text_secondary),
-                                                            );
-                                                        });
-                                                    });
-                                                }
-                                            }
-                                        });
-                                },
-                            );
-                        });
-                    });
-            });
         });
     }
 }

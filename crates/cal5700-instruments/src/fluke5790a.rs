@@ -26,6 +26,12 @@ pub enum Fluke5790AError {
     Transport(#[from] TransportError),
     #[error("Fluke 5790A error {code}: {msg}")]
     Fault { code: u16, msg: String },
+    #[error("Fluke 5790A value underrange (status 5, LLLLLLLL) at {volts:.3e} V on {range_label} range: input is below the 5790A 600 µV thermal RMS range floor")]
+    Underrange {
+        volts: f64,
+        range_v: f64,
+        range_label: String,
+    },
     #[error("Fluke 5790A parse/measurement error: {0}")]
     Parse(String),
     #[error("Operation cancelled by user or coordinator")]
@@ -84,9 +90,47 @@ pub struct Fluke5790AReading {
     pub uncert_ppm: Option<f64>,
 }
 
+/// Minimum measurable input floor on the Fluke 5790A lowest `2.2 mV` thermal RMS range (`600 µV`).
+/// Inputs `< 600 µV` (such as `0 V` zero checks) return `status == 5` (`LLLLLLLL` Value Underrange).
+pub const FLUKE_5790A_MIN_MEASURABLE_V: f64 = 600e-6;
+
 pub const FLUKE_5790A_RANGES_V: [f64; 13] = [
     0.0022, 0.007, 0.022, 0.07, 0.22, 0.7, 2.2, 7.0, 22.0, 70.0, 220.0, 700.0, 1000.0,
 ];
+
+pub const FLUKE_5790A_RANGE_LABELS: &[(f64, &str)] = &[
+    (0.0022, "2.2 mV"),
+    (0.007, "7 mV"),
+    (0.022, "22 mV"),
+    (0.07, "70 mV"),
+    (0.22, "220 mV"),
+    (0.7, "700 mV"),
+    (2.2, "2.2 V"),
+    (7.0, "7 V"),
+    (22.0, "22 V"),
+    (70.0, "70 V"),
+    (220.0, "220 V"),
+    (700.0, "700 V"),
+    (1000.0, "1000 V"),
+];
+
+/// Formats a Fluke 5790A full-scale range voltage into clean metrology notation (`"2.2 mV"` .. `"1000 V"`).
+pub fn format_5790a_range_label(range_v: f64) -> String {
+    let abs_r = range_v.abs();
+    for &(nom, lbl) in FLUKE_5790A_RANGE_LABELS {
+        if (abs_r - nom).abs() <= nom * 0.02 {
+            return lbl.to_string();
+        }
+    }
+    if abs_r < 1.0 {
+        format!(
+            "{} mV",
+            crate::units::format_trimmed_value(abs_r * 1000.0, 3)
+        )
+    } else {
+        format!("{} V", crate::units::format_trimmed_value(abs_r, 3))
+    }
+}
 
 /// Selects the covering Fluke 5790A range (`2.2 mV` through `1000 V`) for a nominal voltage.
 pub fn covering_5790a_range_v(nominal_volts: f64, input: Fluke5790AInput) -> f64 {
@@ -276,23 +320,67 @@ impl Fluke5790ADriver {
         Ok(())
     }
 
-    /// Configures the Fluke 5790A strictly in safe hardware order:
+    /// Configures the Fluke 5790A for either DC (`freq_hz == 0.0`) or AC (`freq_hz > 0.0`)
+    /// measurement with optional explicit range override, strictly in safe hardware order:
     /// 1. `INPUT <INPUT1|INPUT2|SHUNT|WBND>`
-    /// 2. `RANGE <covering_v> V` (locks covering range before source or guard switch)
-    /// 3. `DFILT`, `HIRES`, `EXTRIG ON`
+    /// 2. `RANGE <target_v> V` (locks covering or overridden range before source or guard switch)
+    /// 3. `DFILT`, `HIRES`, `EXTRIG ON` (`DFILT MEDIUM` on DC)
     /// 4. `EXTGUARD OFF; EXTGUARD ON` (refreshes guard relay AFTER range selection, preventing
     ///    the `<= 220 V -> 700 V/1000 V` guard-dropout trap documented in Operators Manual p. 4-11).
-    pub fn configure_ac_measurement(
+    pub fn configure_measurement_with_range(
         &mut self,
         input: Fluke5790AInput,
         nominal_volts: f64,
         freq_hz: f64,
+        range_override_v: Option<f64>,
         ext_guard: bool,
         hires: bool,
     ) -> Result<f64, Fluke5790AError> {
-        let t = self.io_timeout.max(Duration::from_secs(4));
-        let best_r = covering_5790a_range_v(nominal_volts, input);
-        let dfilt = if freq_hz > 0.0 && freq_hz < 40.0 {
+        if !nominal_volts.is_finite() || !freq_hz.is_finite() || freq_hz < 0.0 {
+            return Err(Fluke5790AError::Parse(format!(
+                "Invalid 5790A measurement parameters: nominal_volts={nominal_volts}, freq_hz={freq_hz}"
+            )));
+        }
+        if input == Fluke5790AInput::Wbnd && freq_hz == 0.0 {
+            return Err(Fluke5790AError::Parse(
+                "Fluke 5790A WBND input is AC-only (10 Hz..30 MHz) and cannot measure DC (0 Hz)"
+                    .to_string(),
+            ));
+        }
+        let max_allowed = match input {
+            Fluke5790AInput::Shunt => 0.7,
+            Fluke5790AInput::Wbnd => 7.0,
+            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => 1000.0,
+        };
+        if nominal_volts.abs() > max_allowed * 1.05 {
+            return Err(Fluke5790AError::Parse(format!(
+                "Nominal voltage {nominal_volts} V exceeds Fluke 5790A {} input limit ({max_allowed} V)",
+                input.as_str()
+            )));
+        }
+
+        let best_r = if let Some(ovr) = range_override_v.filter(|v| v.is_finite() && *v > 0.0) {
+            if ovr.abs() > max_allowed * 1.05 {
+                return Err(Fluke5790AError::Parse(format!(
+                    "Range override {ovr} V exceeds Fluke 5790A {} input limit ({max_allowed} V)",
+                    input.as_str()
+                )));
+            }
+            let snapped = covering_5790a_range_v(ovr.abs(), input);
+            if nominal_volts.abs() > snapped * 1.05 {
+                return Err(Fluke5790AError::Parse(format!(
+                    "Nominal input {nominal_volts} V exceeds overridden 5790A {} range",
+                    format_5790a_range_label(snapped)
+                )));
+            }
+            snapped
+        } else {
+            covering_5790a_range_v(nominal_volts, input)
+        };
+
+        let dfilt = if freq_hz == 0.0 {
+            "MEDIUM"
+        } else if freq_hz < 40.0 {
             "SLOW"
         } else if freq_hz > 1000.0 {
             "FAST"
@@ -300,6 +388,7 @@ impl Fluke5790ADriver {
             "MEDIUM"
         };
 
+        let t = self.io_timeout.max(Duration::from_secs(4));
         self.link
             .write(&format!("INPUT {}; RANGE {best_r:.6} V", input.as_str()), t)?;
         self.link.write(
@@ -328,6 +417,38 @@ impl Fluke5790ADriver {
             st.updated_at = Utc::now();
         }
         Ok(best_r)
+    }
+
+    /// Convenience wrapper configuring the Fluke 5790A for DC voltage measurement (`freq_hz = 0.0`,
+    /// `DFILT MEDIUM`, `INPUT1` or `INPUT2`) with optional explicit range override.
+    pub fn configure_dc_measurement(
+        &mut self,
+        input: Fluke5790AInput,
+        nominal_volts: f64,
+        range_override_v: Option<f64>,
+        ext_guard: bool,
+        hires: bool,
+    ) -> Result<f64, Fluke5790AError> {
+        self.configure_measurement_with_range(
+            input,
+            nominal_volts,
+            0.0,
+            range_override_v,
+            ext_guard,
+            hires,
+        )
+    }
+
+    /// Configures the Fluke 5790A for AC measurement using automatic covering range selection.
+    pub fn configure_ac_measurement(
+        &mut self,
+        input: Fluke5790AInput,
+        nominal_volts: f64,
+        freq_hz: f64,
+        ext_guard: bool,
+        hires: bool,
+    ) -> Result<f64, Fluke5790AError> {
+        self.configure_measurement_with_range(input, nominal_volts, freq_hz, None, ext_guard, hires)
     }
 
     /// Triggers and reads one settled measurement via `MEAS?` (`TRIG; *WAI; VAL?`), polling if
@@ -374,6 +495,42 @@ impl Fluke5790ADriver {
                         }
                     }
                 }
+                let abs_v = v.abs();
+                if uncert.is_none() && abs_v >= FLUKE_5790A_MIN_MEASURABLE_V {
+                    let active_inp = self
+                        .live_state
+                        .as_ref()
+                        .map(|s| s.active_input.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "INPUT2".to_string());
+                    if let Ok(spec_reply) = self.link.query(
+                        &format!("CAL_SPEC? {active_inp},{abs_v:.8},{f:.4}"),
+                        Duration::from_secs(3),
+                    ) {
+                        if let Some(ppm_tok) = spec_reply.split(',').next() {
+                            if let Ok(u) = ppm_tok.trim().parse::<f64>() {
+                                if u > 0.0 && u.is_finite() {
+                                    uncert = Some(u);
+                                }
+                            }
+                        }
+                    }
+                    // Fallback to 1 kHz AC midband spec if CAL_SPEC? at 0 Hz returns 0 on DC
+                    if uncert.is_none() && f == 0.0 && !active_inp.eq_ignore_ascii_case("SHUNT") {
+                        if let Ok(spec_ac) = self.link.query(
+                            &format!("CAL_SPEC? {active_inp},{abs_v:.8},1000.0"),
+                            Duration::from_secs(3),
+                        ) {
+                            if let Some(ppm_tok) = spec_ac.split(',').next() {
+                                if let Ok(u) = ppm_tok.trim().parse::<f64>() {
+                                    if u > 0.0 && u.is_finite() {
+                                        uncert = Some(u);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(st) = &mut self.live_state {
                     st.state_certainty = HardwareStateCertainty::Verified;
                     st.latest_volts = v;
@@ -400,10 +557,22 @@ impl Fluke5790ADriver {
                 continue;
             }
 
+            if status == 5 {
+                let range_v = self
+                    .live_state
+                    .as_ref()
+                    .map(|s| s.active_range_v)
+                    .unwrap_or(0.0022);
+                return Err(Fluke5790AError::Underrange {
+                    volts: v,
+                    range_v,
+                    range_label: format_5790a_range_label(range_v),
+                });
+            }
+
             let desc = match status {
                 1 => "frequency underrange",
                 2 => "frequency overrange",
-                5 => "input underrange (LLLLLLLL)",
                 6 => "input overrange (HHHHHHHH)",
                 _ => "invalid measurement (--------)",
             };
@@ -466,5 +635,107 @@ impl Fluke5790ADriver {
             st.updated_at = Utc::now();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cal5700_transport::{EndpointConfig, SimBench, SimSession, WriteGateMode};
+    use std::sync::Arc;
+
+    #[test]
+    fn format_5790a_range_labels_cover_all_13_ranges() {
+        let expected = [
+            (0.0022, "2.2 mV"),
+            (0.007, "7 mV"),
+            (0.022, "22 mV"),
+            (0.07, "70 mV"),
+            (0.22, "220 mV"),
+            (0.7, "700 mV"),
+            (2.2, "2.2 V"),
+            (7.0, "7 V"),
+            (22.0, "22 V"),
+            (70.0, "70 V"),
+            (220.0, "220 V"),
+            (700.0, "700 V"),
+            (1000.0, "1000 V"),
+        ];
+        for (r, lbl) in expected {
+            assert_eq!(format_5790a_range_label(r), lbl);
+        }
+    }
+
+    #[test]
+    fn dcv_measurement_range_override_cal_spec_fallback_and_600uv_floor_error() {
+        let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let gate = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
+        let mut cal = SimSession::new(
+            "fluke5720a",
+            EndpointConfig::Simulated {
+                profile: "5720A".into(),
+                pad: 9,
+            },
+            gate,
+            bench.clone(),
+            9,
+        );
+        let sess_5790 = SimSession::new(
+            "fluke5790a",
+            EndpointConfig::Simulated {
+                profile: "5790A".into(),
+                pad: 6,
+            },
+            gate,
+            bench.clone(),
+            6,
+        );
+        let mut drv = Fluke5790ADriver::new(Box::new(sess_5790));
+        let id = drv.identify().unwrap();
+        assert_eq!(id.model, "5790A");
+        assert_eq!(id.active_range_v, 1000.0);
+
+        // WBND on DC (0 Hz) must be rejected before bus I/O
+        assert!(drv
+            .configure_dc_measurement(Fluke5790AInput::Wbnd, 1.0, None, false, false)
+            .is_err());
+
+        // Configure -10 V DC with explicit 70 V range override -> DFILT MEDIUM, CAL_SPEC? fallback
+        let t = Duration::from_secs(2);
+        cal.write("OUT -10 V, 0 HZ; OPER", t).unwrap();
+        let locked_r = drv
+            .configure_dc_measurement(Fluke5790AInput::Input2, -10.0, Some(70.0), true, true)
+            .unwrap();
+        assert!((locked_r - 70.0).abs() < 1e-9);
+        assert_eq!(drv.live_state.as_ref().unwrap().filter_mode, "MEDIUM");
+        assert!(drv.live_state.as_ref().unwrap().ext_guard);
+        assert!(drv.live_state.as_ref().unwrap().hires);
+
+        let rdg = drv.measure_settled(t).unwrap();
+        assert!((rdg.volts - (-10.0)).abs() < 1e-2, "got {}", rdg.volts);
+        assert_eq!(rdg.freq_hz, 0.0);
+        assert_eq!(rdg.status, 0);
+        assert!(
+            rdg.uncert_ppm.is_some_and(|u| u > 0.0),
+            "expected CAL_SPEC? fallback uncert on DC, got {:?}",
+            rdg.uncert_ppm
+        );
+
+        // Near-zero 0 V DC (< 600 µV floor) returns structured Fluke5790AError::Underrange mentioning 600 µV
+        cal.write("OUT 0 V, 0 HZ; OPER", t).unwrap();
+        drv.configure_dc_measurement(Fluke5790AInput::Input2, 0.0, None, false, false)
+            .unwrap();
+        let err = drv.measure_settled(t).unwrap_err();
+        assert!(
+            matches!(err, Fluke5790AError::Underrange { .. }),
+            "expected structured Underrange error, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("600 µV") && msg.contains("status 5"),
+            "error message should mention 600 µV floor and status 5: {msg}"
+        );
     }
 }

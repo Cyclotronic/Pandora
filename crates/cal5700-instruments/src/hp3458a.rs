@@ -32,6 +32,95 @@ pub const HP3458A_ACAL_ALL_TIMEOUT_SECS: u64 = 1500;
 pub const HP3458A_ACAL_OHMS_TIMEOUT_SECS: u64 = 900;
 pub const HP3458A_ACAL_PARTIAL_TIMEOUT_SECS: u64 = 360;
 
+/// Full HP 3458A DC current (`DCI`) full-scale ranges (`100 nA` through `1 A`, `03458-90014`).
+pub const HP3458A_DCI_RANGES_A: &[(f64, &str)] = &[
+    (1e-7, "100 nA"),
+    (1e-6, "1 µA"),
+    (1e-5, "10 µA"),
+    (1e-4, "100 µA"),
+    (1e-3, "1 mA"),
+    (1e-2, "10 mA"),
+    (1e-1, "100 mA"),
+    (1.0, "1 A"),
+];
+
+/// Full HP 3458A AC current (`ACI`) full-scale ranges (`100 µA` through `1 A`, `03458-90014`).
+pub const HP3458A_ACI_RANGES_A: &[(f64, &str)] = &[
+    (1e-4, "100 µA"),
+    (1e-3, "1 mA"),
+    (1e-2, "10 mA"),
+    (1e-1, "100 mA"),
+    (1.0, "1 A"),
+];
+
+/// Full HP 3458A DC voltage (`DCV`) full-scale ranges (`100 mV` through `1000 V`, `03458-90014`).
+pub const HP3458A_DCV_RANGES_V: &[(f64, &str)] = &[
+    (0.1, "100 mV"),
+    (1.0, "1 V"),
+    (10.0, "10 V"),
+    (100.0, "100 V"),
+    (1000.0, "1000 V"),
+];
+
+/// Full HP 3458A AC voltage (`ACV`) full-scale ranges (`10 mV` through `1000 V`, `03458-90014`).
+pub const HP3458A_ACV_RANGES_V: &[(f64, &str)] = &[
+    (0.01, "10 mV"),
+    (0.1, "100 mV"),
+    (1.0, "1 V"),
+    (10.0, "10 V"),
+    (100.0, "100 V"),
+    (1000.0, "1000 V"),
+];
+
+/// Full HP 3458A 2-wire / 4-wire resistance (`OHM` / `OHMF`) ranges (`10 Ω` through `1 GΩ`).
+pub const HP3458A_OHM_RANGES: &[(f64, &str)] = &[
+    (10.0, "10 Ω"),
+    (100.0, "100 Ω"),
+    (1e3, "1 kΩ"),
+    (10e3, "10 kΩ"),
+    (100e3, "100 kΩ"),
+    (1e6, "1 MΩ"),
+    (10e6, "10 MΩ"),
+    (100e6, "100 MΩ"),
+    (1e9, "1 GΩ"),
+];
+
+/// Snaps a nominal or overridden quantity to the covering canonical HP 3458A range.
+pub fn covering_3458a_range(func: CalFunction, val: f64) -> f64 {
+    let abs_v = val.abs();
+    let table: &[(f64, &str)] = match func {
+        CalFunction::DcVolts => HP3458A_DCV_RANGES_V,
+        CalFunction::AcVolts | CalFunction::WidebandAc => HP3458A_ACV_RANGES_V,
+        CalFunction::DcCurrent => HP3458A_DCI_RANGES_A,
+        CalFunction::AcCurrent => HP3458A_ACI_RANGES_A,
+        CalFunction::Resistance2W | CalFunction::Resistance4W => HP3458A_OHM_RANGES,
+    };
+    for &(fs, _) in table {
+        if abs_v <= fs * 1.05 {
+            return fs;
+        }
+    }
+    table.last().map(|(fs, _)| *fs).unwrap_or(10.0)
+}
+
+/// Formats an HP 3458A range value into clean metrology notation (`"100 nA"`, `"10 V"`, `"10 kΩ"`).
+pub fn format_3458a_range_label(func: CalFunction, range_val: f64) -> String {
+    let abs_r = range_val.abs();
+    let table: &[(f64, &str)] = match func {
+        CalFunction::DcVolts => HP3458A_DCV_RANGES_V,
+        CalFunction::AcVolts | CalFunction::WidebandAc => HP3458A_ACV_RANGES_V,
+        CalFunction::DcCurrent => HP3458A_DCI_RANGES_A,
+        CalFunction::AcCurrent => HP3458A_ACI_RANGES_A,
+        CalFunction::Resistance2W | CalFunction::Resistance4W => HP3458A_OHM_RANGES,
+    };
+    for &(fs, lbl) in table {
+        if (abs_r - fs).abs() <= fs * 0.05 {
+            return lbl.to_string();
+        }
+    }
+    format!("{abs_r:E}")
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AcalKind {
     DcVolts,
@@ -794,6 +883,65 @@ impl Hp3458ADriver {
         range_val: f64,
     ) -> Result<(), MeterError> {
         self.configure_measurement_with_freq(func, range_val, Some(1000.0))
+    }
+
+    /// Configures measurement mode, optional explicit HP 3458A range override (including all
+    /// `100 nA`..`1 A` `DCI` ranges), and AC frequency band, verifying `FUNC?` readback.
+    pub fn configure_measurement_with_range(
+        &mut self,
+        func: CalFunction,
+        nominal_val: f64,
+        range_override: Option<f64>,
+        freq_hz: Option<f64>,
+    ) -> Result<f64, MeterError> {
+        if !nominal_val.is_finite() {
+            return Err(MeterError::InputLimitExceeded(format!(
+                "non-finite nominal measurement value {nominal_val}"
+            )));
+        }
+        if let Some(ovr) = range_override.filter(|r| r.is_finite() && *r > 0.0) {
+            let snapped = covering_3458a_range(func, ovr.abs());
+            let max_cap = match func {
+                CalFunction::DcVolts if snapped >= 999.0 => {
+                    cal5700_transport::HP3458A_MAX_DCV_VOLTS
+                }
+                CalFunction::AcVolts | CalFunction::WidebandAc if snapped >= 999.0 => {
+                    cal5700_transport::HP3458A_MAX_ACV_RMS_VOLTS
+                }
+                CalFunction::DcCurrent | CalFunction::AcCurrent if snapped >= 0.99 => {
+                    cal5700_transport::HP3458A_MAX_DIRECT_AMPS
+                }
+                _ => snapped * 1.2,
+            };
+            if nominal_val.abs() > max_cap * (1.0 + 1e-6) {
+                return Err(MeterError::InputLimitExceeded(format!(
+                    "nominal input {nominal_val} exceeds overridden 3458A {} range capacity ({max_cap})",
+                    format_3458a_range_label(func, snapped)
+                )));
+            }
+            // Enforce terminal ceilings on both nominal_val and ovr (e.g. > 1.05 A -> CurrentExceedsDirectLimit)
+            if matches!(func, CalFunction::DcCurrent | CalFunction::AcCurrent)
+                && ovr.abs() > cal5700_transport::HP3458A_MAX_DIRECT_AMPS
+            {
+                return Err(MeterError::CurrentExceedsDirectLimit(ovr.abs()));
+            }
+            self.configure_measurement_with_freq(func, snapped, freq_hz)?;
+            let actual = self.live_state.meter_range;
+            if (actual - snapped).abs() > snapped * 0.05 {
+                return Err(MeterError::ConfigurationMismatch {
+                    expected: format!(
+                        "{} {}",
+                        self.live_state.active_function,
+                        format_3458a_range_label(func, snapped)
+                    ),
+                    actual: format!("{} {actual:E}", self.live_state.active_function),
+                });
+            }
+            Ok(actual)
+        } else {
+            self.configure_measurement_with_freq(func, nominal_val, freq_hz)?;
+            Ok(self.live_state.meter_range)
+        }
     }
 
     pub fn configure_measurement_with_freq(
@@ -1796,5 +1944,61 @@ mod tests {
         assert_eq!(lines[1].split(';').count(), 255);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn configure_measurement_with_range_supports_all_dci_100na_to_1a_ranges() {
+        use cal5700_transport::{SimBench, SimSession};
+
+        assert_eq!(HP3458A_DCI_RANGES_A.len(), 8);
+        assert_eq!(HP3458A_ACI_RANGES_A.len(), 5);
+        assert_eq!(HP3458A_DCV_RANGES_V.len(), 5);
+        assert_eq!(HP3458A_ACV_RANGES_V.len(), 6);
+        assert_eq!(HP3458A_OHM_RANGES.len(), 9);
+
+        let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let sess = SimSession::new(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".to_string(),
+                pad: 22,
+            },
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: true,
+            },
+            bench,
+            22,
+        );
+        let mut dmm = Hp3458ADriver::new(Box::new(sess));
+
+        for &(fs_a, label) in HP3458A_DCI_RANGES_A {
+            assert_eq!(
+                format_3458a_range_label(CalFunction::DcCurrent, fs_a),
+                label
+            );
+            let verified = dmm
+                .configure_measurement_with_range(
+                    CalFunction::DcCurrent,
+                    fs_a * 0.5,
+                    Some(fs_a),
+                    Some(0.0),
+                )
+                .unwrap();
+            assert!(
+                (verified - fs_a).abs() <= fs_a * 1e-6,
+                "expected DCI range {fs_a} ({label}), got {verified}"
+            );
+        }
+
+        // Over-range nominal vs locked 100 nA range is caught before bus I/O
+        assert!(matches!(
+            dmm.configure_measurement_with_range(
+                CalFunction::DcCurrent,
+                1e-3,
+                Some(1e-7),
+                Some(0.0)
+            ),
+            Err(MeterError::InputLimitExceeded(_))
+        ));
     }
 }

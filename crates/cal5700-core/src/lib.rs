@@ -16,7 +16,9 @@ pub use cal72_monitor::*;
 pub use diagnostics::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
 pub use protocol::*;
-pub use report::{write_calcheck_pdf_report, write_linearity_pdf_report};
+pub use report::{
+    write_ac_flatness_pdf_report, write_calcheck_pdf_report, write_linearity_pdf_report,
+};
 
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.
 pub fn spawn_engine() -> EngineChannels {
@@ -104,10 +106,10 @@ impl OperationMode {
                 "Verifies 57xx using fixed standards & transfer setups (752A + 3458A / null-meter for DCV, 5790A for ACV, fixed resistors/shunts for DCI/ACI & 5725A)."
             }
             Self::ArtifactAdjustment57xx => {
-                "Runs CAL_ZERO, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE. No automatic backup: take one in 5. Service & Backups first."
+                "Runs CAL_ZERO, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE. No automatic backup: take one in 8. Service & Backups first."
             }
             Self::FullRangeAdjustment57xx => {
-                "Runs CAL_ZERO and adjusts per-range constants (CAL_RNG / INCR / STORE) against the 3458A with As-Found & As-Left records. No automatic backup: take one in 5. Service & Backups first."
+                "Runs CAL_ZERO and adjusts per-range constants (CAL_RNG / INCR / STORE) against the 3458A with As-Found & As-Left records. No automatic backup: take one in 8. Service & Backups first."
             }
             Self::ArtifactAdjustment3458A => {
                 "Backs up 3458A CAL? constants, guides 4-wire zero short (CAL 0), 10 V DC standard (CAL 10), and 10 kΩ standard (CAL 10E3), then logs constant shifts."

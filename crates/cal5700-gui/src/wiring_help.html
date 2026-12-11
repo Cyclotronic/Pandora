@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pandora — Illustrated Bench Wiring, Selected Models &amp; Calibration Procedure Help</title>
+<title>Pandora: Illustrated Bench Wiring, Selected Models &amp; Calibration Procedure Help</title>
 <style>
   :root {
     --bg: #0b111c;
@@ -393,37 +393,53 @@
     </div>
 
     <div>
-      <h3>Current &gt; 1.05 A (2 A Range via 4-Terminal Shunt)</h3>
+      <h3>Current &gt; 1.05 A (2 A Range via 4-Wire Shunt)</h3>
       <svg class="diagram" viewBox="0 0 540 245" xmlns="http://www.w3.org/2000/svg">
-        <rect x="14" y="14" width="160" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <rect x="14" y="14" width="150" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
         <text x="24" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 5700 / 5720A</text>
-        <rect x="366" y="14" width="160" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
-        <text x="376" y="36" fill="#e2e8f0" font-size="12" font-weight="700">HP 3458A (DCV/ACV)</text>
+        <rect x="376" y="14" width="150" height="217" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
+        <text x="386" y="36" fill="#e2e8f0" font-size="12" font-weight="700">HP 3458A (DCV/ACV)</text>
 
-        <rect x="218" y="88" width="104" height="76" rx="8" fill="#1e293b" stroke="#facc15" stroke-width="1.8"/>
-        <text x="270" y="122" fill="#facc15" font-size="11.5" font-family="monospace" font-weight="700" text-anchor="middle">4W SHUNT</text>
-        <text x="270" y="142" fill="#cbd5e1" font-size="10" font-family="monospace" text-anchor="middle">(e.g. Fluke A40B)</text>
+        <rect x="200" y="64" width="140" height="122" rx="8" fill="#1e293b" stroke="#facc15" stroke-width="1.8"/>
+        <text x="270" y="83" fill="#facc15" font-size="11.5" font-family="monospace" font-weight="700" text-anchor="middle">4-WIRE SHUNT</text>
+        <text x="270" y="99" fill="#cbd5e1" font-size="10" font-family="monospace" text-anchor="middle">(e.g. Fluke A40B)</text>
 
-        <line x1="158" y1="104" x2="218" y2="104" stroke="#facc15" stroke-width="4.5"/>
-        <line x1="158" y1="148" x2="218" y2="148" stroke="#cbd5e1" stroke-width="4.5"/>
-        <line x1="322" y1="104" x2="382" y2="104" stroke="#ef4444" stroke-width="3.5"/>
-        <line x1="322" y1="148" x2="382" y2="148" stroke="#cbd5e1" stroke-width="3.5"/>
+        <!-- Orthogonal rounded-corner leads with halo -->
+        <path d="M148,116 H212" fill="none" stroke="#0f1724" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M148,116 H212" fill="none" stroke="#facc15" stroke-width="3.5" stroke-linecap="round"/>
+        <path d="M148,158 H212" fill="none" stroke="#0f1724" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M148,158 H212" fill="none" stroke="#cbd5e1" stroke-width="3.5" stroke-linecap="round"/>
 
-        <circle cx="158" cy="104" r="7" fill="#facc15"/><text x="144" y="108" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
-        <circle cx="158" cy="148" r="7" fill="#cbd5e1"/><text x="144" y="152" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT LO</text>
-        <circle cx="382" cy="104" r="7" fill="#ef4444"/><text x="396" y="108" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT HI</text>
-        <circle cx="382" cy="148" r="7" fill="#cbd5e1"/><text x="396" y="152" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT LO</text>
+        <path d="M328,116 H352 Q360,116 360,108 V100 Q360,92 368,92 H392" fill="none" stroke="#0f1724" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M328,116 H352 Q360,116 360,108 V100 Q360,92 368,92 H392" fill="none" stroke="#ef4444" stroke-width="3.5" stroke-linecap="round"/>
+        <path d="M328,158 H352 Q360,158 360,150 V142 Q360,134 368,134 H392" fill="none" stroke="#0f1724" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M328,158 H352 Q360,158 360,150 V142 Q360,134 368,134 H392" fill="none" stroke="#cbd5e1" stroke-width="3.5" stroke-linecap="round"/>
+
+        <!-- Left Calibrator Posts -->
+        <circle cx="148" cy="116" r="7" fill="#facc15"/><text x="134" y="120" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
+        <circle cx="148" cy="158" r="7" fill="#cbd5e1"/><text x="134" y="162" fill="#f1f5f9" font-size="11" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+
+        <!-- 4-Wire Shunt Binding Posts -->
+        <circle cx="212" cy="116" r="6" fill="#facc15"/><text x="223" y="120" fill="#f1f5f9" font-size="10.5" font-family="monospace">I+ (HI)</text>
+        <circle cx="212" cy="158" r="6" fill="#cbd5e1"/><text x="223" y="162" fill="#f1f5f9" font-size="10.5" font-family="monospace">I- (LO)</text>
+        <circle cx="328" cy="116" r="6" fill="#ef4444"/><text x="317" y="120" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">V+ (HI)</text>
+        <circle cx="328" cy="158" r="6" fill="#cbd5e1"/><text x="317" y="162" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">V- (LO)</text>
+
+        <!-- Right 3458A Posts -->
+        <circle cx="392" cy="92" r="7" fill="#ef4444"/><text x="406" y="96" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT HI</text>
+        <circle cx="392" cy="134" r="7" fill="#cbd5e1"/><text x="406" y="138" fill="#f1f5f9" font-size="11" font-family="monospace">INPUT LO</text>
       </svg>
       <p>
-        Enter the calibrated shunt resistance under <code>Ext Shunt (&gt; 1 A)</code>. <code>57xxCal</code> measures
-        shunt voltage on <code>3458A INPUT HI/LO</code> and scales readings by <code>1 / R_shunt</code>.
+        Enter the calibrated 4-wire shunt resistance under <code>Ext Shunt (&gt; 1 A)</code>. Route calibrator
+        current through <code>I+ (Current HI)</code> and <code>I- (Current LO)</code>, and measure the Kelvin sense
+        voltage from <code>V+ (Sense HI)</code> and <code>V- (Sense LO)</code> on <code>3458A INPUT HI/LO</code>.
       </p>
     </div>
   </div>
 </section>
 
 <section id="zero">
-  <h2>5. Phase 1 — Internal Zero Calibration (<code>CAL_ZERO</code>)</h2>
+  <h2>5. Phase 1: Internal Zero Calibration (<code>CAL_ZERO</code>)</h2>
   <ol>
     <li>Warm up the Fluke 5700A/5720A/5730A for at least 2 hours in a draft-free lab environment.</li>
     <li>Confirm the calibrator is in <code>STANDBY</code> and set the rear-panel <code>CALIBRATION</code> switch to <code>ENABLE</code> (on 5730A, <code>57xxCal</code> unlocks <code>CAL_SECURE</code> automatically).</li>
@@ -433,7 +449,7 @@
 </section>
 
 <section id="artifacts">
-  <h2>6. Phase 2 — External Artifact Calibration (<code>10 V</code>, <code>10 kΩ</code>, <code>1 Ω</code>)</h2>
+  <h2>6. Phase 2: External Artifact Calibration (<code>10 V</code>, <code>10 kΩ</code>, <code>1 Ω</code>)</h2>
   <div class="alert alert-warn">
     <div class="alert-title">Important Bank &amp; Range-Trim Order</div>
     <code>CAL_STORE</code> swaps the active/previous EEPROM calibration bank and resets all <code>TW1..TW60</code>
@@ -444,32 +460,38 @@
 
   <div class="grid-2">
     <div>
-      <h3>+10 V &amp; Reversed -10 V DC Reference (Fluke 732B — Sense Only, Output Open)</h3>
+      <h3>+10 V &amp; Reversed -10 V DC Reference (Fluke 732B: Output + Guard, Sense Open)</h3>
       <svg class="diagram" viewBox="0 0 540 225" xmlns="http://www.w3.org/2000/svg">
         <rect x="14" y="14" width="175" height="197" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
         <text x="26" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 5700 / 5720 / 5730A</text>
         <rect x="351" y="14" width="175" height="197" rx="8" fill="#1b2740" stroke="#475569" stroke-width="1.5"/>
         <text x="363" y="36" fill="#e2e8f0" font-size="12" font-weight="700">FLUKE 732B 10 V STD</text>
 
-        <path d="M170,104 C250,104 290,82 370,82" fill="none" stroke="#f97316" stroke-width="3.5"/>
-        <path d="M170,176 C250,176 290,142 370,142" fill="none" stroke="#38bdf8" stroke-width="3.5"/>
-        <path d="M170,196 C250,196 290,184 370,184" fill="none" stroke="#34d399" stroke-width="3" stroke-dasharray="6,4"/>
+        <!-- Orthogonal rounded-corner leads with halo -->
+        <path d="M170,68 H240 Q248,68 248,76 V74 Q248,82 256,82 H370" fill="none" stroke="#0f1724" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M170,68 H240 Q248,68 248,76 V74 Q248,82 256,82 H370" fill="none" stroke="#ef4444" stroke-width="3.5" stroke-linecap="round"/>
 
-        <circle cx="170" cy="68" r="6" fill="#475569"/><text x="156" y="72" fill="#94a3b8" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT HI (OPEN)</text>
-        <circle cx="170" cy="104" r="6.5" fill="#f97316"/><text x="156" y="108" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI</text>
-        <circle cx="170" cy="140" r="6" fill="#475569"/><text x="156" y="144" fill="#94a3b8" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT LO (OPEN)</text>
-        <circle cx="170" cy="176" r="6.5" fill="#38bdf8"/><text x="156" y="180" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO</text>
+        <path d="M170,140 H264 Q272,140 272,141 V142 Q272,142 280,142 H370" fill="none" stroke="#0f1724" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M170,140 H264 Q272,140 272,141 V142 Q272,142 280,142 H370" fill="none" stroke="#cbd5e1" stroke-width="3.5" stroke-linecap="round"/>
+
+        <path d="M170,196 H286 Q294,196 294,188 V192 Q294,184 302,184 H370" fill="none" stroke="#0f1724" stroke-width="6" stroke-linecap="round"/>
+        <path d="M170,196 H286 Q294,196 294,188 V192 Q294,184 302,184 H370" fill="none" stroke="#34d399" stroke-width="3" stroke-dasharray="6,4" stroke-linecap="round"/>
+
+        <circle cx="170" cy="68" r="6.5" fill="#ef4444"/><text x="156" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+        <circle cx="170" cy="104" r="6" fill="#475569"/><text x="156" y="108" fill="#94a3b8" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI (OPEN)</text>
+        <circle cx="170" cy="140" r="6.5" fill="#cbd5e1"/><text x="156" y="144" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+        <circle cx="170" cy="176" r="6" fill="#475569"/><text x="156" y="180" fill="#94a3b8" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO (OPEN)</text>
         <circle cx="170" cy="196" r="6" fill="#34d399"/><text x="156" y="200" fill="#f1f5f9" font-size="10" font-family="monospace" text-anchor="end">V-GUARD</text>
 
-        <circle cx="370" cy="82" r="7" fill="#ef4444"/><text x="384" y="86" fill="#f1f5f9" font-size="11" font-family="monospace">+10 V HI</text>
-        <circle cx="370" cy="142" r="7" fill="#cbd5e1"/><text x="384" y="146" fill="#f1f5f9" font-size="11" font-family="monospace">10 V LO</text>
-        <circle cx="370" cy="184" r="6.5" fill="#34d399"/><text x="384" y="188" fill="#f1f5f9" font-size="10.5" font-family="monospace">GUARD/CHASSIS</text>
+        <circle cx="370" cy="82" r="7" fill="#ef4444"/><text x="384" y="86" fill="#f1f5f9" font-size="11" font-family="monospace">+10V HI</text>
+        <circle cx="370" cy="142" r="7" fill="#cbd5e1"/><text x="384" y="146" fill="#f1f5f9" font-size="11" font-family="monospace">10V COM (LO)</text>
+        <circle cx="370" cy="184" r="6.5" fill="#34d399"/><text x="384" y="188" fill="#f1f5f9" font-size="10.5" font-family="monospace">GUARD</text>
       </svg>
       <p>
-        Per Service Manual Rev. 2 Fig. 7-3, leave <code>MFC OUTPUT HI</code> and <code>OUTPUT LO</code> <strong>OPEN</strong>.
-        Connect low-thermal tellurium-copper spade leads from <code>732B +10 V -&gt; MFC SENSE HI</code>,
-        <code>732B LO -&gt; MFC SENSE LO</code>, and <code>732B GUARD/CHASSIS -&gt; MFC V-GUARD</code>.
-        Step 2.3 reverses polarity at the 732B posts and waits <code>&gt;= 2 min</code> for thermal EMF stabilization.
+        Per Fluke 5700A/5720A Series II Operators Manual Ch. 7 Fig. 7-3, leave <code>MFC SENSE HI</code> and <code>SENSE LO</code> <strong>OPEN</strong>.
+        Connect low-thermal tellurium-copper spade leads from <code>732B +10V HI -&gt; MFC OUTPUT HI</code>,
+        <code>732B 10V COM (LO) -&gt; MFC OUTPUT LO</code>, and <code>732B GUARD -&gt; MFC V-GUARD</code>.
+        For the <code>-10 V</code> step, swap the <code>+10V</code> and <code>COM</code> wires at the calibrator <code>OUTPUT HI / OUTPUT LO</code> binding posts and wait <code>&gt;= 2 min</code> for thermal EMF stabilization.
       </p>
     </div>
 
@@ -557,7 +579,7 @@
   <ul>
     <li><code>Fluke 5725A Amplifier</code>: Routes current via <code>CUR_POST IB5725</code> and confirms <code>CUR_POST?</code> readback before energizing (5725A Instruction Manual Sec. 2, 3, 5).</li>
     <li><code>Fluke 5790A AC Standard</code>: Parks at <code>RANGE 1000; EXTGUARD OFF</code> on connect, run completion, fault recovery, and local release; sends <code>*IDN?</code> and <code>*OPT?</code> as sole <code>IAD</code> queries; refreshes <code>EXTGUARD OFF; EXTGUARD ON</code> when stepping above <code>220 V</code>; queries <code>UNCERT?</code> and AC frequency. (<code>5790B</code> requires separate model validation.)</li>
-    <li><code>Fluke 752A, 732B, 742A &amp; A40B</code>: Perform <code>752A</code> bridge balance before <code>10:1</code> / <code>100:1</code> DCV transfer; leave 57xx <code>OUTPUT</code> posts open during <code>732B</code> <code>CAL_REF</code>; use 4W Kelvin + case guard on <code>742A</code>; select characterized <code>A40B</code> shunt by current and frequency.</li>
+    <li><code>Fluke 752A, 732B, 742A &amp; A40B</code>: Perform <code>752A</code> bridge balance before <code>10:1</code> / <code>100:1</code> DCV transfer; connect <code>732B +10V HI</code> / <code>10V COM (LO)</code> to 57xx <code>OUTPUT HI/LO</code> + <code>V-GUARD</code> (leaving <code>SENSE HI/LO</code> open, and swapping at <code>OUTPUT HI/LO</code> for <code>-10 V</code>); use 4W Kelvin + case guard on <code>742A</code>; select characterized <code>A40B</code> 4-wire shunt by current and frequency.</li>
     <li><code>HP / Agilent / Keysight 3458A</code>: Supports Standard (<code>8 ppm/yr</code>), Opt 002 (<code>4 ppm/yr</code>), and Fluke HFL PN 1281487 (<code>2 ppm/yr</code>) tiers; speaks HPL (<code>ID?</code>, never <code>*IDN?</code>); logs <code>CAL? 175</code> (DCV) vs <code>CAL? 176</code> (OHMS, <code>900 s</code> timeout) and high-byte <code>MREAD</code> NVRAM dumps.</li>
     <li><code>Sandia SunCAL (suncalf)</code>: Exports YAML with explicit signed scientific exponents and separated Type A + <code>u_ref</code> Type B terms, invoking the unmodified external <code>suncalf</code> CLI (PDF via Pandoc + LaTeX, or portable HTML).</li>
   </ul>

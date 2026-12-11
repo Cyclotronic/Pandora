@@ -161,56 +161,380 @@ fn sanitize_filename_token(raw: &str) -> String {
     }
 }
 
-/// Parses `CAL_RPT? CHECK` and/or `CAL_SHIFT?` output lines into structured [`CalCheckShiftEntry`] records.
+fn clean_cal_rpt_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    unquoted.trim_matches(['\r', '\n']).to_string()
+}
+
+fn normalize_rpt_range_tokens(tokens: &[&str]) -> String {
+    if tokens.is_empty() {
+        return String::new();
+    }
+    if tokens.len() == 1 {
+        let t = tokens[0].trim();
+        let bytes = t.as_bytes();
+        let mut split_at = bytes.len();
+        while split_at > 0 && bytes[split_at - 1].is_ascii_alphabetic() {
+            split_at -= 1;
+        }
+        if split_at > 0 && split_at < bytes.len() && t[..split_at].parse::<f64>().is_ok() {
+            return format!("{} {}", &t[..split_at], &t[split_at..]);
+        }
+        return t.to_string();
+    }
+    tokens.join(" ")
+}
+
+fn parse_rel_shift_to_ppm(val_tok: &str, unit_tok: &str) -> Option<f64> {
+    let val = val_tok.parse::<f64>().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    if unit_tok.eq_ignore_ascii_case("ppm") {
+        Some(val)
+    } else if unit_tok == "%" || unit_tok.eq_ignore_ascii_case("pct") {
+        Some(val * 10_000.0)
+    } else {
+        None
+    }
+}
+
+fn map_cardinal_ohm_label(ohms_si: f64, raw_val: &str, raw_unit: &str) -> String {
+    if ohms_si.abs() < 0.1 {
+        return "OHM 0 Ω".to_string();
+    }
+    const CARDINALS: &[(f64, &str)] = &[
+        (1.0, "OHM 1 Ω"),
+        (1.9, "OHM 1.9 Ω"),
+        (10.0, "OHM 10 Ω"),
+        (19.0, "OHM 19 Ω"),
+        (100.0, "OHM 100 Ω"),
+        (190.0, "OHM 190 Ω"),
+        (1.0e3, "OHM 1 kΩ"),
+        (1.9e3, "OHM 1.9 kΩ"),
+        (10.0e3, "OHM 10 kΩ"),
+        (19.0e3, "OHM 19 kΩ"),
+        (100.0e3, "OHM 100 kΩ"),
+        (190.0e3, "OHM 190 kΩ"),
+        (1.0e6, "OHM 1 MΩ"),
+        (1.9e6, "OHM 1.9 MΩ"),
+        (10.0e6, "OHM 10 MΩ"),
+        (19.0e6, "OHM 19 MΩ"),
+        (100.0e6, "OHM 100 MΩ"),
+    ];
+    for &(nom, lbl) in CARDINALS {
+        if ((ohms_si - nom).abs() / nom) < 0.10 {
+            return lbl.to_string();
+        }
+    }
+    format!(
+        "OHM {} {}",
+        raw_val,
+        crate::units::display_unit_symbol(raw_unit)
+    )
+}
+
+/// Parses `STATE?` responses such as `1,"DC Volt Module"` or `0,"Idle"` into `(gross_state, substate)`.
+pub fn parse_state_reply(raw: &str) -> (u16, String) {
+    let trimmed = raw.trim();
+    if let Some((code_part, sub_part)) = trimmed.split_once(',') {
+        let code = code_part.trim().parse::<u16>().unwrap_or(u16::MAX);
+        let sub = sub_part.trim().trim_matches('"').trim().to_string();
+        (code, sub)
+    } else {
+        let code = trimmed.parse::<u16>().unwrap_or(u16::MAX);
+        (code, String::new())
+    }
+}
+
+/// Parses `CAL_RPT? CHECK` or `CAL_RPT? CAL` multi-section Fluke 5700A/5720A/5730A ASCII reports
+/// (or simple `TOKEN, <float>` shift lists when no Fluke section banners exist) into structured
+/// [`CalCheckShiftEntry`] records with all shifts normalized to `ppm` (`µΩ`/`0.0` on `OHM 0 Ω`).
 pub fn parse_calcheck_shifts(raw_report: &str) -> Vec<CalCheckShiftEntry> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Ignore,
+        InternalRefs,
+        DcVolts,
+        DcCurrent,
+        AcVolts,
+        AcCurrent,
+        Resistance,
+    }
+
+    let is_fluke_formatted = raw_report.contains("----")
+        || raw_report.contains("FLUKE CORPORATION")
+        || raw_report.contains("OUTPUT SHIFTS")
+        || raw_report.contains("INTERNAL REFERENCES");
+
     let mut entries = Vec::new();
+
+    if is_fluke_formatted {
+        let mut section = Section::Ignore;
+        let mut current_range = String::new();
+
+        for raw_line in raw_report.lines() {
+            let trimmed = raw_line.trim().trim_matches('"').trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("----") {
+                continue;
+            }
+            let up = trimmed.to_ascii_uppercase();
+
+            // Section banner transitions
+            if up == "EXTERNALLY CALIBRATED INTERNAL REFERENCES" {
+                section = Section::InternalRefs;
+                current_range.clear();
+                continue;
+            } else if up == "DC VOLTAGE OUTPUT SHIFTS" {
+                section = Section::DcVolts;
+                current_range.clear();
+                continue;
+            } else if up == "DC CURRENT OUTPUT SHIFTS" {
+                section = Section::DcCurrent;
+                current_range.clear();
+                continue;
+            } else if up == "AC VOLTAGE OUTPUT SHIFTS" {
+                section = Section::AcVolts;
+                current_range.clear();
+                continue;
+            } else if up == "AC CURRENT OUTPUT SHIFTS" {
+                section = Section::AcCurrent;
+                current_range.clear();
+                continue;
+            } else if up == "RESISTANCE OUTPUT SHIFTS" {
+                section = Section::Resistance;
+                current_range.clear();
+                continue;
+            } else if up.starts_with("FLUKE CORPORATION")
+                || up == "MODULES PRESENT"
+                || up.starts_with("ARTIFACT CALIBRATION")
+                || up == "STANDARDS USED"
+                || up.contains("WIDEBAND")
+                || up.contains("AMPLIFIER")
+                || up == "END"
+            {
+                section = Section::Ignore;
+                current_range.clear();
+                continue;
+            }
+
+            if section == Section::Ignore {
+                continue;
+            }
+
+            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            if tokens.len() < 4 {
+                continue;
+            }
+
+            match section {
+                Section::Ignore => {}
+                Section::InternalRefs => {
+                    if up.contains("USED AS CHECK STANDARDS") || up.starts_with("REFERENCE") {
+                        continue;
+                    }
+                    let n = tokens.len();
+                    let (Ok(_recent), Ok(_prev), Ok(shift_ppm)) = (
+                        tokens[n - 3].parse::<f64>(),
+                        tokens[n - 2].parse::<f64>(),
+                        tokens[n - 1].parse::<f64>(),
+                    ) else {
+                        continue;
+                    };
+                    if !shift_ppm.is_finite() || n < 4 {
+                        continue;
+                    }
+                    let desc_up = tokens[..n - 3].join(" ").to_ascii_uppercase();
+                    let key = if desc_up.contains("6.5") && desc_up.contains('V') {
+                        "REF_6.5V".to_string()
+                    } else if desc_up.contains("13") && desc_up.contains('V') {
+                        "REF_13V".to_string()
+                    } else if desc_up.contains("RESISTANCE REFERENCE")
+                        || desc_up.contains("10 K")
+                        || desc_up.contains("10K")
+                    {
+                        "REF_10K".to_string()
+                    } else if desc_up.contains("1.9") && desc_up.contains("OHM") {
+                        "REF_1.9OHM".to_string()
+                    } else if (desc_up.contains("1.0") || desc_up.starts_with("1 "))
+                        && desc_up.contains("OHM")
+                    {
+                        "REF_1OHM".to_string()
+                    } else if desc_up.contains('7') && desc_up.contains('V') {
+                        "REF_7V".to_string()
+                    } else {
+                        format!("REF_{}", desc_up.replace(' ', "_"))
+                    };
+                    entries.push(CalCheckShiftEntry {
+                        constant_or_range: key,
+                        shift_ppm_or_val: shift_ppm,
+                        raw_line: trimmed.to_string(),
+                    });
+                }
+                Section::DcVolts | Section::DcCurrent => {
+                    let prefix = if section == Section::DcVolts {
+                        "DCV"
+                    } else {
+                        "DCI"
+                    };
+                    let Some(pt_idx) = tokens.iter().position(|t| *t == "+FS" || *t == "-FS")
+                    else {
+                        continue;
+                    };
+                    if pt_idx > 0 {
+                        current_range = normalize_rpt_range_tokens(&tokens[..pt_idx]);
+                    }
+                    if current_range.is_empty() {
+                        continue;
+                    }
+                    let pt_tok = tokens[pt_idx];
+                    let rest = &tokens[pt_idx + 1..];
+                    // Expected columns after `+FS`/`-FS`: `<zero_val> <unit> <fs_val> <unit> <ppm_val> <ppm_or_%> ...`
+                    if rest.len() < 6 {
+                        continue;
+                    }
+                    let Some(ppm) = parse_rel_shift_to_ppm(rest[4], rest[5]) else {
+                        continue;
+                    };
+                    entries.push(CalCheckShiftEntry {
+                        constant_or_range: format!("{prefix} {current_range} ({pt_tok})"),
+                        shift_ppm_or_val: ppm,
+                        raw_line: trimmed.to_string(),
+                    });
+                }
+                Section::AcVolts | Section::AcCurrent => {
+                    let prefix = if section == Section::AcVolts {
+                        "ACV"
+                    } else {
+                        "ACI"
+                    };
+                    let (pt_label, rest): (String, &[&str]) =
+                        if let Some(fs_idx) = tokens.iter().position(|t| *t == "FS") {
+                            if fs_idx == 0 {
+                                continue;
+                            }
+                            current_range = normalize_rpt_range_tokens(&tokens[..fs_idx]);
+                            ("FS".to_string(), &tokens[fs_idx + 1..])
+                        } else if tokens.len() >= 6
+                            && tokens[0].parse::<f64>().is_ok()
+                            && matches!(
+                                tokens[1].to_ascii_uppercase().as_str(),
+                                "HZ" | "KHZ" | "MHZ"
+                            )
+                        {
+                            (format!("{} {}", tokens[0], tokens[1]), &tokens[2..])
+                        } else {
+                            continue;
+                        };
+
+                    if current_range.is_empty() || rest.len() < 4 {
+                        continue;
+                    }
+                    // Expected columns after `FS` or `<freq> <Hz|kHz|MHz>`: `<fs_val> <unit> <rel_val> <ppm|%> ...`
+                    let Some(ppm) = parse_rel_shift_to_ppm(rest[2], rest[3]) else {
+                        continue;
+                    };
+                    entries.push(CalCheckShiftEntry {
+                        constant_or_range: format!("{prefix} {current_range} ({pt_label})"),
+                        shift_ppm_or_val: ppm,
+                        raw_line: trimmed.to_string(),
+                    });
+                }
+                Section::Resistance => {
+                    if tokens.len() < 6 {
+                        continue;
+                    }
+                    let (Ok(pt_val), Ok(fs_shift), Ok(rel_val)) = (
+                        tokens[0].parse::<f64>(),
+                        tokens[2].parse::<f64>(),
+                        tokens[4].parse::<f64>(),
+                    ) else {
+                        continue;
+                    };
+                    if !pt_val.is_finite() || !fs_shift.is_finite() || !rel_val.is_finite() {
+                        continue;
+                    }
+                    let pt_unit_up = tokens[1].to_ascii_uppercase();
+                    let unit_scale = match pt_unit_up.as_str() {
+                        "OHM" => 1.0,
+                        "KOHM" => 1.0e3,
+                        "MOHM" => 1.0e6,
+                        _ => continue,
+                    };
+                    let ohms_si = pt_val * unit_scale;
+                    let rel_unit = tokens[5];
+                    let shift_val = if ohms_si.abs() < 0.1 && rel_unit.eq_ignore_ascii_case("ohm") {
+                        // Store 0-Ohm short shift in uOhm (0.0 for 0.0000000 Ohm)
+                        fs_shift * 1.0e6
+                    } else if let Some(ppm) = parse_rel_shift_to_ppm(tokens[4], rel_unit) {
+                        ppm
+                    } else {
+                        continue;
+                    };
+                    let label = map_cardinal_ohm_label(ohms_si, tokens[0], tokens[1]);
+                    entries.push(CalCheckShiftEntry {
+                        constant_or_range: label,
+                        shift_ppm_or_val: shift_val,
+                        raw_line: trimmed.to_string(),
+                    });
+                }
+            }
+        }
+        return entries;
+    }
+
+    // Fallback for plain `TOKEN, <float>` lines when no Fluke section banners exist
     for raw_line in raw_report.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty()
+            || trimmed.starts_with('#')
             || trimmed.starts_with("---")
             || trimmed.starts_with("===")
             || trimmed.eq_ignore_ascii_case("END")
         {
             continue;
         }
-        let cleaned = trimmed.replace('"', "");
-        let tokens: Vec<&str> = cleaned
-            .split(|c: char| c == ',' || c == ';' || c == ':' || c.is_whitespace())
-            .filter(|t| !t.is_empty())
-            .collect();
-        if tokens.len() < 2 {
+        let cleaned = trimmed.trim_matches('"').trim();
+        let Some((lhs, rhs)) = cleaned.split_once(',') else {
+            continue;
+        };
+        let label = lhs.trim().trim_matches('"').trim();
+        if label.is_empty() || !label.as_bytes()[0].is_ascii_alphabetic() {
             continue;
         }
-        // Look for the last parseable numeric token on the line (often shift in ppm or % of spec),
-        // paired with a leading non-numeric identifier/range label.
-        let mut found_num: Option<(usize, f64)> = None;
-        for (idx, tok) in tokens.iter().enumerate().rev() {
-            let candidate = tok
-                .trim_end_matches("ppm")
-                .trim_end_matches("PPM")
-                .trim_end_matches('%');
-            if let Ok(val) = candidate.parse::<f64>() {
-                if val.is_finite() {
-                    found_num = Some((idx, val));
-                    break;
-                }
-            }
+        let up = label.to_ascii_uppercase();
+        if up.contains("DATE")
+            || up.contains("SERIAL")
+            || up.contains("S/N")
+            || up.contains("MODEL")
+            || up.contains("VERSION")
+            || up.contains("REVISION")
+            || up.contains("DAYS")
+            || up.contains("TEMP")
+            || up.contains("PRINTED")
+            || up.contains("FLUKE")
+            || up.contains("STANDARD")
+        {
+            continue;
         }
-        if let Some((num_idx, val)) = found_num {
-            if num_idx > 0 {
-                let label = tokens[..num_idx].join(" ");
-                let up = label.to_ascii_uppercase();
-                // Skip header/date metadata lines inside formatted reports
-                if up.contains("DATE")
-                    || up.contains("SERIAL")
-                    || up.contains("MODEL")
-                    || up.contains("VERSION")
-                    || up.contains("DAYS")
-                {
-                    continue;
-                }
+        let val_tok = rhs
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches("ppm")
+            .trim_end_matches("PPM")
+            .trim_end_matches('%')
+            .trim();
+        if let Ok(val) = val_tok.parse::<f64>() {
+            if val.is_finite() {
                 entries.push(CalCheckShiftEntry {
-                    constant_or_range: label,
+                    constant_or_range: label.to_string(),
                     shift_ppm_or_val: val,
                     raw_line: trimmed.to_string(),
                 });
@@ -1065,26 +1389,17 @@ impl Fluke5700Driver {
             .and_then(|s| s.trim().parse::<f64>().ok())
             .unwrap_or(f64::NAN);
 
+        let mut faults = faults;
         let rpt_check = self
             .sess_mut()?
-            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(20)))
+            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))
             .unwrap_or_default();
-        let cal_shift_extra = self
-            .sess_mut()?
-            .query("CAL_SHIFT?", t)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let _ = self.drain_faults();
-
-        let mut combined_report = rpt_check.trim().to_string();
-        if !cal_shift_extra.is_empty() && !combined_report.contains(&cal_shift_extra) {
-            if !combined_report.is_empty() {
-                combined_report.push('\n');
-            }
-            combined_report.push_str(&cal_shift_extra);
+        if let Ok(extra_faults) = self.drain_faults() {
+            faults.extend(extra_faults);
         }
-        let shifts = parse_calcheck_shifts(&combined_report);
+
+        let cleaned_report = clean_cal_rpt_text(&rpt_check);
+        let shifts = parse_calcheck_shifts(&cleaned_report);
 
         let (model_str, serial, firmware) = match self.live_state.as_ref() {
             Some(st) => (
@@ -1108,7 +1423,7 @@ impl Fluke5700Driver {
             zero_date,
             cal_days,
             cal_temp_c,
-            raw_report: combined_report,
+            raw_report: cleaned_report,
             shifts,
             faults,
         })
@@ -1159,23 +1474,9 @@ impl Fluke5700Driver {
             .unwrap_or(f64::NAN);
 
         let raw_rpt = self.sess_mut()?.query(cmd, rpt_timeout)?;
-        let mut combined_report = raw_rpt.trim().to_string();
-        if check_set {
-            let cal_shift_extra = self
-                .sess_mut()?
-                .query("CAL_SHIFT?", t)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            if !cal_shift_extra.is_empty() && !combined_report.contains(&cal_shift_extra) {
-                if !combined_report.is_empty() {
-                    combined_report.push('\n');
-                }
-                combined_report.push_str(&cal_shift_extra);
-            }
-        }
+        let cleaned_report = clean_cal_rpt_text(&raw_rpt);
         let faults = self.drain_faults().unwrap_or_default();
-        let shifts = parse_calcheck_shifts(&combined_report);
+        let shifts = parse_calcheck_shifts(&cleaned_report);
 
         let (model_str, serial, firmware) = match self.live_state.as_ref() {
             Some(st) => (
@@ -1199,7 +1500,7 @@ impl Fluke5700Driver {
             zero_date,
             cal_days,
             cal_temp_c,
-            raw_report: combined_report,
+            raw_report: cleaned_report,
             shifts,
             faults,
         })
@@ -1383,6 +1684,202 @@ impl Fluke5700Driver {
         let status_code = reply.trim().parse::<i32>().unwrap_or(0);
         let faults = self.drain_faults()?;
         Ok((status_code, faults))
+    }
+
+    /// Executes both the digital CPU/ROM self-test (`*TST?`) and full analog module diagnostics
+    /// (`DIAGFLT HALT` + `DIAG ALL` or `DIAG D5700`), polling `STATE?` non-invasively every `1000 ms`
+    /// (`10 ms` in simulation) up to `900 s` and handling interactive `STATE? == 2` fault halts via
+    /// `on_fault_halt` (`true` -> `DIAG CONT`, `false` -> `DIAG ABORT`).
+    pub fn execute_full_diagnostics_monitored<S, P, H>(
+        &mut self,
+        include_5725a: bool,
+        mut should_abort: S,
+        mut on_progress: P,
+        mut on_fault_halt: H,
+    ) -> Result<(i32, Vec<(u16, String)>), FlukeError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(u64, u64, &str),
+        H: FnMut(&[(u16, String)], &str) -> bool,
+    {
+        self.standby()?;
+        let is_sim = self.is_simulated_endpoint();
+        let poll_interval = if is_sim {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(1000)
+        };
+        let est_total_secs: u64 = if include_5725a { 240 } else { 150 };
+        let max_secs: u64 = 900;
+        let tst_max_secs: u64 = 300;
+        let t = self.cmd_timeout();
+        let t_sw = self.post_switch_timeout();
+
+        let start = std::time::Instant::now();
+        on_progress(0, est_total_secs, "Digital CPU/ROM Self-Test (*TST?)");
+        self.sess_mut()?.write("*CLS", t)?;
+        self.sess_mut()?.write("*TST?", t)?;
+
+        loop {
+            if should_abort() {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.standby();
+                return Err(FlukeError::Cancelled);
+            }
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > tst_max_secs {
+                let _ = self.sess_mut()?.clear();
+                let _ = self.standby();
+                return Err(FlukeError::Transport(
+                    cal5700_transport::TransportError::Timeout(Duration::from_secs(tst_max_secs)),
+                ));
+            }
+            on_progress(elapsed, est_total_secs, "Digital CPU/ROM Self-Test (*TST?)");
+
+            let stb = self.sess_mut()?.read_stb()?;
+            if (stb & 0x10) != 0 {
+                break;
+            }
+            std::thread::sleep(poll_interval);
+        }
+
+        let tst_reply = self.sess_mut()?.read_to_eoi(t_sw)?;
+        let tst_code = tst_reply.trim().parse::<i32>().unwrap_or(0);
+        let mut all_faults = self.drain_faults()?;
+
+        // Save prior DIAGFLT setting and arm DIAGFLT HALT for interactive fault handling
+        let saved_diagflt = self
+            .sess_mut()?
+            .query("DIAGFLT?", t)
+            .ok()
+            .map(|s| s.trim().trim_matches('"').trim().to_ascii_uppercase())
+            .filter(|s| matches!(s.as_str(), "HALT" | "ABORT" | "CONT"))
+            .unwrap_or_else(|| "ABORT".to_string());
+
+        self.sess_mut()?.write("DIAGFLT HALT", t)?;
+        let diag_cmd = if include_5725a {
+            "DIAG ALL"
+        } else {
+            "DIAG D5700"
+        };
+        self.sess_mut()?.write(diag_cmd, t)?;
+
+        loop {
+            if should_abort() {
+                let _ = self.sess_mut()?.write("DIAG ABORT", t);
+                for _ in 0..10 {
+                    if let Ok(sr) = self.sess_mut()?.query("STATE?", t) {
+                        if parse_state_reply(&sr).0 == 0 {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(poll_interval);
+                }
+                let _ = self
+                    .sess_mut()?
+                    .write(&format!("DIAGFLT {saved_diagflt}"), t);
+                let _ = self.standby();
+                return Err(FlukeError::Cancelled);
+            }
+
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > max_secs {
+                let _ = self.sess_mut()?.write("DIAG ABORT", t);
+                let _ = self
+                    .sess_mut()?
+                    .write(&format!("DIAGFLT {saved_diagflt}"), t);
+                let _ = self.standby();
+                return Err(FlukeError::Transport(
+                    cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                ));
+            }
+
+            let state_raw = self.sess_mut()?.query("STATE?", t_sw)?;
+            let (gross, substate) = parse_state_reply(&state_raw);
+
+            match gross {
+                0 => break,
+                2 => {
+                    let step_faults = self.drain_faults()?;
+                    all_faults.extend(step_faults.iter().cloned());
+                    let step_desc = if substate.is_empty() {
+                        "Self-diagnostics halted on fault"
+                    } else {
+                        substate.as_str()
+                    };
+                    on_progress(elapsed, est_total_secs, step_desc);
+
+                    if on_fault_halt(&step_faults, step_desc) {
+                        self.sess_mut()?.write("DIAG CONT", t)?;
+                    } else {
+                        let _ = self.sess_mut()?.write("DIAG ABORT", t);
+                        for _ in 0..20 {
+                            if let Ok(sr) = self.sess_mut()?.query("STATE?", t) {
+                                if parse_state_reply(&sr).0 == 0 {
+                                    break;
+                                }
+                            }
+                            std::thread::sleep(poll_interval);
+                        }
+                        if let Ok(extra) = self.drain_faults() {
+                            all_faults.extend(extra);
+                        }
+                        let _ = self
+                            .sess_mut()?
+                            .write(&format!("DIAGFLT {saved_diagflt}"), t);
+                        self.standby()?;
+                        return Ok((1, all_faults));
+                    }
+                }
+                14 => {
+                    let step_desc = if substate.is_empty() {
+                        "5725A Voltage Diagnostics"
+                    } else {
+                        substate.as_str()
+                    };
+                    on_progress(elapsed, est_total_secs, step_desc);
+                    std::thread::sleep(poll_interval);
+                }
+                15 => {
+                    let step_desc = if substate.is_empty() {
+                        "5725A Current Diagnostics"
+                    } else {
+                        substate.as_str()
+                    };
+                    on_progress(elapsed, est_total_secs, step_desc);
+                    std::thread::sleep(poll_interval);
+                }
+                _ => {
+                    let step_desc = if substate.is_empty() {
+                        "Running Self-Diagnostics"
+                    } else {
+                        substate.as_str()
+                    };
+                    on_progress(elapsed, est_total_secs, step_desc);
+                    std::thread::sleep(poll_interval);
+                }
+            }
+        }
+
+        if let Ok(trailing) = self.drain_faults() {
+            all_faults.extend(trailing);
+        }
+        let _ = self
+            .sess_mut()?
+            .write(&format!("DIAGFLT {saved_diagflt}"), t);
+        self.standby()?;
+        on_progress(
+            start.elapsed().as_secs(),
+            est_total_secs,
+            "Diagnostics Complete",
+        );
+
+        let final_code = if tst_code == 0 && all_faults.is_empty() {
+            0
+        } else {
+            1
+        };
+        Ok((final_code, all_faults))
     }
 
     pub fn drain_faults(&mut self) -> Result<Vec<(u16, String)>, FlukeError> {
@@ -1670,8 +2167,8 @@ impl Fluke5700Driver {
     }
 
     /// Executes full automated internal `CAL_CHK` (CalCheck) in `STBY`, drains `FAULT?` + `EXPLAIN?`,
-    /// queries `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_DAYS? CAL`, `CAL_TEMP? CAL`, and `CAL_RPT? CHECK`
-    /// (plus `CAL_SHIFT?` when non-empty), and parses constant/range shift entries.
+    /// queries `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_DAYS? CAL`, `CAL_TEMP? CAL`, and `CAL_RPT? CHECK`,
+    /// and parses constant/range shift entries.
     pub fn execute_cal_check(&mut self) -> Result<CalCheckExecution, FlukeError> {
         self.standby()?;
         if self.live_state.is_none() {
@@ -1688,7 +2185,7 @@ impl Fluke5700Driver {
 
         self.sess_mut()?.write("CAL_CHK; *WAI", chk_timeout)?;
         let _ = self.sess_mut()?.query("*OPC?", chk_timeout);
-        let faults = self.drain_faults()?;
+        let mut faults = self.drain_faults()?;
 
         let cal_date = self
             .sess_mut()?
@@ -1717,25 +2214,14 @@ impl Fluke5700Driver {
 
         let rpt_check = self
             .sess_mut()?
-            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(20)))
+            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))
             .unwrap_or_default();
-        let cal_shift_extra = self
-            .sess_mut()?
-            .query("CAL_SHIFT?", t)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        // Clear any benign fault if CAL_SHIFT? without parameter was rejected on a specific ROM revision
-        let _ = self.drain_faults();
-
-        let mut combined_report = rpt_check.trim().to_string();
-        if !cal_shift_extra.is_empty() && !combined_report.contains(&cal_shift_extra) {
-            if !combined_report.is_empty() {
-                combined_report.push('\n');
-            }
-            combined_report.push_str(&cal_shift_extra);
+        if let Ok(extra_faults) = self.drain_faults() {
+            faults.extend(extra_faults);
         }
-        let shifts = parse_calcheck_shifts(&combined_report);
+
+        let cleaned_report = clean_cal_rpt_text(&rpt_check);
+        let shifts = parse_calcheck_shifts(&cleaned_report);
 
         let (model_str, serial, firmware) = match self.live_state.as_ref() {
             Some(st) => (
@@ -1759,7 +2245,7 @@ impl Fluke5700Driver {
             zero_date,
             cal_days,
             cal_temp_c,
-            raw_report: combined_report,
+            raw_report: cleaned_report,
             shifts,
             faults,
         })
@@ -1786,8 +2272,10 @@ impl Fluke5700Driver {
         } else {
             "CAL_RPT? CAL"
         };
-        let t_sw = self.post_switch_timeout();
-        Ok(self.sess_mut()?.query(cmd, t_sw)?)
+        let rpt_timeout = self.post_switch_timeout().max(Duration::from_secs(60));
+        let raw = self.sess_mut()?.query(cmd, rpt_timeout)?;
+        let _ = self.drain_faults();
+        Ok(clean_cal_rpt_text(&raw))
     }
 
     pub fn commit_cal_store(&mut self) -> Result<(), FlukeError> {
@@ -2519,7 +3007,6 @@ mod tests {
             "198",                     // CAL_DAYS? CAL
             "23.15",                   // CAL_TEMP? CAL
             rpt,                       // CAL_RPT? CHECK
-            "",                        // CAL_SHIFT?
             "0",                       // FAULT? cleanup
             "0",                       // ISR? inside standby() for execute_self_test
             "0",                       // *TST?
@@ -2554,5 +3041,384 @@ mod tests {
         assert!(sent.contains(&"EXTGUARD ON".to_string()));
         assert!(sent.contains(&"CUR_POST IB5725".to_string()));
         assert!(sent.contains(&"CAL_CHK; *WAI".to_string()));
+        assert!(
+            !sent.iter().any(|c| c.starts_with("CAL_SHIFT?")),
+            "bare CAL_SHIFT? must never be sent: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn parse_calcheck_shifts_full_5720a_check_and_cal_reports_never_leak_headers() {
+        let scrubbed_check_rpt = r#"# Captured UTC: 2026-12-11T06:06:11.705623400+00:00
+# Instrument: Fluke5720A SN 0000100 (FW 1.8+B+*)
+# CAL_DATE? CAL: 051626 | CAL_DATE? ZERO: 120826 | CAL_DAYS? CAL: 209 | CAL_TEMP? CAL: 26.40 C
+
+"
+    ------------------------------------------------------------------------
+    FLUKE CORPORATION             S/N 0000100        5720A CALIBRATION CHECK
+    PRINTED ON 12/11/26 AT  2:08:52 5720A
+    ------------------------------------------------------------------------
+    ------------------------------------------------------------------------
+                                MODULES PRESENT
+    ------------------------------------------------------------------------
+    Software Revision 1.8+B+*
+    Switching Matrix
+    DC Volt Module  
+    AC Volt Module  
+    220V Module     
+    1100V/2A Module 
+    Current Module  
+    Ohms Module     
+    Hires Osc Module
+    Rear Panel      
+    ------------------------------------------------------------------------
+                   ARTIFACT CALIBRATION DATES AND TEMPERATURES
+    ------------------------------------------------------------------------
+    Specification Interval:     24hour        Confidence:     99%`
+
+    MAIN OUTPUT:   (Most recent)   5/16/26,  26.4 Degrees C
+                      (Previous)   4/09/26,  23.8 Degrees C
+                      (CalCheck)   5/16/26,  26.4 Degrees C
+           (Days since last cal)  209
+
+    ZERO:          (Most recent)  12/08/26
+           (Days since last cal)  3
+
+    ------------------------------------------------------------------------
+                    EXTERNALLY CALIBRATED INTERNAL REFERENCES
+    ------------------------------------------------------------------------
+
+                     USED AS CHECK STANDARDS FOR THIS REPORT
+
+    ------------------------------------------------------------------------
+                            DC VOLTAGE OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE Point     Zero Shift       Full Scale Shift          Spec   Shift  
+                                                              (+/-) (% spec)
+
+    220 mV +FS     0.00000 mV     0.00000 mV   0.00   ppm   7.27 ppm    0.00
+           -FS     0.00000 mV    -0.00000 mV   0.00   ppm   7.27 ppm    0.00
+
+      2.2V +FS   0.0000000  V   0.0000000  V   0.00   ppm   3.86 ppm    0.00
+           -FS   0.0000000  V   0.0000000  V   0.00   ppm   3.86 ppm    0.00
+
+       11V +FS    0.000000  V    0.000000  V   0.00   ppm   2.77 ppm    0.00
+           -FS    0.000000  V    0.000000  V   0.00   ppm   2.77 ppm    0.00
+
+     1100V +FS      0.0000  V      0.0000  V   0.00   ppm   5.45 ppm    0.00
+           -FS      0.0000  V      0.0000  V   0.00   ppm   5.45 ppm    0.00
+
+    ------------------------------------------------------------------------
+                            AC VOLTAGE OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE        Point            Full Scale Shift            Spec   Shift  
+                                                              (+/-) (% spec)
+
+    2.2 mV      FS           0.000000 mV     0.0000 %       0.24 %      0.00
+             20.00  kHz      0.000000 mV     0.0000 %       0.24 %      0.00
+            1.1000  MHz      0.000000 mV     0.0000 %    NO SPEC        0.00
+
+     22 mV      FS            0.00000 mV     0.00   ppm   312.27 ppm    0.00
+            1.0000  MHz       0.00000 mV     0.0000 %       0.40 %      0.00
+
+    ------------------------------------------------------------------------
+                            DC CURRENT OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE Point     Zero Shift       Full Scale Shift          Spec   Shift  
+                                                              (+/-) (% spec)
+
+    220 uA +FS      0.0000 uA      0.0000 uA   0.00   ppm  71.82 ppm    0.00
+           -FS      0.0000 uA      0.0000 uA   0.00   ppm  71.82 ppm    0.00
+
+      2.2A +FS    0.000000  A    0.000000  A   0.00   ppm 115.22 ppm    0.00
+           -FS    0.000000  A    0.000000  A   0.00   ppm 115.22 ppm    0.00
+
+    ------------------------------------------------------------------------
+                            AC CURRENT OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE        Point            Full Scale Shift            Spec   Shift  
+                                                              (+/-) (% spec)
+
+    220 uA      FS              0.000 uA     0.00   ppm   165.45 ppm    0.00
+            10.000  kHz         0.000 uA     0.0000 %       0.14 %      0.00
+
+    ------------------------------------------------------------------------
+                            RESISTANCE OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+            Point             Full Scale Shift                Spec   Shift  
+                                                              (+/-) (% spec)
+
+     0.0000000  Ohm      0.0000000  Ohm   0.00   Ohm         0.00 Ohm    0.00
+     0.9996935  Ohm      0.0000000  Ohm   0.00   ppm        85.00 ppm    0.00
+      9.999636 kOhm       0.000000 kOhm   0.00   ppm         8.00 ppm    0.00
+     100.00698 MOhm        0.00000 MOhm   0.00   ppm       100.00 ppm    0.00
+"
+"#;
+
+        let check_shifts = parse_calcheck_shifts(scrubbed_check_rpt);
+        assert!(!check_shifts.is_empty());
+        // In this zero-shift check report, EVERY parsed shift value must be 0.0:
+        // zero header numbers (100, 209, 26.4, 23.8, 12, 11, 5720) may leak!
+        for e in &check_shifts {
+            assert_eq!(
+                e.shift_ppm_or_val, 0.0,
+                "Unexpected non-zero value from header or spec column in {e:?}"
+            );
+            assert!(!e.constant_or_range.contains("FLUKE"));
+            assert!(!e.constant_or_range.contains("PRINTED"));
+            assert!(!e.constant_or_range.contains("MAIN OUTPUT"));
+            assert!(!e.constant_or_range.contains("Module"));
+        }
+
+        let scrubbed_cal_rpt = r#""
+    ------------------------------------------------------------------------
+    FLUKE CORPORATION             S/N 0000100       5720A OUTPUT CALIBRATION
+    PRINTED ON 12/11/26 AT  2:14:00 5720A
+    ------------------------------------------------------------------------
+    ------------------------------------------------------------------------
+                                MODULES PRESENT
+    ------------------------------------------------------------------------
+    Software Revision 1.8+B+*
+    Switching Matrix
+    DC Volt Module  
+    1100V/2A Module 
+    ------------------------------------------------------------------------
+                   ARTIFACT CALIBRATION DATES AND TEMPERATURES
+    ------------------------------------------------------------------------
+    Specification Interval:     24hour        Confidence:     99%`
+
+    MAIN OUTPUT:   (Most recent)   5/16/26,  26.4 Degrees C
+                      (Previous)   4/09/26,  23.8 Degrees C
+           (Days since last cal)  209
+
+    ZERO:          (Most recent)  12/08/26
+           (Days since last cal)  3
+    ------------------------------------------------------------------------
+                                 STANDARDS USED
+    ------------------------------------------------------------------------
+    STANDARD         NUMBER             CERT. DATE
+
+    VOLTAGE      ______________       ______________      10.000114 V
+
+    10 kOhm      ______________       ______________      10.000096 kOhm
+
+    1 Ohm        ______________       ______________      1.0000080 Ohm
+
+    OTHER        ______________       ______________      _______________
+
+    ------------------------------------------------------------------------
+                    EXTERNALLY CALIBRATED INTERNAL REFERENCES
+    ------------------------------------------------------------------------
+        REFERENCE            Most Recent          Previous       Shift (ppm)
+    6.5 V DC Reference          6.493300          6.493308             -1.33
+    13 V  DC Reference         13.017139         13.017146             -0.53
+    Resistance Reference       0.9999612         0.9999630             -1.74
+    1.0 Ohm Resistor           0.9996935         0.9997692            -75.73
+    1.9 Ohm Resistor           1.8996247         1.8997466            -64.17
+
+    ------------------------------------------------------------------------
+                            DC VOLTAGE OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE Point     Zero Shift       Full Scale Shift          Spec   Shift  
+                                                              (+/-) (% spec)
+
+    220 mV +FS     0.00000 mV     0.00199 mV   9.04   ppm   7.27 ppm  124.33
+           -FS    -0.00002 mV    -0.00201 mV  -9.13   ppm   7.27 ppm -125.58
+
+      2.2V +FS  -0.0000001  V  -0.0000018  V  -0.80   ppm   3.86 ppm  -20.66
+           -FS  -0.0000003  V   0.0000014  V   0.65   ppm   3.86 ppm   16.70
+
+     1100V +FS      0.0000  V      0.0006  V   0.51   ppm   5.45 ppm    9.40
+           -FS     -0.0001  V     -0.0006  V  -0.54   ppm   5.45 ppm   -9.91
+
+    ------------------------------------------------------------------------
+                            AC VOLTAGE OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE        Point            Full Scale Shift            Spec   Shift  
+                                                              (+/-) (% spec)
+
+    2.2 mV      FS           0.000008 mV     0.0004 %       0.24 %      0.16
+            1.0000  MHz     -0.000094 mV    -0.0043 %       1.43 %     -0.30
+            1.1000  MHz     -0.000131 mV    -0.0060 %    NO SPEC        0.00
+
+     22 mV      FS            0.00006 mV     2.93   ppm   312.27 ppm    0.94
+            1.0000  MHz      -0.00092 mV    -0.0042 %       0.40 %     -1.04
+
+      220V      FS             0.0004  V     1.65   ppm    60.18 ppm    2.74
+            0.4000  MHz       -0.0157  V    -0.0071 %       0.52 %     -1.36
+
+    ------------------------------------------------------------------------
+                            DC CURRENT OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE Point     Zero Shift       Full Scale Shift          Spec   Shift  
+                                                              (+/-) (% spec)
+
+     22 mA +FS    -0.00002 mA     0.00004 mA   1.74   ppm  32.27 ppm    5.39
+           -FS    -0.00002 mA    -0.00007 mA  -3.20   ppm  32.27 ppm   -9.92
+
+    ------------------------------------------------------------------------
+                            AC CURRENT OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+    RANGE        Point            Full Scale Shift            Spec   Shift  
+                                                              (+/-) (% spec)
+
+    220 uA      FS              0.000 uA     1.07   ppm   165.45 ppm    0.65
+             7.000  kHz         0.001 uA     0.0005 %       0.14 %      0.36
+
+    ------------------------------------------------------------------------
+                            RESISTANCE OUTPUT SHIFTS
+    ------------------------------------------------------------------------
+            Point             Full Scale Shift                Spec   Shift  
+                                                              (+/-) (% spec)
+
+     0.0000000  Ohm      0.0000000  Ohm   0.00   Ohm         0.00 Ohm    0.00
+     0.9997692  Ohm     -0.0000757  Ohm -75.73   ppm        85.00 ppm  -89.10
+     1.8997466  Ohm     -0.0001219  Ohm -64.17   ppm        85.00 ppm  -75.49
+      9.999650 kOhm      -0.000014 kOhm  -1.41   ppm         8.00 ppm  -17.67
+     100.00687 MOhm        0.00011 MOhm   1.11   ppm       100.00 ppm    1.11
+""#;
+
+        let cal_shifts = parse_calcheck_shifts(scrubbed_cal_rpt);
+        let by_name: BTreeMap<&str, f64> = cal_shifts
+            .iter()
+            .map(|e| (e.constant_or_range.as_str(), e.shift_ppm_or_val))
+            .collect();
+
+        // Verify zero header / date / standard numbers leaked
+        for e in &cal_shifts {
+            for bad in [
+                100.0, 209.0, 26.4, 23.8, 12.0, 11.0, 10.000114, 124.33, -125.58,
+            ] {
+                assert!(
+                    (e.shift_ppm_or_val - bad).abs() > 1e-6,
+                    "Header or %spec number {bad} leaked into parsed entry: {e:?}"
+                );
+            }
+        }
+
+        // Internal references
+        assert!((by_name["REF_6.5V"] - (-1.33)).abs() < 1e-9);
+        assert!((by_name["REF_13V"] - (-0.53)).abs() < 1e-9);
+        assert!((by_name["REF_10K"] - (-1.74)).abs() < 1e-9);
+        assert!((by_name["REF_1OHM"] - (-75.73)).abs() < 1e-9);
+        assert!((by_name["REF_1.9OHM"] - (-64.17)).abs() < 1e-9);
+
+        // DCV & DCI ppm shifts (never %spec or Spec)
+        assert!((by_name["DCV 220 mV (+FS)"] - 9.04).abs() < 1e-9);
+        assert!((by_name["DCV 220 mV (-FS)"] - (-9.13)).abs() < 1e-9);
+        assert!((by_name["DCV 2.2 V (+FS)"] - (-0.80)).abs() < 1e-9);
+        assert!((by_name["DCV 1100 V (-FS)"] - (-0.54)).abs() < 1e-9);
+        assert!((by_name["DCI 22 mA (+FS)"] - 1.74).abs() < 1e-9);
+        assert!((by_name["DCI 22 mA (-FS)"] - (-3.20)).abs() < 1e-9);
+
+        // ACV & ACI % -> ppm conversion (-0.0043 % -> -43.0 ppm, 0.0005 % -> +5.0 ppm)
+        assert!((by_name["ACV 2.2 mV (FS)"] - 4.0).abs() < 1e-9);
+        assert!((by_name["ACV 2.2 mV (1.0000 MHz)"] - (-43.0)).abs() < 1e-9);
+        assert!((by_name["ACV 2.2 mV (1.1000 MHz)"] - (-60.0)).abs() < 1e-9);
+        assert!((by_name["ACV 22 mV (FS)"] - 2.93).abs() < 1e-9);
+        assert!((by_name["ACV 22 mV (1.0000 MHz)"] - (-42.0)).abs() < 1e-9);
+        assert!((by_name["ACV 220 V (0.4000 MHz)"] - (-71.0)).abs() < 1e-9);
+        assert!((by_name["ACI 220 uA (FS)"] - 1.07).abs() < 1e-9);
+        assert!((by_name["ACI 220 uA (7.000 kHz)"] - 5.0).abs() < 1e-9);
+
+        // Resistance nominal labels and ppm shifts
+        assert!((by_name["OHM 0 Ω"] - 0.0).abs() < 1e-9);
+        assert!((by_name["OHM 1 Ω"] - (-75.73)).abs() < 1e-9);
+        assert!((by_name["OHM 1.9 Ω"] - (-64.17)).abs() < 1e-9);
+        assert!((by_name["OHM 10 kΩ"] - (-1.41)).abs() < 1e-9);
+        assert!((by_name["OHM 100 MΩ"] - 1.11).abs() < 1e-9);
+    }
+
+    #[test]
+    fn full_diagnostics_monitored_clean_pass_and_interactive_fault_halt_cont_and_abort() {
+        use cal5700_transport::{SimBench, SimSession};
+
+        assert_eq!(
+            parse_state_reply("1,\"DC Volt Module\""),
+            (1, "DC Volt Module".to_string())
+        );
+        assert_eq!(parse_state_reply("0,\"Idle\"\n"), (0, "Idle".to_string()));
+        assert_eq!(
+            parse_state_reply("2,\"AC Volt Module\""),
+            (2, "AC Volt Module".to_string())
+        );
+
+        let bench = std::sync::Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let ep = EndpointConfig::Simulated {
+            profile: "5720A".to_string(),
+            pad: 9,
+        };
+        let gate = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+
+        // 1. Clean full diagnostics pass (`DIAG D5700`), preserving prior `DIAGFLT CONT`
+        bench.lock().calibrator.diagflt_mode = "CONT".to_string();
+        let sess = SimSession::new("fluke5720a", ep.clone(), gate, bench.clone(), 9);
+        let mut drv = Fluke5700Driver::new(Box::new(sess));
+        let mut steps = Vec::new();
+        let (code, faults) = drv
+            .execute_full_diagnostics_monitored(
+                false,
+                || false,
+                |_el, _tot, desc| steps.push(desc.to_string()),
+                |_flt, _step| panic!("unexpected fault halt on clean bench"),
+            )
+            .unwrap();
+        assert_eq!(code, 0);
+        assert!(faults.is_empty());
+        assert!(steps
+            .iter()
+            .any(|s| s.contains("Digital CPU/ROM Self-Test (*TST?)")));
+        assert!(steps.iter().any(|s| s.contains("DC Volt Module")));
+        assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
+        assert!(!bench.lock().calibrator.operate);
+
+        // 2. Fault halt (`STATE? == 2`) with `on_fault_halt` returning `true` -> `DIAG CONT` completes remaining steps
+        bench.lock().calibrator.diag_inject_fault_at_step = Some((1, 201));
+        let mut halted_calls = Vec::new();
+        let mut steps_cont = Vec::new();
+        let (code_cont, faults_cont) = drv
+            .execute_full_diagnostics_monitored(
+                true,
+                || false,
+                |_el, _tot, desc| steps_cont.push(desc.to_string()),
+                |flts, step| {
+                    halted_calls.push((flts.to_vec(), step.to_string()));
+                    true // send DIAG CONT
+                },
+            )
+            .unwrap();
+        assert_eq!(code_cont, 1);
+        assert_eq!(faults_cont.len(), 1);
+        assert_eq!(faults_cont[0].0, 201);
+        assert_eq!(halted_calls.len(), 1);
+        assert_eq!(halted_calls[0].1, "DC Volt Module");
+        assert!(
+            steps_cont.iter().any(|s| s.contains("5725A")),
+            "DIAG CONT must resume through remaining 5725A steps: {steps_cont:?}"
+        );
+        assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
+
+        // 3. Fault halt (`STATE? == 2`) with `on_fault_halt` returning `false` -> `DIAG ABORT` stops early, restores DIAGFLT & STBY
+        bench.lock().calibrator.diag_inject_fault_at_step = Some((1, 202));
+        let mut steps_abort = Vec::new();
+        let (code_abort, faults_abort) = drv
+            .execute_full_diagnostics_monitored(
+                true,
+                || false,
+                |_el, _tot, desc| steps_abort.push(desc.to_string()),
+                |_flts, _step| false, // send DIAG ABORT
+            )
+            .unwrap();
+        assert_eq!(code_abort, 1);
+        assert_eq!(faults_abort.len(), 1);
+        assert_eq!(faults_abort[0].0, 202);
+        assert!(
+            !steps_abort.iter().any(|s| s.contains("5725A")),
+            "DIAG ABORT must stop before later 5725A steps: {steps_abort:?}"
+        );
+        assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
+        assert!(!bench.lock().calibrator.operate);
     }
 }

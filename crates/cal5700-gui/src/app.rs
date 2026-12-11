@@ -2,11 +2,11 @@
 //! non-blocking `EngineEvent` pump, and automated OpenGL screenshot review driver.
 
 use crate::panels::{
-    cal72_analyzer_ui::compute_deep_for_slot, cal72_monitor::Cal72MonitorPanel,
-    calcheck_service::CalCheckAndLinearityWorkspace, config_modal::ConfigModal,
-    connection::ConnectionPanel, gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
-    plots::PlotsPanel, results::ResultsPanel, sequencer::SequencerPanel,
-    service_panel::ServicePanel, vault::VaultPanel,
+    ac_flatness::AcFlatnessPanel, cal72_analyzer_ui::compute_deep_for_slot,
+    cal72_monitor::Cal72MonitorPanel, calcheck_service::CalCheckAndLinearityWorkspace,
+    config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
+    header::HeaderPanel, modals::Modals, plots::PlotsPanel, results::ResultsPanel,
+    sequencer::SequencerPanel, service_panel::ServicePanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -63,11 +63,29 @@ impl TopFunctionalArea {
 pub enum WorkspaceTab {
     Connect = 0,
     Workflow = 1,
-    GraphAndResults = 2,
-    Vault = 3,
-    GpibMonitor = 4,
-    WebAndService = 5,
-    ServiceAndLinearity = 6,
+    TestPointProtocol = 2,
+    GraphAndResults = 3,
+    Adjustments = 4,
+    ServiceAndLinearity = 5,
+    AcFlatness = 6,
+    Vault = 7,
+    GpibMonitor = 8,
+    WebAndService = 9,
+}
+
+impl WorkspaceTab {
+    pub const ALL_CALIBRATOR: [Self; 10] = [
+        Self::Connect,
+        Self::Workflow,
+        Self::TestPointProtocol,
+        Self::GraphAndResults,
+        Self::Adjustments,
+        Self::ServiceAndLinearity,
+        Self::AcFlatness,
+        Self::Vault,
+        Self::GpibMonitor,
+        Self::WebAndService,
+    ];
 }
 
 /// Left-rail navigation items when `TopFunctionalArea::DriftLab` (`3458aStudy`) is active.
@@ -335,8 +353,10 @@ pub struct Cal5700App {
     pub shunt_enabled: bool,
     pub shunt_ohms_val: f64,
     pub output_dir_text: String,
+    pub last_verify_mode: OperationMode,
+    pub selected_adjustment_mode: OperationMode,
     pub adj_password_input: String,
-    pub calibration_completed_in_session: bool,
+    pub adj_password_error: Option<String>,
     pub protocol_csv_path_text: String,
 
     // Live Instrument & Campaign Telemetry
@@ -362,6 +382,12 @@ pub struct Cal5700App {
     pub live_pre_samples: Vec<LiveSampleEvent>,
     pub live_post_samples: Vec<LiveSampleEvent>,
     pub completed_results: Vec<RangePointResult>,
+    pub run_index_base: usize,
+    pub append_loaded_results: bool,
+    pub confirm_clear_results_armed: bool,
+    pub dataset_file_modal_open: bool,
+    pub dataset_file_modal_is_save: bool,
+    pub dataset_file_path_text: String,
     pub selected_result_idx: Option<usize>,
     pub results_func_filter: String,
     pub results_grade_filter: usize,
@@ -520,8 +546,9 @@ pub struct Cal5700App {
     pub service_status_queried_once: bool,
     pub service_preview_tab: usize,
 
-    // Automated Visual QA Tour & Service/Linearity Workspace
+    // Automated Visual QA Tour & Service/Linearity/AC Flatness Workspaces
     pub service_linearity_ws: CalCheckAndLinearityWorkspace,
+    pub ac_flatness_ws: AcFlatnessPanel,
     pub screenshot_tour: Option<ScreenshotTour>,
     pub last_central_panel_rect: Option<egui::Rect>,
     pub last_inner_split_bottom_rect: Option<egui::Rect>,
@@ -681,7 +708,7 @@ impl Cal5700App {
             meter_5790a_form.visa_resource = "GPIB0::6::INSTR".to_string();
         }
 
-        let config = RunConfiguration {
+        let mut config = RunConfiguration {
             calibrator_endpoint: cal_ep_form.to_endpoint(),
             meter_endpoint: meter_ep_form.to_endpoint(),
             calibrator_family: match flavor {
@@ -704,6 +731,12 @@ impl Cal5700App {
             perform_adjustment: false,
             ..Default::default()
         };
+        if !config.calibrator_family.is_datron() {
+            cal5700_core::backfill_missing_custom_point_functions(
+                &mut config.custom_points,
+                config.point_profile,
+            );
+        }
 
         let default_c72 = Cal72MonitorConfig::new_with_mode(start_in_sim);
         let default_limit = default_c72.drift_limit_ppm_per_day;
@@ -784,8 +817,10 @@ impl Cal5700App {
             shunt_enabled: false,
             shunt_ohms_val: 0.1,
             output_dir_text: "reports".to_string(),
+            last_verify_mode: OperationMode::BasicCalibration,
+            selected_adjustment_mode: OperationMode::ArtifactAdjustment57xx,
             adj_password_input: String::new(),
-            calibration_completed_in_session: false,
+            adj_password_error: None,
             protocol_csv_path_text: String::new(),
             calibrator_state: None,
             meter_state: None,
@@ -807,6 +842,12 @@ impl Cal5700App {
             live_pre_samples: Vec::new(),
             live_post_samples: Vec::new(),
             completed_results: Vec::new(),
+            run_index_base: 0,
+            append_loaded_results: false,
+            confirm_clear_results_armed: false,
+            dataset_file_modal_open: false,
+            dataset_file_modal_is_save: false,
+            dataset_file_path_text: String::new(),
             selected_result_idx: None,
             results_func_filter: "ALL".to_string(),
             results_grade_filter: 0,
@@ -956,6 +997,7 @@ impl Cal5700App {
             service_status_queried_once: false,
             service_preview_tab: 0,
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
+            ac_flatness_ws: AcFlatnessPanel::default(),
             screenshot_tour: None,
             last_central_panel_rect: None,
             last_inner_split_bottom_rect: None,
@@ -1010,13 +1052,7 @@ impl Cal5700App {
                         json_path,
                     });
                 }
-                self.completed_results.clear();
-                self.suncal_reports.clear();
-                self.suncal_running_point = None;
-                self.selected_result_idx = None;
-                self.live_pre_samples.clear();
-                self.live_post_samples.clear();
-                self.active_point_label.clear();
+                self.clear_all_data_results();
                 self.pending_gate = None;
                 self.settling_countdown = None;
                 self.phase_status = (None, "Fresh session ready".into(), 0.0, false);
@@ -1227,8 +1263,11 @@ impl Cal5700App {
             raw_scientific_readout: self.raw_scientific_readout,
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
+            meter_3458a_enabled: self.config.meter_3458a_enabled,
             meter_5790a: self.meter_5790a_form.clone(),
             meter_5790a_enabled: self.meter_5790a_enabled,
+            env_sensor: self.config.env_sensor.clone(),
+            user_tags: self.config.user_tags.clone(),
             use_5790a_for_acv: self.config.use_5790a_for_acv,
             use_5790a_for_aci: self.config.use_5790a_for_aci,
             meter_5790a_input: self.config.meter_5790a_input,
@@ -1308,13 +1347,23 @@ impl Cal5700App {
                 self.meter_ep_form = snap.meter.clone();
                 self.meter_5790a_form = snap.meter_5790a.clone();
             }
+            self.config.meter_3458a_enabled = snap.meter_3458a_enabled;
             self.meter_5790a_enabled = snap.meter_5790a_enabled;
+            self.config.env_sensor = snap.env_sensor.clone();
+            self.config.user_tags = snap.user_tags.clone();
             self.config.use_5790a_for_acv = snap.use_5790a_for_acv;
             self.config.use_5790a_for_aci = snap.use_5790a_for_aci;
             self.config.meter_5790a_input = snap.meter_5790a_input;
             self.config.meter_5790a_ext_guard = snap.meter_5790a_ext_guard;
             self.config.meter_5790a_hires = snap.meter_5790a_hires;
-            self.apply_operation_mode(snap.operation_mode);
+            // Never persist unlocked NVM adjustments across restarts (#8).
+            self.config.adjustments_unlocked = false;
+            if snap.operation_mode.writes_nvm() {
+                self.selected_adjustment_mode = snap.operation_mode;
+                self.apply_operation_mode(OperationMode::BasicCalibration);
+            } else {
+                self.apply_operation_mode(snap.operation_mode);
+            }
             self.config.io_timeout_secs = snap.io_timeout_secs.clamp(3, 120);
             self.config.extended_standards = snap.extended_standards.clone();
             self.config.artifact_3458a = snap.artifact_3458a.clone();
@@ -1538,6 +1587,11 @@ impl Cal5700App {
             name: trimmed.clone(),
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
+            meter_3458a_enabled: self.config.meter_3458a_enabled,
+            meter_5790a: self.meter_5790a_form.clone(),
+            meter_5790a_enabled: self.meter_5790a_enabled,
+            env_sensor: self.config.env_sensor.clone(),
+            user_tags: self.config.user_tags.clone(),
             meter_has_opt002: self.config.meter_has_opt002,
             meter_ref_tier: self.config.meter_ref_tier,
             meter_ocomp_mode: self.config.meter_ocomp_mode,
@@ -1559,6 +1613,11 @@ impl Cal5700App {
             self.bench_preset_name_input = p.name.clone();
             self.cal_ep_form = p.calibrator;
             self.meter_ep_form = p.meter;
+            self.config.meter_3458a_enabled = p.meter_3458a_enabled;
+            self.meter_5790a_form = p.meter_5790a;
+            self.meter_5790a_enabled = p.meter_5790a_enabled;
+            self.config.env_sensor = p.env_sensor;
+            self.config.user_tags = p.user_tags;
             self.config.meter_has_opt002 = p.meter_has_opt002;
             self.config.meter_ref_tier = if p.meter_ref_tier
                 == cal5700_core::manual_specs::Meter3458ARefTier::Standard
@@ -1696,6 +1755,11 @@ impl Cal5700App {
 
     pub fn apply_operation_mode(&mut self, mode: OperationMode) {
         self.config.operation_mode = mode;
+        if mode.writes_nvm() {
+            self.selected_adjustment_mode = mode;
+        } else {
+            self.last_verify_mode = mode;
+        }
         self.custom_phases_override = false;
         match mode {
             OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
@@ -1769,9 +1833,17 @@ impl Cal5700App {
     pub fn sync_config_from_forms(&mut self) {
         self.config.calibrator_endpoint = self.cal_ep_form.to_endpoint();
         self.config.meter_endpoint = self.meter_ep_form.to_endpoint();
+        if self.config.use_5790a_for_acv || self.config.use_5790a_for_aci {
+            self.meter_5790a_enabled = true;
+        }
+        if !self.config.meter_3458a_enabled {
+            self.fn_ohm = false;
+            self.fn_ohm_2w = false;
+        }
         self.config.meter_5790a_endpoint = (self.meter_5790a_enabled
             || self.config.use_5790a_for_acv
-            || self.config.use_5790a_for_aci)
+            || self.config.use_5790a_for_aci
+            || !self.config.meter_3458a_enabled)
             .then(|| self.meter_5790a_form.to_endpoint());
         self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(3, 120);
         self.config.readings_per_point = self.config.readings_per_point.clamp(1, 10_000_000);
@@ -1781,6 +1853,12 @@ impl Cal5700App {
             .min(self.config.readings_per_point.saturating_sub(1));
         self.config.meter_has_opt002 =
             self.config.meter_ref_tier != cal5700_core::manual_specs::Meter3458ARefTier::Standard;
+        if !self.config.calibrator_family.is_datron() {
+            cal5700_core::backfill_missing_custom_point_functions(
+                &mut self.config.custom_points,
+                self.config.point_profile,
+            );
+        }
         let mut fns = Vec::new();
         if self.fn_dcv {
             fns.push("DCV".to_string());
@@ -1929,9 +2007,55 @@ impl Cal5700App {
                 );
                 let _ = writeln!(
                     buf,
-                    "Reference Target  : {}",
-                    self.config.meter_endpoint.bus_summary()
+                    "Reference Target  : {} (3458A Enabled={})",
+                    self.config.meter_endpoint.bus_summary(),
+                    self.config.meter_3458a_enabled
                 );
+                let _ = writeln!(
+                    buf,
+                    "5790A Target      : {} (Enabled={})",
+                    self.config
+                        .meter_5790a_endpoint
+                        .as_ref()
+                        .map(|e| e.bus_summary())
+                        .unwrap_or_else(|| "<disabled>".to_string()),
+                    self.meter_5790a_enabled
+                );
+                let _ = writeln!(
+                    buf,
+                    "LAN THP Sensor    : enabled={} {}:{}",
+                    self.config.env_sensor.enabled,
+                    self.config.env_sensor.host,
+                    self.config.env_sensor.port
+                );
+                if !self.config.user_tags.calibrator.trim().is_empty() {
+                    let _ = writeln!(
+                        buf,
+                        "Calibrator Tag    : {}",
+                        self.config.user_tags.calibrator.trim()
+                    );
+                }
+                if !self.config.user_tags.meter_3458a.trim().is_empty() {
+                    let _ = writeln!(
+                        buf,
+                        "HP 3458A Tag      : {}",
+                        self.config.user_tags.meter_3458a.trim()
+                    );
+                }
+                if !self.config.user_tags.meter_5790a.trim().is_empty() {
+                    let _ = writeln!(
+                        buf,
+                        "Fluke 5790A Tag   : {}",
+                        self.config.user_tags.meter_5790a.trim()
+                    );
+                }
+                if !self.config.user_tags.thp_sensor.trim().is_empty() {
+                    let _ = writeln!(
+                        buf,
+                        "THP Sensor Tag    : {}",
+                        self.config.user_tags.thp_sensor.trim()
+                    );
+                }
                 let _ = writeln!(
                     buf,
                     "3458A NPLC / Reads: {} NPLC x {} reads (reject first {}, Ambient {:.1} C, Spec {:?}, Tier={}, OCOMP={}, DELAY={:.2}s)",
@@ -2073,7 +2197,8 @@ impl Cal5700App {
 
         let ordered_bus: Vec<BusEvent> = self.bus_events.iter().rev().cloned().collect();
         let os_arch = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
-        let bundle = cal5700_core::write_debug_capture_bundle(
+        let bundle = cal5700_core::write_debug_capture_bundle_in_dir(
+            Some(&out_dir),
             self.flavor.bin_name(),
             APP_VERSION_TAG,
             APP_GIT_HASH,
@@ -2093,6 +2218,133 @@ impl Cal5700App {
             format!("Saved diagnostic log file -> {}", out_path.display()),
         );
         Ok(out_path)
+    }
+
+    pub fn formatted_calibrator_id(&self) -> String {
+        let base = if let Some(ref c) = self.calibrator_state {
+            format!(
+                "{} SN {} (FW {})",
+                cal5700_core::model_display_str(c.model),
+                c.serial,
+                c.firmware
+            )
+        } else {
+            self.config.calibrator_family.label().to_string()
+        };
+        let tag = self.config.user_tags.calibrator.trim();
+        if tag.is_empty() {
+            base
+        } else {
+            format!("{base} [{tag}]")
+        }
+    }
+
+    pub fn formatted_meter_id(&self, prefer_5790a: bool) -> String {
+        let use_5790a =
+            prefer_5790a || (!self.config.meter_3458a_enabled && self.meter_5790a_enabled);
+        if use_5790a {
+            let base = self
+                .meter_5790a_state
+                .as_ref()
+                .map(|m| format!("Fluke {} SN {}", m.model, m.serial))
+                .unwrap_or_else(|| "Fluke 5790A AC Measurement Standard".to_string());
+            let tag = self.config.user_tags.meter_5790a.trim();
+            if tag.is_empty() {
+                base
+            } else {
+                format!("{base} [{tag}]")
+            }
+        } else {
+            let base = self
+                .meter_state
+                .as_ref()
+                .map(|m| m.id_string.clone())
+                .unwrap_or_else(|| "HP 3458A Reference DMM".to_string());
+            let tag = self.config.user_tags.meter_3458a.trim();
+            if tag.is_empty() {
+                base
+            } else {
+                format!("{base} [{tag}]")
+            }
+        }
+    }
+
+    /// Explicitly clears all captured calibration results, Suncal reports, and live sample buffers (#28).
+    pub fn clear_all_data_results(&mut self) {
+        self.completed_results.clear();
+        self.suncal_reports.clear();
+        self.suncal_running_point = None;
+        self.selected_result_idx = None;
+        self.live_pre_samples.clear();
+        self.live_post_samples.clear();
+        self.active_point_label.clear();
+        self.run_index_base = 0;
+        self.confirm_clear_results_armed = false;
+        self.shared_web
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .completed_results
+            .clear();
+    }
+
+    /// Saves `completed_results` (with instrument identities & `user_tags`) to a portable `.json` dataset (#21).
+    pub fn save_results_dataset_to_path(&mut self, path: &Path) -> Result<PathBuf, String> {
+        self.sync_config_from_forms();
+        let cal_id = self.formatted_calibrator_id();
+        let meter_id = self.formatted_meter_id(false);
+        let written = cal5700_core::save_calibration_results_file(
+            &self.completed_results,
+            &cal_id,
+            &meter_id,
+            &self.config.user_tags,
+            path,
+        )?;
+        let msg = format!(
+            "Saved {} calibration point(s) -> {}",
+            self.completed_results.len(),
+            written.display()
+        );
+        self.last_export_banner = Some((true, msg.clone(), vec![written.clone()]));
+        self.push_log(LogLevel::Success, msg);
+        Ok(written)
+    }
+
+    /// Loads `RangePointResult` records from a `.json` dataset, either replacing or appending (#21).
+    pub fn load_results_dataset_from_path(
+        &mut self,
+        path: &Path,
+        append: bool,
+    ) -> Result<usize, String> {
+        let dataset = cal5700_core::load_calibration_results_file(path)?;
+        let loaded_count = dataset.results.len();
+        if !append {
+            self.completed_results = dataset.results;
+            self.suncal_reports.clear();
+            self.suncal_running_point = None;
+        } else {
+            self.completed_results.extend(dataset.results);
+        }
+        for (idx, r) in self.completed_results.iter_mut().enumerate() {
+            r.index = idx;
+        }
+        self.run_index_base = self.completed_results.len();
+        if !self.completed_results.is_empty() && (!append || self.selected_result_idx.is_none()) {
+            self.selected_result_idx = Some(0);
+        }
+        self.confirm_clear_results_armed = false;
+        self.shared_web
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .completed_results = self.completed_results.clone();
+        let mode_word = if append { "Appended" } else { "Loaded" };
+        let msg = format!(
+            "{mode_word} {loaded_count} calibration point(s) <- {} (total: {})",
+            path.display(),
+            self.completed_results.len()
+        );
+        self.last_export_banner = Some((true, msg.clone(), Vec::new()));
+        self.push_log(LogLevel::Success, msg);
+        Ok(loaded_count)
     }
 
     pub fn open_file_with_os_default(path: &Path) {
@@ -2453,6 +2705,13 @@ impl Cal5700App {
                 env_temp_c: Some(23.08),
                 env_rh_pct: Some(44.2),
                 env_pressure_hpa: Some(1013.2),
+                env_temp_std_c: Some(0.02),
+                env_rh_std_pct: Some(0.15),
+                env_pressure_std_hpa: Some(0.08),
+                env_sample_count: 10,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
             });
         }
         self.selected_result_idx = Some(2);
@@ -2865,6 +3124,79 @@ impl Cal5700App {
             self.service_linearity_ws.linearity.records = lin_pts;
         }
 
+        // Seed realistic 18-point 2D AC Flatness demo curve (3 amplitudes × 6 frequencies)
+        {
+            let is_datron = self.flavor == AppFlavor::Datron4708;
+            let amps = [1.0_f64, 3.0, 10.0];
+            let freqs = [100.0_f64, 1_000.0, 10_000.0, 50_000.0, 100_000.0, 300_000.0];
+            let mut ac_pts = Vec::with_capacity(amps.len() * freqs.len());
+            let mut p_idx = 0usize;
+            for (ai, &amp) in amps.iter().enumerate() {
+                let rng_tok = if is_datron {
+                    if amp <= 1.0 {
+                        "R5"
+                    } else {
+                        "R6"
+                    }
+                } else if amp <= 2.2 {
+                    "AC2.2V"
+                } else {
+                    "AC22V"
+                };
+                for (fi, &f_hz) in freqs.iter().enumerate() {
+                    let mid_gain_ppm = 12.0 + (ai as f64) * 4.5;
+                    let hf_rolloff_ppm = -0.000_000_001_4 * f_hz * f_hz + 0.000_06 * f_hz - 0.06;
+                    let lf_droop_ppm = if f_hz < 250.0 { -4.2 } else { 0.0 };
+                    let err_ppm = mid_gain_ppm + hf_rolloff_ppm + lf_droop_ppm;
+                    let meas = amp * (1.0 + err_ppm * 1e-6);
+                    let abs_err = meas - amp;
+                    let err_pct = err_ppm * 1e-4;
+                    let err_db = 20.0 * (meas / amp).log10();
+                    let spec_ppm = if f_hz <= 10_000.0 {
+                        65.0
+                    } else if f_hz <= 100_000.0 {
+                        140.0
+                    } else {
+                        420.0
+                    };
+                    ac_pts.push(cal5700_core::AcFlatnessPointRecord {
+                        point_index: p_idx,
+                        amp_index: ai,
+                        freq_index: fi,
+                        completed_at: Utc::now(),
+                        function: "ACV".to_string(),
+                        range_token: rng_tok.to_string(),
+                        programmed_amplitude: amp,
+                        unit: "V".to_string(),
+                        programmed_freq_hz: f_hz,
+                        measured_freq_hz: Some(f_hz),
+                        measured_mean: meas,
+                        measured_median: meas,
+                        abs_error: abs_err,
+                        error_ppm: err_ppm,
+                        error_pct: err_pct,
+                        error_db: err_db,
+                        flatness_vs_ref_ppm: None,
+                        stdev_ppm: 1.8 + (fi as f64) * 0.45,
+                        ref_uncert_ppm: Some(if f_hz <= 20_000.0 { 18.0 } else { 45.0 }),
+                        uut_spec_ppm: Some(spec_ppm),
+                        pct_of_spec: Some((err_ppm.abs() / spec_ppm) * 100.0),
+                        kept_samples: 8,
+                        discarded_samples: 2,
+                        meter_temp_c: Some(31.4),
+                        env_temp_c: Some(23.10),
+                        env_rh_pct: Some(44.2),
+                        env_pressure_hpa: Some(1013.2),
+                    });
+                    p_idx += 1;
+                }
+            }
+            cal5700_core::recompute_ac_flatness_relative_metrics(&mut ac_pts, 1_000.0);
+            self.ac_flatness_ws.sweep.freq_stop_hz = 300_000.0;
+            self.ac_flatness_ws.records = ac_pts;
+        }
+        self.run_index_base = self.completed_results.len();
+
         // Mirror seeded state into SharedWebSnapshot as well
         self.sync_shared_web_security();
         {
@@ -3021,21 +3353,21 @@ impl Cal5700App {
             ),
             (
                 ThemeMode::Dark,
-                WorkspaceTab::Workflow,
+                WorkspaceTab::Adjustments,
                 PlotsPanel::OVERVIEW,
                 9,
                 "57xx_30_adjust_dark.png",
             ),
             (
                 ThemeMode::Light,
-                WorkspaceTab::Workflow,
+                WorkspaceTab::Adjustments,
                 PlotsPanel::OVERVIEW,
                 9,
                 "57xx_31_adjust_light.png",
             ),
             (
                 ThemeMode::Dark,
-                WorkspaceTab::Workflow,
+                WorkspaceTab::Adjustments,
                 PlotsPanel::OVERVIEW,
                 10,
                 "57xx_32_store_approval_dark.png",
@@ -3122,14 +3454,14 @@ impl Cal5700App {
             ),
             (
                 ThemeMode::Dark,
-                WorkspaceTab::Workflow,
+                WorkspaceTab::Adjustments,
                 PlotsPanel::OVERVIEW,
                 9,
                 "datron_30_adjust_dark.png",
             ),
             (
                 ThemeMode::Light,
-                WorkspaceTab::Workflow,
+                WorkspaceTab::Adjustments,
                 PlotsPanel::OVERVIEW,
                 9,
                 "datron_31_adjust_light.png",
@@ -3329,8 +3661,12 @@ impl Cal5700App {
                         // `tour` borrows part of `self`, so set the mode field directly.
                         self.config.operation_mode =
                             cal5700_core::OperationMode::FullRangeAdjustment57xx;
+                        self.selected_adjustment_mode =
+                            cal5700_core::OperationMode::FullRangeAdjustment57xx;
                         if modal_kind == 10 {
                             self.config.operation_mode =
+                                cal5700_core::OperationMode::ArtifactAdjustment57xx;
+                            self.selected_adjustment_mode =
                                 cal5700_core::OperationMode::ArtifactAdjustment57xx;
                             self.pending_gate = Some((
                                 1,
@@ -3511,8 +3847,8 @@ impl Cal5700App {
                     } else {
                         pal.text_primary
                     };
-                    let short_lbl = if label.chars().count() > 21 {
-                        let head: String = label.chars().take(20).collect();
+                    let short_lbl = if label.chars().count() > 26 {
+                        let head: String = label.chars().take(25).collect();
                         format!("{head}…")
                     } else {
                         label.to_string()
@@ -3568,12 +3904,23 @@ impl Cal5700App {
         ui.separator();
         ui.add_space(6.0);
 
-        let both_connected = self.calibrator_state.is_some() && self.meter_state.is_some();
+        let meter_ok = if self.config.meter_3458a_enabled {
+            self.meter_state.is_some()
+        } else {
+            self.meter_5790a_enabled && self.meter_5790a_state.is_some()
+        };
+        let both_connected = self.calibrator_state.is_some() && meter_ok;
         let web_badge = self
             .web_running_bind()
             .and_then(|b| b.rsplit_once(':').map(|(_, p)| format!(":{p}")))
             .unwrap_or_else(|| "6380".to_string());
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 7] = [
+        let proto_count = self
+            .config
+            .custom_points
+            .iter()
+            .filter(|p| p.enabled)
+            .count();
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 10] = [
             (
                 WorkspaceTab::Connect,
                 "1. Bench Connection",
@@ -3585,25 +3932,48 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::Workflow,
-                "2. Calibrate & Verify",
+                "2. Calibration Settings",
                 self.phase_status
                     .3
                     .then(|| format!("{:.0}%", self.phase_status.2 * 100.0)),
             ),
             (
+                WorkspaceTab::TestPointProtocol,
+                "3. Test Point Protocol",
+                Some(format!("{proto_count}")),
+            ),
+            (
                 WorkspaceTab::GraphAndResults,
-                "3. Results & Plots",
+                "4. Results & Plots",
                 (!self.completed_results.is_empty())
                     .then(|| format!("{} pts", self.completed_results.len())),
             ),
             (
+                WorkspaceTab::Adjustments,
+                "5. Adjustments",
+                Some(if self.config.adjustments_unlocked {
+                    "OPEN".to_string()
+                } else {
+                    "LOCK".to_string()
+                }),
+            ),
+            (
                 WorkspaceTab::ServiceAndLinearity,
-                "4. DUT Linearity",
+                "6. DUT Linearity",
                 Some("INL".to_string()),
             ),
             (
+                WorkspaceTab::AcFlatness,
+                "7. DUT AC Flatness",
+                if self.ac_flatness_ws.records.is_empty() {
+                    Some("2D".to_string())
+                } else {
+                    Some(format!("{} pts", self.ac_flatness_ws.records.len()))
+                },
+            ),
+            (
                 WorkspaceTab::Vault,
-                "5. Service & Backups",
+                "8. Service & Backups",
                 Some(
                     self.vault_diff
                         .as_ref()
@@ -3613,12 +3983,12 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::GpibMonitor,
-                "6. I/O Stream Log",
+                "9. I/O Stream Log",
                 (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len())),
             ),
             (
                 WorkspaceTab::WebAndService,
-                "7. Web & OS Service",
+                "10. Web & OS Service",
                 Some(web_badge),
             ),
         ];
@@ -3633,6 +4003,19 @@ impl Cal5700App {
                 None,
             ) {
                 self.active_workspace = tab;
+                if !self.phase_status.3 {
+                    match tab {
+                        WorkspaceTab::Workflow | WorkspaceTab::TestPointProtocol
+                            if self.config.operation_mode.writes_nvm() =>
+                        {
+                            self.apply_operation_mode(self.last_verify_mode);
+                        }
+                        WorkspaceTab::Adjustments if !self.config.operation_mode.writes_nvm() => {
+                            self.apply_operation_mode(self.selected_adjustment_mode);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
 
@@ -3961,16 +4344,14 @@ impl Cal5700App {
 
         // 2. Calibration Instrument Bezels Deck (57xxCal & DatronCal)
         if self.flavor.is_calibrator_suite() {
-            let has_5790a_section = self.meter_5790a_enabled && self.meter_5790a_state.is_some();
-            let default_deck_h = if has_5790a_section { 202.0 } else { 130.0 };
-            egui::TopBottomPanel::top(egui::Id::new(("cal_readout_deck", has_5790a_section)))
+            egui::TopBottomPanel::top("cal_readout_deck")
                 .resizable(true)
-                .default_height(default_deck_h)
-                .height_range(116.0..=300.0)
+                .default_height(148.0)
+                .height_range(148.0..=300.0)
                 .frame(
                     Frame::NONE
                         .fill(pal.rail_bg)
-                        .inner_margin(Margin::symmetric(14, 8))
+                        .inner_margin(Margin::symmetric(5, 6))
                         .stroke(Stroke::new(1.0_f32, pal.border)),
                 )
                 .show(ctx, |ui| {
@@ -4078,7 +4459,7 @@ impl Cal5700App {
             .show(ctx, |ui| {
                 ui.set_max_width(ui.available_width());
                 let needed = match self.flavor {
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => 545.0,
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => 660.0,
                     AppFlavor::Study3458a => 500.0 + 56.0 * self.cal72_slots.len() as f32,
                 };
                 let height = ui.available_height().max(needed);
@@ -4223,9 +4604,17 @@ impl Cal5700App {
                 match self.flavor {
                     AppFlavor::Cal57xx | AppFlavor::Datron4708 => match self.active_workspace {
                         WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
-                        WorkspaceTab::Workflow => SequencerPanel::show(self, ui, &pal),
+                        WorkspaceTab::Workflow => {
+                            SequencerPanel::show_calibration_settings(self, ui, &pal);
+                        }
+                        WorkspaceTab::TestPointProtocol => {
+                            SequencerPanel::show_test_point_protocol(self, ui, &pal);
+                        }
                         WorkspaceTab::GraphAndResults => {
                             self.show_graph_and_results(ui, &pal);
+                        }
+                        WorkspaceTab::Adjustments => {
+                            SequencerPanel::show_adjustments(self, ui, &pal);
                         }
                         WorkspaceTab::ServiceAndLinearity => {
                             self.sync_config_from_forms();
@@ -4236,11 +4625,28 @@ impl Cal5700App {
                                 &self.channels,
                                 self.calibrator_state.as_ref(),
                                 self.meter_state.as_ref(),
+                                self.meter_5790a_state.as_ref(),
                                 self.phase_status.3 || self.service_op_progress.is_some(),
                                 self.campaign_paused,
                             );
                             self.last_inner_split_bottom_rect =
                                 self.service_linearity_ws.linearity.last_table_panel_rect;
+                        }
+                        WorkspaceTab::AcFlatness => {
+                            self.sync_config_from_forms();
+                            self.ac_flatness_ws.show(
+                                ui,
+                                &pal,
+                                &self.config,
+                                &self.channels,
+                                self.calibrator_state.as_ref(),
+                                self.meter_state.as_ref(),
+                                self.meter_5790a_state.as_ref(),
+                                self.phase_status.3 || self.service_op_progress.is_some(),
+                                self.campaign_paused,
+                            );
+                            self.last_inner_split_bottom_rect =
+                                self.ac_flatness_ws.last_table_panel_rect;
                         }
                         WorkspaceTab::Vault => {
                             self.sync_config_from_forms();
@@ -4280,9 +4686,113 @@ impl Cal5700App {
         // 5. Interactive Vector Wiring, Safety, and System/Web/PIN Configuration Modals
         Modals::show(self, ctx, &pal);
         ConfigModal::show(self, ctx, &pal);
+        self.show_dataset_file_fallback_modal(ctx, &pal);
     }
 
-    pub fn handle_event(&mut self, ev: EngineEvent) {
+    fn show_dataset_file_fallback_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if !self.dataset_file_modal_open {
+            return;
+        }
+        let title = if self.dataset_file_modal_is_save {
+            "Save Calibration Data (.json)"
+        } else {
+            "Load Calibration Data (.json)"
+        };
+        let mut open = self.dataset_file_modal_open;
+        let mut trigger_confirm = false;
+        let mut trigger_cancel = false;
+        if let Some(win_resp) = egui::Window::new(title)
+            .id(egui::Id::new("dataset_file_fallback_modal"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(egui::vec2(540.0, 170.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(516.0);
+                ui.set_max_width(516.0);
+                ui.label(
+                    RichText::new("Dataset JSON file path:")
+                        .size(13.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.dataset_file_path_text)
+                        .desired_width(510.0)
+                        .font(egui::FontId::monospace(12.5)),
+                );
+                if !self.dataset_file_modal_is_save {
+                    ui.add_space(4.0);
+                    ui.checkbox(
+                        &mut self.append_loaded_results,
+                        "Append data to existing results table",
+                    );
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let action_lbl = if self.dataset_file_modal_is_save {
+                        "Save JSON"
+                    } else {
+                        "Load JSON"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(action_lbl)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.accent)
+                            .min_size(egui::vec2(128.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        trigger_confirm = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Cancel").size(13.0))
+                                .min_size(egui::vec2(96.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        trigger_cancel = true;
+                    }
+                });
+            })
+        {
+            self.last_modal_rects
+                .insert("dataset_file", win_resp.response.rect);
+        }
+        if trigger_cancel {
+            open = false;
+        } else if trigger_confirm {
+            let p = PathBuf::from(self.dataset_file_path_text.trim());
+            let res = if self.dataset_file_modal_is_save {
+                self.save_results_dataset_to_path(&p).map(|_| ())
+            } else {
+                let append = self.append_loaded_results;
+                self.load_results_dataset_from_path(&p, append).map(|_| ())
+            };
+            match res {
+                Ok(()) => {
+                    open = false;
+                }
+                Err(err) => {
+                    self.last_export_banner = Some((false, err, Vec::new()));
+                }
+            }
+        }
+        self.dataset_file_modal_open = open;
+    }
+
+    pub fn handle_event(&mut self, mut ev: EngineEvent) {
+        if let EngineEvent::PointCompleted(ref mut pt) = ev {
+            pt.index = self.completed_results.len();
+        }
         self.shared_web
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -4336,7 +4846,10 @@ impl Cal5700App {
                 if s.latest_freq_hz > 0.0 {
                     self.latest_measured_freq_hz = Some(s.latest_freq_hz);
                 }
-                if self.phase_status.3 || self.meter_state.is_none() {
+                if self.phase_status.3
+                    || self.meter_state.is_none()
+                    || !self.config.meter_3458a_enabled
+                {
                     self.active_meter_bezel_5790a = true;
                 }
                 self.meter_5790a_state = Some(s);
@@ -4478,10 +4991,9 @@ impl Cal5700App {
             EngineEvent::CampaignFinished { summary, .. } => {
                 self.campaign_paused = false;
                 self.service_op_progress = None;
+                self.run_index_base = self.completed_results.len();
                 if self.aborted_banner.is_none() {
-                    if !self.config.operation_mode.writes_nvm() {
-                        self.calibration_completed_in_session = true;
-                    }
+                    // Never auto-unlock adjustments on campaign finish (#8) — password required.
                     self.phase_status.3 = false;
                     self.phase_status.1 = summary;
                     self.settling_countdown = None;
@@ -4633,6 +5145,13 @@ impl Cal5700App {
                     .linearity
                     .on_sweep_completed(records, aborted);
             }
+            EngineEvent::AcFlatnessPointCompleted(rec) => {
+                self.ac_flatness_ws.on_point_completed(rec);
+            }
+            EngineEvent::AcFlatnessSweepCompleted { records, aborted } => {
+                self.campaign_paused = false;
+                self.ac_flatness_ws.on_sweep_completed(records, aborted);
+            }
             EngineEvent::PausedStateChanged { paused } => {
                 self.campaign_paused = paused;
             }
@@ -4698,14 +5217,7 @@ mod tests {
                 app.style_dirty = true;
                 match flavor {
                     AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                        for ws in [
-                            WorkspaceTab::Connect,
-                            WorkspaceTab::Workflow,
-                            WorkspaceTab::GraphAndResults,
-                            WorkspaceTab::ServiceAndLinearity,
-                            WorkspaceTab::Vault,
-                            WorkspaceTab::GpibMonitor,
-                        ] {
+                        for ws in WorkspaceTab::ALL_CALIBRATOR {
                             app.active_workspace = ws;
                             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                                 app.update_ui(ctx);
@@ -4856,15 +5368,7 @@ mod tests {
             app.show_pyvisa_drawer = true;
 
             let tabs: Vec<WorkspaceTab> = match flavor {
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => vec![
-                    WorkspaceTab::Connect,
-                    WorkspaceTab::Workflow,
-                    WorkspaceTab::GraphAndResults,
-                    WorkspaceTab::ServiceAndLinearity,
-                    WorkspaceTab::Vault,
-                    WorkspaceTab::GpibMonitor,
-                    WorkspaceTab::WebAndService,
-                ],
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => WorkspaceTab::ALL_CALIBRATOR.to_vec(),
                 AppFlavor::Study3458a => vec![WorkspaceTab::Connect],
             };
 
@@ -5193,5 +5697,155 @@ mod tests {
             .expect("Datron SimBench calibrator_state populated");
         assert_eq!(cs.model, cal5700_core::CalibratorModel::Datron4808);
         assert!(app_sim.meter_state.is_some());
+    }
+
+    #[test]
+    fn snapshot_and_bench_preset_roundtrip_env_sensor_optional_3458a_and_user_tags() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, false);
+        app.config.meter_3458a_enabled = false;
+        app.meter_5790a_enabled = true;
+        app.config.env_sensor.enabled = true;
+        app.config.env_sensor.host = "192.0.2.88".to_string();
+        app.config.env_sensor.port = 5025;
+        app.config.user_tags.calibrator = "BENCH-CAL-A".to_string();
+        app.config.user_tags.meter_3458a = "REF-DMM-1".to_string();
+        app.config.user_tags.meter_5790a = "AC-STD-1".to_string();
+        app.config.user_tags.thp_sensor = "LAB-THP-NORTH".to_string();
+
+        app.bench_preset_name_input = "5790A + THP Bench".to_string();
+        app.save_current_bench_preset();
+
+        let tmp = std::env::temp_dir().join("pandora_v062_tags_thp_roundtrip.local.json");
+        let _ = std::fs::remove_file(&tmp);
+        app.export_config_bundle(&tmp)
+            .expect("export v0.6.2 config bundle");
+
+        let (ch2, _rx2, _tx2) = EngineChannels::dummy();
+        let mut restored = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch2, false);
+        assert!(restored.config.meter_3458a_enabled);
+        restored
+            .import_config_bundle(&tmp)
+            .expect("import v0.6.2 config bundle");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert!(!restored.config.meter_3458a_enabled);
+        assert!(restored.meter_5790a_enabled);
+        assert!(
+            !restored.fn_ohm,
+            "OHM must be disabled when 3458A is disabled"
+        );
+        assert!(
+            !restored.fn_ohm_2w,
+            "OHM 2W must be disabled when 3458A is disabled"
+        );
+        assert!(restored.config.env_sensor.enabled);
+        assert_eq!(restored.config.env_sensor.host, "192.0.2.88");
+        assert_eq!(restored.config.env_sensor.port, 5025);
+        assert_eq!(restored.config.user_tags.calibrator, "BENCH-CAL-A");
+        assert_eq!(restored.config.user_tags.meter_3458a, "REF-DMM-1");
+        assert_eq!(restored.config.user_tags.meter_5790a, "AC-STD-1");
+        assert_eq!(restored.config.user_tags.thp_sensor, "LAB-THP-NORTH");
+
+        // Verify saved bench preset also restores all fields cleanly
+        restored.config.meter_3458a_enabled = true;
+        restored.config.env_sensor.enabled = false;
+        restored.config.user_tags.calibrator.clear();
+        let preset_idx = restored
+            .profiles_store
+            .bench_presets
+            .iter()
+            .position(|p| p.name == "5790A + THP Bench")
+            .expect("bench preset saved");
+        restored.apply_saved_bench_preset(preset_idx);
+        assert!(!restored.config.meter_3458a_enabled);
+        assert!(restored.meter_5790a_enabled);
+        assert!(restored.config.env_sensor.enabled);
+        assert_eq!(restored.config.env_sensor.host, "192.0.2.88");
+        assert_eq!(restored.config.user_tags.calibrator, "BENCH-CAL-A");
+        assert_eq!(restored.config.user_tags.meter_5790a, "AC-STD-1");
+    }
+
+    #[test]
+    fn adjustments_stay_locked_after_campaign_finish_and_across_reload() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        assert!(!app.config.adjustments_unlocked);
+
+        app.handle_event(EngineEvent::CampaignFinished {
+            summary: "Completed Basic Calibration (6 points)".into(),
+            aborted: false,
+        });
+        assert!(
+            !app.config.adjustments_unlocked,
+            "CampaignFinished must never auto-unlock adjustments without password (#8)"
+        );
+
+        // Even if unlocked in-session and in an NVM-writing mode, reload must re-lock
+        app.config.adjustments_unlocked = true;
+        app.apply_operation_mode(OperationMode::ArtifactAdjustment57xx);
+        let snap = app.build_snapshot_for_store();
+        let store = UserProfilesStore {
+            last_session: Some(snap),
+            ..Default::default()
+        };
+
+        let (ch2, _rx2, _tx2) = EngineChannels::dummy();
+        let mut reloaded = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch2, true);
+        reloaded.apply_loaded_store(store, true, false);
+        assert!(!reloaded.config.adjustments_unlocked);
+        assert!(!reloaded.config.operation_mode.writes_nvm());
+    }
+
+    #[test]
+    fn second_campaign_and_dataset_load_preserve_results_until_explicit_clear() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.seed_demo_data();
+        let first_count = app.completed_results.len();
+        assert!(first_count >= 6);
+
+        let mut extra_pt = app.completed_results[0].clone();
+        extra_pt.index = 0; // Engine starts a second campaign at index 0
+        extra_pt.point_label = "2.2 V".to_string();
+        app.handle_event(EngineEvent::PointCompleted(extra_pt));
+        app.handle_event(EngineEvent::CampaignFinished {
+            summary: "Second run done".into(),
+            aborted: false,
+        });
+
+        assert_eq!(app.completed_results.len(), first_count + 1);
+        assert_eq!(
+            app.completed_results.last().unwrap().index,
+            first_count,
+            "Appended campaign points must receive sequential unique indices"
+        );
+
+        // Save dataset, clear all results explicitly, then test replace vs append load
+        let ds_path = std::env::temp_dir().join("pandora_v062_dataset_save_load.json");
+        let _ = std::fs::remove_file(&ds_path);
+        app.save_results_dataset_to_path(&ds_path)
+            .expect("save dataset JSON");
+
+        app.clear_all_data_results();
+        assert!(app.completed_results.is_empty());
+        assert!(app.selected_result_idx.is_none());
+
+        let loaded_n = app
+            .load_results_dataset_from_path(&ds_path, false)
+            .expect("load replace");
+        assert_eq!(loaded_n, first_count + 1);
+        assert_eq!(app.completed_results.len(), first_count + 1);
+        assert_eq!(app.selected_result_idx, Some(0));
+
+        let appended_n = app
+            .load_results_dataset_from_path(&ds_path, true)
+            .expect("load append");
+        assert_eq!(appended_n, first_count + 1);
+        assert_eq!(app.completed_results.len(), (first_count + 1) * 2);
+        for (i, r) in app.completed_results.iter().enumerate() {
+            assert_eq!(r.index, i);
+        }
+        let _ = std::fs::remove_file(&ds_path);
     }
 }

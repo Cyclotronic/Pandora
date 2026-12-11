@@ -103,12 +103,9 @@ jobs:
               fi
             )
           }
-          for pair in "Pandora-57xx:57xxCal" "Pandora-3458A:3458aStudy" "Pandora-Datron:DatronCal"; do
-            bin="${pair%%:*}"
-            legacy="${pair##*:}"
+          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron"; do
             src="target/release/${bin}${{ matrix.ext }}"
             stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
-            stage_one "$src" "${legacy}-${{ matrix.platform_suffix }}"
           done
 
       - name: Upload verified artifacts
@@ -155,7 +152,7 @@ jobs:
           body: |
             ## Verifying your download
 
-            Each Pandora tool ships with a `.sha256` checksum file (plus legacy-named upgrade aliases for `v0.5.x` in-app update checks):
+            Each Pandora tool ships with a `.sha256` checksum file:
             - `Pandora-57xx` — **Pandora - 5700A / 5720A / 5730A Metrology**
             - `Pandora-Datron` — **Pandora - Datron 4708 / 4808 Metrology**
             - `Pandora-3458A` — **Pandora - 3458A Stability Lab**

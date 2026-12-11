@@ -1,7 +1,14 @@
-//! Workspace 2: Calibration & Performance Verification (`57xxCal`).
-//! Standard metrology `Operation mode` selector (`Basic Calibration`, `Extended Calibration`,
-//! `Artifact Adjustment for 57xx`, `Full range-adjustment for 57xx`, `Artifact adjustment for 3458A`),
-//! explicit GPIB I/O timeout controls, 1-click diagnostic `.log` export, and inline live burst plot.
+//! Workspaces 2, 3 & 5:
+//! - `2. Calibration Settings` (`show_calibration_settings`): BIPM/GUM read-only calibration settings
+//!   (`Basic Calibration` & `Extended Calibration`), function suites, optional-3458A / 5790A rules,
+//!   reference timing, cable harness, saved procedures, and run control bar.
+//! - `3. Test Point Protocol` (`show_test_point_protocol`): Dedicated protocol profile selector
+//!   (`Service Manual`, `3458A-Aligned`, `Custom Editable Table`), CSV import/export, reset defaults,
+//!   editable test point table, and compact run control bar.
+//! - `5. Adjustments` (`show_adjustments`): Password-locked (`ADJUSTMENT_UNLOCK_PASSWORD`) NVM write
+//!   procedures (`Artifact Adjustment for 57xx`, `Full Range-Adjustment for 57xx`,
+//!   `Artifact Adjustment for 3458A`, and Datron Section 8 equivalents), certified artifact values,
+//!   `5730A CAL_SECURE` passcode, and adjustment run control bar.
 
 use crate::app::{Cal5700App, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
@@ -13,6 +20,10 @@ use cal5700_core::{
     },
     CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate,
 };
+use cal5700_instruments::MeterOcompMode;
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use egui_extras::{Column, TableBuilder};
+use egui_plot::{HLine, Legend, Line, LineStyle, Plot, Points};
 
 fn custom_range_choices_for(
     func: &str,
@@ -110,10 +121,6 @@ fn custom_range_choices_for(
         ],
     }
 }
-use cal5700_instruments::MeterOcompMode;
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
-use egui_extras::{Column, TableBuilder};
-use egui_plot::{HLine, Legend, Line, LineStyle, Plot, Points};
 
 pub struct SequencerPanel;
 
@@ -123,8 +130,8 @@ impl SequencerPanel {
             return mode.badge();
         }
         match mode {
-            OperationMode::BasicCalibration => "VERIFY • 3458A STD",
-            OperationMode::ExtendedCalibration => "VERIFY • 752A / 5790A / SHUNTS",
+            OperationMode::BasicCalibration => "CALIBRATE • 3458A STD",
+            OperationMode::ExtendedCalibration => "CALIBRATE • 752A / 5790A / SHUNTS",
             OperationMode::ArtifactAdjustment57xx => "ADJUST 4708/4808 • W1 / C2",
             OperationMode::FullRangeAdjustment57xx => "ADJUST • SEC 8 AUTOCAL",
             OperationMode::ArtifactAdjustment3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
@@ -146,20 +153,28 @@ impl SequencerPanel {
 
     fn mode_summary_for(mode: OperationMode, is_datron: bool) -> &'static str {
         if !is_datron {
-            return mode.summary();
+            return match mode {
+                OperationMode::ArtifactAdjustment57xx => {
+                    "Runs 5700/5720/5730A internal ZERO + external artifact adjustment (Fluke 732B 10 V, 742A-1 1 Ω, 742A-10k 10 kΩ). Captures mandatory EEPROM backup first and stops for approval before CAL_STORE."
+                }
+                OperationMode::FullRangeAdjustment57xx => {
+                    "Runs internal ZERO + closed-loop range-by-range adjustment against a calibrated HP 3458A (`CAL_RNG` + `STORE`). Take an EEPROM backup in 8. Service & Backups before running."
+                }
+                _ => mode.summary(),
+            };
         }
         match mode {
             OperationMode::BasicCalibration => {
-                "Verifies Datron 4708 / 4808 Section 7 output ranges (RS1/RS2/RS3) against a golden HP 3458A. Read-only (zero NVM writes)."
+                "Calibrates (verifies without NVM writes) Datron 4708 / 4808 Section 7 output ranges (RS1/RS2/RS3) against a reference HP 3458A. Read-only."
             }
             OperationMode::ExtendedCalibration => {
-                "Verifies Datron 4708 / 4808 ranges using external transfer standards (752A divider, 5790A ACV, precision shunts). Read-only."
+                "Calibrates (verifies without NVM writes) Datron 4708 / 4808 ranges using external transfer standards (752A divider, 5790A ACV, precision shunts). Read-only."
             }
             OperationMode::ArtifactAdjustment57xx => {
-                "Datron zero/precal (C3) and master reference (C2) adjustment (requires rear ENABLE key). No automatic backup: take one in 5. Service & Backups first."
+                "Datron zero/precal (C3) and master reference (C2) adjustment (requires rear ENABLE key). Take a backup in 8. Service & Backups first."
             }
             OperationMode::FullRangeAdjustment57xx => {
-                "Datron Section 8 range-by-range autocalibration (W1, C0..C5, I<stamp>). No automatic backup: take one in 5. Service & Backups first."
+                "Datron Section 8 range-by-range autocalibration (W1, C0..C5, I<stamp>). Take a backup in 8. Service & Backups first."
             }
             OperationMode::ArtifactAdjustment3458A => mode.summary(),
         }
@@ -209,7 +224,6 @@ impl SequencerPanel {
                     );
                 });
                 ui.add_space(4.0);
-                // `columns` justifies text, which letter-spaces a wrapped title.
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(Self::mode_title_for(mode, is_datron))
@@ -232,43 +246,6 @@ impl SequencerPanel {
         resp.clicked()
     }
 
-    fn show_verify_heading(ui: &mut egui::Ui, pal: &Palette) {
-        ui.label(
-            RichText::new("VERIFY • read-only")
-                .size(13.0)
-                .strong()
-                .color(pal.good),
-        );
-    }
-
-    fn show_adjust_heading(ui: &mut egui::Ui, pal: &Palette, can_adjust: bool) {
-        let text = if can_adjust {
-            "ADJUST • writes memory"
-        } else {
-            "ADJUST • locked"
-        };
-        ui.label(RichText::new(text).size(13.0).strong().color(pal.weak))
-            .on_hover_text(
-                "Adjustment modes unlock after an As-Found run completes, or with 'Unlock Adjustments' below",
-            );
-    }
-
-    fn show_mode_choice(
-        app: &mut Cal5700App,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        mode: OperationMode,
-        is_datron: bool,
-        can_adjust: bool,
-    ) {
-        ui.add_enabled_ui(can_adjust || !mode.writes_nvm(), |ui| {
-            let selected = app.config.operation_mode == mode;
-            if Self::show_mode_card(ui, pal, selected, mode, is_datron) {
-                app.apply_operation_mode(mode);
-            }
-        });
-    }
-
     /// Wiring, backup and approval state for the selected adjustment mode.
     fn show_write_readiness(
         app: &mut Cal5700App,
@@ -276,7 +253,6 @@ impl SequencerPanel {
         pal: &Palette,
         is_datron: bool,
     ) {
-        // Only the 57xx artifact adjustment stops for approval before storing.
         let gated_store =
             !is_datron && app.config.operation_mode == OperationMode::ArtifactAdjustment57xx;
         let wiring = match &app.pending_gate {
@@ -295,7 +271,10 @@ impl SequencerPanel {
         };
         let backup = match backup_path.and_then(|p| p.file_name()) {
             Some(name) => (format!("Saved: {}", name.to_string_lossy()), pal.good),
-            None => ("None recorded since the app started".to_string(), pal.weak),
+            None => (
+                "None recorded since the app started (capture in 8. Service & Backups)".to_string(),
+                pal.weak,
+            ),
         };
         let write = match &app.pending_gate {
             Some((_, OperatorGate::ConfirmCalStore { .. })) => (
@@ -321,236 +300,531 @@ impl SequencerPanel {
         }
     }
 
-    pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        let is_datron =
-            app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Calibration & Verification")
-                                .size(28.0)
-                                .strong(),
-                        );
-                        ui.label(
-                            RichText::new(if is_datron {
-                                "Select an Operation mode for Datron / Wavetek 4708 & 4808 (IEEE-488 R2D2) or HP 3458A metrology procedures."
-                            } else {
-                                "Select an Operation mode for Fluke 5700A / 5720A / 5730A or HP 3458A metrology procedures."
-                            })
-                            .color(pal.text_secondary),
-                        );
-                    });
-                });
-                ui.add_space(10.0);
+    /// Shared 40 px Run Control Bar used across `2. Calibration Settings`, `3. Test Point Protocol`, and `5. Adjustments`.
+    /// Preserves existing `completed_results` on re-run (`#28`) and renders full-height `40 px` Pause/Resume (`#13`, `#14`).
+    fn show_run_control_card(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        is_datron: bool,
+        for_adjustments: bool,
+        compact_protocol_bar: bool,
+    ) {
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let is_running = app.phase_status.3;
 
-                // 1. Operation mode: read-only verification and calibration writes are separate groups
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let can_adjust = app.config.adjustments_unlocked
-                        || app.calibration_completed_in_session;
-                    if ui.available_width() >= 1300.0 {
-                        ui.columns(5, |cols| {
-                            for (idx, mode) in OperationMode::ALL.into_iter().enumerate() {
-                                let ui = &mut cols[idx];
-                                match idx {
-                                    0 => Self::show_verify_heading(ui, pal),
-                                    2 => Self::show_adjust_heading(ui, pal, can_adjust),
-                                    _ => {
-                                        ui.label(RichText::new(" ").size(13.0));
-                                    }
-                                }
-                                Self::show_mode_choice(app, ui, pal, mode, is_datron, can_adjust);
-                            }
-                        });
-                    } else {
-                        for writes in [false, true] {
-                            if writes {
-                                ui.add_space(8.0);
-                                Self::show_adjust_heading(ui, pal, can_adjust);
-                            } else {
-                                Self::show_verify_heading(ui, pal);
-                            }
-                            let modes: Vec<OperationMode> = OperationMode::ALL
-                                .into_iter()
-                                .filter(|m| m.writes_nvm() == writes)
-                                .collect();
-                            ui.columns(modes.len(), |cols| {
-                                for (idx, mode) in modes.iter().enumerate() {
-                                    Self::show_mode_choice(
-                                        app,
-                                        &mut cols[idx],
-                                        pal,
-                                        *mode,
-                                        is_datron,
-                                        can_adjust,
-                                    );
-                                }
-                            });
+            ui.horizontal_wrapped(|ui| {
+                let start_lbl = if compact_protocol_bar {
+                    "Start Calibration"
+                } else {
+                    match (app.config.operation_mode, is_datron) {
+                        (OperationMode::BasicCalibration, _) => "Start Basic Calibration",
+                        (OperationMode::ExtendedCalibration, _) => "Start Extended Calibration",
+                        (OperationMode::ArtifactAdjustment57xx, true) => {
+                            "Start 4708/4808 Master Ref Adj"
+                        }
+                        (OperationMode::ArtifactAdjustment57xx, false) => {
+                            "Start 57xx Artifact Adjustment"
+                        }
+                        (OperationMode::FullRangeAdjustment57xx, true) => "Start Section 8 Autocal",
+                        (OperationMode::FullRangeAdjustment57xx, false) => {
+                            "Start 57xx Range Adjustment"
+                        }
+                        (OperationMode::ArtifactAdjustment3458A, _) => {
+                            "Start 3458A Artifact Adjustment"
                         }
                     }
+                };
+                let can_start = !is_running
+                    && app.service_op_progress.is_none()
+                    && (!for_adjustments || app.config.adjustments_unlocked);
+                let start_fill = if for_adjustments {
+                    Color32::from_rgb(217, 119, 6)
+                } else {
+                    pal.good
+                };
+                let start_btn = egui::Button::new(
+                    RichText::new(start_lbl)
+                        .size(14.5)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(start_fill)
+                .min_size(egui::vec2(240.0, 40.0));
 
+                let start_resp = ui.add_enabled(can_start, start_btn).on_disabled_hover_text(
+                    if for_adjustments && !app.config.adjustments_unlocked {
+                        "Locked: enter the Adjustment Unlock Password above to enable NVM adjustment runs"
+                    } else {
+                        "Wait for the active run or service operation to finish"
+                    },
+                );
+                if start_resp.clicked() {
+                    app.sync_config_from_forms();
+                    app.persist_local_state();
+                    let phases = app.selected_phases();
+                    if phases.is_empty() {
+                        app.push_log(
+                            LogLevel::Warn,
+                            "Select at least one procedure phase before starting.".to_string(),
+                        );
+                    } else {
+                        app.aborted_banner = None;
+                        app.campaign_paused = false;
+                        app.channels.set_paused(false);
+                        app.phase_status = (None, "Starting run".into(), 0.0, false);
+                        // Non-destructive rerun (#28): keep existing completed_results & suncal_reports!
+                        app.run_index_base = app.completed_results.len();
+                        app.live_pre_samples.clear();
+                        app.live_post_samples.clear();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
+                            config: app.config.clone(),
+                            phases,
+                        });
+                    }
+                }
+
+                // Full-size 40 px Pause / Resume toggle button (#13, #14)
+                let can_pause_or_resume = is_running || app.campaign_paused;
+                let pause_lbl = if app.campaign_paused {
+                    "▶ Resume"
+                } else {
+                    "⏸ Pause"
+                };
+                let (pause_fg, pause_fill, pause_stroke) = if app.campaign_paused {
+                    (
+                        Color32::WHITE,
+                        Color32::from_rgb(217, 119, 6),
+                        Stroke::new(1.5_f32, Color32::from_rgb(251, 191, 36)),
+                    )
+                } else if is_running {
+                    (
+                        if pal.is_dark {
+                            Color32::from_rgb(254, 243, 199)
+                        } else {
+                            Color32::from_rgb(120, 53, 15)
+                        },
+                        if pal.is_dark {
+                            Color32::from_rgb(78, 42, 14)
+                        } else {
+                            Color32::from_rgb(254, 243, 199)
+                        },
+                        Stroke::new(1.2_f32, pal.weak),
+                    )
+                } else {
+                    (
+                        pal.text_muted,
+                        pal.card_alt_bg,
+                        Stroke::new(1.0_f32, pal.border),
+                    )
+                };
+                let pause_btn = egui::Button::new(
+                    RichText::new(pause_lbl)
+                        .size(14.0)
+                        .strong()
+                        .color(pause_fg),
+                )
+                .fill(pause_fill)
+                .stroke(pause_stroke)
+                .min_size(egui::vec2(172.0, 40.0));
+                if ui
+                    .add_enabled(can_pause_or_resume, pause_btn)
+                    .on_hover_text(
+                        "Finishes the active hardware measurement point cleanly and pauses until you click Resume",
+                    )
+                    .clicked()
+                {
+                    let next = !app.campaign_paused;
+                    app.campaign_paused = next;
+                    app.channels.set_paused(next);
+                }
+
+                let stop_btn = egui::Button::new(
+                    RichText::new(if is_datron {
+                        "Stop & Standby (O0=)"
+                    } else {
+                        "Stop & Standby (STBY)"
+                    })
+                    .size(14.0)
+                    .strong()
+                    .color(Color32::WHITE),
+                )
+                .fill(pal.hv_danger)
+                .min_size(egui::vec2(172.0, 40.0));
+                if ui.add(stop_btn).clicked() {
+                    app.channels.trigger_emergency_standby();
+                }
+
+                if !compact_protocol_bar && !for_adjustments {
+                    let proto_cnt = app.config.custom_points.iter().filter(|p| p.enabled).count();
+                    let proto_btn = egui::Button::new(
+                        RichText::new(format!("3. Test Point Protocol ({proto_cnt})  ->"))
+                            .size(13.2)
+                            .strong()
+                            .color(pal.accent_fg()),
+                    )
+                    .min_size(egui::vec2(210.0, 40.0));
+                    if ui.add(proto_btn).clicked() {
+                        app.active_workspace = WorkspaceTab::TestPointProtocol;
+                    }
+                }
+
+                if !compact_protocol_bar {
+                    let log_btn = egui::Button::new(
+                        RichText::new("Save Debug Log (.log)")
+                            .size(13.2)
+                            .strong()
+                            .color(pal.accent_fg()),
+                    )
+                    .min_size(egui::vec2(168.0, 40.0));
+                    if ui
+                        .add(log_btn)
+                        .on_hover_text(
+                            "Save full diagnostic log (.log) including endpoints, user tags, instrument state, fault log, and GPIB bus trace",
+                        )
+                        .clicked()
+                    {
+                        let _ = app.save_diagnostic_log_file();
+                    }
+                }
+
+                let view_btn = egui::Button::new(
+                    RichText::new(format!(
+                        "4. Results & Plots ({} pts)  ->",
+                        app.completed_results.len()
+                    ))
+                    .size(13.2)
+                    .strong()
+                    .color(pal.accent_fg()),
+                )
+                .min_size(egui::vec2(205.0, 40.0));
+                if ui.add(view_btn).clicked() {
+                    app.active_workspace = WorkspaceTab::GraphAndResults;
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Progress:").strong());
+                ui.add(
+                    egui::ProgressBar::new(app.phase_status.2.clamp(0.0, 1.0))
+                        .text(&app.phase_status.1)
+                        .animate(is_running)
+                        .desired_width((ui.available_width() - 250.0).max(180.0)),
+                );
+                if app.campaign_paused {
+                    draw_pill(ui, "⏸ PAUSED", Color32::WHITE, Color32::from_rgb(217, 119, 6));
+                } else if let Some((ref lbl, rem, tot)) = app.settling_countdown {
+                    draw_pill(
+                        ui,
+                        &format!("Settling {lbl}: {rem:.1}s / {tot:.0}s"),
+                        Color32::WHITE,
+                        pal.weak,
+                    );
+                }
+            });
+
+            if !compact_protocol_bar {
+                if let Some(ref saved_log) = app.last_saved_debug_log {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(ui, "SAVED LOG", Color32::WHITE, pal.good);
+                        ui.monospace(saved_log.display().to_string());
+                    });
+                }
+            }
+        });
+    }
+
+    fn show_function_checkboxes(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        is_datron: bool,
+    ) {
+        let m3458a_on = app.config.meter_3458a_enabled;
+        if !m3458a_on {
+            app.fn_ohm = false;
+            app.fn_ohm_2w = false;
+        }
+        let ohm_disabled_tip =
+            "Fluke 5790A cannot measure resistance; enable HP 3458A in 1. Bench Connection for OHM / OHM 2W";
+
+        if is_datron {
+            ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
+            if !m3458a_on {
+                ui.label(
+                    RichText::new(
+                        "   ↳ HP 3458A disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
+                    )
+                    .size(12.0)
+                    .color(pal.accent_fg()),
+                );
+            }
+            ui.checkbox(
+                &mut app.fn_acv,
+                "AC Voltage (ACV)  —  10 mV to 1000 V (10 Hz – 1 MHz)",
+            );
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm,
+                    "4-Wire Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ",
+                ),
+            )
+            .on_disabled_hover_text(ohm_disabled_tip);
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_2w,
+                    "2-Wire Resistance (OHM 2W)  —  0 Ω Short + 10 Ω to 100 MΩ",
+                ),
+            )
+            .on_disabled_hover_text(ohm_disabled_tip);
+            ui.checkbox(
+                &mut app.fn_dci,
+                "DC Current (DCI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
+            );
+            ui.checkbox(
+                &mut app.fn_aci,
+                "AC Current (ACI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
+            );
+        } else {
+            ui.checkbox(
+                &mut app.fn_dcv,
+                "DC Voltage (DCV)  —  220 mV to 1100 V ranges",
+            );
+            if !m3458a_on {
+                ui.label(
+                    RichText::new(
+                        "   ↳ HP 3458A disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
+                    )
+                    .size(12.0)
+                    .color(pal.accent_fg()),
+                );
+            }
+            ui.checkbox(
+                &mut app.fn_acv,
+                "AC Voltage (ACV)  —  2.2 mV to 1100 V (10 Hz – 1 MHz)",
+            );
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm,
+                    "4-Wire Resistance (OHM)  —  0 Ω Short to 100 MΩ",
+                ),
+            )
+            .on_disabled_hover_text(ohm_disabled_tip);
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_2w,
+                    "2-Wire Resistance (OHM 2W)  —  0 Ω Short to 100 MΩ",
+                ),
+            )
+            .on_disabled_hover_text(ohm_disabled_tip);
+            ui.checkbox(
+                &mut app.fn_dci,
+                "DC Current (DCI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
+            );
+            ui.checkbox(
+                &mut app.fn_aci,
+                "AC Current (ACI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
+            );
+        }
+        if !m3458a_on {
+            ui.label(
+                RichText::new(
+                    "Note: Fluke 5790A cannot measure resistance; enable HP 3458A in '1. Bench Connection' for OHM / OHM 2W.",
+                )
+                .size(12.0)
+                .color(pal.text_muted),
+            );
+        }
+    }
+
+    fn show_inline_live_sample_strip(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if app.live_pre_samples.is_empty() && app.live_post_samples.is_empty() {
+            return;
+        }
+        ui.add_space(10.0);
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Live Sample Readings — {} (Deviation in ppm)",
+                        if app.active_point_label.is_empty() {
+                            "Active Point"
+                        } else {
+                            &app.active_point_label
+                        }
+                    ))
+                    .size(13.5)
+                    .strong()
+                    .color(pal.text_secondary),
+                );
+                if let Some(last) = app.completed_results.last() {
+                    let st = last.post_stats.as_ref().unwrap_or(&last.pre_stats);
+                    draw_pill(
+                        ui,
+                        &format!(
+                            "Last Completed: {} {} ({} • {:?})",
+                            last.human_function_name(),
+                            last.clean_test_point(false),
+                            last.format_error_with_unit(st, false),
+                            last.effective_grade()
+                        ),
+                        Color32::WHITE,
+                        pal.grade_color(last.effective_grade()),
+                    );
+                }
+            });
+
+            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                Plot::new("seq_inline_live_plot")
+                    .height(145.0)
+                    .legend(Legend::default())
+                    .allow_scroll(false)
+                    .show(ui, |plot_ui| {
+                        crate::theme::draw_subtle_grid_marks(plot_ui);
+                        if !app.live_pre_samples.is_empty() {
+                            let rej_pts: Vec<[f64; 2]> = app
+                                .live_pre_samples
+                                .iter()
+                                .filter(|s| s.stage == SampleStage::Settling)
+                                .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
+                                .collect();
+                            let pre_pts: Vec<[f64; 2]> = app
+                                .live_pre_samples
+                                .iter()
+                                .filter(|s| s.stage != SampleStage::Settling)
+                                .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
+                                .collect();
+                            let sp = app.live_pre_samples[0].spec_ppm;
+                            if sp > 0.0 {
+                                plot_ui.hline(
+                                    HLine::new(sp)
+                                        .style(LineStyle::Dashed { length: 6.0 })
+                                        .color(pal.bad)
+                                        .name("+UUT Spec"),
+                                );
+                                plot_ui.hline(
+                                    HLine::new(-sp)
+                                        .style(LineStyle::Dashed { length: 6.0 })
+                                        .color(pal.bad)
+                                        .name("-UUT Spec"),
+                                );
+                            }
+                            if !rej_pts.is_empty() {
+                                plot_ui.line(
+                                    Line::new(rej_pts.clone())
+                                        .style(LineStyle::Dashed { length: 4.0 })
+                                        .name("Rejected Settling")
+                                        .color(pal.text_muted),
+                                );
+                                plot_ui.points(
+                                    Points::new(rej_pts).radius(3.5_f32).color(pal.text_muted),
+                                );
+                            }
+                            if !pre_pts.is_empty() {
+                                plot_ui.line(
+                                    Line::new(pre_pts.clone())
+                                        .name("As-Found (ppm)")
+                                        .color(pal.pass),
+                                );
+                                plot_ui
+                                    .points(Points::new(pre_pts).radius(4.0_f32).color(pal.pass));
+                            }
+                        }
+                        if !app.live_post_samples.is_empty() {
+                            let post_pts: Vec<[f64; 2]> = app
+                                .live_post_samples
+                                .iter()
+                                .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(post_pts.clone())
+                                    .name("As-Left (ppm)")
+                                    .color(pal.good),
+                            );
+                            plot_ui.points(Points::new(post_pts).radius(4.0_f32).color(pal.good));
+                        }
+                    });
+            });
+        });
+    }
+
+    /// Backwards-compatible alias delegating to `show_calibration_settings`.
+    pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        Self::show_calibration_settings(app, ui, pal);
+    }
+
+    /// Workspace 2: `2. Calibration Settings` (read-only BIPM/GUM calibration settings).
+    pub fn show_calibration_settings(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if !app.phase_status.3 && app.config.operation_mode.writes_nvm() {
+            app.apply_operation_mode(app.last_verify_mode);
+        }
+        let is_datron =
+            app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
+
+        egui::ScrollArea::vertical()
+            .id_salt("cal_settings_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Calibration Settings").size(28.0).strong());
+                ui.label(
+                    RichText::new(if is_datron {
+                        "Read-only BIPM/GUM calibration (performance characterization without NVM writes) for Datron / Wavetek 4708 & 4808. For NVM adjustments, open '5. Adjustments'."
+                    } else {
+                        "Read-only BIPM/GUM calibration (performance characterization without NVM writes) for Fluke 5700A / 5720A / 5730A. For NVM adjustments, open '5. Adjustments'."
+                    })
+                    .color(pal.text_secondary),
+                );
+                ui.add_space(10.0);
+
+                // 1. Read-Only Calibration Mode Selector (Basic vs Extended)
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("CALIBRATION MODE • read-only (zero NVM writes)")
+                            .size(13.0)
+                            .strong()
+                            .color(pal.good),
+                    );
+                    ui.add_space(4.0);
+                    ui.columns(2, |cols| {
+                        for (idx, mode) in [
+                            OperationMode::BasicCalibration,
+                            OperationMode::ExtendedCalibration,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let selected = app.config.operation_mode == mode;
+                            if Self::show_mode_card(&mut cols[idx], pal, selected, mode, is_datron)
+                            {
+                                app.apply_operation_mode(mode);
+                            }
+                        }
+                    });
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(Self::mode_summary_for(app.config.operation_mode, is_datron))
                             .size(12.5)
                             .color(pal.text_secondary),
                     );
-                    if app.config.operation_mode.writes_nvm() {
-                        ui.add_space(8.0);
-                        Self::show_write_readiness(app, ui, pal, is_datron);
-                    }
                 });
 
                 ui.add_space(10.0);
 
-                // 2. Primary Execution, Live Progress & 1-Click Debug Log Export
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let is_running = app.phase_status.3;
-
-                    ui.horizontal_wrapped(|ui| {
-                        let start_lbl = match (app.config.operation_mode, is_datron) {
-                            (OperationMode::BasicCalibration, _) => "Start Basic Calibration",
-                            (OperationMode::ExtendedCalibration, _) => "Start Extended Calibration",
-                            (OperationMode::ArtifactAdjustment57xx, true) => {
-                                "Start 4708/4808 Master Ref Cal"
-                            }
-                            (OperationMode::ArtifactAdjustment57xx, false) => {
-                                "Start 57xx Artifact Adjustment"
-                            }
-                            (OperationMode::FullRangeAdjustment57xx, true) => {
-                                "Start Section 8 Autocal"
-                            }
-                            (OperationMode::FullRangeAdjustment57xx, false) => {
-                                "Start 57xx Range Adjustment"
-                            }
-                            (OperationMode::ArtifactAdjustment3458A, _) => {
-                                "Start 3458A Artifact Adjustment"
-                            }
-                        };
-                        let start_btn = egui::Button::new(
-                            RichText::new(start_lbl)
-                                .size(14.8)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.good)
-                        .min_size(egui::vec2(240.0, 40.0));
-
-                        if ui.add_enabled(!is_running && app.service_op_progress.is_none(), start_btn).clicked() {
-                            app.sync_config_from_forms();
-                            app.persist_local_state();
-                            let phases = app.selected_phases();
-                            if phases.is_empty() {
-                                app.push_log(
-                                    LogLevel::Warn,
-                                    "Select at least one procedure phase before starting."
-                                        .to_string(),
-                                );
-                            } else {
-                                app.aborted_banner = None;
-                                app.phase_status = (None, "Starting run".into(), 0.0, false);
-                                app.completed_results.clear();
-                                app.suncal_reports.clear();
-                                app.suncal_running_point = None;
-                                app.selected_result_idx = None;
-                                app.live_pre_samples.clear();
-                                app.live_post_samples.clear();
-                                let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
-                                    config: app.config.clone(),
-                                    phases,
-                                });
-                            }
-                        }
-
-                        let stop_btn = egui::Button::new(
-                            RichText::new(if is_datron {
-                                "Stop & Standby (O0=)"
-                            } else {
-                                "Stop & Standby (STBY)"
-                            })
-                            .size(14.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                        )
-                        .fill(pal.hv_danger)
-                        .min_size(egui::vec2(172.0, 40.0));
-
-                        if ui.add(stop_btn).clicked() {
-                            app.channels.trigger_emergency_standby();
-                        }
-
-                        if ui.add_enabled(is_running, egui::Button::new(if app.campaign_paused { "▶ RESUME" } else { "⏸ PAUSE" })).on_hover_text("Finishes the ongoing hardware measurement point cleanly and waits until you click RESUME").clicked() {
-                            let next = !app.campaign_paused;
-                            app.campaign_paused = next;
-                            app.channels.set_paused(next);
-                        }
-
-                        let log_btn = egui::Button::new(
-                            RichText::new("Save Debug Log (.log)")
-                                .size(13.2)
-                                .strong()
-                                .color(pal.accent_fg()),
-                        )
-                        .min_size(egui::vec2(168.0, 38.0));
-                        if ui
-                            .add(log_btn)
-                            .on_hover_text(
-                                "Save full diagnostic log (.log) including endpoints, instrument state, fault log, and chronological GPIB bus trace",
-                            )
-                            .clicked()
-                        {
-                            let _ = app.save_diagnostic_log_file();
-                        }
-
-                        let view_btn = egui::Button::new(
-                            RichText::new(format!(
-                                "Open Results & Plots ({} pts)  ->",
-                                app.completed_results.len()
-                            ))
-                            .strong()
-                            .color(pal.accent_fg()),
-                        )
-                        .min_size(egui::vec2(215.0, 38.0));
-                        if ui.add(view_btn).clicked() {
-                            app.active_workspace = WorkspaceTab::GraphAndResults;
-                        }
-                    });
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Progress:").strong());
-                        ui.add(
-                            egui::ProgressBar::new(app.phase_status.2.clamp(0.0, 1.0))
-                                .text(&app.phase_status.1)
-                                .animate(is_running)
-                                .desired_width((ui.available_width() - 250.0).max(180.0)),
-                        );
-                        if let Some((ref lbl, rem, tot)) = app.settling_countdown {
-                            draw_pill(
-                                ui,
-                                &format!("Settling {lbl}: {rem:.1}s / {tot:.0}s"),
-                                Color32::WHITE,
-                                pal.weak,
-                            );
-                        }
-                    });
-
-                    if let Some(ref saved_log) = app.last_saved_debug_log {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            draw_pill(ui, "SAVED LOG", Color32::WHITE, pal.good);
-                            ui.monospace(saved_log.display().to_string());
-                        });
-                    }
-                });
+                // 2. Calibration Run Control Bar
+                Self::show_run_control_card(app, ui, pal, is_datron, false, false);
 
                 ui.add_space(10.0);
 
-                // 3. Saved Workflows
+                // 3. Saved Procedures
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
@@ -569,6 +843,11 @@ impl SequencerPanel {
                                     .eq_ignore_ascii_case(name);
                                 if ui.selectable_label(is_active, name).clicked() {
                                     app.apply_saved_workflow_preset(idx);
+                                    if app.config.operation_mode.writes_nvm()
+                                        && !app.config.adjustments_unlocked
+                                    {
+                                        app.apply_operation_mode(OperationMode::BasicCalibration);
+                                    }
                                 }
                             }
                         }
@@ -602,508 +881,319 @@ impl SequencerPanel {
 
                 ui.add_space(12.0);
 
-                // 4. Two-Column Mode-Specific & Environment Configuration Cards
+                // 4. Two-Column Calibration Settings Cards
                 let setup_columns = if ui.available_width() >= 1400.0 { 2 } else { 1 };
                 ui.columns(setup_columns, |cols| {
-                    // Left Column: Functions / Standards / Safety Interlocks (or 3458A Artifact Setup)
+                    // Left Column: Function Suites, 5790A Transfer, Extended Standards & HV Lock
                     card_frame(pal).show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
-                        if app.config.operation_mode == OperationMode::ArtifactAdjustment3458A
-                            || (app.phase_meter_3458a_artifact
-                                && !app.phase_verification
-                                && !app.phase_range_adj)
-                        {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("HP 3458A Artifact Adjustment Setup")
+                                RichText::new("Function Suites & Safety Interlocks")
                                     .size(16.0)
                                     .strong(),
                             );
-                            ui.label(
-                                RichText::new(
-                                    "HP 3458A Calibration Manual external standards: 4-wire zero short (CAL 0), 10 V DC reference, and 10 kΩ standard.",
-                                )
-                                .size(12.2)
-                                .color(pal.text_muted),
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("DCV + OHM").clicked() {
+                                        app.fn_dcv = true;
+                                        app.fn_acv = false;
+                                        app.fn_ohm = app.config.meter_3458a_enabled;
+                                        app.fn_ohm_2w = false;
+                                        app.fn_dci = false;
+                                        app.fn_aci = false;
+                                    }
+                                    if ui.small_button("All Available").clicked() {
+                                        app.fn_dcv = true;
+                                        app.fn_acv = true;
+                                        app.fn_ohm = app.config.meter_3458a_enabled;
+                                        app.fn_ohm_2w = app.config.meter_3458a_enabled;
+                                        app.fn_dci = true;
+                                        app.fn_aci = true;
+                                    }
+                                },
                             );
-                            ui.add_space(8.0);
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.cal_zero_front,
-                                "Front Terminals 4-Wire Low-Thermal Short (TERM FRONT; CAL 0)",
-                            );
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.cal_zero_rear,
-                                "Rear Terminals 4-Wire Low-Thermal Short (TERM REAR; CAL 0)",
-                            );
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.checkbox(
-                                    &mut app.config.artifact_3458a.cal_10v_enabled,
-                                    "10 V DC Standard (CAL <10V>):",
-                                );
-                                ui.add_enabled(
-                                    app.config.artifact_3458a.cal_10v_enabled,
-                                    egui::DragValue::new(&mut app.config.artifact_3458a.exact_10v)
-                                        .speed(1e-6)
-                                        .range(9.5..=10.5)
-                                        .fixed_decimals(7)
-                                        .suffix(" V"),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.checkbox(
-                                    &mut app.config.artifact_3458a.cal_10k_enabled,
-                                    "10 kΩ 4W Standard (CAL <10E3>):",
-                                );
-                                ui.add_enabled(
-                                    app.config.artifact_3458a.cal_10k_enabled,
-                                    egui::DragValue::new(
-                                        &mut app.config.artifact_3458a.exact_10k_ohm,
-                                    )
-                                    .speed(1e-3)
-                                    .range(9500.0..=10500.0)
-                                    .fixed_decimals(4)
-                                    .suffix(" Ω"),
-                                );
-                            });
-                            ui.add_space(6.0);
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.run_acal_all_after,
-                                "Run ACAL ALL after external artifact steps (~12 min on hardware)",
-                            );
-                            egui::Grid::new("seq_3458a_sec_grid")
-                                .num_columns(2)
-                                .spacing([10.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.label("3458A Security Code:");
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut app.config.artifact_3458a.security_code,
-                                        )
-                                        .hint_text("3458 (blank if unsecured)")
-                                        .desired_width(140.0),
-                                    );
-                                    ui.end_row();
-                                    ui.label("Optional CALSTR Stamp:");
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut app.config.artifact_3458a.calstr_stamp,
-                                        )
-                                        .hint_text("e.g. 2026-12-06 732B/742A")
-                                        .desired_width(210.0),
-                                    );
-                                    ui.end_row();
-                                });
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Calibration Test Protocol & Safety Features")
-                                        .size(16.0)
-                                        .strong(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("DCV + OHM").clicked() {
-                                            app.fn_dcv = true;
-                                            app.fn_acv = false;
-                                            app.fn_ohm = true;
-                                            app.fn_ohm_2w = false;
-                                            app.fn_dci = false;
-                                            app.fn_aci = false;
-                                        }
-                                        if ui.small_button("All 6").clicked() {
-                                            app.fn_dcv = true;
-                                            app.fn_acv = true;
-                                            app.fn_ohm = true;
-                                            app.fn_ohm_2w = true;
-                                            app.fn_dci = true;
-                                            app.fn_aci = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(6.0);
+                        });
+                        ui.add_space(6.0);
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(if is_datron {
-                                    "Datron Model:"
-                                } else {
-                                    "Calibrator Family:"
-                                });
-                                egui::ComboBox::from_id_salt("seq_calibrator_family")
-                                    .selected_text(app.config.calibrator_family.label())
-                                    .width(220.0)
-                                    .show_ui(ui, |ui| {
-                                        for fam in CalibratorFamily::ALL {
-                                            if app.flavor == crate::AppFlavor::Datron4708
-                                                && fam.is_fluke()
-                                            {
-                                                continue;
-                                            }
-                                            if app.flavor == crate::AppFlavor::Cal57xx
-                                                && fam.is_datron()
-                                            {
-                                                continue;
-                                            }
-                                            ui.selectable_value(
-                                                &mut app.config.calibrator_family,
-                                                fam,
-                                                fam.label(),
-                                            );
-                                        }
-                                    });
-                                if ui
-                                    .small_button("Model Reference & Manuals ->")
-                                    .on_hover_text(
-                                        "Open integrated help for the selected calibrator model, installed options, and reference standards",
-                                    )
-                                    .clicked()
-                                {
-                                    app.wiring_guide_tab = 12;
-                                    app.wiring_guide_modal_open = true;
-                                }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(if is_datron {
+                                "Datron Model:"
+                            } else {
+                                "Calibrator Family:"
                             });
-                            if is_datron {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new("Installed Options:")
-                                            .size(12.2)
-                                            .color(pal.text_secondary),
-                                    );
-                                    if app.config.calibrator_family
-                                        == CalibratorFamily::Datron4708
-                                    {
-                                        ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)")
-                                            .on_hover_text("4708 Option 20: AC Voltage 1 mV..1000 V");
-                                        let mut opt30_4708 = app.config.datron_opt_40_current
-                                            || app.config.datron_opt_50_resistance;
-                                        if ui
-                                            .checkbox(
-                                                &mut opt30_4708,
-                                                "Opt 30 (DCI/ACI + Ohms)",
-                                            )
-                                            .on_hover_text(
-                                                "4708 Option 30 bundles DCI/ACI (100 uA..1 A) and Resistance (10 Ohm..100 MOhm)",
-                                            )
-                                            .changed()
+                            egui::ComboBox::from_id_salt("seq_calibrator_family")
+                                .selected_text(app.config.calibrator_family.label())
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for fam in CalibratorFamily::ALL {
+                                        if app.flavor == crate::AppFlavor::Datron4708
+                                            && fam.is_fluke()
                                         {
-                                            app.config.datron_opt_40_current = opt30_4708;
-                                            app.config.datron_opt_50_resistance = opt30_4708;
+                                            continue;
                                         }
-                                    } else {
-                                        ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)");
-                                        ui.checkbox(
-                                            &mut app.config.datron_opt_30_hv_1000v,
-                                            "Opt 30 (1000 V)",
-                                        );
-                                        ui.checkbox(
-                                            &mut app.config.datron_opt_40_current,
-                                            "Opt 40 (I <= 2 A)",
-                                        );
-                                        ui.checkbox(
-                                            &mut app.config.datron_opt_50_resistance,
-                                            "Opt 50 (Ohms)",
-                                        );
-                                        ui.checkbox(
-                                            &mut app.config.datron_opt_60_current_10a,
-                                            "Opt 60 (4600 10 A)",
-                                        );
-                                        ui.checkbox(
-                                            &mut app.config.datron_opt_70_wideband,
-                                            "Opt 70 (Wideband)",
+                                        if app.flavor == crate::AppFlavor::Cal57xx
+                                            && fam.is_datron()
+                                        {
+                                            continue;
+                                        }
+                                        ui.selectable_value(
+                                            &mut app.config.calibrator_family,
+                                            fam,
+                                            fam.label(),
                                         );
                                     }
                                 });
+                            if ui
+                                .small_button("Model Reference & Manuals ->")
+                                .on_hover_text(
+                                    "Open integrated help for the selected calibrator model, installed options, and reference standards",
+                                )
+                                .clicked()
+                            {
+                                app.wiring_guide_tab = 12;
+                                app.wiring_guide_modal_open = true;
                             }
-                            ui.add_space(4.0);
+                        });
 
-                            if is_datron {
-                                ui.checkbox(
-                                    &mut app.fn_dcv,
-                                    "DC Voltage (DCV)  —  100 µV to 1000 V",
+                        if is_datron {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Installed Options:")
+                                        .size(12.2)
+                                        .color(pal.text_secondary),
                                 );
-                                ui.checkbox(
-                                    &mut app.fn_acv,
-                                    "AC Voltage (ACV)  —  10 mV to 1000 V (10 Hz – 1 MHz)",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_ohm,
-                                    "4-Wire Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_ohm_2w,
-                                    "2-Wire Resistance (OHM 2W)  —  0 Ω Short + 10 Ω to 100 MΩ",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_dci,
-                                    "DC Current (DCI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_aci,
-                                    "AC Current (ACI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
-                                );
+                                if app.config.calibrator_family == CalibratorFamily::Datron4708 {
+                                    ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)")
+                                        .on_hover_text("4708 Option 20: AC Voltage 1 mV..1000 V");
+                                    let mut opt30_4708 = app.config.datron_opt_40_current
+                                        || app.config.datron_opt_50_resistance;
+                                    if ui
+                                        .checkbox(&mut opt30_4708, "Opt 30 (DCI/ACI + Ohms)")
+                                        .on_hover_text(
+                                            "4708 Option 30 bundles DCI/ACI (100 uA..1 A) and Resistance (10 Ohm..100 MOhm)",
+                                        )
+                                        .changed()
+                                    {
+                                        app.config.datron_opt_40_current = opt30_4708;
+                                        app.config.datron_opt_50_resistance = opt30_4708;
+                                    }
+                                } else {
+                                    ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)");
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_30_hv_1000v,
+                                        "Opt 30 (1000 V)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_40_current,
+                                        "Opt 40 (I <= 2 A)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_50_resistance,
+                                        "Opt 50 (Ohms)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_60_current_10a,
+                                        "Opt 60 (4600 10 A)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_70_wideband,
+                                        "Opt 70 (Wideband)",
+                                    );
+                                }
+                            });
+                        }
+                        ui.add_space(4.0);
+
+                        Self::show_function_checkboxes(app, ui, pal, is_datron);
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        let c_acv = ui
+                            .checkbox(
+                                &mut app.config.use_5790a_for_acv,
+                                if is_datron {
+                                    "Use Fluke 5790A for ACV — 10 mV to 1000 V (10 Hz - 1 MHz)"
+                                } else {
+                                    "Use Fluke 5790A for ACV — 2.2 mV to 1100 V (10 Hz - 1 MHz)"
+                                },
+                            )
+                            .on_hover_text(
+                                "Automatically enables ACV and measures all ACV points on the Fluke 5790A instead of HP 3458A.",
+                            );
+                        if c_acv.changed() && app.config.use_5790a_for_acv {
+                            app.fn_acv = true;
+                            app.meter_5790a_enabled = true;
+                        }
+                        let c_aci = ui
+                            .checkbox(
+                                &mut app.config.use_5790a_for_aci,
+                                if is_datron {
+                                    "Use Fluke 5790A for ACI — 100 µA to 1 A (10 A Opt 60) via A40B"
+                                } else {
+                                    "Use Fluke 5790A for ACI — 220 µA to 2.2 A (11 A) via A40B"
+                                },
+                            )
+                            .on_hover_text(
+                                "Automatically enables ACI and measures all ACI points across an A40B shunt on the Fluke 5790A.",
+                            );
+                        if c_aci.changed() && app.config.use_5790a_for_aci {
+                            app.fn_aci = true;
+                            app.meter_5790a_enabled = true;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if !is_datron {
+                                ui.label("Current Output Post:");
+                                for post in CurrentPostChoice::ALL {
+                                    ui.selectable_value(
+                                        &mut app.config.current_post,
+                                        post,
+                                        post.short_label(),
+                                    )
+                                    .on_hover_text(post.label());
+                                }
+                                ui.separator();
+                            }
+                            ui.checkbox(
+                                &mut app.config.ext_guard_enabled,
+                                if is_datron {
+                                    "Remote Guard (G1=)"
+                                } else {
+                                    "External Guard (EXTGUARD ON)"
+                                },
+                            )
+                            .on_hover_text(if is_datron {
+                                "Enable Datron remote guard (`G1=`) only when driving an external guard shield"
                             } else {
-                                ui.checkbox(
-                                    &mut app.fn_dcv,
-                                    "DC Voltage (DCV)  —  220 mV to 1100 V ranges",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_acv,
-                                    "AC Voltage (ACV)  —  2.2 mV to 1100 V (10 Hz – 1 MHz)",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_ohm,
-                                    "4-Wire Resistance (OHM)  —  0 Ω Short to 100 MΩ",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_ohm_2w,
-                                    "2-Wire Resistance (OHM 2W)  —  0 Ω Short to 100 MΩ",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_dci,
-                                    "DC Current (DCI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
-                                );
-                                ui.checkbox(
-                                    &mut app.fn_aci,
-                                    "AC Current (ACI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
-                                );
-                            }
+                                "Fluke Service Manual shielded DCV / 4W Ohms / 5790A ACV leave 57xx EXTGUARD OFF; check only when driving external guard via V-GUARD"
+                            });
+                        });
 
+                        if app.config.operation_mode == OperationMode::ExtendedCalibration {
                             ui.add_space(8.0);
                             ui.separator();
-                            ui.add_space(4.0);
-                            let c_acv = ui
-                                .checkbox(
-                                    &mut app.config.use_5790a_for_acv,
-                                    if is_datron {
-                                        "Alternate AC Voltage (ACV) — 10 mV to 1000 V (10 Hz - 1 MHz) using Fluke 5790A"
-                                    } else {
-                                        "Alternate AC Voltage (ACV) — 2.2 mV to 1100 V (10 Hz - 1 MHz) using Fluke 5790A"
-                                    },
-                                )
-                                .on_hover_text(
-                                    "3458A is not used for ACV when enabled; all ACV points measure on Fluke 5790A.",
-                                );
-                            let c_aci = ui
-                                .checkbox(
-                                    &mut app.config.use_5790a_for_aci,
-                                    if is_datron {
-                                        "Alternate AC Current (ACI) — 100 µA to 1 A (10 A Opt 60) using Fluke 5790A + A40B"
-                                    } else {
-                                        "Alternate AC Current (ACI) — 220 µA to 2.2 A (11 A) using Fluke 5790A + A40B"
-                                    },
-                                )
-                                .on_hover_text(
-                                    "3458A is not used for ACI when enabled; all ACI points measure across A40B shunt on Fluke 5790A.",
-                                );
-                            if (c_acv.changed() || c_aci.changed())
-                                && (app.config.use_5790a_for_acv || app.config.use_5790a_for_aci)
-                            {
-                                app.meter_5790a_enabled = true;
-                            }
-
                             ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Extended Calibration Standards & Uncertainties")
+                                    .strong(),
+                            );
                             ui.horizontal_wrapped(|ui| {
-                                if !is_datron {
-                                    ui.label("Current Output Post:");
-                                    for post in CurrentPostChoice::ALL {
-                                        ui.selectable_value(
-                                            &mut app.config.current_post,
-                                            post,
-                                            post.short_label(),
-                                        )
-                                        .on_hover_text(post.label());
-                                    }
-                                    ui.separator();
-                                }
                                 ui.checkbox(
-                                    &mut app.config.ext_guard_enabled,
-                                    if is_datron {
-                                        "Remote Guard (G1=)"
-                                    } else {
-                                        "External Guard (EXTGUARD ON)"
-                                    },
-                                )
-                                .on_hover_text(if is_datron {
-                                    "Enable Datron remote guard (`G1=`) only when driving an external guard shield"
-                                } else {
-                                    "Fluke Service Manual shielded DCV / 4W Ohms / 5790A ACV leave 57xx EXTGUARD OFF; check only when driving external guard via V-GUARD"
-                                });
+                                    &mut app.config.extended_standards.use_752a_hv_dcv,
+                                    "Fluke 752A + 3458A/Null (HV DCV):",
+                                );
+                                ui.add_enabled(
+                                    app.config.extended_standards.use_752a_hv_dcv,
+                                    egui::DragValue::new(
+                                        &mut app.config.extended_standards.dcv_752a_uncert_ppm,
+                                    )
+                                    .speed(0.1)
+                                    .range(0.1..=50.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" ppm"),
+                                );
                             });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(
+                                    &mut app.config.extended_standards.use_5790a_acv,
+                                    "Fluke 5790A AC Note (>700 V manual; <=700 V via 3458A):",
+                                )
+                                .on_hover_text(
+                                    "Automated GPIB ACV measurements run on the HP 3458A within 700 V RMS / 1000 V pk using 3458A specs; >700 V AC points are marked for manual 5790A readout.",
+                                );
+                                ui.add_enabled(
+                                    app.config.extended_standards.use_5790a_acv,
+                                    egui::DragValue::new(
+                                        &mut app.config.extended_standards.acv_5790a_uncert_ppm,
+                                    )
+                                    .speed(0.5)
+                                    .range(1.0..=500.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" ppm"),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(
+                                    &mut app.config.extended_standards.use_fixed_current_shunts,
+                                    "Fixed Resistors / Shunts (DCI/ACI/5725A):",
+                                );
+                                ui.add_enabled(
+                                    app.config.extended_standards.use_fixed_current_shunts,
+                                    egui::DragValue::new(
+                                        &mut app
+                                            .config
+                                            .extended_standards
+                                            .high_current_shunt_ohms,
+                                    )
+                                    .speed(0.01)
+                                    .range(0.0001..=1000.0)
+                                    .suffix(" Ω"),
+                                );
+                                ui.add_enabled(
+                                    app.config.extended_standards.use_fixed_current_shunts,
+                                    egui::DragValue::new(
+                                        &mut app
+                                            .config
+                                            .extended_standards
+                                            .current_shunt_uncert_ppm,
+                                    )
+                                    .speed(0.5)
+                                    .range(0.5..=500.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" ppm"),
+                                );
+                            });
+                        }
 
-                            if app.phase_range_adj {
-                                ui.add_space(8.0);
-                                ui.separator();
+                        ui.add_space(8.0);
+                        let hv_bg = if app.config.allow_hv_above_100v {
+                            if pal.is_dark {
+                                Color32::from_rgb(69, 18, 24)
+                            } else {
+                                Color32::from_rgb(254, 226, 226)
+                            }
+                        } else {
+                            pal.card_alt_bg
+                        };
+                        let hv_border = if app.config.allow_hv_above_100v {
+                            pal.hv_danger
+                        } else {
+                            pal.border
+                        };
+                        Frame::NONE
+                            .fill(hv_bg)
+                            .stroke(Stroke::new(1.0_f32, hv_border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let hv_col = if app.config.allow_hv_above_100v {
+                                    pal.hv_danger
+                                } else {
+                                    pal.text_secondary
+                                };
+                                ui.checkbox(
+                                    &mut app.config.allow_hv_above_100v,
+                                    RichText::new(
+                                        "Unlock High-Voltage Output (> 100 V up to 1100 V)",
+                                    )
+                                    .strong()
+                                    .color(hv_col),
+                                );
                                 ui.add_space(4.0);
                                 ui.checkbox(
-                                    &mut app.config.perform_adjustment,
-                                    if is_datron {
-                                        "Execute Datron Section 8 Autocalibration (W1= / C0=)"
-                                    } else {
-                                        "Store adjusted range constants to EEPROM (CAL_RNG STORE)"
-                                    },
-                                );
-                            }
-
-                            if app.config.operation_mode == OperationMode::ExtendedCalibration {
-                                ui.add_space(8.0);
-                                ui.separator();
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("Extended Calibration Standards & Uncertainties")
-                                        .strong(),
-                                );
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.checkbox(
-                                        &mut app.config.extended_standards.use_752a_hv_dcv,
-                                        "Fluke 752A + 3458A/Null (HV DCV):",
-                                    );
-                                    ui.add_enabled(
-                                        app.config.extended_standards.use_752a_hv_dcv,
-                                        egui::DragValue::new(
-                                            &mut app.config.extended_standards.dcv_752a_uncert_ppm,
-                                        )
-                                        .speed(0.1)
-                                        .range(0.1..=50.0)
-                                        .fixed_decimals(2)
-                                        .suffix(" ppm"),
-                                    );
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.checkbox(
-                                        &mut app.config.extended_standards.use_5790a_acv,
-                                        "Fluke 5790A AC Note (>700 V manual; <=700 V via 3458A):",
-                                    )
-                                    .on_hover_text(
-                                        "Automated GPIB ACV measurements run on the HP 3458A within 700 V RMS / 1000 V pk using 3458A specs; >700 V AC points are marked for manual 5790A readout.",
-                                    );
-                                    ui.add_enabled(
-                                        app.config.extended_standards.use_5790a_acv,
-                                        egui::DragValue::new(
-                                            &mut app.config.extended_standards.acv_5790a_uncert_ppm,
-                                        )
-                                        .speed(0.5)
-                                        .range(1.0..=500.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" ppm"),
-                                    );
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.checkbox(
-                                        &mut app.config.extended_standards.use_fixed_current_shunts,
-                                        "Fixed Resistors / Shunts (DCI/ACI/5725A):",
-                                    );
-                                    ui.add_enabled(
-                                        app.config.extended_standards.use_fixed_current_shunts,
-                                        egui::DragValue::new(
-                                            &mut app
-                                                .config
-                                                .extended_standards
-                                                .high_current_shunt_ohms,
-                                        )
-                                        .speed(0.01)
-                                        .range(0.0001..=1000.0)
-                                        .suffix(" Ω"),
-                                    );
-                                    ui.add_enabled(
-                                        app.config.extended_standards.use_fixed_current_shunts,
-                                        egui::DragValue::new(
-                                            &mut app
-                                                .config
-                                                .extended_standards
-                                                .current_shunt_uncert_ppm,
-                                        )
-                                        .speed(0.5)
-                                        .range(0.5..=500.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" ppm"),
-                                    );
-                                });
-                            }
-
-                            ui.add_space(8.0);
-                            let hv_bg = if app.config.allow_hv_above_100v {
-                                if pal.is_dark {
-                                    Color32::from_rgb(69, 18, 24)
-                                } else {
-                                    Color32::from_rgb(254, 226, 226)
-                                }
-                            } else {
-                                pal.card_alt_bg
-                            };
-                            let hv_border = if app.config.allow_hv_above_100v {
-                                pal.hv_danger
-                            } else {
-                                pal.border
-                            };
-                            Frame::NONE
-                                .fill(hv_bg)
-                                .stroke(Stroke::new(1.0_f32, hv_border))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(10, 8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    let hv_col = if app.config.allow_hv_above_100v {
-                                        pal.hv_danger
-                                    } else {
-                                        pal.text_secondary
-                                    };
-                                    ui.checkbox(
-                                        &mut app.config.allow_hv_above_100v,
-                                        RichText::new(
-                                            "Unlock High-Voltage Output (> 100 V up to 1100 V)",
-                                        )
-                                        .strong()
-                                        .color(hv_col),
-                                    );
-
-                                    ui.add_space(4.0);
-                                    ui.checkbox(
-                                        &mut app.config.dont_stop_on_faults,
-                                        RichText::new("Don't stop with faults or errors (Diagnostics mode)")
+                                    &mut app.config.dont_stop_on_faults,
+                                    RichText::new("Don't stop with faults or errors (Diagnostics mode)")
                                         .color(pal.text_secondary),
-                                    );
-
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label("Adjustment Unlock:");
-                                        ui.add_enabled(!app.config.adjustments_unlocked, egui::TextEdit::singleline(&mut app.adj_password_input).hint_text("Enter unlock password").desired_width(170.0).password(true));
-                                        if ui
-                                            .add_enabled(
-                                                !app.config.adjustments_unlocked,
-                                                egui::Button::new("Unlock Adjustments"),
-                                            )
-                                            .clicked()
-                                            && app.adj_password_input
-                                                == cal5700_core::ADJUSTMENT_UNLOCK_PASSWORD
-                                        {
-                                            app.config.adjustments_unlocked = true;
-                                        }
-                                        if app.config.adjustments_unlocked || app.calibration_completed_in_session {
-                                            draw_pill(ui, "ADJUSTMENTS UNLOCKED", Color32::WHITE, pal.hv_danger);
-                                        } else {
-                                            draw_pill(ui, "MEASURE-ONLY LOCKED", Color32::WHITE, pal.weak);
-                                        }
-                                    });
-                                    if app.config.calibrator_family == CalibratorFamily::Fluke5730A {
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            ui.label("5730A CAL_SECURE Passcode:");
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut app.config.cal_secure_5730a_passcode,
-                                                )
-                                                .hint_text("Unit passcode for CAL_SECURE OFF")
-                                                .desired_width(210.0)
-                                                .password(true),
-                                            );
-                                        });
-                                    }
-                                });
-                        }
+                                );
+                            });
                     });
 
-                    // Right Column: Reference Measurement, GPIB Timeout & Environment
+                    // Right Column: Reference Measurement, Cable Harness & Bus Timing
                     card_frame(pal).show(&mut cols[setup_columns - 1], |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
@@ -1157,10 +1247,8 @@ impl SequencerPanel {
                                     let rej_bound =
                                         max_rej.max(app.config.discard_first_readings);
                                     ui.add(
-                                        egui::DragValue::new(
-                                            &mut app.config.discard_first_readings,
-                                        )
-                                        .range(0..=rej_bound),
+                                        egui::DragValue::new(&mut app.config.discard_first_readings)
+                                            .range(0..=rej_bound),
                                     )
                                     .on_hover_text(
                                         "Discard initial settling samples (up to 999,999; bursts > 4096 compute exact GUM stats over all kept samples and decimate plotted points to 4096)",
@@ -1169,33 +1257,38 @@ impl SequencerPanel {
                                     let rate = if ap_ms > 0.0 { 1000.0 / ap_ms } else { 0.0 };
                                     let nmrr = if app.config.nplc >= 1.0 { ">= 60 dB" } else { "0 dB" };
                                     ui.label(
-                                        RichText::new(format!("Aperture: {:.2} ms (@60 Hz) • Rate: {:.2} Sa/s • NMRR: {}", ap_ms, rate, nmrr))
-                                            .size(12.0)
-                                            .color(pal.text_muted),
+                                        RichText::new(format!(
+                                            "Aperture: {:.2} ms (@60 Hz) • Rate: {:.2} Sa/s • NMRR: {}",
+                                            ap_ms, rate, nmrr
+                                        ))
+                                        .size(12.0)
+                                        .color(pal.text_muted),
                                     );
                                 });
                                 ui.end_row();
 
                                 ui.label("3458A Ohms OCOMP:");
-                                ui.horizontal(|ui| {
-                                    for m in MeterOcompMode::ALL {
-                                        ui.selectable_value(
-                                            &mut app.config.meter_ocomp_mode,
-                                            m,
-                                            m.label(),
+                                ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for m in MeterOcompMode::ALL {
+                                            ui.selectable_value(
+                                                &mut app.config.meter_ocomp_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                        ui.add_enabled(
+                                            app.config.meter_ocomp_mode != MeterOcompMode::Off,
+                                            egui::DragValue::new(
+                                                &mut app.config.meter_ocomp_delay_secs,
+                                            )
+                                            .speed(0.05)
+                                            .range(0.0..=5.0)
+                                            .fixed_decimals(2)
+                                            .prefix("DELAY ")
+                                            .suffix(" s"),
                                         );
-                                    }
-                                    ui.add_enabled(
-                                        app.config.meter_ocomp_mode != MeterOcompMode::Off,
-                                        egui::DragValue::new(
-                                            &mut app.config.meter_ocomp_delay_secs,
-                                        )
-                                        .speed(0.05)
-                                        .range(0.0..=5.0)
-                                        .fixed_decimals(2)
-                                        .prefix("DELAY ")
-                                        .suffix(" s"),
-                                    );
+                                    });
                                 });
                                 ui.end_row();
 
@@ -1224,13 +1317,32 @@ impl SequencerPanel {
                                 ui.end_row();
 
                                 ui.label("Lab Ambient Temp:");
-                                ui.add(
-                                    egui::DragValue::new(&mut app.config.ambient_temp_c)
-                                        .speed(0.1)
-                                        .range(15.0..=35.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" °C"),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut app.config.ambient_temp_c)
+                                            .speed(0.1)
+                                            .range(15.0..=35.0)
+                                            .fixed_decimals(1)
+                                            .suffix(" °C"),
+                                    );
+                                    let thp_status = if app.config.env_sensor.enabled {
+                                        format!(
+                                            "LAN THP On ({}:{})",
+                                            app.config.env_sensor.host, app.config.env_sensor.port
+                                        )
+                                    } else {
+                                        "LAN THP Off (1. Bench Connection)".to_string()
+                                    };
+                                    if ui
+                                        .small_button(thp_status)
+                                        .on_hover_text(
+                                            "Configure LAN THP Environmental Sensor in '1. Bench Connection'",
+                                        )
+                                        .clicked()
+                                    {
+                                        app.active_workspace = WorkspaceTab::Connect;
+                                    }
+                                });
                                 ui.end_row();
 
                                 ui.label("Specification & 3458A:");
@@ -1362,50 +1474,32 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("LAN THP Sensor:");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.checkbox(&mut app.config.env_sensor.enabled, "Enable");
-                                    ui.add_enabled(
-                                        app.config.env_sensor.enabled,
-                                        egui::TextEdit::singleline(&mut app.config.env_sensor.host)
-                                            .hint_text("host / IP")
-                                            .desired_width(118.0),
-                                    );
-                                    ui.label(":");
-                                    ui.add_enabled(
-                                        app.config.env_sensor.enabled,
-                                        egui::DragValue::new(&mut app.config.env_sensor.port)
-                                            .range(1..=65535),
-                                    );
-                                });
-                                ui.end_row();
-
                                 ui.label("Test Lead Harness:");
                                 ui.horizontal(|ui| {
                                     egui::ComboBox::from_id_salt("seq_cable_harness")
                                         .selected_text(app.config.cable_harness.label())
                                         .width(225.0)
                                         .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut app.config.cable_harness,
-                                                    CableHarnessMode::Pentahose5Wire,
-                                                    "5-Wire Combined Harness",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut app.config.cable_harness,
-                                                    CableHarnessMode::Hexahose6WireGuard,
-                                                    "6-Wire Shielded Harness",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut app.config.cable_harness,
-                                                    CableHarnessMode::IndividualLeads,
-                                                    "Individual Leads",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut app.config.cable_harness,
-                                                    CableHarnessMode::ShieldedServiceManual,
-                                                    "Shielded Service Manual",
-                                                );
+                                            ui.selectable_value(
+                                                &mut app.config.cable_harness,
+                                                CableHarnessMode::Pentahose5Wire,
+                                                "5-Wire Combined Harness",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.cable_harness,
+                                                CableHarnessMode::Hexahose6WireGuard,
+                                                "6-Wire Shielded Harness",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.cable_harness,
+                                                CableHarnessMode::IndividualLeads,
+                                                "Individual Leads",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.cable_harness,
+                                                CableHarnessMode::ShieldedServiceManual,
+                                                "Shielded Service Manual",
+                                            );
                                         });
                                     if ui
                                         .button("Wiring...")
@@ -1475,20 +1569,22 @@ impl SequencerPanel {
                         .id_salt("seq_pre_run_custom_cmds")
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("Calibrator pre-run commands (one per line, sent in STBY):")
-                                    .size(12.0)
-                                    .color(pal.text_secondary),
+                                RichText::new(
+                                    "Calibrator pre-run commands (one per line, sent in STBY):",
+                                )
+                                .size(12.0)
+                                .color(pal.text_secondary),
                             );
                             ui.add(
                                 egui::TextEdit::multiline(&mut app.config.pre_run_calibrator_cmds)
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY)
                                     .code_editor()
-                                .hint_text(if is_datron {
-                                    "e.g. K0=\nL0=\nQ2=\nO0="
-                                } else {
-                                    "e.g. PHASE 0; EXTSENSE OFF"
-                                }),
+                                    .hint_text(if is_datron {
+                                        "e.g. K0=\nL0=\nQ2=\nO0="
+                                    } else {
+                                        "e.g. PHASE 0; EXTSENSE OFF"
+                                    }),
                             );
                             ui.add_space(4.0);
                             ui.label(
@@ -1504,53 +1600,47 @@ impl SequencerPanel {
                                     .hint_text("e.g. AZERO ON; NDIG 8"),
                             );
                         });
-
-                        if app.phase_ext_artifact {
-                            ui.add_space(10.0);
-                            ui.separator();
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Certified 57xx Artifact Values (732B / 742A)")
-                                    .strong(),
-                            );
-                            egui::Grid::new("seq_artifacts_grid")
-                                .num_columns(4)
-                                .spacing([10.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.label("+10 V:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.artifact_10v_pos)
-                                            .speed(1e-6)
-                                            .fixed_decimals(7),
-                                    );
-                                    ui.label("-10 V:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.artifact_10v_neg)
-                                            .speed(1e-6)
-                                            .fixed_decimals(7),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("10 kΩ:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.artifact_10k_ohm)
-                                            .speed(1e-3)
-                                            .fixed_decimals(4),
-                                    );
-                                    ui.label("1 Ω:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.artifact_1_ohm)
-                                            .speed(1e-6)
-                                            .fixed_decimals(6),
-                                    );
-                                    ui.end_row();
-                                });
-                        }
                     });
                 });
 
-                // 4b. Collapsible Test Point Protocol Table
+                Self::show_inline_live_sample_strip(app, ui, pal);
+            });
+    }
+
+    /// Workspace 3: `3. Test Point Protocol` (dedicated protocol profile & editable table + compact run control bar).
+    pub fn show_test_point_protocol(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if !app.phase_status.3 && app.config.operation_mode.writes_nvm() {
+            app.apply_operation_mode(app.last_verify_mode);
+        }
+        let is_datron =
+            app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
+
+        egui::ScrollArea::vertical()
+            .id_salt("test_point_protocol_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Test Point Protocol").size(28.0).strong());
+                    let en_cnt = app.config.custom_points.iter().filter(|p| p.enabled).count();
+                    draw_pill(
+                        ui,
+                        &format!("{en_cnt} / {} enabled", app.config.custom_points.len()),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
+                });
+                ui.label(
+                    RichText::new(
+                        "Select a factory test point profile or customize individual setpoints, frequencies, reference uncertainties, and sample counts.",
+                    )
+                    .color(pal.text_secondary),
+                );
+                ui.add_space(8.0);
+
+                // Compact Run Control Bar so user can Start / Pause / Stop directly from Section 3 (#2)
+                Self::show_run_control_card(app, ui, pal, is_datron, false, true);
                 ui.add_space(10.0);
+
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
@@ -1563,10 +1653,13 @@ impl SequencerPanel {
                     let d_intv = match app.config.ref_spec_interval {
                         CalInterval::Hours24 => cal5700_core::datron_specs::DatronSpecInterval::Hours24,
                         CalInterval::Days90 => cal5700_core::datron_specs::DatronSpecInterval::Days90,
-                        CalInterval::Year1 | CalInterval::Years2 => cal5700_core::datron_specs::DatronSpecInterval::Year1,
+                        CalInterval::Year1 | CalInterval::Years2 => {
+                            cal5700_core::datron_specs::DatronSpecInterval::Year1
+                        }
                     };
+
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Test Point Protocol:").size(14.5).strong());
+                        ui.label(RichText::new("Protocol Profile:").size(14.5).strong());
                         let prev_prof = app.config.point_profile;
                         for prof in VerificationPointProfile::ALL {
                             ui.selectable_value(
@@ -1593,540 +1686,840 @@ impl SequencerPanel {
                             }
                         }
                     });
+                    ui.add_space(6.0);
 
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if is_datron {
-                                if ui.button("Load Datron 4708/4808 -> Custom").clicked() {
-                                    app.config.custom_points =
-                                        cal5700_core::protocol::default_editable_points_for_datron(
-                                            d_model,
-                                            d_intv,
-                                            app.config.operation_mode
-                                                == OperationMode::ExtendedCalibration
-                                                || app.config.use_5790a_for_acv,
-                                        );
-                                    app.config.point_profile =
-                                        VerificationPointProfile::CustomTable;
-                                }
-                            } else {
-                                if ui.button("Load Service Manual -> Custom").clicked() {
-                                    app.config.custom_points = default_editable_points_for_profile(
-                                        VerificationPointProfile::ServiceManual,
-                                    );
-                                    app.config.point_profile =
-                                        VerificationPointProfile::CustomTable;
-                                }
-                                if ui.button("Load 3458A 10%/50%/100% -> Custom").clicked() {
-                                    app.config.custom_points = default_editable_points_for_profile(
-                                        VerificationPointProfile::Dmm3458AAligned,
-                                    );
-                                    app.config.point_profile =
-                                        VerificationPointProfile::CustomTable;
-                                }
-                            }
-                            if app.config.point_profile == VerificationPointProfile::CustomTable {
-                                if ui.button("+ Add Point").clicked() {
-                                    app.config.custom_points.push(EditableTestPoint {
-                                        enabled: true,
-                                        function: "DCV".to_string(),
-                                        range_token: if is_datron {
-                                            "R6".to_string()
-                                        } else {
-                                            "DC11V".to_string()
-                                        },
-                                        value: 10.0,
-                                        unit: "V".to_string(),
-                                        freq_hz: 0.0,
-                                        custom_ref_uncert_ppm: None,
-                                        dmm_range_override: None,
-                                        samples_override: None,
-                                        reject_override: None,
-                                        range_lock_from: None,
-                                    });
-                                }
-                                if ui.button("Enable All").clicked() {
-                                    for p in &mut app.config.custom_points {
-                                        p.enabled = true;
-                                    }
-                                }
-                                if ui.button("Disable > 100 V").clicked() {
-                                    for p in &mut app.config.custom_points {
-                                        if p.unit.eq_ignore_ascii_case("V") && p.value.abs() > 100.0
-                                        {
-                                            p.enabled = false;
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-
-                        if app.config.point_profile == VerificationPointProfile::CustomTable {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Protocol CSV:");
-                                if app.protocol_csv_path_text.trim().is_empty() {
-                                    app.protocol_csv_path_text = cal5700_transport::resolve_app_path(
-                                        std::path::Path::new(&app.output_dir_text),
-                                    )
-                                    .join("protocol_custom.csv")
-                                    .display()
-                                    .to_string();
-                                }
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut app.protocol_csv_path_text)
-                                        .desired_width(280.0),
-                                );
-                                if ui.button("Export Protocol (.csv)").clicked() {
-                                    let path = cal5700_transport::resolve_app_path(
-                                        std::path::Path::new(app.protocol_csv_path_text.trim()),
-                                    );
-                                    if let Some(parent) = path.parent() {
-                                        let _ = std::fs::create_dir_all(parent);
-                                    }
-                                    match cal5700_core::protocol::export_editable_points_csv(
-                                        &app.config.custom_points,
-                                        &path,
-                                    ) {
-                                        Ok(p) => {
-                                            app.protocol_csv_path_text = p.display().to_string();
-                                            app.push_log(
-                                                LogLevel::Success,
-                                                format!("Exported protocol CSV -> {}", p.display()),
-                                            );
-                                        }
-                                        Err(e) => {
-                                            app.push_log(
-                                                LogLevel::Error,
-                                                format!("Export failed: {e}"),
-                                            );
-                                        }
-                                    }
-                                }
-                                if ui.button("Import Protocol (.csv)").clicked() {
-                                    let path = cal5700_transport::resolve_app_path(
-                                        std::path::Path::new(app.protocol_csv_path_text.trim()),
-                                    );
-                                    match cal5700_core::protocol::import_editable_points_csv(&path) {
-                                        Ok(pts) => {
-                                            app.config.custom_points = pts;
-                                            app.protocol_csv_path_text = path.display().to_string();
-                                            app.push_log(
-                                                LogLevel::Success,
-                                                format!("Imported protocol CSV <- {}", path.display()),
-                                            );
-                                        }
-                                        Err(e) => {
-                                            app.push_log(
-                                                LogLevel::Error,
-                                                format!("Import failed: {e}"),
-                                            );
-                                        }
-                                    }
-                                }
-                                if ui.button("Open Folder").clicked() {
-                                    let path = cal5700_transport::resolve_app_path(
-                                        std::path::Path::new(app.protocol_csv_path_text.trim()),
-                                    );
-                                    Cal5700App::open_path_in_os_file_manager(&path);
-                                }
-                            });
-                            ui.add_space(4.0);
-                            let mut remove_idx: Option<usize> = None;
-                            let n_rows = app.config.custom_points.len();
-                            let table_h = (crate::theme::remaining_viewport_height(ui) - 110.0).max(280.0);
-                            TableBuilder::new(ui)
-                                .striped(true)
-                                .resizable(true)
-                                .max_scroll_height(table_h)
-                                .column(Column::initial(42.0))
-                                .column(Column::initial(76.0))
-                                .column(Column::initial(96.0))
-                                .column(Column::initial(120.0))
-                                .column(Column::initial(64.0))
-                                .column(Column::initial(104.0))
-                                .column(Column::initial(126.0))
-                                .column(Column::initial(80.0))
-                                .column(Column::initial(80.0))
-                                .column(Column::initial(80.0))
-                                .column(Column::remainder())
-                                .header(22.0, |mut h| {
-                                    for col_lbl in [
-                                        "On",
-                                        "Func",
-                                        "Range",
-                                        "Value",
-                                        "Unit",
-                                        "Freq (Hz)",
-                                        "Ref Unc (ppm)",
-                                        "DMM Range",
-                                        "Samples",
-                                        "Reject",
-                                        "Action",
-                                    ] {
-                                        h.col(|ui| {
-                                            ui.label(RichText::new(col_lbl).strong());
-                                        });
-                                    }
-                                })
-                                .body(|body| {
-                                    body.rows(24.0, n_rows, |mut row| {
-                                        let i = row.index();
-                                        let pt = &mut app.config.custom_points[i];
-                                        row.col(|ui| {
-                                            ui.checkbox(&mut pt.enabled, "");
-                                        });
-                                        row.col(|ui| {
-                                            egui::ComboBox::from_id_salt(("cust_pt_fn", i))
-                                                .selected_text(&pt.function)
-                                                .width(72.0)
-                                                .show_ui(ui, |ui| {
-                                                    for f in ["DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI"] {
-                                                        if ui
-                                                            .selectable_label(pt.function == f, f)
-                                                            .clicked()
-                                                        {
-                                                            pt.function = f.to_string();
-                                                            pt.unit = match f {
-                                                                "OHM" | "OHM2W" => "OHM",
-                                                                "DCI" | "ACI" => "A",
-                                                                _ => "V",
-                                                            }
-                                                            .to_string();
-                                                            if let Some(&(def_tok, _)) =
-                                                                custom_range_choices_for(f, is_datron)
-                                                                    .first()
-                                                            {
-                                                                pt.range_token = def_tok.to_string();
-                                                            }
-                                                        }
-                                                    }
-                                                });
-                                        });
-                                        row.col(|ui| {
-                                            let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
-                                                "ACV" => cal5700_instruments::CalFunction::AcVolts,
-                                                "OHM" => cal5700_instruments::CalFunction::Resistance4W,
-                                                "OHM2W" => cal5700_instruments::CalFunction::Resistance2W,
-                                                "DCI" => cal5700_instruments::CalFunction::DcCurrent,
-                                                "ACI" => cal5700_instruments::CalFunction::AcCurrent,
-                                                _ => cal5700_instruments::CalFunction::DcVolts,
-                                            };
-                                            let human_rng = if is_datron {
-                                                cal5700_instruments::units::human_datron_range_label(
-                                                    cal_fn,
-                                                    &pt.range_token,
-                                                )
-                                            } else {
-                                                cal5700_instruments::units::human_calibrator_range_label(
-                                                    &pt.range_token,
-                                                )
-                                            };
-                                            let choices =
-                                                custom_range_choices_for(&pt.function, is_datron);
-                                            egui::ComboBox::from_id_salt(("cust_pt_rng", i))
-                                                .selected_text(&human_rng)
-                                                .width(92.0)
-                                                .show_ui(ui, |ui| {
-                                                    for &(tok, lbl) in choices {
-                                                        ui.selectable_value(
-                                                            &mut pt.range_token,
-                                                            tok.to_string(),
-                                                            lbl,
-                                                        );
-                                                    }
-                                                })
-                                                .response
-                                                .on_hover_text(format!(
-                                                    "Range: {human_rng} ({})",
-                                                    pt.range_token
-                                                ));
-                                        });
-                                        row.col(|ui| {
-                                            ui.add(
-                                                egui::DragValue::new(&mut pt.value).custom_formatter(|v, _| cal5700_instruments::units::format_trimmed_value(v, 8))
-                                                    .speed(0.01)
-                                                    .max_decimals(8),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(cal5700_instruments::units::display_unit_symbol(&pt.unit));
-                                        });
-                                        row.col(|ui| {
-                                            ui.add(
-                                                egui::DragValue::new(&mut pt.freq_hz)
-                                                    .speed(10.0)
-                                                    .range(0.0..=30_000_000.0),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            let mut has_u = pt.custom_ref_uncert_ppm.is_some();
-                                            ui.horizontal(|ui| {
-                                                if ui.checkbox(&mut has_u, "").changed() {
-                                                    pt.custom_ref_uncert_ppm =
-                                                        if has_u { Some(2.5) } else { None };
-                                                }
-                                                if let Some(ref mut u) = pt.custom_ref_uncert_ppm {
-                                                    ui.add(
-                                                        egui::DragValue::new(u)
-                                                            .speed(0.1)
-                                                            .range(0.05..=50_000.0),
-                                                    );
-                                                } else {
-                                                    ui.weak("Auto");
-                                                }
-                                            });
-                                        });
-                                        row.col(|ui| {
-                                            let mut has_dmm = pt.dmm_range_override.is_some();
-                                            ui.horizontal(|ui| {
-                                                if ui.checkbox(&mut has_dmm, "").changed() {
-                                                    pt.dmm_range_override = if has_dmm { Some(pt.value) } else { None };
-                                                }
-                                                if let Some(ref mut r) = pt.dmm_range_override {
-                                                    ui.add(egui::DragValue::new(r));
-                                                } else {
-                                                    ui.weak("default");
-                                                }
-                                            });
-                                        });
-                                        row.col(|ui| {
-                                            let mut has_s = pt.samples_override.is_some();
-                                            ui.horizontal(|ui| {
-                                                if ui.checkbox(&mut has_s, "").changed() {
-                                                    pt.samples_override = if has_s { Some(app.config.readings_per_point) } else { None };
-                                                }
-                                                if let Some(ref mut s) = pt.samples_override {
-                                                    ui.add(egui::DragValue::new(s));
-                                                } else {
-                                                    ui.weak("default");
-                                                }
-                                            });
-                                        });
-                                        row.col(|ui| {
-                                            let mut has_r = pt.reject_override.is_some();
-                                            ui.horizontal(|ui| {
-                                                if ui.checkbox(&mut has_r, "").changed() {
-                                                    pt.reject_override = if has_r { Some(app.config.discard_first_readings) } else { None };
-                                                }
-                                                if let Some(ref mut r) = pt.reject_override {
-                                                    ui.add(egui::DragValue::new(r));
-                                                } else {
-                                                    ui.weak("default");
-                                                }
-                                            });
-                                        });
-                                        row.col(|ui| {
-                                            if ui.small_button("Delete").clicked() {
-                                                remove_idx = Some(i);
-                                            }
-                                        });
-                                    });
-                                });
-                            if let Some(idx) = remove_idx {
-                                if idx < app.config.custom_points.len() {
-                                    app.config.custom_points.remove(idx);
-                                }
-                            }
-                        } else {
-                            let preview = if is_datron {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(RichText::new("Reset Defaults").strong())
+                            .on_hover_text(
+                                "Reset Custom Editable Table to the complete default factory test point table (including OHM 2W)",
+                            )
+                            .clicked()
+                        {
+                            app.config.custom_points = if is_datron {
                                 cal5700_core::protocol::default_editable_points_for_datron(
                                     d_model,
                                     d_intv,
-                                    app.config.operation_mode == OperationMode::ExtendedCalibration
+                                    app.config.operation_mode
+                                        == OperationMode::ExtendedCalibration
                                         || app.config.use_5790a_for_acv,
                                 )
                             } else {
-                                default_editable_points_for_profile(app.config.point_profile)
+                                default_editable_points_for_profile(
+                                    VerificationPointProfile::ServiceManual,
+                                )
                             };
-                            let table_h = (crate::theme::remaining_viewport_height(ui) - 110.0).max(280.0);
-                            TableBuilder::new(ui)
-                                .striped(true)
-                                .resizable(true)
-                                .max_scroll_height(table_h)
-                                .column(Column::initial(42.0))
-                                .column(Column::initial(70.0))
-                                .column(Column::initial(96.0))
-                                .column(Column::initial(130.0))
-                                .column(Column::initial(70.0))
-                                .column(Column::remainder())
-                                .header(22.0, |mut h| {
-                                    for col_lbl in ["#", "Func", "Range", "Nominal", "Unit", "Freq (Hz)"]
-                                    {
-                                        h.col(|ui| {
-                                            ui.label(RichText::new(col_lbl).strong());
-                                        });
-                                    }
-                                })
-                                .body(|body| {
-                                    body.rows(21.0, preview.len(), |mut row| {
-                                        let i = row.index();
-                                        let pt = &preview[i];
-                                        row.col(|ui| {
-                                            ui.label((i + 1).to_string());
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(&pt.function);
-                                        });
-                                        row.col(|ui| {
-                                            let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
-                                                "ACV" => cal5700_instruments::CalFunction::AcVolts,
-                                                "OHM" => cal5700_instruments::CalFunction::Resistance4W,
-                                                "DCI" => cal5700_instruments::CalFunction::DcCurrent,
-                                                "ACI" => cal5700_instruments::CalFunction::AcCurrent,
-                                                _ => cal5700_instruments::CalFunction::DcVolts,
-                                            };
-                                            let rng_lbl = if is_datron {
-                                                cal5700_instruments::units::human_datron_range_label(
-                                                    cal_fn,
-                                                    &pt.range_token,
-                                                )
-                                            } else {
-                                                cal5700_instruments::units::human_calibrator_range_label(
-                                                    &pt.range_token,
-                                                )
-                                            };
-                                            ui.monospace(rng_lbl);
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(
-                                                cal5700_instruments::units::format_trimmed_value(
-                                                    pt.value, 8,
-                                                ),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(
-                                                cal5700_instruments::units::display_unit_symbol(
-                                                    &pt.unit,
-                                                ),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            ui.monospace(format!("{:.1}", pt.freq_hz));
-                                        });
-                                    });
+                            app.config.point_profile = VerificationPointProfile::CustomTable;
+                        }
+                        if is_datron {
+                            if ui.button("Load Datron 4708/4808 -> Custom").clicked() {
+                                app.config.custom_points =
+                                    cal5700_core::protocol::default_editable_points_for_datron(
+                                        d_model,
+                                        d_intv,
+                                        app.config.operation_mode
+                                            == OperationMode::ExtendedCalibration
+                                            || app.config.use_5790a_for_acv,
+                                    );
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            }
+                        } else {
+                            if ui.button("Load Service Manual -> Custom").clicked() {
+                                app.config.custom_points = default_editable_points_for_profile(
+                                    VerificationPointProfile::ServiceManual,
+                                );
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            }
+                            if ui.button("Load 3458A 10%/50%/100% -> Custom").clicked() {
+                                app.config.custom_points = default_editable_points_for_profile(
+                                    VerificationPointProfile::Dmm3458AAligned,
+                                );
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            }
+                        }
+                        if app.config.point_profile == VerificationPointProfile::CustomTable {
+                            if ui.button("+ Add Point").clicked() {
+                                app.config.custom_points.push(EditableTestPoint {
+                                    enabled: true,
+                                    function: "DCV".to_string(),
+                                    range_token: if is_datron {
+                                        "R6".to_string()
+                                    } else {
+                                        "DC11V".to_string()
+                                    },
+                                    value: 10.0,
+                                    unit: "V".to_string(),
+                                    freq_hz: 0.0,
+                                    custom_ref_uncert_ppm: None,
+                                    dmm_range_override: None,
+                                    samples_override: None,
+                                    reject_override: None,
+                                    range_lock_from: None,
                                 });
+                            }
+                            if ui.button("Enable All").clicked() {
+                                for p in &mut app.config.custom_points {
+                                    p.enabled = true;
+                                }
+                            }
+                            if ui.button("Disable > 100 V").clicked() {
+                                for p in &mut app.config.custom_points {
+                                    if p.unit.eq_ignore_ascii_case("V") && p.value.abs() > 100.0 {
+                                        p.enabled = false;
+                                    }
+                                }
+                            }
                         }
                     });
-                });
+                    ui.add_space(6.0);
 
-                // 5. Inline Live Sample Strip-Chart Card (when active samples exist)
-                if !app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty() {
-                    ui.add_space(10.0);
-                    card_frame(pal).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Live Sample Readings — {} (Deviation in ppm)",
-                                    if app.active_point_label.is_empty() {
-                                        "Active Point"
-                                    } else {
-                                        &app.active_point_label
-                                    }
-                                ))
-                                .size(13.5)
-                                .strong()
-                                .color(pal.text_secondary),
+                    if app.config.point_profile == VerificationPointProfile::CustomTable {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Protocol CSV:");
+                            if app.protocol_csv_path_text.trim().is_empty() {
+                                app.protocol_csv_path_text = cal5700_transport::resolve_app_path(
+                                    std::path::Path::new(&app.output_dir_text),
+                                )
+                                .join("protocol_custom.csv")
+                                .display()
+                                .to_string();
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.protocol_csv_path_text)
+                                    .desired_width(290.0),
                             );
-                            if let Some(last) = app.completed_results.last() {
+                            if ui.button("Export Protocol (.csv)").clicked() {
+                                let path = cal5700_transport::resolve_app_path(
+                                    std::path::Path::new(app.protocol_csv_path_text.trim()),
+                                );
+                                if let Some(parent) = path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                match cal5700_core::protocol::export_editable_points_csv(
+                                    &app.config.custom_points,
+                                    &path,
+                                ) {
+                                    Ok(p) => {
+                                        app.protocol_csv_path_text = p.display().to_string();
+                                        app.push_log(
+                                            LogLevel::Success,
+                                            format!("Exported protocol CSV -> {}", p.display()),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        app.push_log(
+                                            LogLevel::Error,
+                                            format!("Export failed: {e}"),
+                                        );
+                                    }
+                                }
+                            }
+                            if ui.button("Import Protocol (.csv)").clicked() {
+                                let path = cal5700_transport::resolve_app_path(
+                                    std::path::Path::new(app.protocol_csv_path_text.trim()),
+                                );
+                                match cal5700_core::protocol::import_editable_points_csv(&path) {
+                                    Ok(pts) => {
+                                        app.config.custom_points = pts;
+                                        app.protocol_csv_path_text = path.display().to_string();
+                                        app.push_log(
+                                            LogLevel::Success,
+                                            format!("Imported protocol CSV <- {}", path.display()),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        app.push_log(
+                                            LogLevel::Error,
+                                            format!("Import failed: {e}"),
+                                        );
+                                    }
+                                }
+                            }
+                            if ui.button("Open Folder").clicked() {
+                                let path = cal5700_transport::resolve_app_path(
+                                    std::path::Path::new(app.protocol_csv_path_text.trim()),
+                                );
+                                Cal5700App::open_path_in_os_file_manager(&path);
+                            }
+                        });
+                        ui.add_space(6.0);
+                        let mut remove_idx: Option<usize> = None;
+                        let n_rows = app.config.custom_points.len();
+                        let table_h =
+                            (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
+                        TableBuilder::new(ui)
+                            .id_salt("proto_custom_tbl")
+                            .striped(true)
+                            .resizable(true)
+                            .max_scroll_height(table_h)
+                            .column(Column::initial(42.0))
+                            .column(Column::initial(76.0))
+                            .column(Column::initial(96.0))
+                            .column(Column::initial(120.0))
+                            .column(Column::initial(64.0))
+                            .column(Column::initial(104.0))
+                            .column(Column::initial(126.0))
+                            .column(Column::initial(80.0))
+                            .column(Column::initial(80.0))
+                            .column(Column::initial(80.0))
+                            .column(Column::remainder())
+                            .header(22.0, |mut h| {
+                                for col_lbl in [
+                                    "On",
+                                    "Func",
+                                    "Range",
+                                    "Value",
+                                    "Unit",
+                                    "Freq (Hz)",
+                                    "Ref Unc (ppm)",
+                                    "DMM Range",
+                                    "Samples",
+                                    "Reject",
+                                    "Action",
+                                ] {
+                                    h.col(|ui| {
+                                        ui.label(RichText::new(col_lbl).strong());
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(24.0, n_rows, |mut row| {
+                                    let i = row.index();
+                                    let pt = &mut app.config.custom_points[i];
+                                    row.col(|ui| {
+                                        ui.checkbox(&mut pt.enabled, "");
+                                    });
+                                    row.col(|ui| {
+                                        egui::ComboBox::from_id_salt(("cust_pt_fn", i))
+                                            .selected_text(&pt.function)
+                                            .width(72.0)
+                                            .show_ui(ui, |ui| {
+                                                for f in
+                                                    ["DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI"]
+                                                {
+                                                    if ui
+                                                        .selectable_label(pt.function == f, f)
+                                                        .clicked()
+                                                    {
+                                                        pt.function = f.to_string();
+                                                        pt.unit = match f {
+                                                            "OHM" | "OHM2W" => "OHM",
+                                                            "DCI" | "ACI" => "A",
+                                                            _ => "V",
+                                                        }
+                                                        .to_string();
+                                                        if let Some(&(def_tok, _)) =
+                                                            custom_range_choices_for(f, is_datron)
+                                                                .first()
+                                                        {
+                                                            pt.range_token = def_tok.to_string();
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    row.col(|ui| {
+                                        let cal_fn = match pt.function.to_ascii_uppercase().as_str()
+                                        {
+                                            "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                            "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                            "OHM2W" => {
+                                                cal5700_instruments::CalFunction::Resistance2W
+                                            }
+                                            "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                            "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                            _ => cal5700_instruments::CalFunction::DcVolts,
+                                        };
+                                        let human_rng = if is_datron {
+                                            cal5700_instruments::units::human_datron_range_label(
+                                                cal_fn,
+                                                &pt.range_token,
+                                            )
+                                        } else {
+                                            cal5700_instruments::units::human_calibrator_range_label(
+                                                &pt.range_token,
+                                            )
+                                        };
+                                        let choices =
+                                            custom_range_choices_for(&pt.function, is_datron);
+                                        egui::ComboBox::from_id_salt(("cust_pt_rng", i))
+                                            .selected_text(&human_rng)
+                                            .width(92.0)
+                                            .show_ui(ui, |ui| {
+                                                for &(tok, lbl) in choices {
+                                                    ui.selectable_value(
+                                                        &mut pt.range_token,
+                                                        tok.to_string(),
+                                                        lbl,
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(format!(
+                                                "Range: {human_rng} ({})",
+                                                pt.range_token
+                                            ));
+                                    });
+                                    row.col(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pt.value)
+                                                .custom_formatter(|v, _| {
+                                                    cal5700_instruments::units::format_trimmed_value(
+                                                        v, 8,
+                                                    )
+                                                })
+                                                .speed(0.01)
+                                                .max_decimals(8),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(
+                                            cal5700_instruments::units::display_unit_symbol(
+                                                &pt.unit,
+                                            ),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pt.freq_hz)
+                                                .speed(10.0)
+                                                .range(0.0..=30_000_000.0),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let mut has_u = pt.custom_ref_uncert_ppm.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_u, "").changed() {
+                                                pt.custom_ref_uncert_ppm =
+                                                    if has_u { Some(2.5) } else { None };
+                                            }
+                                            if let Some(ref mut u) = pt.custom_ref_uncert_ppm {
+                                                ui.add(
+                                                    egui::DragValue::new(u)
+                                                        .speed(0.1)
+                                                        .range(0.05..=50_000.0),
+                                                );
+                                            } else {
+                                                ui.weak("Auto");
+                                            }
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        let mut has_dmm = pt.dmm_range_override.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_dmm, "").changed() {
+                                                pt.dmm_range_override =
+                                                    if has_dmm { Some(pt.value) } else { None };
+                                            }
+                                            if let Some(ref mut r) = pt.dmm_range_override {
+                                                ui.add(egui::DragValue::new(r));
+                                            } else {
+                                                ui.weak("default");
+                                            }
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        let mut has_s = pt.samples_override.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_s, "").changed() {
+                                                pt.samples_override = if has_s {
+                                                    Some(app.config.readings_per_point)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut s) = pt.samples_override {
+                                                ui.add(egui::DragValue::new(s));
+                                            } else {
+                                                ui.weak("default");
+                                            }
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        let mut has_r = pt.reject_override.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_r, "").changed() {
+                                                pt.reject_override = if has_r {
+                                                    Some(app.config.discard_first_readings)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut r) = pt.reject_override {
+                                                ui.add(egui::DragValue::new(r));
+                                            } else {
+                                                ui.weak("default");
+                                            }
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        if ui.small_button("Delete").clicked() {
+                                            remove_idx = Some(i);
+                                        }
+                                    });
+                                });
+                            });
+                        if let Some(idx) = remove_idx {
+                            if idx < app.config.custom_points.len() {
+                                app.config.custom_points.remove(idx);
+                            }
+                        }
+                    } else {
+                        let preview = if is_datron {
+                            cal5700_core::protocol::default_editable_points_for_datron(
+                                d_model,
+                                d_intv,
+                                app.config.operation_mode == OperationMode::ExtendedCalibration
+                                    || app.config.use_5790a_for_acv,
+                            )
+                        } else {
+                            default_editable_points_for_profile(app.config.point_profile)
+                        };
+                        let table_h =
+                            (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
+                        TableBuilder::new(ui)
+                            .id_salt("proto_preview_tbl")
+                            .striped(true)
+                            .resizable(true)
+                            .max_scroll_height(table_h)
+                            .column(Column::initial(42.0))
+                            .column(Column::initial(76.0))
+                            .column(Column::initial(104.0))
+                            .column(Column::initial(130.0))
+                            .column(Column::initial(70.0))
+                            .column(Column::remainder())
+                            .header(22.0, |mut h| {
+                                for col_lbl in ["#", "Func", "Range", "Nominal", "Unit", "Freq (Hz)"]
+                                {
+                                    h.col(|ui| {
+                                        ui.label(RichText::new(col_lbl).strong());
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(21.0, preview.len(), |mut row| {
+                                    let i = row.index();
+                                    let pt = &preview[i];
+                                    row.col(|ui| {
+                                        ui.label((i + 1).to_string());
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(&pt.function);
+                                    });
+                                    row.col(|ui| {
+                                        let cal_fn = match pt.function.to_ascii_uppercase().as_str()
+                                        {
+                                            "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                            "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                            "OHM2W" => {
+                                                cal5700_instruments::CalFunction::Resistance2W
+                                            }
+                                            "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                            "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                            _ => cal5700_instruments::CalFunction::DcVolts,
+                                        };
+                                        let rng_lbl = if is_datron {
+                                            cal5700_instruments::units::human_datron_range_label(
+                                                cal_fn,
+                                                &pt.range_token,
+                                            )
+                                        } else {
+                                            cal5700_instruments::units::human_calibrator_range_label(
+                                                &pt.range_token,
+                                            )
+                                        };
+                                        ui.monospace(rng_lbl);
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(
+                                            cal5700_instruments::units::format_trimmed_value(
+                                                pt.value, 8,
+                                            ),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(
+                                            cal5700_instruments::units::display_unit_symbol(
+                                                &pt.unit,
+                                            ),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!("{:.1}", pt.freq_hz));
+                                    });
+                                });
+                            });
+                    }
+                });
+            });
+    }
+
+    /// Workspace 5: `5. Adjustments` (strict password-unlocked NVM write procedures, `#4` & `#8`).
+    pub fn show_adjustments(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if !app.phase_status.3 && !app.config.operation_mode.writes_nvm() {
+            app.apply_operation_mode(app.selected_adjustment_mode);
+        }
+        let is_datron =
+            app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
+
+        egui::ScrollArea::vertical()
+            .id_salt("adjustments_workspace_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Instrument Adjustments (NVM Write Procedures)")
+                        .size(28.0)
+                        .strong(),
+                );
+                ui.label(
+                    RichText::new(
+                        "Non-volatile calibration constant adjustments require explicit password authorization and an up-to-date backup in '8. Service & Backups'.",
+                    )
+                    .color(pal.text_secondary),
+                );
+                ui.add_space(10.0);
+
+                // 1. Strict Password-Only Adjustment Lock Banner (#8)
+                let unlocked = app.config.adjustments_unlocked;
+                let banner_bg = if unlocked {
+                    if pal.is_dark {
+                        Color32::from_rgb(69, 18, 24)
+                    } else {
+                        Color32::from_rgb(254, 226, 226)
+                    }
+                } else if pal.is_dark {
+                    Color32::from_rgb(48, 34, 14)
+                } else {
+                    Color32::from_rgb(254, 243, 199)
+                };
+                let banner_border = if unlocked { pal.hv_danger } else { pal.weak };
+                Frame::NONE
+                    .fill(banner_bg)
+                    .stroke(Stroke::new(1.5_f32, banner_border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if unlocked {
                                 draw_pill(
                                     ui,
-                                    &format!(
-                                        "Last Completed: {} {} ({:+.2} ppm • {:?})",
-                                        last.human_function_name(),
-                                        last.clean_test_point(false),
-                                        last.post_stats
-                                            .as_ref()
-                                            .unwrap_or(&last.pre_stats)
-                                            .mean_ppm,
-                                        last.effective_grade()
-                                    ),
+                                    "ADJUSTMENTS UNLOCKED",
                                     Color32::WHITE,
-                                    pal.grade_color(last.effective_grade()),
+                                    pal.hv_danger,
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Non-volatile EEPROM / CAL RAM adjustment execution is armed for this session.",
+                                    )
+                                    .strong()
+                                    .color(pal.hv_danger),
+                                );
+                                if ui.button("Lock Adjustments").clicked() {
+                                    app.config.adjustments_unlocked = false;
+                                    app.adj_password_input.clear();
+                                    app.adj_password_error = None;
+                                }
+                            } else {
+                                draw_pill(ui, "ADJUSTMENTS LOCKED", Color32::WHITE, pal.weak);
+                                ui.label(
+                                    RichText::new("Adjustment Unlock Password:")
+                                        .size(13.5)
+                                        .strong(),
+                                );
+                                let pw_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut app.adj_password_input)
+                                        .hint_text("Enter unlock password")
+                                        .desired_width(195.0)
+                                        .password(true),
+                                );
+                                let submit_pw = ui.button("Unlock Adjustments").clicked()
+                                    || (pw_resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                if submit_pw {
+                                    if app.adj_password_input
+                                        == cal5700_core::ADJUSTMENT_UNLOCK_PASSWORD
+                                    {
+                                        app.config.adjustments_unlocked = true;
+                                        app.adj_password_input.clear();
+                                        app.adj_password_error = None;
+                                    } else {
+                                        app.adj_password_error =
+                                            Some("Incorrect adjustment unlock password.".into());
+                                    }
+                                }
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .button(
+                                            RichText::new("Go to 8. Service & Backups  ->")
+                                                .strong()
+                                                .color(pal.accent_fg()),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.active_workspace = WorkspaceTab::Vault;
+                                    }
+                                },
+                            );
+                        });
+                        if let Some(ref err_msg) = app.adj_password_error {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(err_msg).size(12.5).strong().color(pal.bad));
+                        }
+                    });
+
+                ui.add_space(10.0);
+
+                // 2. Adjustment Procedure Selector (3 NVM-Writing Modes)
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(if app.config.adjustments_unlocked {
+                            "ADJUSTMENT PROCEDURE • writes non-volatile memory"
+                        } else {
+                            "ADJUSTMENT PROCEDURE • preview (unlock password above to arm execution)"
+                        })
+                        .size(13.0)
+                        .strong()
+                        .color(pal.weak),
+                    );
+                    ui.add_space(4.0);
+                    ui.columns(3, |cols| {
+                        for (idx, mode) in [
+                            OperationMode::ArtifactAdjustment57xx,
+                            OperationMode::FullRangeAdjustment57xx,
+                            OperationMode::ArtifactAdjustment3458A,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let selected = app.config.operation_mode == mode;
+                            if Self::show_mode_card(&mut cols[idx], pal, selected, mode, is_datron)
+                            {
+                                app.apply_operation_mode(mode);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(Self::mode_summary_for(app.config.operation_mode, is_datron))
+                            .size(12.5)
+                            .color(pal.text_secondary),
+                    );
+                    ui.add_space(8.0);
+                    Self::show_write_readiness(app, ui, pal, is_datron);
+                });
+
+                ui.add_space(10.0);
+
+                // 3. Adjustment Run Control Bar (Start enabled ONLY when unlocked!)
+                Self::show_run_control_card(app, ui, pal, is_datron, true, false);
+
+                ui.add_space(12.0);
+
+                // 4. Certified Artifact Values, 5730A Passcode & Mode-Specific Adjustment Parameters
+                ui.add_enabled_ui(app.config.adjustments_unlocked, |ui| {
+                    let cols_n = if ui.available_width() >= 1350.0 { 2 } else { 1 };
+                    ui.columns(cols_n, |cols| {
+                        // Left Card: Certified 57xx Artifacts & 5730A Security Passcode
+                        card_frame(pal).show(&mut cols[0], |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Certified External Standards & Security Passcodes")
+                                    .size(16.0)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Enter exact certified values from your Fluke 732B (10 V DC) and 742A (10 kΩ / 1 Ω) calibration reports.",
+                                )
+                                .size(12.2)
+                                .color(pal.text_muted),
+                            );
+                            ui.add_space(8.0);
+
+                            egui::Grid::new("adj_artifacts_57xx_grid")
+                                .num_columns(4)
+                                .spacing([12.0, 8.0])
+                                .show(ui, |ui| {
+                                    ui.label("732B +10 V:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut app.config.artifact_10v_pos)
+                                            .speed(1e-6)
+                                            .fixed_decimals(7)
+                                            .suffix(" V"),
+                                    );
+                                    ui.label("732B -10 V:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut app.config.artifact_10v_neg)
+                                            .speed(1e-6)
+                                            .fixed_decimals(7)
+                                            .suffix(" V"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("742A 10 kΩ:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut app.config.artifact_10k_ohm)
+                                            .speed(1e-3)
+                                            .fixed_decimals(4)
+                                            .suffix(" Ω"),
+                                    );
+                                    ui.label("742A 1 Ω:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut app.config.artifact_1_ohm)
+                                            .speed(1e-6)
+                                            .fixed_decimals(6)
+                                            .suffix(" Ω"),
+                                    );
+                                    ui.end_row();
+                                });
+
+                            if !is_datron {
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("5730A CAL_SECURE Passcode:").strong(),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut app.config.cal_secure_5730a_passcode,
+                                        )
+                                        .hint_text("Unit passcode for CAL_SECURE OFF (5730A)")
+                                        .desired_width(220.0)
+                                        .password(true),
+                                    );
+                                });
+                            }
+
+                            if app.config.operation_mode == OperationMode::FullRangeAdjustment57xx {
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Range-Adjustment Function Scope").strong(),
+                                );
+                                Self::show_function_checkboxes(app, ui, pal, is_datron);
+                                ui.add_space(6.0);
+                                ui.checkbox(
+                                    &mut app.config.perform_adjustment,
+                                    if is_datron {
+                                        "Execute Datron Section 8 Autocalibration (W1= / C0=)"
+                                    } else {
+                                        "Store adjusted range constants to EEPROM (CAL_RNG STORE)"
+                                    },
+                                );
+                                let hv_col = if app.config.allow_hv_above_100v {
+                                    pal.hv_danger
+                                } else {
+                                    pal.text_secondary
+                                };
+                                ui.checkbox(
+                                    &mut app.config.allow_hv_above_100v,
+                                    RichText::new(
+                                        "Unlock High-Voltage Output (> 100 V up to 1100 V)",
+                                    )
+                                    .strong()
+                                    .color(hv_col),
                                 );
                             }
                         });
 
-                            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
-                        Plot::new("seq_inline_live_plot")
-                            .height(145.0)
-                            .legend(Legend::default())
-                            .allow_scroll(false)
-                            .show(ui, |plot_ui| {
-                                crate::theme::draw_subtle_grid_marks(plot_ui);
-                                if !app.live_pre_samples.is_empty() {
-                                    let rej_pts: Vec<[f64; 2]> = app
-                                        .live_pre_samples
-                                        .iter()
-                                        .filter(|s| s.stage == SampleStage::Settling)
-                                        .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
-                                        .collect();
-                                    let pre_pts: Vec<[f64; 2]> = app
-                                        .live_pre_samples
-                                        .iter()
-                                        .filter(|s| s.stage != SampleStage::Settling)
-                                        .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
-                                        .collect();
-                                    let sp = app.live_pre_samples[0].spec_ppm;
-                                    if sp > 0.0 {
-                                        plot_ui.hline(
-                                            HLine::new(sp)
-                                                .style(LineStyle::Dashed { length: 6.0 })
-                                                .color(pal.bad)
-                                                .name("+UUT Spec"),
-                                        );
-                                        plot_ui.hline(
-                                            HLine::new(-sp)
-                                                .style(LineStyle::Dashed { length: 6.0 })
-                                                .color(pal.bad)
-                                                .name("-UUT Spec"),
-                                        );
-                                    }
-                                    if !rej_pts.is_empty() {
-                                        plot_ui.line(
-                                            Line::new(rej_pts.clone())
-                                                .style(LineStyle::Dashed { length: 4.0 })
-                                                .name("Rejected Settling")
-                                                .color(pal.text_muted),
-                                        );
-                                        plot_ui.points(
-                                            Points::new(rej_pts)
-                                                .radius(3.5_f32)
-                                                .color(pal.text_muted),
-                                        );
-                                    }
-                                    if !pre_pts.is_empty() {
-                                        plot_ui.line(
-                                            Line::new(pre_pts.clone())
-                                                .name("As-Found (ppm)")
-                                                .color(pal.pass),
-                                        );
-                                        plot_ui.points(
-                                            Points::new(pre_pts).radius(4.0_f32).color(pal.pass),
-                                        );
-                                    }
-                                }
-                                if !app.live_post_samples.is_empty() {
-                                    let post_pts: Vec<[f64; 2]> = app
-                                        .live_post_samples
-                                        .iter()
-                                        .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
-                                        .collect();
-                                    plot_ui.line(
-                                        Line::new(post_pts.clone())
-                                            .name("As-Left (ppm)")
-                                            .color(pal.good),
-                                    );
-                                    plot_ui.points(
-                                        Points::new(post_pts).radius(4.0_f32).color(pal.good),
-                                    );
-                                }
+                        // Right Card: HP 3458A Artifact Adjustment Setup
+                        card_frame(pal).show(&mut cols[cols_n - 1], |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("HP 3458A Artifact Adjustment Setup")
+                                    .size(16.0)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "HP 3458A Calibration Manual external standards: 4-wire zero short (CAL 0), 10 V DC reference, and 10 kΩ standard.",
+                                )
+                                .size(12.2)
+                                .color(pal.text_muted),
+                            );
+                            ui.add_space(8.0);
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.cal_zero_front,
+                                "Front Terminals 4-Wire Low-Thermal Short (TERM FRONT; CAL 0)",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.cal_zero_rear,
+                                "Rear Terminals 4-Wire Low-Thermal Short (TERM REAR; CAL 0)",
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.checkbox(
+                                    &mut app.config.artifact_3458a.cal_10v_enabled,
+                                    "10 V DC Standard (CAL <10V>):",
+                                );
+                                ui.add_enabled(
+                                    app.config.artifact_3458a.cal_10v_enabled,
+                                    egui::DragValue::new(&mut app.config.artifact_3458a.exact_10v)
+                                        .speed(1e-6)
+                                        .range(9.5..=10.5)
+                                        .fixed_decimals(7)
+                                        .suffix(" V"),
+                                );
                             });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(
+                                    &mut app.config.artifact_3458a.cal_10k_enabled,
+                                    "10 kΩ 4W Standard (CAL <10E3>):",
+                                );
+                                ui.add_enabled(
+                                    app.config.artifact_3458a.cal_10k_enabled,
+                                    egui::DragValue::new(
+                                        &mut app.config.artifact_3458a.exact_10k_ohm,
+                                    )
+                                    .speed(1e-3)
+                                    .range(9500.0..=10500.0)
+                                    .fixed_decimals(4)
+                                    .suffix(" Ω"),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.run_acal_all_after,
+                                "Run ACAL ALL after external artifact steps (~12 min on hardware)",
+                            );
+                            egui::Grid::new("adj_3458a_sec_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label("3458A Security Code:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut app.config.artifact_3458a.security_code,
+                                        )
+                                        .hint_text("3458 (blank if unsecured)")
+                                        .desired_width(140.0)
+                                        .password(true),
+                                    );
+                                    ui.end_row();
+                                    ui.label("Optional CALSTR Stamp:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut app.config.artifact_3458a.calstr_stamp,
+                                        )
+                                        .hint_text("e.g. 2026-12-11 732B/742A")
+                                        .desired_width(210.0),
+                                    );
+                                    ui.end_row();
+                                });
+                        });
                     });
-                    });
-                }
+                });
+
+                Self::show_inline_live_sample_strip(app, ui, pal);
             });
     }
 }

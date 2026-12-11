@@ -242,46 +242,101 @@ pub fn human_datron_range_label(func: CalFunction, r_code: &str) -> String {
     }
 }
 
-pub fn human_calibrator_range_label(token: &str) -> String {
-    let up = token.to_uppercase();
-    if up.starts_with("R") && up.len() == 2 {
-        return up;
+/// Maps any Fluke 5700A/5720A/5730A (+ 5725A/5205A/5215A/5220A/Wideband) or Datron 4708/4808
+/// range token into clean human-readable metrology notation while preserving already-formatted labels.
+pub fn human_calibrator_range_label(range_token: &str) -> String {
+    let trimmed = range_token.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return String::new();
     }
-    let res = match up.as_str() {
-        "DC220MV" | "AC220MV" => "220 mV",
-        "DC2_2V" | "AC2_2V" => "2.2 V",
+    let up = trimmed.to_ascii_uppercase();
+    let mapped = match up.as_str() {
+        // Fluke DCV
+        "DC220MV" => "220 mV",
+        "DC2_2V" | "DC2.2V" => "2.2 V",
         "DC11V" => "11 V",
-        "DC22V" | "AC22V" => "22 V",
-        "DC220V" | "AC220V" => "220 V",
-        "DC1100V" | "AC1100V" => "1100 V",
-        "AC2_2MV" => "2.2 mV",
+        "DC22V" => "22 V",
+        "DC220V" => "220 V",
+        "DC1100V" => "1100 V",
+        "DC5725V" => "1100 V (5725A)",
+        "DC5205V" => "1100 V (5205A)",
+        "DC5215V" => "1100 V (5215A)",
+        // Fluke ACV
+        "AC2_2MV" | "AC2.2MV" => "2.2 mV",
         "AC22MV" => "22 mV",
-        "DC220UA" | "AC220UA" => "220 µA",
-        "DC2_2MA" | "AC2_2MA" => "2.2 mA",
-        "DC22MA" | "AC22MA" => "22 mA",
-        "DC220MA" | "AC220MA" => "220 mA",
-        "DC2_2A" | "AC2_2A" => "2.2 A",
-        "OHM0" => "0 Ω",
+        "AC220MV" => "220 mV",
+        "AC2_2V" | "AC2.2V" => "2.2 V",
+        "AC22V" => "22 V",
+        "AC220V" => "220 V",
+        "AC1100V" => "1100 V",
+        "AC5725V" => "1100 V (5725A)",
+        "AC5205V" => "1100 V (5205A)",
+        "AC5215V" => "1100 V (5215A)",
+        // Fluke Resistance
+        "OHM0" | "OHMSHORT" => "0 Ω",
         "OHM1" => "1 Ω",
-        "OHM1_9" => "1.9 Ω",
+        "OHM1_9" | "OHM1.9" => "1.9 Ω",
         "OHM10" => "10 Ω",
         "OHM19" => "19 Ω",
         "OHM100" => "100 Ω",
         "OHM190" => "190 Ω",
         "OHM1K" => "1 kΩ",
-        "OHM1_9K" => "1.9 kΩ",
+        "OHM1_9K" | "OHM1.9K" => "1.9 kΩ",
         "OHM10K" => "10 kΩ",
         "OHM19K" => "19 kΩ",
         "OHM100K" => "100 kΩ",
         "OHM190K" => "190 kΩ",
         "OHM1M" => "1 MΩ",
-        "OHM1_9M" => "1.9 MΩ",
+        "OHM1_9M" | "OHM1.9M" => "1.9 MΩ",
         "OHM10M" => "10 MΩ",
         "OHM19M" => "19 MΩ",
         "OHM100M" => "100 MΩ",
-        _ => return up,
+        // Fluke DCI & ACI
+        "DC220UA" | "AC220UA" => "220 µA",
+        "DC2_2MA" | "DC2.2MA" | "AC2_2MA" | "AC2.2MA" => "2.2 mA",
+        "DC22MA" | "AC22MA" => "22 mA",
+        "DC220MA" | "AC220MA" => "220 mA",
+        "DC2_2A" | "DC2.2A" | "AC2_2A" | "AC2.2A" => "2.2 A",
+        "DC5725A" | "AC5725A" | "DC11A" | "AC11A" => "11 A (5725A)",
+        "DC5220A" | "AC5220A" => "20 A (5220A)",
+        // Fluke Wideband AC
+        "WB1_1MV" | "WB1.1MV" => "1.1 mV",
+        "WB3_3MV" | "WB3.3MV" => "3.3 mV",
+        "WB11MV" => "11 mV",
+        "WB33MV" => "33 mV",
+        "WB110MV" => "110 mV",
+        "WB330MV" => "330 mV",
+        "WB1_1V" | "WB1.1V" => "1.1 V",
+        "WB3_5V" | "WB3.5V" => "3.5 V",
+        "WB7V" => "7 V",
+        // Datron decade & function-qualified tokens
+        "DC100UV" | "AC100UV" | "F0R1" | "F0_R1" => "100 µV",
+        "DC1MV" | "AC1MV" | "F0R2" | "F0_R2" | "F1R2" | "F1_R2" => "1 mV",
+        "DC10MV" | "AC10MV" | "F0R3" | "F0_R3" | "F1R3" | "F1_R3" => "10 mV",
+        "DC100MV" | "AC100MV" | "F0R4" | "F0_R4" | "F1R4" | "F1_R4" => "100 mV",
+        "DC1V" | "AC1V" | "F0R5" | "F0_R5" | "F1R5" | "F1_R5" => "1 V",
+        "DC10V" | "AC10V" | "F0R6" | "F0_R6" | "F1R6" | "F1_R6" => "10 V",
+        "DC100V" | "AC100V" | "F0R7" | "F0_R7" | "F1R7" | "F1_R7" => "100 V",
+        "DC1000V" | "AC1000V" | "F0R8" | "F0_R8" | "F1R8" | "F1_R8" => "1000 V",
+        "DC100UA" | "AC100UA" | "F2R1" | "F2_R1" | "F3R1" | "F3_R1" => "100 µA",
+        "DC1MA" | "AC1MA" | "F2R2" | "F2_R2" | "F3R2" | "F3_R2" => "1 mA",
+        "DC10MA" | "AC10MA" | "F2R3" | "F2_R3" | "F3R3" | "F3_R3" => "10 mA",
+        "DC100MA" | "AC100MA" | "F2R4" | "F2_R4" | "F3R4" | "F3_R4" => "100 mA",
+        "DC1A" | "AC1A" | "F2R5" | "F2_R5" | "F3R5" | "F3_R5" => "1 A",
+        "DC10A" | "AC10A" | "F2R6" | "F2_R6" | "F3R6" | "F3_R6" => "10 A",
+        "F4R2" | "F4_R2" => "10 Ω",
+        "F4R3" | "F4_R3" => "100 Ω",
+        "F4R4" | "F4_R4" => "1 kΩ",
+        "F4R5" | "F4_R5" => "10 kΩ",
+        "F4R6" | "F4_R6" => "100 kΩ",
+        "F4R7" | "F4_R7" => "1 MΩ",
+        "F4R8" | "F4_R8" => "10 MΩ",
+        "F4R9" | "F4_R9" => "100 MΩ",
+        "R0" => "Auto",
+        "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7" | "R8" | "R9" => return up,
+        _ => return trimmed.to_string(),
     };
-    res.to_string()
+    mapped.to_string()
 }
 
 pub fn format_trimmed_value(val: f64, max_decimals: usize) -> String {
@@ -372,5 +427,30 @@ mod truncate_tests {
             199_999_990.0
         );
         assert!(truncate_to_source_digits(f64::NAN, 10.0, 6.5).is_nan());
+    }
+
+    #[test]
+    fn test_human_calibrator_range_label_fluke_wb_5725a_and_datron() {
+        assert_eq!(human_calibrator_range_label("DC220MV"), "220 mV");
+        assert_eq!(human_calibrator_range_label("DC2_2V"), "2.2 V");
+        assert_eq!(human_calibrator_range_label("DC2.2V"), "2.2 V");
+        assert_eq!(human_calibrator_range_label("DC11V"), "11 V");
+        assert_eq!(human_calibrator_range_label("AC2.2MV"), "2.2 mV");
+        assert_eq!(human_calibrator_range_label("OHMSHORT"), "0 Ω");
+        assert_eq!(human_calibrator_range_label("OHM1.9K"), "1.9 kΩ");
+        assert_eq!(human_calibrator_range_label("OHM100M"), "100 MΩ");
+        assert_eq!(human_calibrator_range_label("DC220UA"), "220 µA");
+        assert_eq!(human_calibrator_range_label("AC2.2MA"), "2.2 mA");
+        assert_eq!(human_calibrator_range_label("DC5725A"), "11 A (5725A)");
+        assert_eq!(human_calibrator_range_label("AC11A"), "11 A (5725A)");
+        assert_eq!(human_calibrator_range_label("WB1_1MV"), "1.1 mV");
+        assert_eq!(human_calibrator_range_label("WB3_5V"), "3.5 V");
+        assert_eq!(human_calibrator_range_label("F0R6"), "10 V");
+        assert_eq!(human_calibrator_range_label("F4R5"), "10 kΩ");
+        // Already-formatted labels must preserve mixed case & symbols (`mV`, `kΩ`, `µA`)
+        assert_eq!(
+            human_calibrator_range_label("DCV 220 mV (+FS)"),
+            "DCV 220 mV (+FS)"
+        );
     }
 }
