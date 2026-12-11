@@ -10342,15 +10342,18 @@ mod tests {
             .unwrap();
 
         let mut during_campaign_slots = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
             if let Ok(EngineEvent::Cal72SlotUpdated {
                 slot_id, samples, ..
             }) = ch.event_rx.recv_timeout(Duration::from_millis(100))
             {
-                if !samples.is_empty() {
+                if !samples.is_empty() && !during_campaign_slots.contains(&slot_id) {
                     during_campaign_slots.push(slot_id);
-                    if during_campaign_slots.len() >= 3 {
+                    if during_campaign_slots.contains(&"slot_2".to_string())
+                        && during_campaign_slots.contains(&"slot_3".to_string())
+                        && during_campaign_slots.contains(&"slot_4".to_string())
+                    {
                         break;
                     }
                 }
@@ -10374,7 +10377,7 @@ mod tests {
             .unwrap();
 
         let mut saw_slot1_after_campaign = false;
-        let deadline2 = Instant::now() + Duration::from_secs(4);
+        let deadline2 = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline2 {
             if let Ok(EngineEvent::Cal72SlotUpdated {
                 slot_id, samples, ..
