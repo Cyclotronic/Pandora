@@ -33,7 +33,7 @@ jobs:
             artifact_name: pandora-linux-amd64
             ext: ""
             platform_suffix: linux-amd64
-          - os: macos-14
+          - os: macos-latest
             artifact_name: pandora-macos-arm64
             ext: ""
             platform_suffix: macos-arm64
