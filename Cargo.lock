@@ -267,7 +267,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cal5700-core"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "cal5700-instruments",
  "cal5700-transport",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "cal5700-gui"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "cal5700-core",
  "cal5700-instruments",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "cal5700-instruments"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "cal5700-transport",
  "chrono",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "cal5700-transport"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "chrono",
  "crossbeam-channel",

@@ -3,7 +3,7 @@
 //! own saved presets and last-session preferences locally (gitignored).
 
 use crate::app::EndpointFormState;
-use crate::theme::ThemeMode;
+use crate::theme::{DisplayTheme, ThemeMode};
 use crate::AppFlavor;
 use cal5700_core::manual_specs::{CalInterval, Meter3458ARefTier};
 use cal5700_core::{
@@ -101,6 +101,8 @@ pub struct SavedWorkflowPreset {
 pub struct LastSessionSnapshot {
     #[serde(default = "default_dark_theme")]
     pub dark_theme: bool,
+    #[serde(default)]
+    pub display_theme: DisplayTheme,
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f32,
     #[serde(default)]

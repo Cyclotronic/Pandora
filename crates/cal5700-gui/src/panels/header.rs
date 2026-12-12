@@ -8,7 +8,7 @@
 
 use crate::app::Cal5700App;
 use crate::formatting::{format_frequency, format_metrology_reading, format_setpoint};
-use crate::theme::{draw_pill, Palette, ThemeMode};
+use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode, VfdPalette};
 use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::AppFlavor;
 use cal5700_core::{model_display_str, EngineCommand, ExternalLogFormat};
@@ -253,6 +253,21 @@ impl HeaderPanel {
                         app.persist_local_state();
                         ui.close_menu();
                     }
+                    if app.flavor.is_calibrator_suite() {
+                        ui.menu_button("Instrument Display Theme ->", |ui| {
+                            ui.set_min_width(290.0);
+                            for dt in DisplayTheme::ALL {
+                                if ui
+                                    .selectable_label(app.display_theme == dt, dt.menu_label())
+                                    .clicked()
+                                {
+                                    app.display_theme = dt;
+                                    app.persist_local_state();
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    }
                     ui.separator();
                     if ui
                         .button(
@@ -425,80 +440,97 @@ impl HeaderPanel {
                 app.open_wiring_help_guide(&ctx, "#overview");
             }
 
-            // Inline Top-Bar Passive Run / Service / Pause Status Pill (#14: passive indicator, never a clickable Resume button)
-            if app.campaign_paused {
-                draw_pill(
-                    ui,
-                    "⏸ PAUSED",
-                    if pal.is_dark {
-                        Color32::from_rgb(254, 243, 199)
-                    } else {
-                        Color32::from_rgb(120, 53, 15)
-                    },
-                    if pal.is_dark {
-                        Color32::from_rgb(92, 45, 12)
-                    } else {
-                        Color32::from_rgb(254, 243, 199)
-                    },
-                );
-            } else if let Some((ref op_lbl, el_s, est_s)) = app.service_op_progress {
-                let pill_txt = format!("⏺ {} ({}s / ~{}s)", Self::truncate_bar_text(op_lbl, 34), el_s, est_s);
-                draw_pill(
-                    ui,
-                    &pill_txt,
-                    Color32::WHITE,
-                    if pal.is_dark {
-                        Color32::from_rgb(14, 116, 144)
-                    } else {
-                        Color32::from_rgb(3, 105, 161)
-                    },
-                );
-            } else if app.phase_status.3 {
-                let mut run_txt = Self::truncate_bar_text(&app.phase_status.1, 38);
-                if let Some((_, rem, _)) = app.settling_countdown {
-                    run_txt.push_str(&format!(" ({rem:.0}s)"));
-                }
-                draw_pill(
-                    ui,
-                    &format!("⏺ {run_txt}"),
-                    if pal.is_dark {
-                        Color32::from_rgb(209, 250, 229)
-                    } else {
-                        Color32::from_rgb(6, 78, 59)
-                    },
-                    if pal.is_dark {
-                        Color32::from_rgb(12, 58, 38)
-                    } else {
-                        Color32::from_rgb(209, 250, 229)
-                    },
-                );
-            } else if app.cal72_active {
-                let c72_txt = format!(
-                    "⏺ {}",
-                    Self::truncate_bar_text(&app.cal72_status_text, 36)
-                );
-                draw_pill(
-                    ui,
-                    &c72_txt,
-                    if pal.is_dark {
-                        Color32::from_rgb(209, 250, 229)
-                    } else {
-                        Color32::from_rgb(6, 78, 59)
-                    },
-                    if pal.is_dark {
-                        Color32::from_rgb(12, 58, 38)
-                    } else {
-                        Color32::from_rgb(209, 250, 229)
-                    },
-                );
-            }
-            // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
+            // Decide single-row vs two-row top bar BEFORE drawing any dynamic status pill so
+            // Idle <-> Running <-> Paused <-> Settling transitions NEVER wrap/unwrap the top bar!
             let right_cluster_w = if app.flavor == AppFlavor::Study3458a {
                 680.0
             } else {
-                455.0
+                540.0
             };
-            if ui.available_size_before_wrap().x < right_cluster_w {
+            let avail_after_menus = ui.available_size_before_wrap().x;
+            let wrap_right_cluster = avail_after_menus < right_cluster_w;
+            let max_pill_chars = if wrap_right_cluster {
+                38usize
+            } else {
+                (((avail_after_menus - right_cluster_w - 30.0).max(0.0)) / 7.2) as usize
+            };
+
+            // Inline Top-Bar Passive Run / Service / Pause Status Pill (#14: passive indicator, never a clickable Resume button)
+            if max_pill_chars >= 10 {
+                if app.campaign_paused {
+                    draw_pill(
+                        ui,
+                        "⏸ PAUSED",
+                        if pal.is_dark {
+                            Color32::from_rgb(254, 243, 199)
+                        } else {
+                            Color32::from_rgb(120, 53, 15)
+                        },
+                        if pal.is_dark {
+                            Color32::from_rgb(92, 45, 12)
+                        } else {
+                            Color32::from_rgb(254, 243, 199)
+                        },
+                    );
+                } else if let Some((ref op_lbl, el_s, est_s)) = app.service_op_progress {
+                    let raw_txt = format!("{op_lbl} ({el_s}s / ~{est_s}s)");
+                    let pill_txt = format!(
+                        "⏺ {}",
+                        Self::truncate_bar_text(&raw_txt, max_pill_chars)
+                    );
+                    draw_pill(
+                        ui,
+                        &pill_txt,
+                        Color32::WHITE,
+                        if pal.is_dark {
+                            Color32::from_rgb(14, 116, 144)
+                        } else {
+                            Color32::from_rgb(3, 105, 161)
+                        },
+                    );
+                } else if app.phase_status.3 {
+                    let mut raw_txt = app.phase_status.1.clone();
+                    if let Some((_, rem, _)) = app.settling_countdown {
+                        raw_txt.push_str(&format!(" ({rem:.0}s)"));
+                    }
+                    let run_txt = Self::truncate_bar_text(&raw_txt, max_pill_chars);
+                    draw_pill(
+                        ui,
+                        &format!("⏺ {run_txt}"),
+                        if pal.is_dark {
+                            Color32::from_rgb(209, 250, 229)
+                        } else {
+                            Color32::from_rgb(6, 78, 59)
+                        },
+                        if pal.is_dark {
+                            Color32::from_rgb(12, 58, 38)
+                        } else {
+                            Color32::from_rgb(209, 250, 229)
+                        },
+                    );
+                } else if app.cal72_active && app.flavor == AppFlavor::Study3458a {
+                    let c72_txt = format!(
+                        "⏺ {}",
+                        Self::truncate_bar_text(&app.cal72_status_text, max_pill_chars)
+                    );
+                    draw_pill(
+                        ui,
+                        &c72_txt,
+                        if pal.is_dark {
+                            Color32::from_rgb(209, 250, 229)
+                        } else {
+                            Color32::from_rgb(6, 78, 59)
+                        },
+                        if pal.is_dark {
+                            Color32::from_rgb(12, 58, 38)
+                        } else {
+                            Color32::from_rgb(209, 250, 229)
+                        },
+                    );
+                }
+            }
+            // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
+            if wrap_right_cluster {
                 ui.end_row();
             }
             let row = egui::vec2(
@@ -551,6 +583,35 @@ impl HeaderPanel {
                     };
                     app.style_dirty = true;
                     app.persist_local_state();
+                }
+
+                if app.flavor.is_calibrator_suite() {
+                    ui.menu_button(
+                        RichText::new(format!("{} v", app.display_theme.short_label()))
+                            .size(12.0)
+                            .strong()
+                            .color(top_fg),
+                        |ui| {
+                            *ui.style_mut() = base_style.clone();
+                            ui.set_min_width(300.0);
+                            ui.label(
+                                RichText::new("Instrument Live Display Theme")
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                            );
+                            ui.separator();
+                            for dt in DisplayTheme::ALL {
+                                if ui
+                                    .selectable_label(app.display_theme == dt, dt.menu_label())
+                                    .clicked()
+                                {
+                                    app.display_theme = dt;
+                                    app.persist_local_state();
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
                 }
 
                 let fmt_lbl = if app.raw_scientific_readout {
@@ -811,45 +872,152 @@ impl HeaderPanel {
         }
     }
 
-    /// Renders the Fluke 5700/5720/5730A + HP 3458A / Fluke 5790A calibration readout bezels and Emergency Standby.
-    /// Statelessly sized to fit available width with 5 px margins/gaps, >= 12.0 pt fonts, and zero horizontal scrollbar.
+    fn draw_vfd_annunciator_row(
+        ui: &mut egui::Ui,
+        vfd: &VfdPalette,
+        total_w: f32,
+        tiles: &[(&str, String, bool)],
+    ) {
+        let n = tiles.len().max(1) as f32;
+        let gap = 4.0_f32;
+        let tile_w = ((total_w - gap * (n - 1.0)) / n).floor().max(48.0);
+        let tile_h = 28.0_f32;
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(total_w, tile_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (lbl, val, lit) in tiles {
+                    let (bg, stroke_col, val_col) = if *lit {
+                        (
+                            vfd.tile_active_bg,
+                            vfd.tile_active_stroke,
+                            vfd.tile_active_fg,
+                        )
+                    } else {
+                        (vfd.tile_bg, vfd.tile_stroke, vfd.title_fg)
+                    };
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(tile_w, tile_h), egui::Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    painter.rect(
+                        rect,
+                        CornerRadius::same(4),
+                        bg,
+                        Stroke::new(1.0_f32, stroke_col),
+                        egui::epaint::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        egui::pos2(rect.left() + 6.0, rect.top() + 3.0),
+                        egui::Align2::LEFT_TOP,
+                        *lbl,
+                        egui::FontId::proportional(9.5),
+                        vfd.label_muted,
+                    );
+                    painter.text(
+                        egui::pos2(rect.left() + 6.0, rect.bottom() - 3.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        val,
+                        egui::FontId::monospace(11.6),
+                        val_col,
+                    );
+                }
+            },
+        );
+    }
+
+    fn draw_vfd_aux_kv(
+        ui: &mut egui::Ui,
+        vfd: &VfdPalette,
+        key: &str,
+        val: &str,
+        val_col: Color32,
+    ) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_sized(
+                [56.0, 16.0],
+                egui::Label::new(
+                    RichText::new(key)
+                        .size(10.5)
+                        .strong()
+                        .color(vfd.label_muted),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(val)
+                        .monospace()
+                        .size(12.8)
+                        .strong()
+                        .color(val_col),
+                )
+                .truncate(),
+            );
+        });
+    }
+
+    /// Renders full-width dual VFD/LCD instrument displays (Source Calibrator + Reference Multimeter)
+    /// with recessed smoked-glass primary readouts, split calibration-procedure auxiliary panes, and
+    /// separated illuminated annunciator tiles. Pure stateless sizing guarantees 0.00 px layout drift.
     pub fn show_calibration_deck(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let vfd = app.display_theme.vfd_palette(pal);
         let total_w = ui.available_width();
-        let gap = 5.0_f32;
-        let tight = total_w < 1100.0;
-        let ctrl_w = if tight { 188.0_f32 } else { 220.0_f32 };
-        let cards_avail = (total_w - ctrl_w - gap * 2.0).max(360.0);
-        let inst_w = (cards_avail * 0.5).floor();
-        // Pure stateless equal height for BOTH instrument bezels (never stacked, never fed back!).
-        let deck_h = 136.0_f32;
-        // Frame overhead = inner_margin(Margin::symmetric(12, 8)) + stroke(1.2) = 26.4 px W, 18.4 px H
-        let inner_w = (inst_w - 26.4_f32).max(160.0);
-        let inner_min_h = deck_h - 18.4_f32;
+        let gap = 6.0_f32;
+        let inst_w = ((total_w - gap).max(360.0) * 0.5).floor();
+        let deck_h = 162.0_f32;
+        // Frame overhead = inner_margin(Margin::symmetric(12, 8)) + stroke(1.3) = 26.6 px W, 18.6 px H
+        let inner_w = (inst_w - 26.6_f32).max(160.0);
+        let inner_min_h = deck_h - 18.6_f32;
+        let glass_h = 80.0_f32;
+        let primary_digit_sz = if inst_w >= 620.0 {
+            28.5_f32
+        } else if inst_w >= 500.0 {
+            24.5_f32
+        } else {
+            20.5_f32
+        };
 
         let cal_tag = app.config.user_tags.calibrator.trim().to_string();
         let m3458a_tag = app.config.user_tags.meter_3458a.trim().to_string();
         let m5790a_tag = app.config.user_tags.meter_5790a.trim().to_string();
+        let active_proc_step = app
+            .phase_status
+            .3
+            .then(|| Self::truncate_bar_text(&app.phase_status.1, 34));
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
 
-            // 1. Source Instrument Card — Fluke 5700 / 5720 / 5730A or Datron 4708 / 4808
+            // =========================================================================
+            // 1. Source Calibrator VFD Bezel (Fluke 5700/5720/5730A or Datron 4708/4808)
+            // =========================================================================
             ui.allocate_ui_with_layout(
                 egui::vec2(inst_w, deck_h),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
                     ui.set_max_width(inst_w);
                     Frame::NONE
-                        .fill(pal.readout_bg)
-                        .stroke(Stroke::new(1.2_f32, pal.border_strong))
+                        .fill(vfd.bezel_bg)
+                        .stroke(Stroke::new(1.3_f32, vfd.bezel_stroke))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_min_size(egui::vec2(inner_w, inner_min_h));
                             ui.set_max_size(egui::vec2(inner_w, inner_min_h));
+                            ui.spacing_mut().item_spacing.y = 5.0;
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
 
                             if let Some(cs) = &app.calibrator_state {
+                                let is_datron = cs.serial.starts_with("Datron")
+                                    || matches!(
+                                        cs.model,
+                                        cal5700_core::CalibratorModel::Datron4808
+                                            | cal5700_core::CalibratorModel::Datron4708
+                                    )
+                                    || app.flavor == AppFlavor::Datron4708;
                                 let is_unknown = matches!(
                                     cs.state_certainty,
                                     cal5700_instruments::HardwareStateCertainty::Unknown { .. }
@@ -859,6 +1027,7 @@ impl HeaderPanel {
                                     cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
                                 );
 
+                                // Band 1: Modelplate & Hardware State Lamp
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(inner_w, 22.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -868,7 +1037,7 @@ impl HeaderPanel {
                                         } else if is_local_unpolled {
                                             draw_pill(
                                                 ui,
-                                                "LOCAL (UNPOLLED)",
+                                                "LOCAL (GTL)",
                                                 Color32::from_rgb(20, 20, 20),
                                                 pal.weak,
                                             );
@@ -900,14 +1069,7 @@ impl HeaderPanel {
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                ui.style_mut().wrap_mode =
-                                                    Some(egui::TextWrapMode::Truncate);
-                                                let cal_hdr_lbl = if cs.serial.starts_with("Datron")
-                                                    || matches!(
-                                                        cs.model,
-                                                        cal5700_core::CalibratorModel::Datron4808
-                                                            | cal5700_core::CalibratorModel::Datron4708
-                                                    ) {
+                                                let cal_hdr_lbl = if is_datron {
                                                     format!(
                                                         "{}  •  FW {}",
                                                         model_display_str(cs.model),
@@ -915,7 +1077,7 @@ impl HeaderPanel {
                                                     )
                                                 } else {
                                                     format!(
-                                                        "{}  •  SN {}  ({})",
+                                                        "{}  •  SN {}  (FW {})",
                                                         model_display_str(cs.model),
                                                         cs.serial,
                                                         cs.firmware
@@ -923,183 +1085,338 @@ impl HeaderPanel {
                                                 };
                                                 ui.label(
                                                     RichText::new(cal_hdr_lbl)
-                                                        .size(12.5)
+                                                        .size(12.6)
                                                         .strong()
-                                                        .color(pal.text_secondary),
+                                                        .color(vfd.title_fg),
                                                 );
                                             },
                                         );
                                     },
                                 );
 
-                                if is_unknown {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("STATE UNKNOWN")
-                                            .monospace()
-                                            .size(20.0)
-                                            .strong()
-                                            .color(pal.bad),
-                                    );
-                                    let reason = match &cs.state_certainty {
-                                        cal5700_instruments::HardwareStateCertainty::Unknown {
-                                            reason,
-                                        } => reason.clone(),
-                                        _ => app
-                                            .calibrator_unknown_reason
-                                            .clone()
-                                            .unwrap_or_default(),
-                                    };
-                                    ui.label(
-                                        RichText::new(Self::format_unknown_prompt(&reason))
-                                            .size(12.8)
-                                            .color(pal.bad),
-                                    );
-                                } else if is_local_unpolled {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("LOCAL CONTROL — STATE UNKNOWN")
-                                            .monospace()
-                                            .size(20.0)
-                                            .strong()
-                                            .color(pal.weak),
-                                    );
-                                    ui.label(
-                                        RichText::new(
-                                            "Front panel unlocked (GTL) — Poll Bench to read active state",
-                                        )
-                                        .size(12.8)
-                                        .color(pal.weak),
-                                    );
-                                } else {
-                                    ui.add_space(4.0);
-                                    let card_avail_w = ui.available_width();
-                                    ui.horizontal(|ui| {
-                                        let left_resp = ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            let disp_u =
-                                                cal5700_instruments::units::display_unit_symbol(
-                                                    &cs.output_unit,
-                                                );
-                                            let val_txt = if app.raw_scientific_readout {
-                                                format_metrology_reading(
-                                                    cs.output_value,
-                                                    disp_u,
-                                                    8,
-                                                    true,
-                                                    true,
-                                                )
-                                            } else {
-                                                format_setpoint(cs.output_value, disp_u)
-                                            };
-                                            let digit_col = if cs.high_voltage_active {
-                                                pal.bad
-                                            } else {
-                                                pal.source_digits
-                                            };
+                                // Band 2: Recessed Smoked-Glass VFD Window
+                                Frame::NONE
+                                    .fill(vfd.glass_bg)
+                                    .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        let gw = (inner_w - 26.2_f32).max(120.0);
+                                        let gh = glass_h - 16.2_f32;
+                                        ui.set_min_size(egui::vec2(gw, gh));
+                                        ui.set_max_size(egui::vec2(gw, gh));
 
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(val_txt)
-                                                        .monospace()
-                                                        .size(20.5)
-                                                        .strong()
-                                                        .color(digit_col),
-                                                )
-                                                .wrap_mode(egui::TextWrapMode::Extend),
-                                            );
-                                            if !cs.output_unit.eq_ignore_ascii_case("OHM")
-                                                && !cs.output_unit.eq_ignore_ascii_case("Ω")
-                                            {
+                                        if is_unknown {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
                                                 ui.label(
-                                                    RichText::new(format_frequency(cs.frequency_hz))
-                                                        .size(12.5)
-                                                        .color(pal.text_secondary),
+                                                    RichText::new("STATE UNKNOWN")
+                                                        .monospace()
+                                                        .size(primary_digit_sz * 0.85)
+                                                        .strong()
+                                                        .color(pal.bad),
                                                 );
-                                            }
-                                        });
-
-                                        let left_w = left_resp.response.rect.width();
-                                        let center_gap =
-                                            ((card_avail_w * 0.42) - left_w).clamp(12.0, 72.0);
-                                        ui.add_space(center_gap);
-
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            ui.style_mut().wrap_mode =
-                                                Some(egui::TextWrapMode::Truncate);
-                                            let human_range =
-                                                cal5700_instruments::units::human_calibrator_range_label(
-                                                    &cs.active_range,
-                                                );
-                                            let range_lbl = if cs.range_locked {
-                                                RichText::new(format!(
-                                                    "Range: {} [LOCKED]",
-                                                    human_range
-                                                ))
-                                                .color(pal.good)
-                                            } else {
-                                                RichText::new(format!(
-                                                    "Range: {} [AUTO]",
-                                                    human_range
-                                                ))
-                                                .color(pal.weak)
-                                            };
-                                            ui.label(range_lbl.size(12.5));
-
-                                            let sense_lbl = if cs.ext_sense {
-                                                "4W Ext"
-                                            } else {
-                                                "2W Int"
-                                            };
-                                            let guard_lbl = if cs.ext_guard {
-                                                "Ext"
-                                            } else {
-                                                "Int"
-                                            };
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "Sense: {} • Guard: {}",
-                                                    sense_lbl, guard_lbl
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
-                                            );
-
-                                            let uncert_lbl = if let Some(u) = cs.live_uncert_ppm {
-                                                format!("±{:.2} ppm", u)
-                                            } else {
-                                                "UNKNOWN".to_string()
-                                            };
-                                            if cs.serial.starts_with("Datron")
-                                                || app.flavor == AppFlavor::Datron4708
-                                            {
-                                                let w_lbl = match cs.cal_switch_enabled {
-                                                    Some(true) => "W1 (Cal)",
-                                                    Some(false) => "W0 (Run)",
-                                                    None => "UNKNOWN",
+                                                let reason = match &cs.state_certainty {
+                                                    cal5700_instruments::HardwareStateCertainty::Unknown {
+                                                        reason,
+                                                    } => reason.clone(),
+                                                    _ => app
+                                                        .calibrator_unknown_reason
+                                                        .clone()
+                                                        .unwrap_or_default(),
                                                 };
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Uncert: {} • {}",
-                                                        uncert_lbl, w_lbl
-                                                    ))
-                                                    .size(12.5)
-                                                    .color(pal.text_secondary),
+                                                    RichText::new(Self::format_unknown_prompt(&reason))
+                                                        .size(12.6)
+                                                        .color(pal.bad),
                                                 );
-                                            } else {
+                                            });
+                                        } else if is_local_unpolled {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Uncert: {} • {}",
-                                                        uncert_lbl, cs.cur_post
-                                                    ))
-                                                    .size(12.5)
-                                                    .color(pal.text_secondary),
+                                                    RichText::new("LOCAL CONTROL — UNPOLLED")
+                                                        .monospace()
+                                                        .size(primary_digit_sz * 0.82)
+                                                        .strong()
+                                                        .color(pal.weak),
                                                 );
-                                            }
-                                        });
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Front panel unlocked (IEEE-488 GTL) — Poll Bench to verify state",
+                                                    )
+                                                    .size(12.6)
+                                                    .color(pal.weak),
+                                                );
+                                            });
+                                        } else {
+                                            let left_pane_w = (gw * 0.58).floor();
+                                            let right_pane_w = (gw - left_pane_w - 14.0).max(90.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(left_pane_w, gh),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        let disp_u =
+                                                            cal5700_instruments::units::display_unit_symbol(
+                                                                &cs.output_unit,
+                                                            );
+                                                        let val_txt = if app.raw_scientific_readout {
+                                                            format_metrology_reading(
+                                                                cs.output_value,
+                                                                disp_u,
+                                                                8,
+                                                                true,
+                                                                true,
+                                                            )
+                                                        } else if cs.output_value == 0.0 {
+                                                            format!("+0.000 000 {disp_u}")
+                                                        } else {
+                                                            format_setpoint(cs.output_value, disp_u)
+                                                        };
+                                                        let digit_col = if cs.high_voltage_active {
+                                                            pal.bad
+                                                        } else {
+                                                            vfd.source_primary
+                                                        };
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(val_txt)
+                                                                    .monospace()
+                                                                    .size(primary_digit_sz)
+                                                                    .strong()
+                                                                    .color(digit_col),
+                                                            )
+                                                            .truncate(),
+                                                        );
+
+                                                        let is_ohm = cs
+                                                            .output_unit
+                                                            .eq_ignore_ascii_case("OHM")
+                                                            || cs.output_unit == "Ω";
+                                                        let freq_part = if is_ohm {
+                                                            " Cardinal / Synth Ω".to_string()
+                                                        } else if cs.frequency_hz > 0.0 {
+                                                            format!(
+                                                                "AC  •  {}",
+                                                                format_frequency(cs.frequency_hz)
+                                                            )
+                                                        } else {
+                                                            "DC Output".to_string()
+                                                        };
+                                                        let sub_line = match &active_proc_step {
+                                                            Some(step) => {
+                                                                format!("{freq_part}  •  {step}")
+                                                            }
+                                                            None => freq_part,
+                                                        };
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(sub_line)
+                                                                    .monospace()
+                                                                    .size(12.6)
+                                                                    .color(vfd.secondary),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+
+                                                let (div_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(2.0, gh),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().line_segment(
+                                                    [div_rect.center_top(), div_rect.center_bottom()],
+                                                    Stroke::new(1.0_f32, vfd.divider),
+                                                );
+
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(right_pane_w, gh),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.y = 3.5;
+                                                        let human_range =
+                                                            cal5700_instruments::units::human_calibrator_range_label(
+                                                                &cs.active_range,
+                                                            );
+                                                        let (rng_txt, rng_col) = if cs.range_locked {
+                                                            (
+                                                                format!("{human_range} [LOCK]"),
+                                                                vfd.tile_active_fg,
+                                                            )
+                                                        } else {
+                                                            (
+                                                                format!("{human_range} [AUTO]"),
+                                                                vfd.secondary,
+                                                            )
+                                                        };
+                                                        Self::draw_vfd_aux_kv(
+                                                            ui,
+                                                            &vfd,
+                                                            "RANGE",
+                                                            &rng_txt,
+                                                            rng_col,
+                                                        );
+
+                                                        let uncert_lbl =
+                                                            if let Some(u) = cs.live_uncert_ppm {
+                                                                format!("±{u:.2} ppm")
+                                                            } else {
+                                                                "—".to_string()
+                                                            };
+                                                        Self::draw_vfd_aux_kv(
+                                                            ui,
+                                                            &vfd,
+                                                            "UNCERT",
+                                                            &uncert_lbl,
+                                                            vfd.secondary,
+                                                        );
+
+                                                        if let Some((f_code, ref f_msg)) =
+                                                            cs.last_fault
+                                                        {
+                                                            Self::draw_vfd_aux_kv(
+                                                                ui,
+                                                                &vfd,
+                                                                "FAULT",
+                                                                &format!("{f_code}: {f_msg}"),
+                                                                pal.bad,
+                                                            );
+                                                        } else if let Some(ct) = cs.cal_temp_c {
+                                                            Self::draw_vfd_aux_kv(
+                                                                ui,
+                                                                &vfd,
+                                                                "CAL TEMP",
+                                                                &format!("{ct:.1} °C"),
+                                                                vfd.title_fg,
+                                                            );
+                                                        } else {
+                                                            let state_s = if cs.operate {
+                                                                "OPERATE ACTIVE"
+                                                            } else {
+                                                                "STANDBY SAFE"
+                                                            };
+                                                            Self::draw_vfd_aux_kv(
+                                                                ui,
+                                                                &vfd,
+                                                                "STATE",
+                                                                state_s,
+                                                                vfd.title_fg,
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
                                     });
-                                }
+
+                                // Band 3: Separated Front-Panel Annunciator Tiles
+                                let tiles: [(&str, String, bool); 5] = if is_datron {
+                                    let fn_s = match cs.function {
+                                        Some(cal5700_instruments::CalFunction::DcVolts) => "F0 DCV",
+                                        Some(cal5700_instruments::CalFunction::AcVolts)
+                                        | Some(cal5700_instruments::CalFunction::WidebandAc) => {
+                                            "F1 ACV"
+                                        }
+                                        Some(cal5700_instruments::CalFunction::DcCurrent) => {
+                                            "F2 DCI"
+                                        }
+                                        Some(cal5700_instruments::CalFunction::AcCurrent) => {
+                                            "F3 ACI"
+                                        }
+                                        Some(cal5700_instruments::CalFunction::Resistance2W)
+                                        | Some(cal5700_instruments::CalFunction::Resistance4W) => {
+                                            "F4 OHM"
+                                        }
+                                        None => "IDLE",
+                                    };
+                                    let w_s = match cs.cal_switch_enabled {
+                                        Some(true) => ("W1 CAL EN", true),
+                                        Some(false) => ("W0 RUN", false),
+                                        None => ("UNKNOWN", false),
+                                    };
+                                    [
+                                        ("FUNCTION", fn_s.to_string(), !is_unknown),
+                                        (
+                                            "SENSE",
+                                            if cs.ext_sense {
+                                                "S1 4W EXT".into()
+                                            } else {
+                                                "S0 2W INT".into()
+                                            },
+                                            cs.ext_sense,
+                                        ),
+                                        (
+                                            "GUARD",
+                                            if cs.ext_guard {
+                                                "G1 EXT".into()
+                                            } else {
+                                                "G0 INT".into()
+                                            },
+                                            cs.ext_guard,
+                                        ),
+                                        ("CAL KEY", w_s.0.into(), w_s.1),
+                                        (
+                                            "OUTPUT",
+                                            if cs.operate {
+                                                "O1 ON".into()
+                                            } else {
+                                                "O0 STBY".into()
+                                            },
+                                            cs.operate,
+                                        ),
+                                    ]
+                                } else {
+                                    let cal_sw = match cs.cal_switch_enabled {
+                                        Some(true) => ("ENABLE", true),
+                                        Some(false) => ("NORMAL", false),
+                                        None => ("—", false),
+                                    };
+                                    let post_s = if cs.cur_post.trim().is_empty() {
+                                        "NORMAL"
+                                    } else {
+                                        cs.cur_post.as_str()
+                                    };
+                                    [
+                                        (
+                                            "SENSE",
+                                            if cs.ext_sense {
+                                                "4W EXT".into()
+                                            } else {
+                                                "2W INT".into()
+                                            },
+                                            cs.ext_sense,
+                                        ),
+                                        (
+                                            "GUARD",
+                                            if cs.ext_guard {
+                                                "EXT".into()
+                                            } else {
+                                                "INT".into()
+                                            },
+                                            cs.ext_guard,
+                                        ),
+                                        (
+                                            "CUR POST",
+                                            post_s.to_string(),
+                                            !post_s.eq_ignore_ascii_case("NORMAL"),
+                                        ),
+                                        (
+                                            "BOOST",
+                                            if cs.boost_5725a {
+                                                "5725A ON".into()
+                                            } else {
+                                                "OFF".into()
+                                            },
+                                            cs.boost_5725a,
+                                        ),
+                                        ("CAL SW", cal_sw.0.into(), cal_sw.1),
+                                    ]
+                                };
+                                Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
                             } else {
                                 let offline_title = match app.flavor {
                                     AppFlavor::Datron4708 => {
@@ -1114,8 +1431,8 @@ impl HeaderPanel {
                                         draw_pill(
                                             ui,
                                             "OFFLINE",
-                                            pal.text_secondary,
-                                            pal.border_strong,
+                                            vfd.title_fg,
+                                            vfd.tile_stroke,
                                         );
                                         if !cal_tag.is_empty() {
                                             draw_pill(
@@ -1128,51 +1445,74 @@ impl HeaderPanel {
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                ui.style_mut().wrap_mode =
-                                                    Some(egui::TextWrapMode::Truncate);
                                                 ui.label(
                                                     RichText::new(offline_title)
-                                                        .size(12.5)
+                                                        .size(12.6)
                                                         .strong()
-                                                        .color(pal.text_secondary),
+                                                        .color(vfd.title_fg),
                                                 );
                                             },
                                         );
                                     },
                                 );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("Not Connected")
-                                        .monospace()
-                                        .size(20.5)
-                                        .color(pal.text_muted),
-                                );
-                                ui.label(
-                                    RichText::new(
-                                        "Configure gateway in '1. Bench Connection' and Poll Bench.",
-                                    )
-                                    .size(12.2)
-                                    .color(pal.text_muted),
-                                );
+                                Frame::NONE
+                                    .fill(vfd.glass_bg)
+                                    .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        let gw = (inner_w - 26.2_f32).max(120.0);
+                                        let gh = glass_h - 16.2_f32;
+                                        ui.set_min_size(egui::vec2(gw, gh));
+                                        ui.set_max_size(egui::vec2(gw, gh));
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.label(
+                                                RichText::new("NOT CONNECTED")
+                                                    .monospace()
+                                                    .size(primary_digit_sz * 0.85)
+                                                    .strong()
+                                                    .color(vfd.label_muted),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Select gateway in Connect the Bench and click Connect & Verify.",
+                                                )
+                                                .size(12.4)
+                                                .color(vfd.label_muted),
+                                            );
+                                        });
+                                    });
+                                let idle_tiles = [
+                                    ("SENSE", "—".into(), false),
+                                    ("GUARD", "—".into(), false),
+                                    ("RANGE", "—".into(), false),
+                                    ("UNCERT", "—".into(), false),
+                                    ("STATE", "OFFLINE".into(), false),
+                                ];
+                                Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &idle_tiles);
                             }
                         });
                 },
             );
 
-            // 2. Reference Meter Card — HP / Keysight 3458A or Fluke 5790A
+            // =========================================================================
+            // 2. Reference Meter VFD Bezel (HP / Keysight 3458A or Fluke 5790A)
+            // =========================================================================
             ui.allocate_ui_with_layout(
                 egui::vec2(inst_w, deck_h),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
                     ui.set_max_width(inst_w);
                     Frame::NONE
-                        .fill(pal.readout_bg)
-                        .stroke(Stroke::new(1.2_f32, pal.border_strong))
+                        .fill(vfd.bezel_bg)
+                        .stroke(Stroke::new(1.3_f32, vfd.bezel_stroke))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_min_size(egui::vec2(inner_w, inner_min_h));
                             ui.set_max_size(egui::vec2(inner_w, inner_min_h));
+                            ui.spacing_mut().item_spacing.y = 5.0;
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
 
                             let both_meters_available = app.config.meter_3458a_enabled
@@ -1202,6 +1542,7 @@ impl HeaderPanel {
                                         cal5700_instruments::HardwareStateCertainty::LocalControlUnknown
                                     );
 
+                                    // Band 1: Modelplate & ACAL / State Lamp
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(inner_w, 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -1228,7 +1569,7 @@ impl HeaderPanel {
                                             } else if is_local_unpolled {
                                                 draw_pill(
                                                     ui,
-                                                    "LOCAL (UNPOLLED)",
+                                                    "LOCAL (GTL)",
                                                     Color32::from_rgb(20, 20, 20),
                                                     pal.weak,
                                                 );
@@ -1260,291 +1601,322 @@ impl HeaderPanel {
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
-                                                    ui.style_mut().wrap_mode =
-                                                        Some(egui::TextWrapMode::Truncate);
+                                                    let title_s = if ms.id_string.is_empty() {
+                                                        "HP / Keysight 3458A Reference DMM"
+                                                    } else {
+                                                        &ms.id_string
+                                                    };
                                                     ui.label(
-                                                        RichText::new(if ms.id_string.is_empty() {
-                                                            "HP 3458A"
-                                                        } else {
-                                                            &ms.id_string
-                                                        })
-                                                        .size(12.5)
-                                                        .strong()
-                                                        .color(pal.text_secondary),
+                                                        RichText::new(title_s)
+                                                            .size(12.6)
+                                                            .strong()
+                                                            .color(vfd.title_fg),
                                                     );
-                                                    if !is_unknown && !is_local_unpolled {
-                                                        let is_high_z = ms.active_function == "DCV"
-                                                            && ms.meter_range <= 10.0;
-                                                        let zin_txt = if is_high_z {
-                                                            "Zin >10 GΩ"
-                                                        } else {
-                                                            "Zin 10 MΩ"
-                                                        };
-                                                        let zin_col = if is_high_z {
-                                                            pal.good
-                                                        } else {
-                                                            pal.text_secondary
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(format!("• {zin_txt}"))
-                                                                .size(12.0)
-                                                                .color(zin_col),
-                                                        );
-                                                        let rng_str =
-                                                            cal5700_instruments::units::format_trimmed_value(
-                                                                ms.meter_range,
-                                                                6,
-                                                            );
-                                                        let hdr_detail = if ms.target_reads > 0 {
-                                                            format!(
-                                                                "• {} ({} NPLC) • Rng {} • {}/{}",
-                                                                ms.active_function,
-                                                                ms.nplc,
-                                                                rng_str,
-                                                                ms.current_read_index,
-                                                                ms.target_reads
-                                                            )
-                                                        } else {
-                                                            format!(
-                                                                "• {} ({} NPLC) • Rng {}",
-                                                                ms.active_function,
-                                                                ms.nplc,
-                                                                rng_str
-                                                            )
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(hdr_detail)
-                                                                .size(12.0)
-                                                                .strong()
-                                                                .color(pal.text_primary),
-                                                        );
-                                                    }
                                                 },
                                             );
                                         },
                                     );
 
-                                    if is_unknown {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new("STATE UNKNOWN")
-                                                .monospace()
-                                                .size(20.0)
-                                                .strong()
-                                                .color(pal.bad),
-                                        );
-                                        let reason = match &ms.state_certainty {
-                                            cal5700_instruments::HardwareStateCertainty::Unknown {
-                                                reason,
-                                            } => reason.clone(),
-                                            _ => String::new(),
-                                        };
-                                        ui.label(
-                                            RichText::new(Self::format_unknown_prompt(&reason))
-                                                .size(12.8)
-                                                .color(pal.bad),
-                                        );
-                                    } else if is_local_unpolled {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new("LOCAL CONTROL — STATE UNKNOWN")
-                                                .monospace()
-                                                .size(20.0)
-                                                .strong()
-                                                .color(pal.weak),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                "Front panel unlocked (GTL) — Poll Bench to read active state",
-                                            )
-                                            .size(12.8)
-                                            .color(pal.weak),
-                                        );
-                                    } else {
-                                        ui.add_space(3.0);
-                                        let has_stats =
-                                            ms.rolling_mean.is_some() && ms.latest_reading.is_some();
-                                        let unit_hint = match ms.active_function.as_str() {
-                                            "OHM" | "OHMF" => "OHM",
-                                            "DCI" | "ACI" => "A",
-                                            _ => "V",
-                                        };
+                                    // Band 2: Recessed Smoked-Glass 8.5-Digit VFD Window
+                                    Frame::NONE
+                                        .fill(vfd.glass_bg)
+                                        .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(12, 7))
+                                        .show(ui, |ui| {
+                                            let gw = (inner_w - 26.2_f32).max(120.0);
+                                            let gh = glass_h - 16.2_f32;
+                                            ui.set_min_size(egui::vec2(gw, gh));
+                                            ui.set_max_size(egui::vec2(gw, gh));
 
-                                        let rdg_txt = match ms.latest_reading {
-                                            Some(v) => format_metrology_reading(
-                                                v,
-                                                unit_hint,
-                                                9,
-                                                true,
-                                                app.raw_scientific_readout,
-                                            ),
-                                            None => "Armed (Wait)".to_string(),
-                                        };
-                                        let stat_with_rel = |name: &str, value: Option<f64>| {
-                                            value.map(|v| {
-                                                let abs_s = format_metrology_reading(
-                                                    v,
-                                                    unit_hint,
-                                                    8,
-                                                    true,
-                                                    app.raw_scientific_readout,
-                                                );
-                                                let rel_s =
-                                                    Self::format_relative_stat(v, ref_nom_opt);
-                                                format!("{name:<6}{abs_s}{rel_s}")
-                                            })
-                                        };
-                                        let mono_width = |ui: &egui::Ui, text: &str, size: f32| {
-                                            ui.painter()
-                                                .layout_no_wrap(
-                                                    text.to_string(),
-                                                    egui::FontId::monospace(size),
-                                                    pal.text_primary,
-                                                )
-                                                .size()
-                                                .x
-                                        };
-                                        let stats_beside = has_stats && {
-                                            let widest = stat_with_rel("Max:", ms.rolling_max)
-                                                .map_or(0.0, |s| mono_width(ui, &s, 12.0));
-                                            mono_width(ui, &rdg_txt, 20.0)
-                                                + 12.0
-                                                + ui.spacing().item_spacing.x * 2.0
-                                                + widest
-                                                <= ui.available_width()
-                                        };
-
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 3.5;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(rdg_txt)
-                                                            .monospace()
-                                                            .size(20.0)
-                                                            .strong()
-                                                            .color(pal.meter_digits),
-                                                    )
-                                                    .wrap_mode(egui::TextWrapMode::Extend),
-                                                );
-
-                                                let mut sub_bits = Vec::new();
-                                                if has_stats {
-                                                    if let Some(sp) = ms.spread_ppm {
-                                                        sub_bits.push(format!("Spread ±{sp:.2} ppm"));
-                                                    }
-                                                }
-                                                if ms.active_function == "ACV"
-                                                    || ms.active_function == "ACI"
-                                                {
-                                                    if let Some(fh) = app
-                                                        .latest_measured_freq_hz
-                                                        .filter(|&f| f > 0.0)
-                                                    {
-                                                        sub_bits.push(format!(
-                                                            "Freq {}",
-                                                            format_frequency(fh)
-                                                        ));
-                                                    }
-                                                }
-                                                if !sub_bits.is_empty() {
-                                                    ui.label(
-                                                        RichText::new(sub_bits.join("  •  "))
-                                                            .size(12.2)
-                                                            .color(pal.text_secondary),
-                                                    );
-                                                }
-
-                                                let line_hz = 60.0_f64;
-                                                let aperture_ms = ms.nplc * 1000.0 / line_hz;
-                                                let mut timing_str =
-                                                    if let Some(actual_ms) = ms.measured_sample_ms {
-                                                        format!(
-                                                            "{} NPLC ({:.1} ms/sa)",
-                                                            ms.nplc, actual_ms
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "{} NPLC ({:.1} ms)",
-                                                            ms.nplc, aperture_ms
-                                                        )
-                                                    };
-                                                if ms.ocomp_on {
-                                                    timing_str.push_str(" • OCOMP");
-                                                }
-                                                if ms.active_function == "ACV"
-                                                    || ms.active_function == "ACI"
-                                                {
-                                                    timing_str
-                                                        .push_str(&format!(" • {}", ms.acv_mode));
-                                                }
-                                                ui.label(
-                                                    RichText::new(timing_str)
-                                                        .size(12.0)
-                                                        .color(pal.text_secondary),
-                                                );
-                                            });
-
-                                            if stats_beside {
-                                                ui.add_space(10.0);
+                                            if is_unknown {
                                                 ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                                    ui.style_mut().wrap_mode =
-                                                        Some(egui::TextWrapMode::Truncate);
-                                                    for (opt_line, col) in [
-                                                        (
-                                                            stat_with_rel("Mean:", ms.rolling_mean),
-                                                            pal.text_primary,
-                                                        ),
-                                                        (
-                                                            stat_with_rel(
-                                                                "Med:",
-                                                                ms.rolling_median,
-                                                            ),
-                                                            pal.source_digits,
-                                                        ),
-                                                        (
-                                                            stat_with_rel("Min:", ms.rolling_min),
-                                                            pal.source_digits,
-                                                        ),
-                                                        (
-                                                            stat_with_rel("Max:", ms.rolling_max),
-                                                            pal.source_digits,
-                                                        ),
-                                                    ] {
-                                                        if let Some(s) = opt_line {
-                                                            ui.label(
-                                                                RichText::new(s)
-                                                                    .monospace()
-                                                                    .size(12.0)
-                                                                    .color(col),
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                            } else if has_stats {
-                                                if let Some(mean_s) =
-                                                    stat_with_rel("Mean:", ms.rolling_mean)
-                                                {
-                                                    let tip_lines: Vec<String> = [
-                                                        stat_with_rel("Med:", ms.rolling_median),
-                                                        stat_with_rel("Min:", ms.rolling_min),
-                                                        stat_with_rel("Max:", ms.rolling_max),
-                                                    ]
-                                                    .into_iter()
-                                                    .flatten()
-                                                    .collect();
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
                                                     ui.label(
-                                                        RichText::new(mean_s)
+                                                        RichText::new("STATE UNKNOWN")
                                                             .monospace()
-                                                            .size(12.0)
-                                                            .color(pal.text_primary),
-                                                    )
-                                                    .on_hover_text(tip_lines.join("\n"));
-                                                }
+                                                            .size(primary_digit_sz * 0.85)
+                                                            .strong()
+                                                            .color(pal.bad),
+                                                    );
+                                                    let reason = match &ms.state_certainty {
+                                                        cal5700_instruments::HardwareStateCertainty::Unknown {
+                                                            reason,
+                                                        } => reason.clone(),
+                                                        _ => String::new(),
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(Self::format_unknown_prompt(
+                                                            &reason,
+                                                        ))
+                                                        .size(12.6)
+                                                        .color(pal.bad),
+                                                    );
+                                                });
+                                            } else if is_local_unpolled {
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                                    ui.label(
+                                                        RichText::new("LOCAL CONTROL — UNPOLLED")
+                                                            .monospace()
+                                                            .size(primary_digit_sz * 0.82)
+                                                            .strong()
+                                                            .color(pal.weak),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "Front panel unlocked (IEEE-488 GTL) — Poll Bench to verify state",
+                                                        )
+                                                        .size(12.6)
+                                                        .color(pal.weak),
+                                                    );
+                                                });
+                                            } else {
+                                                let unit_hint = match ms.active_function.as_str() {
+                                                    "OHM" | "OHMF" => "OHM",
+                                                    "DCI" | "ACI" => "A",
+                                                    _ => "V",
+                                                };
+                                                let has_stats = ms.rolling_mean.is_some()
+                                                    && ms.latest_reading.is_some();
+                                                let rdg_txt = match ms.latest_reading {
+                                                    Some(v) => format_metrology_reading(
+                                                        v,
+                                                        unit_hint,
+                                                        9,
+                                                        true,
+                                                        app.raw_scientific_readout,
+                                                    ),
+                                                    None => "ARMED  •  READY".to_string(),
+                                                };
+                                                let left_pane_w = (gw * 0.58).floor();
+                                                let right_pane_w =
+                                                    (gw - left_pane_w - 14.0).max(90.0);
+
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(left_pane_w, gh),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(rdg_txt)
+                                                                        .monospace()
+                                                                        .size(primary_digit_sz)
+                                                                        .strong()
+                                                                        .color(vfd.meter_primary),
+                                                                )
+                                                                .truncate(),
+                                                            );
+
+                                                            let aperture_ms = ms
+                                                                .measured_sample_ms
+                                                                .unwrap_or(ms.nplc * 1000.0 / 60.0);
+                                                            let sub_s = if ms.target_reads > 0 {
+                                                                format!(
+                                                                    "Sample {}/{}  •  {} NPLC ({:.1} ms)",
+                                                                    ms.current_read_index,
+                                                                    ms.target_reads,
+                                                                    ms.nplc,
+                                                                    aperture_ms
+                                                                )
+                                                            } else if let Some(fh) = app
+                                                                .latest_measured_freq_hz
+                                                                .filter(|&f| {
+                                                                    f > 0.0
+                                                                        && (ms.active_function
+                                                                            == "ACV"
+                                                                            || ms.active_function
+                                                                                == "ACI")
+                                                                })
+                                                            {
+                                                                format!(
+                                                                    "Freq {}  •  {}",
+                                                                    format_frequency(fh),
+                                                                    ms.acv_mode
+                                                                )
+                                                            } else {
+                                                                format!(
+                                                                    "Aperture {} NPLC ({:.1} ms)",
+                                                                    ms.nplc, aperture_ms
+                                                                )
+                                                            };
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(sub_s)
+                                                                        .monospace()
+                                                                        .size(12.6)
+                                                                        .color(vfd.secondary),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        },
+                                                    );
+
+                                                    let (div_rect, _) = ui.allocate_exact_size(
+                                                        egui::vec2(2.0, gh),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    ui.painter().line_segment(
+                                                        [
+                                                            div_rect.center_top(),
+                                                            div_rect.center_bottom(),
+                                                        ],
+                                                        Stroke::new(1.0_f32, vfd.divider),
+                                                    );
+
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(right_pane_w, gh),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 3.5;
+                                                            if has_stats {
+                                                                let mean_v =
+                                                                    ms.rolling_mean.unwrap_or(0.0);
+                                                                let dev_s = Self::format_relative_stat(
+                                                                    mean_v,
+                                                                    ref_nom_opt,
+                                                                );
+                                                                let clean_dev = dev_s
+                                                                    .trim()
+                                                                    .trim_start_matches('(')
+                                                                    .trim_end_matches(')');
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "DEV",
+                                                                    if clean_dev.is_empty() {
+                                                                        "—"
+                                                                    } else {
+                                                                        clean_dev
+                                                                    },
+                                                                    vfd.secondary,
+                                                                );
+
+                                                                let mean_txt =
+                                                                    format_metrology_reading(
+                                                                        mean_v,
+                                                                        unit_hint,
+                                                                        8,
+                                                                        true,
+                                                                        app.raw_scientific_readout,
+                                                                    );
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "MEAN",
+                                                                    &mean_txt,
+                                                                    vfd.title_fg,
+                                                                );
+
+                                                                let sp_txt = match ms.spread_ppm {
+                                                                    Some(sp) => {
+                                                                        format!("±{sp:.2} ppm")
+                                                                    }
+                                                                    None => "—".into(),
+                                                                };
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "SPREAD",
+                                                                    &sp_txt,
+                                                                    vfd.tile_active_fg,
+                                                                );
+                                                            } else {
+                                                                let t_txt = match ms.internal_temp_c
+                                                                {
+                                                                    Some(t) => format!("{t:.1} °C"),
+                                                                    None => "—".into(),
+                                                                };
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "TEMP?",
+                                                                    &t_txt,
+                                                                    vfd.secondary,
+                                                                );
+
+                                                                let acal_txt = match (
+                                                                    ms.internal_temp_c,
+                                                                    ms.last_acal_temp_c,
+                                                                ) {
+                                                                    (Some(now), Some(ac)) => {
+                                                                        format!(
+                                                                            "{ac:.1}°C (Δ{:+.1}°)",
+                                                                            now - ac
+                                                                        )
+                                                                    }
+                                                                    (_, Some(ac)) => {
+                                                                        format!("{ac:.1} °C")
+                                                                    }
+                                                                    _ => "Unrecorded".into(),
+                                                                };
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "ACAL DCV",
+                                                                    &acal_txt,
+                                                                    vfd.title_fg,
+                                                                );
+
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "REF TIER",
+                                                                    app.config
+                                                                        .meter_ref_tier
+                                                                        .label(),
+                                                                    vfd.tile_active_fg,
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
                                             }
                                         });
-                                    }
+
+                                    // Band 3: Separated 3458A Annunciator Tiles
+                                    let is_high_z =
+                                        ms.active_function == "DCV" && ms.meter_range <= 10.0;
+                                    let rng_str = format!(
+                                        "{} {}",
+                                        cal5700_instruments::units::format_trimmed_value(
+                                            ms.meter_range,
+                                            6
+                                        ),
+                                        match ms.active_function.as_str() {
+                                            "OHM" | "OHMF" => "Ω",
+                                            "DCI" | "ACI" => "A",
+                                            _ => "V",
+                                        }
+                                    );
+                                    let cond_str = if ms.ocomp_on {
+                                        ("OCOMP ON".to_string(), true)
+                                    } else if ms.active_function == "ACV"
+                                        || ms.active_function == "ACI"
+                                    {
+                                        (ms.acv_mode.clone(), true)
+                                    } else {
+                                        ("AZERO ON".to_string(), false)
+                                    };
+                                    let tiles = [
+                                        ("FUNCTION", ms.active_function.clone(), !is_unknown),
+                                        ("RANGE", rng_str, false),
+                                        ("APERTURE", format!("{} NPLC", ms.nplc), ms.nplc >= 10.0),
+                                        (
+                                            "INPUT Z",
+                                            if is_high_z {
+                                                ">10 GΩ".into()
+                                            } else {
+                                                "10 MΩ".into()
+                                            },
+                                            is_high_z,
+                                        ),
+                                        ("COND", cond_str.0, cond_str.1),
+                                    ];
+                                    Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
                                 } else {
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(inner_w, 22.0),
@@ -1557,8 +1929,8 @@ impl HeaderPanel {
                                                 } else {
                                                     "DISABLED"
                                                 },
-                                                pal.text_secondary,
-                                                pal.border_strong,
+                                                vfd.title_fg,
+                                                vfd.tile_stroke,
                                             );
                                             if !m3458a_tag.is_empty() {
                                                 draw_pill(
@@ -1571,38 +1943,60 @@ impl HeaderPanel {
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
-                                                    ui.style_mut().wrap_mode =
-                                                        Some(egui::TextWrapMode::Truncate);
                                                     ui.label(
                                                         RichText::new(
                                                             "HP / Keysight 3458A Reference DMM",
                                                         )
-                                                        .size(12.5)
+                                                        .size(12.6)
                                                         .strong()
-                                                        .color(pal.text_secondary),
+                                                        .color(vfd.title_fg),
                                                     );
                                                 },
                                             );
                                         },
                                     );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(if app.config.meter_3458a_enabled {
-                                            "Not Connected"
-                                        } else {
-                                            "3458A Disabled"
-                                        })
-                                        .monospace()
-                                        .size(20.5)
-                                        .color(pal.text_muted),
-                                    );
-                                    ui.label(
-                                        RichText::new(
-                                            "HPL mode (ID?, TEMP?, ACAL, 8.5-digit TARM SGL)",
-                                        )
-                                        .size(12.2)
-                                        .color(pal.text_muted),
-                                    );
+                                    Frame::NONE
+                                        .fill(vfd.glass_bg)
+                                        .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(12, 7))
+                                        .show(ui, |ui| {
+                                            let gw = (inner_w - 26.2_f32).max(120.0);
+                                            let gh = glass_h - 16.2_f32;
+                                            ui.set_min_size(egui::vec2(gw, gh));
+                                            ui.set_max_size(egui::vec2(gw, gh));
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                ui.label(
+                                                    RichText::new(
+                                                        if app.config.meter_3458a_enabled {
+                                                            "NOT CONNECTED"
+                                                        } else {
+                                                            "3458A DISABLED"
+                                                        },
+                                                    )
+                                                    .monospace()
+                                                    .size(primary_digit_sz * 0.85)
+                                                    .strong()
+                                                    .color(vfd.label_muted),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "HPL mode (ID?, FUNC?, TEMP?, ACAL, 8.5-digit TARM SGL)",
+                                                    )
+                                                    .size(12.4)
+                                                    .color(vfd.label_muted),
+                                                );
+                                            });
+                                        });
+                                    let idle_tiles = [
+                                        ("FUNCTION", "—".into(), false),
+                                        ("RANGE", "—".into(), false),
+                                        ("APERTURE", "—".into(), false),
+                                        ("INPUT Z", "—".into(), false),
+                                        ("COND", "OFFLINE".into(), false),
+                                    ];
+                                    Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &idle_tiles);
                                 }
                             } else if let Some(fs) = &app.meter_5790a_state {
                                 let is_unknown = matches!(
@@ -1634,7 +2028,7 @@ impl HeaderPanel {
                                         } else if is_local_unpolled {
                                             draw_pill(
                                                 ui,
-                                                "LOCAL (UNPOLLED)",
+                                                "LOCAL (GTL)",
                                                 Color32::from_rgb(20, 20, 20),
                                                 pal.weak,
                                             );
@@ -1664,150 +2058,217 @@ impl HeaderPanel {
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                ui.style_mut().wrap_mode =
-                                                    Some(egui::TextWrapMode::Truncate);
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "Fluke 5790A  •  SN {}  (FW {})",
                                                         fs.serial,
                                                         fs.firmware_display()
                                                     ))
-                                                    .size(12.5)
+                                                    .size(12.6)
                                                     .strong()
-                                                    .color(pal.text_secondary),
+                                                    .color(vfd.title_fg),
                                                 );
                                             },
                                         );
                                     },
                                 );
 
-                                if is_unknown {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("STATE UNKNOWN")
-                                            .monospace()
-                                            .size(20.0)
-                                            .strong()
-                                            .color(pal.bad),
-                                    );
-                                    let reason = match &fs.state_certainty {
-                                        cal5700_instruments::HardwareStateCertainty::Unknown {
-                                            reason,
-                                        } => reason.clone(),
-                                        _ => String::new(),
-                                    };
-                                    ui.label(
-                                        RichText::new(Self::format_unknown_prompt(&reason))
-                                            .size(12.8)
-                                            .color(pal.bad),
-                                    );
-                                } else if is_local_unpolled {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("LOCAL CONTROL — STATE UNKNOWN")
-                                            .monospace()
-                                            .size(20.0)
-                                            .strong()
-                                            .color(pal.weak),
-                                    );
-                                    ui.label(
-                                        RichText::new(
-                                            "Front panel unlocked (GTL) — Poll Bench to read active state",
-                                        )
-                                        .size(12.8)
-                                        .color(pal.weak),
-                                    );
-                                } else {
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            let val_txt = format_metrology_reading(
-                                                fs.latest_volts,
-                                                "V",
-                                                8,
-                                                true,
-                                                app.raw_scientific_readout,
-                                            );
-                                            let rel_txt = Self::format_relative_stat(
-                                                fs.latest_volts,
-                                                ref_nom_opt,
-                                            );
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(val_txt)
+                                Frame::NONE
+                                    .fill(vfd.glass_bg)
+                                    .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        let gw = (inner_w - 26.2_f32).max(120.0);
+                                        let gh = glass_h - 16.2_f32;
+                                        ui.set_min_size(egui::vec2(gw, gh));
+                                        ui.set_max_size(egui::vec2(gw, gh));
+
+                                        if is_unknown {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                ui.label(
+                                                    RichText::new("STATE UNKNOWN")
                                                         .monospace()
-                                                        .size(20.5)
+                                                        .size(primary_digit_sz * 0.85)
                                                         .strong()
-                                                        .color(pal.meter_digits),
-                                                )
-                                                .wrap_mode(egui::TextWrapMode::Extend),
-                                            );
-                                            let freq_line = if fs.latest_freq_hz > 0.0 {
-                                                format!(
-                                                    "Freq: {}{}",
-                                                    format_frequency(fs.latest_freq_hz),
-                                                    rel_txt
-                                                )
-                                            } else if !rel_txt.is_empty() {
-                                                format!("Dev:{rel_txt}")
-                                            } else {
-                                                "DC / Standby".to_string()
-                                            };
-                                            ui.label(
-                                                RichText::new(freq_line)
-                                                    .size(12.5)
-                                                    .color(pal.text_secondary),
-                                            );
-                                        });
-                                        ui.add_space(16.0);
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            ui.style_mut().wrap_mode =
-                                                Some(egui::TextWrapMode::Truncate);
-                                            let range_lbl = if fs.range_locked {
-                                                format!("{} V [LOCKED]", fs.active_range_v)
-                                            } else {
-                                                format!("{} V [AUTO]", fs.active_range_v)
-                                            };
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "Input: {} • Range: {}",
-                                                    fs.active_input, range_lbl
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_primary),
-                                            );
-                                            let ext_guard = if fs.ext_guard {
-                                                "EXTGUARD"
-                                            } else {
-                                                "INTGUARD"
-                                            };
-                                            let hires_lbl =
-                                                if fs.hires { "HIRES ON" } else { "HIRES OFF" };
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "DFILT: {} • {} • {}",
-                                                    fs.filter_mode, ext_guard, hires_lbl
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
-                                            );
-                                            let uncert_str = if let Some(u) = fs.live_uncert_ppm {
-                                                format!("±{:.2} ppm", u)
-                                            } else {
-                                                "UNKNOWN".to_string()
-                                            };
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "5790A UNCERT?: {uncert_str}"
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
-                                            );
-                                        });
+                                                        .color(pal.bad),
+                                                );
+                                                let reason = match &fs.state_certainty {
+                                                    cal5700_instruments::HardwareStateCertainty::Unknown {
+                                                        reason,
+                                                    } => reason.clone(),
+                                                    _ => String::new(),
+                                                };
+                                                ui.label(
+                                                    RichText::new(Self::format_unknown_prompt(
+                                                        &reason,
+                                                    ))
+                                                    .size(12.6)
+                                                    .color(pal.bad),
+                                                );
+                                            });
+                                        } else if is_local_unpolled {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                ui.label(
+                                                    RichText::new("LOCAL CONTROL — UNPOLLED")
+                                                        .monospace()
+                                                        .size(primary_digit_sz * 0.82)
+                                                        .strong()
+                                                        .color(pal.weak),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Front panel unlocked (IEEE-488 GTL) — Poll Bench to verify state",
+                                                    )
+                                                    .size(12.6)
+                                                    .color(pal.weak),
+                                                );
+                                            });
+                                        } else {
+                                            let left_pane_w = (gw * 0.58).floor();
+                                            let right_pane_w =
+                                                (gw - left_pane_w - 14.0).max(90.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(left_pane_w, gh),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        let val_txt = format_metrology_reading(
+                                                            fs.latest_volts,
+                                                            "V",
+                                                            8,
+                                                            true,
+                                                            app.raw_scientific_readout,
+                                                        );
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(val_txt)
+                                                                    .monospace()
+                                                                    .size(primary_digit_sz)
+                                                                    .strong()
+                                                                    .color(vfd.meter_primary),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                        let freq_s = if fs.latest_freq_hz > 0.0 {
+                                                            format!(
+                                                                "Freq: {}",
+                                                                format_frequency(fs.latest_freq_hz)
+                                                            )
+                                                        } else {
+                                                            "DC / Transfer Standby".to_string()
+                                                        };
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(freq_s)
+                                                                    .monospace()
+                                                                    .size(12.6)
+                                                                    .color(vfd.secondary),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+
+                                                let (div_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(2.0, gh),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().line_segment(
+                                                    [
+                                                        div_rect.center_top(),
+                                                        div_rect.center_bottom(),
+                                                    ],
+                                                    Stroke::new(1.0_f32, vfd.divider),
+                                                );
+
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(right_pane_w, gh),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.y = 3.5;
+                                                        let rel_s = Self::format_relative_stat(
+                                                            fs.latest_volts,
+                                                            ref_nom_opt,
+                                                        );
+                                                        let clean_rel = rel_s
+                                                            .trim()
+                                                            .trim_start_matches('(')
+                                                            .trim_end_matches(')');
+                                                        Self::draw_vfd_aux_kv(
+                                                            ui,
+                                                            &vfd,
+                                                            "DELTA",
+                                                            if clean_rel.is_empty() {
+                                                                "—"
+                                                            } else {
+                                                                clean_rel
+                                                            },
+                                                            vfd.secondary,
+                                                        );
+                                                        let uncert_str =
+                                                            if let Some(u) = fs.live_uncert_ppm {
+                                                                format!("±{u:.2} ppm")
+                                                            } else {
+                                                                "—".to_string()
+                                                            };
+                                                        Self::draw_vfd_aux_kv(
+                                                            ui,
+                                                            &vfd,
+                                                            "UNCERT?",
+                                                            &uncert_str,
+                                                            vfd.title_fg,
+                                                        );
+                                                        Self::draw_vfd_aux_kv(
+                                                            ui,
+                                                            &vfd,
+                                                            "STATUS",
+                                                            if fs.status_code == 0 {
+                                                                "SETTLED"
+                                                            } else {
+                                                                "CHECK"
+                                                            },
+                                                            vfd.tile_active_fg,
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        }
                                     });
-                                }
+
+                                let rng_s = if fs.range_locked {
+                                    format!("{} V LCK", fs.active_range_v)
+                                } else {
+                                    format!("{} V AUTO", fs.active_range_v)
+                                };
+                                let tiles = [
+                                    ("INPUT", fs.active_input.clone(), true),
+                                    ("RANGE", rng_s, fs.range_locked),
+                                    ("DFILT", fs.filter_mode.clone(), false),
+                                    (
+                                        "GUARD",
+                                        if fs.ext_guard {
+                                            "EXT".into()
+                                        } else {
+                                            "INT".into()
+                                        },
+                                        fs.ext_guard,
+                                    ),
+                                    (
+                                        "RES",
+                                        if fs.hires {
+                                            "HIRES ON".into()
+                                        } else {
+                                            "STD".into()
+                                        },
+                                        fs.hires,
+                                    ),
+                                ];
+                                Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
                             } else {
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(inner_w, 22.0),
@@ -1816,8 +2277,8 @@ impl HeaderPanel {
                                         draw_pill(
                                             ui,
                                             "OFFLINE",
-                                            pal.text_secondary,
-                                            pal.border_strong,
+                                            vfd.title_fg,
+                                            vfd.tile_stroke,
                                         );
                                         if !m5790a_tag.is_empty() {
                                             draw_pill(
@@ -1830,87 +2291,56 @@ impl HeaderPanel {
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                ui.style_mut().wrap_mode =
-                                                    Some(egui::TextWrapMode::Truncate);
                                                 ui.label(
                                                     RichText::new(
                                                         "Fluke 5790A AC Measurement Standard",
                                                     )
-                                                    .size(12.5)
+                                                    .size(12.6)
                                                     .strong()
-                                                    .color(pal.text_secondary),
+                                                    .color(vfd.title_fg),
                                                 );
                                             },
                                         );
                                     },
                                 );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("Not Connected")
-                                        .monospace()
-                                        .size(20.5)
-                                        .color(pal.text_muted),
-                                );
-                                ui.label(
-                                    RichText::new(
-                                        "Configure Fluke 5790A in '1. Bench Connection' and Poll Bench.",
-                                    )
-                                    .size(12.2)
-                                    .color(pal.text_muted),
-                                );
+                                Frame::NONE
+                                    .fill(vfd.glass_bg)
+                                    .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        let gw = (inner_w - 26.2_f32).max(120.0);
+                                        let gh = glass_h - 16.2_f32;
+                                        ui.set_min_size(egui::vec2(gw, gh));
+                                        ui.set_max_size(egui::vec2(gw, gh));
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.label(
+                                                RichText::new("NOT CONNECTED")
+                                                    .monospace()
+                                                    .size(primary_digit_sz * 0.85)
+                                                    .strong()
+                                                    .color(vfd.label_muted),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Configure Fluke 5790A in Connect the Bench and click Connect & Verify.",
+                                                )
+                                                .size(12.4)
+                                                .color(vfd.label_muted),
+                                            );
+                                        });
+                                    });
+                                let idle_tiles = [
+                                    ("INPUT", "—".into(), false),
+                                    ("RANGE", "—".into(), false),
+                                    ("DFILT", "—".into(), false),
+                                    ("GUARD", "—".into(), false),
+                                    ("RES", "OFFLINE".into(), false),
+                                ];
+                                Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &idle_tiles);
                             }
                         });
-                },
-            );
-
-            // 3. Bench Local Release + Compact Emergency Standby Column (aligned top-to-bottom with bezels)
-            ui.allocate_ui_with_layout(
-                egui::vec2(ctrl_w, deck_h),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let any_connected = app.calibrator_state.is_some()
-                        || app.meter_state.is_some()
-                        || app.meter_5790a_state.is_some();
-                    let is_locked = app.phase_status.3 || app.service_op_progress.is_some();
-                    if ui
-                        .add_enabled(
-                            any_connected && !is_locked,
-                            egui::Button::new(
-                                RichText::new("Release to Local (GTL)").size(12.0),
-                            )
-                            .min_size(egui::vec2(ctrl_w, 34.0)),
-                        )
-                        .on_hover_text(
-                            "Places calibrator in STBY, parks 5790A at 1000 V, restores 3458A TARM AUTO, and sends IEEE-488 GTL",
-                        )
-                        .clicked()
-                    {
-                        app.sync_config_from_forms();
-                        let _ = app.channels.cmd_tx.send(EngineCommand::DisconnectBench {
-                            config: app.config.clone(),
-                        });
-                    }
-
-                    let stby_btn = egui::Button::new(
-                        RichText::new("EMERGENCY STANDBY\n(Esc)")
-                            .color(Color32::WHITE)
-                            .size(13.0)
-                            .strong(),
-                    )
-                    .fill(pal.hv_danger)
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ctrl_w, deck_h - 40.0));
-
-                    if ui
-                        .add(stby_btn)
-                        .on_hover_text(
-                            "Immediately sends STBY to the calibrator and halts any running phase",
-                        )
-                        .clicked()
-                    {
-                        app.channels.trigger_emergency_standby();
-                    }
                 },
             );
         });

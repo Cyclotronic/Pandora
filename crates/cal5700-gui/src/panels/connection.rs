@@ -1,14 +1,16 @@
 //! Workspace 1: Bench Connection & Gateway Setup.
-//! Clean two-card instrument configuration with Quick-Start Presets, Host VISA Discovery,
-//! and optional Virtual Bench Simulation controls.
+//! Clean two-card primary instrument configuration (Source Calibrator + Reference Multimeter)
+//! with inline Virtual Bench simulator profiles/options, a collapsible Optional Instruments &
+//! Metrology Settings section, and the Connect & Verify bar.
 
-use crate::app::{Cal5700App, EndpointFormState, WorkspaceTab};
+use crate::app::{Cal5700App, EndpointFormState, GpibScannerReturnTarget, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
+use crate::AppFlavor;
 use cal5700_core::manual_specs::Meter3458ARefTier;
-use cal5700_core::EngineCommand;
+use cal5700_core::{CalibratorFamily, EngineCommand};
 use cal5700_instruments::MeterOcompMode;
 use cal5700_transport::{DiscoveredResource, EndpointConfig};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
 pub struct ConnectionPanel;
 
@@ -35,6 +37,53 @@ const BACKEND_CHOICES: [(&str, &str); 5] = [
     ),
 ];
 
+const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 3] = [
+    (
+        "fluke5720a",
+        "Fluke 5720A Series II (+ 5725A Amplifier)",
+        CalibratorFamily::Fluke5720A,
+    ),
+    (
+        "fluke5700a",
+        "Fluke 5700A Multifunction Calibrator (+ 5725A)",
+        CalibratorFamily::Fluke5700A,
+    ),
+    (
+        "fluke5730a",
+        "Fluke 5730A High-Performance Calibrator (+ 5725A)",
+        CalibratorFamily::Fluke5730A,
+    ),
+];
+
+const DATRON_SIM_PROFILES: [(&str, &str, CalibratorFamily); 2] = [
+    (
+        "4808",
+        "Datron / Wavetek 4808 Multifunction Standard",
+        CalibratorFamily::Datron4808,
+    ),
+    (
+        "4708",
+        "Datron 4708 Autocal Multifunction Standard",
+        CalibratorFamily::Datron4708,
+    ),
+];
+
+const HP3458A_SIM_PROFILES: [(&str, &str); 4] = [
+    ("hp3458a_ref", "Reference Grade Opt 002 (+0.015 ppm/day)"),
+    ("hp3458a_good", "Healthy Standard A3 (-0.042 ppm/day)"),
+    ("hp3458a_sn18a", "SN 3458A-18A U180 Drift (+0.68 ppm/day)"),
+    (
+        "hp3458a_tempco",
+        "Elevated Thermal Sensitivity (-0.62 ppm/°C)",
+    ),
+];
+
+enum InlineSimSection {
+    Calibrator { is_datron: bool },
+    Meter3458A,
+    Meter5790A,
+}
+
 impl ConnectionPanel {
     #[allow(clippy::too_many_arguments)]
     fn show_endpoint_card(
@@ -50,6 +99,11 @@ impl ConnectionPanel {
         user_tag_hint: &str,
         form: &mut EndpointFormState,
         discovered_visa: &[DiscoveredResource],
+        inline_sim: InlineSimSection,
+        cal_family: &mut CalibratorFamily,
+        sim_knobs: &mut cal5700_core::SimKnobs,
+        auto_confirm_gates_in_sim: &mut bool,
+        sim_knobs_dirty: &mut bool,
     ) -> bool {
         let mut meta_changed = false;
         card_frame(pal).show(ui, |ui| {
@@ -73,8 +127,6 @@ impl ConnectionPanel {
                     .size()
                     .x
             };
-            // Beside the title while the title keeps its line; otherwise above it, never
-            // squeezing it into broken words. 24.0 is the pill padding plus the gap.
             let beside = width(title, 16.5) + width(badge, 12.0) + 24.0 <= ui.available_width();
             if beside {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
@@ -133,7 +185,9 @@ impl ConnectionPanel {
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for (i, (name, _desc)) in BACKEND_CHOICES.iter().enumerate() {
-                        ui.selectable_value(&mut form.backend_idx, i, *name);
+                        if ui.selectable_value(&mut form.backend_idx, i, *name).changed() {
+                            meta_changed = true;
+                        }
                     }
                 });
             ui.label(
@@ -161,6 +215,7 @@ impl ConnectionPanel {
                                     if let EndpointConfig::Visa { ref resource } = r.endpoint {
                                         if ui.selectable_label(false, &r.label).clicked() {
                                             form.visa_resource = resource.clone();
+                                            meta_changed = true;
                                         }
                                     }
                                 }
@@ -250,20 +305,216 @@ impl ConnectionPanel {
                         });
                 }
                 _ => {
-                    egui::Grid::new(format!("{id_prefix}_sim_grid"))
-                        .num_columns(2)
-                        .spacing([12.0, 8.0])
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
-                            ui.label("Simulation Profile:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.sim_profile)
-                                    .desired_width(160.0),
-                            );
-                            ui.end_row();
+                            ui.set_width(ui.available_width());
+                            match inline_sim {
+                                InlineSimSection::Calibrator { is_datron } => {
+                                    ui.label(
+                                        RichText::new("Virtual Calibrator Profile & Simulation Options")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(pal.accent_fg()),
+                                    );
+                                    ui.add_space(4.0);
+                                    egui::Grid::new(format!("{id_prefix}_sim_cal_grid"))
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Simulated Model:");
+                                            if is_datron {
+                                                let cur_desc = DATRON_SIM_PROFILES
+                                                    .iter()
+                                                    .find(|(k, _, _)| {
+                                                        form.sim_profile.to_ascii_lowercase().contains(k)
+                                                    })
+                                                    .map(|(_, d, _)| *d)
+                                                    .unwrap_or(DATRON_SIM_PROFILES[0].1);
+                                                egui::ComboBox::from_id_salt(format!("{id_prefix}_sim_prof_cb"))
+                                                    .selected_text(cur_desc)
+                                                    .width((ui.available_width() - 8.0).max(160.0))
+                                                    .show_ui(ui, |ui| {
+                                                        for (k, desc, fam) in DATRON_SIM_PROFILES {
+                                                            let is_sel = form
+                                                                .sim_profile
+                                                                .eq_ignore_ascii_case(k);
+                                                            if ui.selectable_label(is_sel, desc).clicked() {
+                                                                form.sim_profile = k.to_string();
+                                                                *cal_family = fam;
+                                                                meta_changed = true;
+                                                            }
+                                                        }
+                                                    });
+                                            } else {
+                                                let cur_desc = FLUKE_SIM_PROFILES
+                                                    .iter()
+                                                    .find(|(k, _, _)| {
+                                                        let p = form.sim_profile.to_ascii_lowercase();
+                                                        p.contains(&k.replace("fluke", ""))
+                                                    })
+                                                    .map(|(_, d, _)| *d)
+                                                    .unwrap_or(FLUKE_SIM_PROFILES[0].1);
+                                                egui::ComboBox::from_id_salt(format!("{id_prefix}_sim_prof_cb"))
+                                                    .selected_text(cur_desc)
+                                                    .width((ui.available_width() - 8.0).max(160.0))
+                                                    .show_ui(ui, |ui| {
+                                                        for (k, desc, fam) in FLUKE_SIM_PROFILES {
+                                                            let is_sel = form
+                                                                .sim_profile
+                                                                .eq_ignore_ascii_case(k);
+                                                            if ui.selectable_label(is_sel, desc).clicked() {
+                                                                form.sim_profile = k.to_string();
+                                                                *cal_family = fam;
+                                                                meta_changed = true;
+                                                            }
+                                                        }
+                                                    });
+                                            }
+                                            ui.end_row();
 
-                            ui.label("Simulated GPIB Address:");
-                            ui.add(egui::DragValue::new(&mut form.sim_pad).range(0..=30));
-                            ui.end_row();
+                                            ui.label("Simulated GPIB PAD:");
+                                            if ui
+                                                .add(egui::DragValue::new(&mut form.sim_pad).range(0..=30))
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                        });
+
+                                    ui.add_space(6.0);
+                                    let cal_sw_lbl = if is_datron {
+                                        "Rear CALIBRATION ENABLE Key (W1) = ENABLE"
+                                    } else {
+                                        "Rear CALIBRATION Switch = ENABLE"
+                                    };
+                                    if ui
+                                        .checkbox(&mut sim_knobs.cal_switch_enabled, cal_sw_lbl)
+                                        .changed()
+                                    {
+                                        *sim_knobs_dirty = true;
+                                    }
+                                    if ui
+                                        .checkbox(
+                                            &mut sim_knobs.fast_settle,
+                                            "Fast Settling (skip multi-second delays)",
+                                        )
+                                        .changed()
+                                    {
+                                        *sim_knobs_dirty = true;
+                                    }
+                                    if ui
+                                        .checkbox(
+                                            auto_confirm_gates_in_sim,
+                                            "Auto-Confirm Wiring Prompts in Simulation",
+                                        )
+                                        .changed()
+                                    {
+                                        meta_changed = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut sim_knobs.ambient_temp_c,
+                                                18.0..=30.0,
+                                            )
+                                            .text("Simulated Lab Temp (°C)"),
+                                        )
+                                        .changed()
+                                    {
+                                        *sim_knobs_dirty = true;
+                                    }
+                                }
+                                InlineSimSection::Meter3458A => {
+                                    ui.label(
+                                        RichText::new("Virtual 3458A Profile & Impairment Options")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(pal.accent_fg()),
+                                    );
+                                    ui.add_space(4.0);
+                                    egui::Grid::new(format!("{id_prefix}_sim_dmm_grid"))
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Simulated 3458A Profile:");
+                                            let cur_desc = HP3458A_SIM_PROFILES
+                                                .iter()
+                                                .find(|(k, _)| form.sim_profile.eq_ignore_ascii_case(k))
+                                                .map(|(_, d)| *d)
+                                                .unwrap_or(HP3458A_SIM_PROFILES[0].1);
+                                            egui::ComboBox::from_id_salt(format!("{id_prefix}_sim_dmm_cb"))
+                                                .selected_text(cur_desc)
+                                                .width((ui.available_width() - 8.0).max(160.0))
+                                                .show_ui(ui, |ui| {
+                                                    for (k, desc) in HP3458A_SIM_PROFILES {
+                                                        let is_sel = form
+                                                            .sim_profile
+                                                            .eq_ignore_ascii_case(k);
+                                                        if ui.selectable_label(is_sel, desc).clicked() {
+                                                            form.sim_profile = k.to_string();
+                                                            meta_changed = true;
+                                                        }
+                                                    }
+                                                });
+                                            ui.end_row();
+
+                                            ui.label("Simulated GPIB PAD:");
+                                            if ui
+                                                .add(egui::DragValue::new(&mut form.sim_pad).range(0..=30))
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                        });
+
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut sim_knobs.inject_linear_drift_ppm_per_read,
+                                                -2.0..=2.0,
+                                            )
+                                            .text("Inject Linear Drift (ppm/sample)"),
+                                        )
+                                        .changed()
+                                    {
+                                        *sim_knobs_dirty = true;
+                                    }
+                                    let mut out_on = sim_knobs.inject_outlier_every_n.is_some();
+                                    if ui
+                                        .checkbox(&mut out_on, "Inject >2.5σ Outlier Spike")
+                                        .changed()
+                                    {
+                                        sim_knobs.inject_outlier_every_n = out_on.then_some(6);
+                                        *sim_knobs_dirty = true;
+                                    }
+                                }
+                                InlineSimSection::Meter5790A => {
+                                    egui::Grid::new(format!("{id_prefix}_sim_grid"))
+                                        .num_columns(2)
+                                        .spacing([12.0, 8.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Simulation Profile:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut form.sim_profile)
+                                                    .desired_width(160.0),
+                                            );
+                                            ui.end_row();
+
+                                            ui.label("Simulated GPIB Address:");
+                                            ui.add(
+                                                egui::DragValue::new(&mut form.sim_pad).range(0..=30),
+                                            );
+                                            ui.end_row();
+                                        });
+                                }
+                            }
                         });
                 }
             }
@@ -271,12 +522,7 @@ impl ConnectionPanel {
         meta_changed
     }
 
-    fn show_lan_thp_sensor_card(
-        app: &mut Cal5700App,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        card_num: usize,
-    ) -> bool {
+    fn show_lan_thp_sensor_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) -> bool {
         let mut changed = false;
         let latest_env = app
             .live_post_samples
@@ -291,7 +537,7 @@ impl ConnectionPanel {
 
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = format!("{card_num}. LAN THP Environmental Sensor");
+            let title = "LAN THP Environmental Sensor";
             let subtitle =
                 "Network SCPI Temperature / Humidity / Barometric Pressure Probe (READ? -> °C, %RH, hPa)";
             let (pill_txt, pill_fg, pill_bg) = if !app.config.env_sensor.enabled {
@@ -372,25 +618,40 @@ impl ConnectionPanel {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(RichText::new("Connect the bench").size(30.0).strong());
-                ui.label("Select the source and reference, then verify their connections.");
+                ui.label(RichText::new("Connect the Bench").size(28.0).strong());
+                ui.label("Select the required Source Calibrator and Reference Multimeter, then verify their connections.");
                 ui.add_space(12.0);
-                let cal_badge = app
-                    .calibrator_state
-                    .as_ref()
-                    .map(|s| format!("Connected • SN {}", s.serial));
-                let meter_badge = app
-                    .meter_state
-                    .as_ref()
-                    .map(|s| format!("Connected • {}", s.id_string));
+                let cal_badge = app.calibrator_state.as_ref().map(|s| {
+                    if matches!(
+                        s.state_certainty,
+                        cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                    ) {
+                        "State Unknown".to_string()
+                    } else if s.serial.starts_with("Datron") {
+                        format!("Connected • {}", s.serial)
+                    } else {
+                        format!("Connected • SN {}", s.serial)
+                    }
+                });
+                let meter_badge = app.meter_state.as_ref().map(|s| {
+                    if matches!(
+                        s.state_certainty,
+                        cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                    ) {
+                        "State Unknown".to_string()
+                    } else {
+                        format!("Connected • {}", s.id_string)
+                    }
+                });
 
                 let cal_form_before = app.cal_ep_form.clone();
                 let meter_form_before = app.meter_ep_form.clone();
                 let m5790a_form_before = app.meter_5790a_form.clone();
                 let m3458a_en_before = app.config.meter_3458a_enabled;
                 let mut meta_changed = false;
+                let mut sim_knobs_dirty = false;
 
-                let is_datron = app.flavor == crate::AppFlavor::Datron4708;
+                let is_datron = app.flavor == AppFlavor::Datron4708;
                 let (cal_sub, cal_visa_hint) = if is_datron {
                     (
                         "Datron / Wavetek 4708 or 4808 Multifunction Standard",
@@ -402,12 +663,14 @@ impl ConnectionPanel {
                         "e.g. GPIB0::4::INSTR",
                     )
                 };
+
+                // 1. Primary Required Instruments (Source Calibrator + Reference Multimeter)
                 ui.columns(2, |cols| {
                     meta_changed |= Self::show_endpoint_card(
                         &mut cols[0],
                         pal,
                         "cal",
-                        "1. Source Calibrator (UUT)",
+                        "Source Calibrator (UUT)",
                         cal_sub,
                         cal_visa_hint,
                         cal_badge,
@@ -416,13 +679,18 @@ impl ConnectionPanel {
                         "e.g. Lab Calibrator #1 / Asset ID",
                         &mut app.cal_ep_form,
                         &app.discovered_visa,
+                        InlineSimSection::Calibrator { is_datron },
+                        &mut app.config.calibrator_family,
+                        &mut app.sim_knobs,
+                        &mut app.config.auto_confirm_gates_in_sim,
+                        &mut sim_knobs_dirty,
                     );
                     cols[1].vertical(|ui| {
                         meta_changed |= Self::show_endpoint_card(
                             ui,
                             pal,
                             "dmm",
-                            "2. Reference Multimeter",
+                            "Reference Multimeter",
                             "HP / Agilent / Keysight 3458A (HPL Protocol)",
                             "e.g. GPIB0::22::INSTR",
                             meter_badge,
@@ -434,6 +702,11 @@ impl ConnectionPanel {
                             "e.g. Primary 3458A Opt 002",
                             &mut app.meter_ep_form,
                             &app.discovered_visa,
+                            InlineSimSection::Meter3458A,
+                            &mut app.config.calibrator_family,
+                            &mut app.sim_knobs,
+                            &mut app.config.auto_confirm_gates_in_sim,
+                            &mut sim_knobs_dirty,
                         );
                     });
                 });
@@ -441,128 +714,279 @@ impl ConnectionPanel {
                     app.meter_5790a_enabled = true;
                     app.active_meter_bezel_5790a = true;
                 }
-                ui.add_space(10.0);
 
-                if !is_datron {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .checkbox(
-                                &mut app.meter_5790a_enabled,
-                                RichText::new(
-                                    "3. Fluke 5790A AC Measurement Standard (Optional / Standalone AC-DC Transfer)",
-                                )
-                                .strong(),
-                            )
-                            .changed()
-                        {
-                            meta_changed = true;
-                        }
+                app.config.sim_fast_settle = app.sim_knobs.fast_settle;
+                if sim_knobs_dirty {
+                    let _ = app.channels.cmd_tx.send(EngineCommand::UpdateSimKnobs {
+                        knobs: app.sim_knobs,
                     });
-                    if app.meter_5790a_enabled {
-                        ui.add_space(4.0);
-                        let m5790a_badge = app
-                            .meter_5790a_state
-                            .as_ref()
-                            .map(|s| format!("Connected • SN {}", s.serial));
-                        meta_changed |= Self::show_endpoint_card(
-                            ui,
-                            pal,
-                            "dmm_5790a",
-                            "Fluke 5790A AC Measurement Standard",
-                            "Fluke 5790A AC/DC Transfer Standard (ACV, ACI, & DCV >= 600 µV)",
-                            "e.g. GPIB0::6::INSTR",
-                            m5790a_badge,
-                            None,
-                            &mut app.config.user_tags.meter_5790a,
-                            "e.g. Lab 5790A AC Standard",
-                            &mut app.meter_5790a_form,
-                            &app.discovered_visa,
-                        );
-                    }
-                    ui.add_space(10.0);
                 }
 
-                let thp_card_num = if is_datron { 3 } else { 4 };
-                meta_changed |= Self::show_lan_thp_sensor_card(app, ui, pal, thp_card_num);
+                ui.add_space(10.0);
+
+                // 2. Chevron Collapsible Optional Configurations (Fluke 5790A / Datron Options, LAN THP Sensor, HP 3458A Metrology Settings)
+                let mut active_opt_tags = Vec::new();
+                if !is_datron && app.meter_5790a_enabled {
+                    active_opt_tags.push("5790A Enabled");
+                }
+                if app.config.env_sensor.enabled {
+                    active_opt_tags.push("LAN THP Enabled");
+                }
+                let opt_header = if active_opt_tags.is_empty() {
+                    if is_datron {
+                        "Optional Configurations (Datron Options, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
+                    } else {
+                        "Optional Configurations (Fluke 5790A AC Standard, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
+                    }
+                } else {
+                    format!(
+                        "Optional Configurations  [{}]",
+                        active_opt_tags.join(" • ")
+                    )
+                };
+
+                egui::CollapsingHeader::new(RichText::new(opt_header).size(14.5).strong())
+                    .id_salt("conn_optional_configs_drawer")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.add_space(6.0);
+                        if !is_datron {
+                            card_frame(pal).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if ui
+                                    .checkbox(
+                                        &mut app.meter_5790a_enabled,
+                                        RichText::new(
+                                            "Fluke 5790A AC Measurement Standard (Optional / Standalone AC-DC Transfer)",
+                                        )
+                                        .size(15.0)
+                                        .strong(),
+                                    )
+                                    .changed()
+                                {
+                                    meta_changed = true;
+                                }
+                                ui.label(
+                                    RichText::new(
+                                        "Enable only when a physical or simulated Fluke 5790A is attached on the bus.",
+                                    )
+                                    .size(12.2)
+                                    .color(pal.text_muted),
+                                );
+                            });
+                            if app.meter_5790a_enabled {
+                                ui.add_space(6.0);
+                                let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| {
+                                    if matches!(
+                                        s.state_certainty,
+                                        cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                                    ) {
+                                        "State Unknown".to_string()
+                                    } else {
+                                        format!("Connected • SN {}", s.serial)
+                                    }
+                                });
+                                let mut dummy_sim_dirty = false;
+                                meta_changed |= Self::show_endpoint_card(
+                                    ui,
+                                    pal,
+                                    "dmm_5790a",
+                                    "Fluke 5790A AC Measurement Standard",
+                                    "Fluke 5790A AC/DC Transfer Standard (ACV, ACI, & DCV >= 600 µV)",
+                                    "e.g. GPIB0::6::INSTR",
+                                    m5790a_badge,
+                                    None,
+                                    &mut app.config.user_tags.meter_5790a,
+                                    "e.g. Lab 5790A AC Standard",
+                                    &mut app.meter_5790a_form,
+                                    &app.discovered_visa,
+                                    InlineSimSection::Meter5790A,
+                                    &mut app.config.calibrator_family,
+                                    &mut app.sim_knobs,
+                                    &mut app.config.auto_confirm_gates_in_sim,
+                                    &mut dummy_sim_dirty,
+                                );
+                            }
+                            ui.add_space(8.0);
+                        } else {
+                            card_frame(pal).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("Datron Model & Installed Options")
+                                        .size(15.0)
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Hardware Model:");
+                                    meta_changed |= ui
+                                        .selectable_value(
+                                            &mut app.config.calibrator_family,
+                                            CalibratorFamily::Datron4808,
+                                            "Datron / Wavetek 4808",
+                                        )
+                                        .changed();
+                                    meta_changed |= ui
+                                        .selectable_value(
+                                            &mut app.config.calibrator_family,
+                                            CalibratorFamily::Datron4708,
+                                            "Datron 4708",
+                                        )
+                                        .changed();
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    meta_changed |= ui
+                                        .checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)")
+                                        .changed();
+                                    meta_changed |= ui
+                                        .checkbox(
+                                            &mut app.config.datron_opt_30_hv_1000v,
+                                            "Opt 30 (1000 V)",
+                                        )
+                                        .changed();
+                                    meta_changed |= ui
+                                        .checkbox(
+                                            &mut app.config.datron_opt_40_current,
+                                            "Opt 40 (Current)",
+                                        )
+                                        .changed();
+                                    meta_changed |= ui
+                                        .checkbox(
+                                            &mut app.config.datron_opt_50_resistance,
+                                            "Opt 50 (Resistance)",
+                                        )
+                                        .changed();
+                                    meta_changed |= ui
+                                        .checkbox(
+                                            &mut app.config.datron_opt_60_current_10a,
+                                            "Opt 60 (10 A / 4600)",
+                                        )
+                                        .changed();
+                                    meta_changed |= ui
+                                        .checkbox(
+                                            &mut app.config.datron_opt_70_wideband,
+                                            "Opt 70 (Wideband)",
+                                        )
+                                        .changed();
+                                });
+                            });
+                            ui.add_space(8.0);
+                        }
+
+                        meta_changed |= Self::show_lan_thp_sensor_card(app, ui, pal);
+                        ui.add_space(8.0);
+
+                        card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("HP 3458A Metrology Settings")
+                                    .size(15.0)
+                                    .strong(),
+                            );
+                            ui.add_space(6.0);
+                            ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                egui::Grid::new("conn_3458a_settings_grid")
+                                    .num_columns(2)
+                                    .spacing([12.0, 7.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Reference Spec Tier:");
+                                        egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
+                                            .selected_text(app.config.meter_ref_tier.label())
+                                            .width(235.0)
+                                            .show_ui(ui, |ui| {
+                                                for tier in [
+                                                    Meter3458ARefTier::Standard,
+                                                    Meter3458ARefTier::Opt002,
+                                                    Meter3458ARefTier::Hfl,
+                                                ] {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.meter_ref_tier,
+                                                            tier,
+                                                            tier.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        ui.end_row();
+
+                                        ui.label("4W Ohms OCOMP & DELAY:");
+                                        ui.horizontal(|ui| {
+                                            for m in MeterOcompMode::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut app.config.meter_ocomp_mode,
+                                                        m,
+                                                        m.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    app.config.meter_ocomp_mode
+                                                        != MeterOcompMode::Off,
+                                                    egui::DragValue::new(
+                                                        &mut app.config.meter_ocomp_delay_secs,
+                                                    )
+                                                    .speed(0.05)
+                                                    .range(0.0..=5.0)
+                                                    .fixed_decimals(2)
+                                                    .prefix("DELAY ")
+                                                    .suffix(" s"),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                        });
+                                        ui.end_row();
+                                    });
+                            });
+                        });
+                    });
 
                 if app.cal_ep_form != cal_form_before {
                     if let Some(ref mut cs) = app.calibrator_state {
-                        cs.state_certainty = cal5700_instruments::HardwareStateCertainty::Unknown { reason: "Endpoint modified — Poll Bench to verify".into() };
+                        cs.state_certainty =
+                            cal5700_instruments::HardwareStateCertainty::Unknown {
+                                reason: "Endpoint modified — Poll Bench to verify".into(),
+                            };
                     } else {
-                        app.calibrator_unknown_reason = Some("Endpoint modified — Poll Bench to verify".into());
+                        app.calibrator_unknown_reason =
+                            Some("Endpoint modified — Poll Bench to verify".into());
                     }
                 }
                 if app.meter_ep_form != meter_form_before {
                     if let Some(ref mut ms) = app.meter_state {
-                        ms.state_certainty = cal5700_instruments::HardwareStateCertainty::Unknown { reason: "Endpoint modified — Poll Bench to verify".into() };
+                        ms.state_certainty =
+                            cal5700_instruments::HardwareStateCertainty::Unknown {
+                                reason: "Endpoint modified — Poll Bench to verify".into(),
+                            };
                     }
                 }
                 if app.meter_5790a_form != m5790a_form_before {
                     if let Some(ref mut fs) = app.meter_5790a_state {
-                        fs.state_certainty = cal5700_instruments::HardwareStateCertainty::Unknown { reason: "Endpoint modified — Poll Bench to verify".into() };
+                        fs.state_certainty =
+                            cal5700_instruments::HardwareStateCertainty::Unknown {
+                                reason: "Endpoint modified — Poll Bench to verify".into(),
+                            };
                     }
                 }
 
-                ui.add_space(10.0);
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("HP 3458A Metrology Settings").size(14.5).strong());
-                    ui.add_space(6.0);
-                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                        egui::Grid::new("conn_3458a_settings_grid")
-                            .num_columns(2)
-                            .spacing([12.0, 7.0])
-                            .show(ui, |ui| {
-                                ui.label("Reference Spec Tier:");
-                                egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
-                                    .selected_text(app.config.meter_ref_tier.label())
-                                    .width(235.0)
-                                    .show_ui(ui, |ui| {
-                                        for tier in [
-                                            Meter3458ARefTier::Standard,
-                                            Meter3458ARefTier::Opt002,
-                                            Meter3458ARefTier::Hfl,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut app.config.meter_ref_tier,
-                                                tier,
-                                                tier.label(),
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-
-                                ui.label("4W Ohms OCOMP & DELAY:");
-                                ui.horizontal(|ui| {
-                                    for m in MeterOcompMode::ALL {
-                                        ui.selectable_value(
-                                            &mut app.config.meter_ocomp_mode,
-                                            m,
-                                            m.label(),
-                                        );
-                                    }
-                                    ui.add_enabled(
-                                        app.config.meter_ocomp_mode != MeterOcompMode::Off,
-                                        egui::DragValue::new(&mut app.config.meter_ocomp_delay_secs)
-                                            .speed(0.05)
-                                            .range(0.0..=5.0)
-                                            .fixed_decimals(2)
-                                            .prefix("DELAY ")
-                                            .suffix(" s"),
-                                    );
-                                });
-                                ui.end_row();
-                            });
-                    });
-                });
                 app.sync_config_from_forms();
                 if meta_changed {
                     app.persist_local_state();
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
 
-                // Primary Connect & Verify Action Card
+                // 3. Connect & Verify Action Bar
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
@@ -578,7 +1002,7 @@ impl ConnectionPanel {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.accent)
-                        .min_size(egui::vec2(290.0, 42.0));
+                        .min_size(egui::vec2(280.0, 42.0));
 
                         if ui.add(connect_btn).clicked() {
                             app.sync_config_from_forms();
@@ -589,8 +1013,9 @@ impl ConnectionPanel {
                         }
 
                         let precheck_btn = egui::Button::new(
-                            RichText::new("Pre-Check Handshake & Bus Latency").size(14.5)
-                        ).min_size(egui::vec2(260.0, 42.0));
+                            RichText::new("Pre-Check Handshake & Bus Latency").size(14.5),
+                        )
+                        .min_size(egui::vec2(255.0, 42.0));
                         if ui.add(precheck_btn).clicked() {
                             app.sync_config_from_forms();
                             let _ = app.channels.cmd_tx.send(EngineCommand::PrecheckBench {
@@ -599,53 +1024,44 @@ impl ConnectionPanel {
                         }
 
                         let scanner_btn = egui::Button::new(
-                            RichText::new("Open GPIB Bus Scanner...").size(14.5)
-                        ).min_size(egui::vec2(200.0, 42.0));
-                        if ui.add(scanner_btn).clicked() {
-                            app.monitor_subtab = 1; // Index 1 is GPIB Bus Scanner
-                            app.active_workspace = WorkspaceTab::GpibMonitor;
-                        }
-
-                        let any_connected =
-                            app.calibrator_state.is_some() || app.meter_state.is_some() || app.meter_5790a_state.is_some();
-                        let disc_btn = egui::Button::new(
-                            RichText::new("Disconnect (Local)")
-                                .size(14.5)
-                                .strong()
-                                .color(if any_connected {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_muted
-                                }),
+                            RichText::new("Scan GPIB Bus...").size(14.5).strong(),
                         )
-                        .min_size(egui::vec2(170.0, 42.0));
+                        .min_size(egui::vec2(175.0, 42.0));
                         if ui
-                            .add_enabled(any_connected, disc_btn)
+                            .add(scanner_btn)
                             .on_hover_text(
-                                "Places calibrator in STBY, restores 3458A TARM AUTO, sends IEEE-488 GTL to unlock front panels, and closes pooled gateway handles",
+                                "Discover GPIB instruments (PAD 1..30) on your selected gateway and assign them back to Source Calibrator or Reference Multimeter",
                             )
                             .clicked()
                         {
-                            app.sync_config_from_forms();
-                            let _ = app.channels.cmd_tx.send(EngineCommand::DisconnectBench {
-                                config: app.config.clone(),
-                            });
+                            app.open_gpib_bus_scanner(GpibScannerReturnTarget::BenchConnection);
                         }
 
                         let meter_ready = if app.config.meter_3458a_enabled {
-                            app.meter_state.is_some()
+                            app.meter_state.as_ref().is_some_and(|m| {
+                                m.state_certainty
+                                    == cal5700_instruments::HardwareStateCertainty::Verified
+                            })
                         } else {
-                            app.meter_5790a_enabled && app.meter_5790a_state.is_some()
+                            app.meter_5790a_enabled
+                                && app.meter_5790a_state.as_ref().is_some_and(|m| {
+                                    m.state_certainty
+                                        == cal5700_instruments::HardwareStateCertainty::Verified
+                                })
                         };
-                        if app.calibrator_state.is_some() && meter_ready {
+                        let cal_ready = app.calibrator_state.as_ref().is_some_and(|c| {
+                            c.state_certainty
+                                == cal5700_instruments::HardwareStateCertainty::Verified
+                        });
+                        if cal_ready && meter_ready {
                             let next_btn = egui::Button::new(
-                                RichText::new("Continue to 2. Calibration Settings  ->")
+                                RichText::new("Continue to Calibration Settings  ->")
                                     .size(15.0)
                                     .strong()
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.good)
-                            .min_size(egui::vec2(290.0, 42.0));
+                            .min_size(egui::vec2(280.0, 42.0));
                             if ui.add(next_btn).clicked() {
                                 app.active_workspace = WorkspaceTab::Workflow;
                             }
@@ -658,202 +1074,165 @@ impl ConnectionPanel {
                             );
                             ui.label(
                                 RichText::new(if is_datron {
-                                    "Non-invasive read-only R2D2 check (K0L0Q2=, V3=, V2=, X8=, ID?, TEMP? — never sends *IDN?)."
+                                    "Read-only check (K0L0Q2=, V3=, V2=, X8=, ID?, FUNC?, TEMP?)."
                                 } else {
-                                    "Non-invasive read-only check (*IDN?, *OPT?, ISR?, ID?, TEMP?)."
+                                    "Read-only check (*IDN?, *OPT?, ISR?, ID?, FUNC?, TEMP?)."
                                 })
                                 .color(pal.text_muted),
                             );
                         }
                     });
-                });
 
-                ui.collapsing("Saved setups and bus discovery", |ui| {
-                // User-Defined Saved Bench Setups & Bus Tools
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Saved Bench Setups:").strong());
-                        if app.profiles_store.bench_presets.is_empty() {
-                            ui.label(
-                                RichText::new(
-                                    "None saved yet — configure your bench below, enter a name, and click Save.",
-                                )
-                                .size(12.5)
-                                .color(pal.text_muted),
+                    if let Some((ok, ref lines)) = app.precheck_summary.clone() {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            draw_pill(
+                                ui,
+                                if ok { "PRE-CHECK PASS" } else { "PRE-CHECK ISSUE" },
+                                Color32::WHITE,
+                                if ok { pal.good } else { pal.bad },
                             );
-                        } else {
-                            let names: Vec<String> = app
-                                .profiles_store
-                                .bench_presets
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .collect();
-                            for (idx, name) in names.iter().enumerate() {
-                                let is_active = app
-                                    .bench_preset_name_input
-                                    .trim()
-                                    .eq_ignore_ascii_case(name);
-                                if ui.selectable_label(is_active, name).clicked() {
-                                    app.apply_saved_bench_preset(idx);
-                                }
-                            }
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Virtual Bench (Offline)").clicked() {
-                                app.cal_ep_form = if is_datron {
-                                    EndpointFormState::default_datron(true)
-                                } else {
-                                    EndpointFormState::default_calibrator(true)
-                                };
-                                app.meter_ep_form = EndpointFormState::default_meter(true);
-                                app.config.auto_confirm_gates_in_sim = true;
-                                app.sync_config_from_forms();
-                            }
-                            let factory_lbl = if is_datron {
-                                "Factory Defaults (16 & 22)"
-                            } else {
-                                "Factory Defaults (4 & 22)"
-                            };
-                            if ui.button(factory_lbl).clicked() {
-                                app.cal_ep_form = if is_datron {
-                                    EndpointFormState::default_datron(false)
-                                } else {
-                                    EndpointFormState::default_calibrator(false)
-                                };
-                                app.meter_ep_form = EndpointFormState::default_meter(false);
-                                app.sync_config_from_forms();
-                            }
-                            if ui.button("Scan Host VISA Bus").clicked() {
-                                let _ = app.channels.cmd_tx.send(EngineCommand::ScanVisaResources);
+                            if ui.small_button("Dismiss").clicked() {
+                                app.precheck_summary = None;
                             }
                         });
-                    });
-
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Setup Name:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.bench_preset_name_input)
-                                .hint_text("e.g. Lab Bench VISA or Prologix Rack")
-                                .desired_width(230.0),
-                        );
-                        let can_save = !app.bench_preset_name_input.trim().is_empty();
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save Bench Setup"))
-                            .clicked()
-                        {
-                            app.save_current_bench_preset();
+                        for line in lines {
+                            let col = if line.starts_with("[FAIL]") || line.starts_with("[WARN]") {
+                                pal.bad
+                            } else {
+                                pal.text_secondary
+                            };
+                            ui.label(RichText::new(line).monospace().size(12.2).color(col));
                         }
-                        let entered = app.bench_preset_name_input.trim().to_string();
-                        let exists = !entered.is_empty()
-                            && app
-                                .profiles_store
-                                .bench_presets
-                                .iter()
-                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
-                        if ui
-                            .add_enabled(exists, egui::Button::new("Delete"))
-                            .clicked()
-                        {
-                            app.delete_saved_bench_preset(&entered);
-                        }
-                        if let Some(ref note) = app.preset_status_note {
-                            ui.label(RichText::new(note).size(12.0).color(pal.good));
-                        }
-                    });
-
-                    if let Some(ref err) = app.visa_scan_error {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("VISA Note: {err}")).color(pal.weak));
-                    } else if !app.discovered_visa.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Found {} VISA instrument resource(s) — select from the dropdown below.",
-                                app.discovered_visa.len()
-                            ))
-                            .color(pal.good),
-                        );
                     }
                 });
 
-                ui.add_space(14.0);
-
-                });
-                // Optional Simulation Impairment Drawer when Simulated is active
-                if app.cal_ep_form.backend_idx == 4 || app.meter_ep_form.backend_idx == 4 {
-                    ui.add_space(14.0);
+                ui.add_space(10.0);
+                egui::CollapsingHeader::new(
+                    RichText::new("Saved Bench Setups & Host VISA Discovery")
+                        .size(14.0)
+                        .strong(),
+                )
+                .id_salt("conn_saved_setups_drawer")
+                .default_open(false)
+                .show(ui, |ui| {
                     card_frame(pal).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new("Simulation Settings")
-                                .size(15.5)
-                                .strong(),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Adjust virtual hardware behavior to test drift detection, 2.5σ outlier markers, and rear CAL switch locks.",
-                            )
-                            .size(12.5)
-                            .color(pal.text_muted),
-                        );
-                        ui.add_space(8.0);
-
-                        let mut changed = false;
                         ui.horizontal_wrapped(|ui| {
-                            changed |= ui
-                                .checkbox(
-                                    &mut app.sim_knobs.fast_settle,
-                                    "Fast Settling (skip multi-second delays)",
-                                )
-                                .changed();
-                            app.config.sim_fast_settle = app.sim_knobs.fast_settle;
-                            ui.checkbox(
-                                &mut app.config.auto_confirm_gates_in_sim,
-                                "Auto-Confirm Wiring Prompts in Simulation",
+                            ui.label(RichText::new("Saved Bench Setups:").strong());
+                            if app.profiles_store.bench_presets.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "None saved yet — configure your bench above, enter a name, and click Save.",
+                                    )
+                                    .size(12.5)
+                                    .color(pal.text_muted),
+                                );
+                            } else {
+                                let names: Vec<String> = app
+                                    .profiles_store
+                                    .bench_presets
+                                    .iter()
+                                    .map(|p| p.name.clone())
+                                    .collect();
+                                for (idx, name) in names.iter().enumerate() {
+                                    let is_active = app
+                                        .bench_preset_name_input
+                                        .trim()
+                                        .eq_ignore_ascii_case(name);
+                                    if ui.selectable_label(is_active, name).clicked() {
+                                        app.apply_saved_bench_preset(idx);
+                                    }
+                                }
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Virtual Bench (Offline)").clicked() {
+                                        app.cal_ep_form = if is_datron {
+                                            EndpointFormState::default_datron(true)
+                                        } else {
+                                            EndpointFormState::default_calibrator(true)
+                                        };
+                                        app.meter_ep_form = EndpointFormState::default_meter(true);
+                                        app.config.auto_confirm_gates_in_sim = true;
+                                        app.sync_config_from_forms();
+                                    }
+                                    let factory_lbl = if is_datron {
+                                        "Factory Defaults (16 & 22)"
+                                    } else {
+                                        "Factory Defaults (4 & 22)"
+                                    };
+                                    if ui.button(factory_lbl).clicked() {
+                                        app.cal_ep_form = if is_datron {
+                                            EndpointFormState::default_datron(false)
+                                        } else {
+                                            EndpointFormState::default_calibrator(false)
+                                        };
+                                        app.meter_ep_form = EndpointFormState::default_meter(false);
+                                        app.sync_config_from_forms();
+                                    }
+                                    if ui.button("Scan Host VISA Bus").clicked() {
+                                        let _ = app
+                                            .channels
+                                            .cmd_tx
+                                            .send(EngineCommand::ScanVisaResources);
+                                    }
+                                },
                             );
-                            changed |= ui
-                                .checkbox(
-                                    &mut app.sim_knobs.cal_switch_enabled,
-                                    "Rear CALIBRATION Switch = ENABLE",
-                                )
-                                .changed();
                         });
+
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(&mut app.sim_knobs.ambient_temp_c, 18.0..=30.0)
-                                        .text("Simulated Lab Temp (°C)"),
-                                )
-                                .changed();
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(
-                                        &mut app.sim_knobs.inject_linear_drift_ppm_per_read,
-                                        -2.0..=2.0,
-                                    )
-                                    .text("Inject Linear Drift (ppm/sample)"),
-                                )
-                                .changed();
-                            let mut out_on = app.sim_knobs.inject_outlier_every_n.is_some();
+                            ui.label("Setup Name:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.bench_preset_name_input)
+                                    .hint_text("e.g. Lab Bench VISA or Prologix Rack")
+                                    .desired_width(230.0),
+                            );
+                            let can_save = !app.bench_preset_name_input.trim().is_empty();
                             if ui
-                                .checkbox(&mut out_on, "Inject >2.5σ Outlier Spike")
-                                .changed()
+                                .add_enabled(can_save, egui::Button::new("Save Bench Setup"))
+                                .clicked()
                             {
-                                app.sim_knobs.inject_outlier_every_n = out_on.then_some(6);
-                                changed = true;
+                                app.save_current_bench_preset();
+                            }
+                            let entered = app.bench_preset_name_input.trim().to_string();
+                            let exists = !entered.is_empty()
+                                && app
+                                    .profiles_store
+                                    .bench_presets
+                                    .iter()
+                                    .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
+                            if ui
+                                .add_enabled(exists, egui::Button::new("Delete"))
+                                .clicked()
+                            {
+                                app.delete_saved_bench_preset(&entered);
+                            }
+                            if let Some(ref note) = app.preset_status_note {
+                                ui.label(RichText::new(note).size(12.0).color(pal.good));
                             }
                         });
-                        if changed {
-                            let _ = app.channels.cmd_tx.send(EngineCommand::UpdateSimKnobs {
-                                knobs: app.sim_knobs,
-                            });
+
+                        if let Some(ref err) = app.visa_scan_error {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("VISA Note: {err}")).color(pal.weak));
+                        } else if !app.discovered_visa.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Found {} VISA instrument resource(s) — select from the VISA dropdown inside either primary card above.",
+                                    app.discovered_visa.len()
+                                ))
+                                .color(pal.good),
+                            );
                         }
                     });
-                }
+                });
             });
     }
 }

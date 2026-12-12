@@ -21,8 +21,10 @@ use cal5700_core::{
     EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LogLevel, OperatorGate,
     RangePointResult, RunConfiguration, WebSecurityConfig, CAL72_CSV_HEADER, DEFAULT_WEB_PORT,
 };
-use cal5700_instruments::{CalibratorLiveState, Meter3458ALiveState};
-use cal5700_transport::BusEvent;
+use cal5700_instruments::{
+    CalibratorLiveState, Fluke5790ALiveState, GpibScanHit, Meter3458ALiveState,
+};
+use cal5700_transport::{BusEvent, DiscoveredResource};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::RandomState;
@@ -69,6 +71,12 @@ pub struct SharedWebSnapshot {
     pub run_config: RunConfiguration,
     pub calibrator_state: Option<CalibratorLiveState>,
     pub meter_state: Option<Meter3458ALiveState>,
+    pub meter_5790a_state: Option<Fluke5790ALiveState>,
+    pub discovered_visa: Vec<DiscoveredResource>,
+    pub gpib_scan_hits: Vec<GpibScanHit>,
+    pub precheck_summary: Option<(bool, Vec<String>)>,
+    pub last_manual_reply: Option<Result<String, String>>,
+    pub mcp_config_dirty: bool,
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub settling_countdown: Option<(String, f64, f64)>,
     pub pending_gate: Option<(u64, OperatorGate)>,
@@ -126,6 +134,12 @@ impl SharedWebSnapshot {
             run_config,
             calibrator_state: None,
             meter_state: None,
+            meter_5790a_state: None,
+            discovered_visa: Vec::new(),
+            gpib_scan_hits: Vec::new(),
+            precheck_summary: None,
+            last_manual_reply: None,
+            mcp_config_dirty: false,
             phase_status: (None, "Ready".into(), 0.0, false),
             settling_countdown: None,
             pending_gate: None,
@@ -166,9 +180,21 @@ impl SharedWebSnapshot {
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s.clone()),
             EngineEvent::MeterState(s) => self.meter_state = Some(s.clone()),
+            EngineEvent::Meter5790AState(s) => self.meter_5790a_state = Some(s.clone()),
             EngineEvent::BenchDisconnected => {
-                self.calibrator_state = None;
-                self.meter_state = None;
+                if let Some(ref mut c) = self.calibrator_state {
+                    c.state_certainty =
+                        cal5700_instruments::HardwareStateCertainty::LocalControlUnknown;
+                    c.operate = false;
+                }
+                if let Some(ref mut m) = self.meter_state {
+                    m.state_certainty =
+                        cal5700_instruments::HardwareStateCertainty::LocalControlUnknown;
+                }
+                if let Some(ref mut f) = self.meter_5790a_state {
+                    f.state_certainty =
+                        cal5700_instruments::HardwareStateCertainty::LocalControlUnknown;
+                }
                 self.settling_countdown = None;
                 self.phase_status = (None, "Disconnected (Local)".into(), 0.0, false);
             }
@@ -269,8 +295,88 @@ impl SharedWebSnapshot {
                 self.cal72_last_cycle_utc = *last_cycle_utc;
                 self.cal72_next_due_utc = *next_due_utc;
             }
+            EngineEvent::VisaResourcesDiscovered(Ok(list)) => {
+                self.discovered_visa = list.clone();
+            }
+            EngineEvent::GpibScanProgress {
+                latest_hit: Some(h),
+                ..
+            } => {
+                if let Some(ex) = self.gpib_scan_hits.iter_mut().find(|x| x.pad == h.pad) {
+                    *ex = h.clone();
+                } else {
+                    self.gpib_scan_hits.push(h.clone());
+                }
+            }
+            EngineEvent::GpibScanCompleted { hits, .. } => {
+                self.gpib_scan_hits = hits.clone();
+            }
+            EngineEvent::PrecheckCompleted { ok, summary_lines } => {
+                self.precheck_summary = Some((*ok, summary_lines.clone()));
+            }
+            EngineEvent::ManualQueryReply { reply, .. } => {
+                self.last_manual_reply = Some(reply.clone());
+            }
             _ => {}
         }
+    }
+}
+
+struct WebMcpSync(Arc<RwLock<SharedWebSnapshot>>);
+
+impl cal5700_core::mcp::McpStateSync for WebMcpSync {
+    fn pull_into(&self, state: &mut cal5700_core::mcp::McpTrackedState) {
+        let g = self.0.read().unwrap_or_else(|e| e.into_inner());
+        state.run_config = g.run_config.clone();
+        state.calibrator_state = g.calibrator_state.clone();
+        state.meter_state = g.meter_state.clone();
+        state.meter_5790a_state = g.meter_5790a_state.clone();
+        state.phase_status = g.phase_status.clone();
+        state.pending_gate = g.pending_gate.clone();
+        state.completed_results = g.completed_results.clone();
+        state.activity_log = g.activity_log.clone();
+        state.bus_events = g.bus_events.clone();
+        state.discovered_visa = g.discovered_visa.clone();
+        state.gpib_scan_hits = g.gpib_scan_hits.clone();
+        state.precheck_summary = g.precheck_summary.clone();
+        state.last_manual_reply = g.last_manual_reply.clone();
+        state.cal72_config = g.cal72_config.clone();
+        state.cal72_active = g.cal72_active;
+        state.cal72_status_text = g.cal72_status_text.clone();
+        state.cal72_slots = g
+            .cal72_slots
+            .iter()
+            .zip(g.cal72_config.slots.iter())
+            .map(|(v, cfg_s)| cal5700_core::mcp::McpCal72SlotSnapshot {
+                slot_id: v.slot_id.clone(),
+                label: v.label.clone(),
+                enabled: v.enabled,
+                endpoint: cfg_s.endpoint.clone(),
+                sample_count: v.samples.len(),
+                latest_sample: v.samples.last().cloned(),
+                analysis: v.analysis.clone(),
+            })
+            .collect();
+    }
+
+    fn push_from(&self, state: &cal5700_core::mcp::McpTrackedState) {
+        let mut g = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if g.run_config.calibrator_endpoint != state.run_config.calibrator_endpoint
+            || g.run_config.meter_endpoint != state.run_config.meter_endpoint
+            || g.run_config.meter_5790a_endpoint != state.run_config.meter_5790a_endpoint
+            || g.run_config.calibrator_family != state.run_config.calibrator_family
+            || g.run_config.meter_3458a_enabled != state.run_config.meter_3458a_enabled
+        {
+            g.mcp_config_dirty = true;
+        }
+        g.run_config = state.run_config.clone();
+        g.calibrator_state = state.calibrator_state.clone();
+        g.meter_state = state.meter_state.clone();
+        g.meter_5790a_state = state.meter_5790a_state.clone();
+        g.phase_status = state.phase_status.clone();
+        g.gpib_scan_hits = state.gpib_scan_hits.clone();
+        g.precheck_summary = state.precheck_summary.clone();
+        g.last_manual_reply = state.last_manual_reply.clone();
     }
 }
 
@@ -677,6 +783,7 @@ fn handle_http_connection(
 
     let mut content_len = 0usize;
     let mut client_token = String::new();
+    let mut client_pin = String::new();
     let mut host_header = String::new();
     let mut origin_header: Option<String> = None;
     for hdr in lines {
@@ -686,6 +793,8 @@ fn handle_http_connection(
                 content_len = v.trim().parse::<usize>().unwrap_or(0);
             } else if kl == "x-cal5700-token" {
                 client_token = v.trim().to_string();
+            } else if kl == "x-pandora-pin" || kl == "x-cal5700-pin" {
+                client_pin = v.trim().to_string();
             } else if kl == "host" {
                 host_header = v.trim().to_string();
             } else if kl == "origin" {
@@ -728,6 +837,16 @@ fn handle_http_connection(
                     }
                 }
             }
+            if !matched && !client_pin.is_empty() {
+                let locked_out = pin_lockout
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .1
+                    .is_some_and(|until| Instant::now() < until);
+                if !locked_out && g.security.verify_pin(&client_pin) {
+                    matched = true;
+                }
+            }
             (true, matched)
         }
     };
@@ -743,6 +862,7 @@ fn handle_http_connection(
             | ("POST", "/api/deep")
             | ("POST", "/api/auth")
             | ("POST", "/api/check-updates")
+            | ("POST", "/mcp")
     ) || (method == "GET" && path.starts_with("/api/csv/"));
 
     if !is_public_route && !is_authed {
@@ -1000,6 +1120,48 @@ fn handle_http_connection(
                     let body = serde_json::json!({ "ok": false, "error": err_msg });
                     write_json(&mut stream, 200, &body.to_string())
                 }
+            }
+        }
+        // Built-in Model Context Protocol (MCP) JSON-RPC 2.0 endpoint (`POST /mcp`):
+        // Allows AI agents (or `Pandora-57xx --mcp --attach`) to inspect and drive the live app!
+        ("POST", "/mcp") => {
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+            let Ok(req_val) = serde_json::from_slice::<serde_json::Value>(body_bytes) else {
+                let err_body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": { "code": -32700, "message": "Parse error: invalid JSON" }
+                });
+                return write_json(&mut stream, 400, &err_body.to_string());
+            };
+            if pin_required
+                && !is_authed
+                && !cal5700_core::mcp::McpEngineSession::is_readonly_or_emergency_request(&req_val)
+            {
+                let err_body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req_val.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                    "error": {
+                        "code": -32001,
+                        "message": "Control locked — supply configured PIN via X-Pandora-Pin header or `--pin <PIN>`"
+                    }
+                });
+                return write_json(&mut stream, 200, &err_body.to_string());
+            }
+            let (flavor, default_fam) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                (g.app_flavor, g.run_config.calibrator_family)
+            };
+            let mcp_sess = cal5700_core::mcp::McpEngineSession::with_external_sync(
+                flavor.bin_name(),
+                APP_VERSION,
+                channels.clone(),
+                default_fam,
+                Arc::new(WebMcpSync(Arc::clone(shared))),
+            );
+            match mcp_sess.handle_jsonrpc_value(&req_val) {
+                Some(resp_val) => write_json(&mut stream, 200, &resp_val.to_string()),
+                None => write_response(&mut stream, 202, "application/json", b""),
             }
         }
         // Physical safety: Emergency Standby is ALWAYS allowed even without PIN unlock!
@@ -1800,5 +1962,105 @@ mod tests {
             hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn post_mcp_http_enforces_pin_on_mutating_tools_and_allows_readonly_and_standby() {
+        let (channels, cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Cal57xx,
+            true,
+        )));
+        shared.write().unwrap().security.set_pin("7391");
+
+        let mut srv = spawn_web_server("127.0.0.1:0", shared, channels).expect("spawn web server");
+        let url = format!("http://{}/mcp", srv.bound_addr);
+
+        let post_mcp = |pin: Option<&str>, body: serde_json::Value| -> serde_json::Value {
+            let mut req = ureq::post(&url).set("Content-Type", "application/json");
+            if let Some(p) = pin {
+                req = req.set("X-Pandora-Pin", p);
+            }
+            let text = req
+                .send_string(&body.to_string())
+                .unwrap()
+                .into_string()
+                .unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+
+        // 1. `initialize` and `pandora_get_status` succeed WITHOUT PIN!
+        let init_resp = post_mcp(
+            None,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05" }
+            }),
+        );
+        assert_eq!(
+            init_resp["result"]["serverInfo"]["name"],
+            serde_json::json!("Pandora-57xx")
+        );
+
+        let st_resp = post_mcp(
+            None,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "pandora_get_status", "arguments": {} }
+            }),
+        );
+        assert_eq!(st_resp["result"]["isError"], serde_json::json!(false));
+
+        // 2. Mutating tool `pandora_configure_endpoint` WITHOUT PIN returns JSON-RPC error -32001!
+        let locked_resp = post_mcp(
+            None,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "pandora_configure_endpoint",
+                    "arguments": { "role": "calibrator", "backend": "simulated", "profile": "fluke5730a", "pad": 4 }
+                }
+            }),
+        );
+        assert_eq!(locked_resp["error"]["code"], serde_json::json!(-32001));
+
+        // 3. Mutating tool WITH `X-Pandora-Pin: 7391` succeeds!
+        let unlocked_resp = post_mcp(
+            Some("7391"),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "pandora_configure_endpoint",
+                    "arguments": { "role": "calibrator", "backend": "simulated", "profile": "fluke5730a", "pad": 4 }
+                }
+            }),
+        );
+        assert_eq!(unlocked_resp["result"]["isError"], serde_json::json!(false));
+
+        // 4. `pandora_emergency_standby` ALWAYS succeeds even without PIN!
+        let stby_resp = post_mcp(
+            None,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "pandora_emergency_standby", "arguments": {} }
+            }),
+        );
+        assert_eq!(stby_resp["result"]["isError"], serde_json::json!(false));
+        let received_cmd = cmd_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("emergency standby sent");
+        assert!(matches!(received_cmd, EngineCommand::EmergencyStandby));
+
+        srv.stop();
     }
 }

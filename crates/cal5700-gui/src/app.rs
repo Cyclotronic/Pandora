@@ -12,7 +12,7 @@ use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
 use crate::service_manager::{detect_primary_lan_ipv4, OsServiceState};
-use crate::theme::{apply_theme, draw_pill, Palette, ThemeMode};
+use crate::theme::{apply_theme, draw_pill, DisplayTheme, Palette, ThemeMode};
 use crate::updater::{UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::web_server::{
     spawn_web_server_with_port_fallback, SharedWebSnapshot, WebServerHandle, WebSlotView,
@@ -308,12 +308,19 @@ pub type SuncalRun = (
     std::sync::mpsc::Receiver<Result<cal5700_core::gum_mc::SuncalHostArtifacts, String>>,
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpibScannerReturnTarget {
+    BenchConnection,
+    MetersAndSchedule,
+}
+
 pub struct Cal5700App {
     pub flavor: AppFlavor,
     pub channels: EngineChannels,
 
     // Visual Appearance & Dedicated Left-Rail Sub-Views
     pub theme_mode: ThemeMode,
+    pub display_theme: DisplayTheme,
     pub ui_zoom: f32,
     pub raw_scientific_readout: bool,
     pub style_dirty: bool,
@@ -423,6 +430,8 @@ pub struct Cal5700App {
     pub gpib_scan_probe_idn: bool,
     pub gpib_scan_hits: Vec<GpibScanHit>,
     pub gpib_scan_template_form: EndpointFormState,
+    pub gpib_scanner_return_target: Option<GpibScannerReturnTarget>,
+    pub gpib_scanner_last_assigned: Option<String>,
     pub replay_file_path_text: String,
     pub precheck_summary: Option<(bool, Vec<String>)>,
     pub console_target_is_meter: bool,
@@ -685,6 +694,50 @@ impl Cal5700App {
         Some(format!("http://{lan_ip}:{port}"))
     }
 
+    pub fn open_gpib_bus_scanner(&mut self, from: GpibScannerReturnTarget) {
+        self.gpib_scanner_return_target = Some(from);
+        self.gpib_scanner_last_assigned = None;
+        self.gpib_scan_template_form = match self.flavor {
+            AppFlavor::Study3458a => self
+                .cal72_slots
+                .iter()
+                .find(|s| s.enabled && s.ep_form.backend_idx != 4)
+                .or_else(|| self.cal72_slots.first())
+                .map(|s| s.ep_form.clone())
+                .unwrap_or_else(|| self.meter_ep_form.clone()),
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                if self.meter_ep_form.backend_idx != 4 {
+                    self.meter_ep_form.clone()
+                } else if self.cal_ep_form.backend_idx != 4 {
+                    self.cal_ep_form.clone()
+                } else {
+                    self.meter_ep_form.clone()
+                }
+            }
+        };
+        self.monitor_subtab = 1;
+        match self.flavor {
+            AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::GpibBusMonitor,
+            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                self.active_workspace = WorkspaceTab::GpibMonitor;
+            }
+        }
+    }
+
+    pub fn return_from_gpib_scanner(&mut self) {
+        match self.gpib_scanner_return_target.take() {
+            Some(GpibScannerReturnTarget::MetersAndSchedule) => {
+                self.drift_subview = DriftLabSubView::SetupAndSchedule;
+            }
+            Some(GpibScannerReturnTarget::BenchConnection) | None => match self.flavor {
+                AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::SetupAndSchedule,
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                    self.active_workspace = WorkspaceTab::Connect;
+                }
+            },
+        }
+    }
+
     pub fn open_web_and_service_tab(&mut self) {
         match self.flavor {
             AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
@@ -779,6 +832,7 @@ impl Cal5700App {
             flavor,
             channels,
             theme_mode: ThemeMode::Dark,
+            display_theme: DisplayTheme::ClassicTealVfd,
             ui_zoom: 1.0,
             raw_scientific_readout: false,
             style_dirty: true,
@@ -881,6 +935,8 @@ impl Cal5700App {
                 AppFlavor::Datron4708 => EndpointFormState::default_datron(start_in_sim),
                 _ => EndpointFormState::default_calibrator(start_in_sim),
             },
+            gpib_scanner_return_target: None,
+            gpib_scanner_last_assigned: None,
             replay_file_path_text: String::new(),
             precheck_summary: None,
             console_target_is_meter: matches!(flavor, AppFlavor::Study3458a),
@@ -1259,6 +1315,7 @@ impl Cal5700App {
         self.sync_config_from_forms();
         LastSessionSnapshot {
             dark_theme: self.theme_mode == ThemeMode::Dark,
+            display_theme: self.display_theme,
             ui_zoom: self.ui_zoom,
             raw_scientific_readout: self.raw_scientific_readout,
             calibrator: self.cal_ep_form.clone(),
@@ -1339,6 +1396,7 @@ impl Cal5700App {
     ) {
         if let Some(ref snap) = store.last_session {
             self.theme_mode = snap.theme_mode();
+            self.display_theme = snap.display_theme;
             self.ui_zoom = snap.ui_zoom.clamp(0.75, 2.25);
             self.raw_scientific_readout = snap.raw_scientific_readout;
             self.style_dirty = true;
@@ -3888,7 +3946,61 @@ impl Cal5700App {
     }
 
     fn show_calibration_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.add_space(4.0);
+        let rail_w = ui.available_width();
+        let stby_btn = egui::Button::new(
+            RichText::new("EMERGENCY STOP (Esc)")
+                .color(Color32::WHITE)
+                .size(13.0)
+                .strong(),
+        )
+        .fill(pal.hv_danger)
+        .stroke(Stroke::new(1.2_f32, Color32::from_rgb(252, 165, 165)))
+        .corner_radius(CornerRadius::same(7))
+        .min_size(egui::vec2(rail_w, 40.0));
+        if ui
+            .add(stby_btn)
+            .on_hover_text(
+                "Immediately commands hardware STANDBY (STBY / O0=) on the calibrator and halts any active phase",
+            )
+            .clicked()
+        {
+            self.channels.trigger_emergency_standby();
+        }
+
+        ui.add_space(5.0);
+        let any_connected = self.calibrator_state.is_some()
+            || self.meter_state.is_some()
+            || self.meter_5790a_state.is_some();
+        let is_locked = self.phase_status.3 || self.service_op_progress.is_some();
+        let rel_btn = egui::Button::new(
+            RichText::new("Release Instruments to Local Control")
+                .size(12.2)
+                .strong()
+                .color(if any_connected && !is_locked {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                }),
+        )
+        .wrap_mode(egui::TextWrapMode::Wrap)
+        .corner_radius(CornerRadius::same(7))
+        .min_size(egui::vec2(rail_w, 36.0));
+        if ui
+            .add_enabled(any_connected && !is_locked, rel_btn)
+            .on_hover_text(
+                "Places calibrator in STANDBY, parks 5790A at 1000 V, restores 3458A TARM AUTO, and sends IEEE-488 GTL to unlock front panels",
+            )
+            .clicked()
+        {
+            self.sync_config_from_forms();
+            let _ = self.channels.cmd_tx.send(EngineCommand::DisconnectBench {
+                config: self.config.clone(),
+            });
+        }
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
         ui.label(
             RichText::new("CALIBRATION WORKFLOW")
                 .size(11.5)
@@ -4279,6 +4391,31 @@ impl Cal5700App {
             self.handle_event(ev);
             received_any = true;
         }
+        // If an attached MCP client (`POST /mcp`) updated endpoint configuration, mirror it into GUI forms:
+        {
+            let dirty_cfg = {
+                let mut g = self.shared_web.write().unwrap_or_else(|e| e.into_inner());
+                if g.mcp_config_dirty {
+                    g.mcp_config_dirty = false;
+                    Some(g.run_config.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(mcp_cfg) = dirty_cfg {
+                self.cal_ep_form = EndpointFormState::from_endpoint(&mcp_cfg.calibrator_endpoint);
+                self.meter_ep_form = EndpointFormState::from_endpoint(&mcp_cfg.meter_endpoint);
+                self.config.calibrator_family = mcp_cfg.calibrator_family;
+                self.config.meter_3458a_enabled = mcp_cfg.meter_3458a_enabled;
+                if let Some(ref ep5790) = mcp_cfg.meter_5790a_endpoint {
+                    self.meter_5790a_enabled = true;
+                    self.meter_5790a_form = EndpointFormState::from_endpoint(ep5790);
+                }
+                self.config.user_tags = mcp_cfg.user_tags.clone();
+                self.sync_config_from_forms();
+                received_any = true;
+            }
+        }
         if let Some((key, ref rx)) = self.suncal_running_point {
             match rx.try_recv() {
                 Ok(Ok(art)) => {
@@ -4310,6 +4447,8 @@ impl Cal5700App {
         }
         if received_any || self.phase_status.3 || self.service_op_progress.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else if self.web_server_handle.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         } else if self.cal72_active {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
@@ -4346,8 +4485,8 @@ impl Cal5700App {
         if self.flavor.is_calibrator_suite() {
             egui::TopBottomPanel::top("cal_readout_deck")
                 .resizable(true)
-                .default_height(148.0)
-                .height_range(148.0..=300.0)
+                .default_height(178.0)
+                .height_range(168.0..=300.0)
                 .frame(
                     Frame::NONE
                         .fill(pal.rail_bg)
@@ -4459,7 +4598,7 @@ impl Cal5700App {
             .show(ctx, |ui| {
                 ui.set_max_width(ui.available_width());
                 let needed = match self.flavor {
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => 660.0,
+                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => 760.0,
                     AppFlavor::Study3458a => 500.0 + 56.0 * self.cal72_slots.len() as f32,
                 };
                 let height = ui.available_height().max(needed);
@@ -6291,5 +6430,204 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gpib_scanner_return_navigation_and_vfd_display_themes_converge() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        for flavor in [AppFlavor::Cal57xx, AppFlavor::Datron4708] {
+            let (ch, _rx, _tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(flavor, ch, true);
+            app.seed_demo_data();
+
+            // Verify Scan GPIB opens scanner and Return brings user straight back to Connect:
+            app.active_workspace = WorkspaceTab::Connect;
+            app.open_gpib_bus_scanner(GpibScannerReturnTarget::BenchConnection);
+            assert_eq!(app.active_workspace, WorkspaceTab::GpibMonitor);
+            assert_eq!(app.monitor_subtab, 1);
+            app.return_from_gpib_scanner();
+            assert_eq!(app.active_workspace, WorkspaceTab::Connect);
+            assert!(app.gpib_scanner_return_target.is_none());
+
+            // Verify all 4 VFD/LCD display themes have 0.00 px vertical drift:
+            let ctx = egui::Context::default();
+            for disp in DisplayTheme::ALL {
+                app.display_theme = disp;
+                let mut base_rect = None;
+                for f_idx in 0..8 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw, |ctx| {
+                        app.update_ui(ctx);
+                    });
+                    if f_idx == 2 {
+                        base_rect = app.last_central_panel_rect;
+                    } else if f_idx >= 3 {
+                        let b = base_rect.unwrap();
+                        let c = app.last_central_panel_rect.unwrap();
+                        assert!(
+                            (c.min.y - b.min.y).abs() < 0.05 && (c.max.y - b.max.y).abs() < 0.05,
+                            "Display theme {disp:?} drifted on {flavor:?}: {b:?} -> {c:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section2_live_sample_chart_quantizes_and_ratchets_without_jumping() {
+        assert_eq!(SequencerPanel::quantize_live_y_half_span(0.0), 0.5);
+        assert_eq!(SequencerPanel::quantize_live_y_half_span(0.12), 0.5);
+        assert_eq!(SequencerPanel::quantize_live_y_half_span(0.62), 0.75);
+        assert_eq!(SequencerPanel::quantize_live_y_half_span(1.1), 1.5);
+        assert_eq!(SequencerPanel::quantize_live_y_half_span(3.4), 5.0);
+        assert_eq!(SequencerPanel::quantize_live_y_half_span(18.2), 20.0);
+
+        let (ch, _rx, _tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, true);
+        app.active_workspace = WorkspaceTab::Workflow;
+        app.phase_status = (
+            Some(CalibrationPhase::PerformanceVerification),
+            "Verifying 0 V DCV".into(),
+            0.1,
+            true,
+        );
+        app.live_pre_samples.clear();
+        app.live_post_samples.clear();
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+
+        // Frame 0..3: active run with 0 samples yet -> card already present!
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+        }
+        let base_rect = app.last_central_panel_rect.unwrap();
+
+        // Stream 6 live samples one-by-one, including settling spike then tiny noise:
+        let errs = [4.2, -1.8, 0.14, -0.09, 0.05, -0.02];
+        for (i, &eppm) in errs.iter().enumerate() {
+            app.handle_event(EngineEvent::LiveSample(LiveSampleEvent {
+                point_label: "10 V".into(),
+                function: "DCV".into(),
+                stage: if i == 0 {
+                    SampleStage::Settling
+                } else {
+                    SampleStage::Pre
+                },
+                sample_index: i,
+                target_samples: 6,
+                elapsed_secs: (i as f64) * 0.2,
+                nominal: 10.0,
+                raw_reading: 10.0 * (1.0 + eppm * 1e-6),
+                error_ppm: eppm,
+                spec_ppm: 2.5,
+                tur: Some(4.5),
+                measured_freq_hz: None,
+                meter_temp_c: Some(31.4),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+            }));
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+            let cur_rect = app.last_central_panel_rect.unwrap();
+            assert!(
+                (cur_rect.min.y - base_rect.min.y).abs() < 0.05,
+                "CentralPanel shifted during live sample #{i}"
+            );
+            let (_, _, ratcheted_h) = ctx
+                .data(|d| {
+                    d.get_temp::<(String, usize, f64)>(egui::Id::new("seq_inline_live_y_ratchet"))
+                })
+                .expect("ratchet state stored");
+            assert!(
+                (ratcheted_h - 7.5).abs() < 1e-9,
+                "Y half-span must ratchet at 7.5 ppm across sub-ppm samples, got {ratcheted_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn results_table_row_click_selects_test_across_text_columns() {
+        let (ch, _rx, _tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, true);
+        app.seed_demo_data();
+        app.active_workspace = WorkspaceTab::GraphAndResults;
+        app.selected_result_idx = Some(0);
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        for _ in 0..4 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+        }
+
+        let bottom_rect = app
+            .last_inner_split_bottom_rect
+            .expect("ResultsPanel bottom rect recorded");
+        // Click on `Test Point` / `Error` text columns (~260 px from left of table, row #4 -> orig_idx 3)
+        // Header + toolbar + table header occupy ~98 px at top of `ResultsPanel`; each row is 25 px tall.
+        let mut clicked_different_row = false;
+        for dy in [136.0_f32, 161.0, 186.0] {
+            let pos = egui::pos2(bottom_rect.min.x + 260.0, bottom_rect.min.y + dy);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+            if app.selected_result_idx != Some(0) {
+                clicked_different_row = true;
+                break;
+            }
+        }
+        assert!(
+            clicked_different_row,
+            "Clicking on non-button text columns in ResultsPanel must select that test row (got {:?})",
+            app.selected_result_idx
+        );
     }
 }

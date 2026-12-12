@@ -19,7 +19,7 @@ use crate::service_manager::{
     control_os_service, install_os_service, query_os_service_status, run_os_service_dispatcher,
     write_systemd_unit_file, ServiceInstallSpec,
 };
-use crate::theme::ThemeMode;
+use crate::theme::{DisplayTheme, ThemeMode};
 use cal5700_core::{EngineChannels, DEFAULT_WEB_PIN, DEFAULT_WEB_PORT};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,17 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.style_dirty = true;
         match flavor {
             AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                for disp_theme in DisplayTheme::ALL {
+                    app.display_theme = disp_theme;
+                    let raw = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw, |ctx| {
+                        app.update_ui(ctx);
+                    });
+                }
+                app.display_theme = DisplayTheme::ClassicTealVfd;
                 for ws in WorkspaceTab::ALL_CALIBRATOR {
                     app.active_workspace = ws;
                     for p_tab in 0..5 {
@@ -487,6 +498,15 @@ fn print_help(flavor: AppFlavor) {
         "  --set-pin <PIN>            Configure salted SHA-256 Web Control PIN in config store"
     );
     println!("  --clear-pin                Clear Web Control PIN in config store");
+    println!(
+        "  --mcp                      Run Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio"
+    );
+    println!(
+        "  --attach [URL]             With --mcp: bridge stdio to a live GUI/daemon HTTP /mcp (default http://127.0.0.1:{DEFAULT_WEB_PORT})"
+    );
+    println!(
+        "  --pin <PIN>                With --mcp --attach: supply Web Control PIN for mutating MCP tools"
+    );
     println!("  --smoke                    Run headless UI & statistical verification self-test");
     println!(
         "  --export-qa-pack <DIR>     Run headless smoke + export sample PDFs & SunCAL QA pack"
@@ -498,14 +518,82 @@ fn print_help(flavor: AppFlavor) {
     println!("  -h, --help                 Print this help summary");
 }
 
+#[cfg(windows)]
+fn attach_parent_console_if_unredirected() {
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    extern "system" {
+        fn GetStdHandle(nStdHandle: u32) -> isize;
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    // Safety: Read-only check on STD_OUTPUT_HANDLE; only attach to parent console when
+    // `windows_subsystem = "windows"` left stdout unbound (`0`), preserving piped handles (`--mcp`).
+    unsafe {
+        let out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out_handle == 0 {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+fn forward_mcp_over_http(
+    base_url: &str,
+    pin: Option<&str>,
+    req: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let endpoint = if trimmed.ends_with("/mcp") {
+        trimmed.to_string()
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        format!("{trimmed}/mcp")
+    } else {
+        format!("http://{trimmed}/mcp")
+    };
+
+    let req_id = req.get("id").cloned();
+    let mut http_req = ureq::post(&endpoint)
+        .timeout(std::time::Duration::from_secs(45))
+        .set("Content-Type", "application/json");
+    if let Some(p) = pin.filter(|s| !s.is_empty()) {
+        http_req = http_req.set("X-Pandora-Pin", p);
+    }
+    let body_str = serde_json::to_string(req).unwrap_or_else(|_| "{}".to_string());
+    match http_req.send_string(&body_str) {
+        Ok(resp) => {
+            if resp.status() == 202 || req_id.is_none() {
+                return None;
+            }
+            let text = resp.into_string().unwrap_or_default();
+            serde_json::from_str::<serde_json::Value>(&text).ok()
+        }
+        Err(err) => req_id.map(|id| {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32002,
+                    "message": format!("Failed reaching live Pandora MCP endpoint {endpoint}: {err}. Ensure `--web` is enabled in Pandora (or `10. Web & Service`).")
+                }
+            })
+        }),
+    }
+}
+
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
+    #[cfg(windows)]
+    attach_parent_console_if_unredirected();
+
     let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
 
     let mut is_smoke = false;
+    let mut is_mcp = false;
+    let mut mcp_attach_url: Option<String> = None;
+    let mut cli_mcp_pin: Option<String> = None;
     let mut qa_pack_dir: Option<PathBuf> = None;
     let mut start_in_sim = false;
     let mut cli_fresh_session = false;
@@ -542,6 +630,26 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 return Ok(());
             }
             "--smoke" => is_smoke = true,
+            "--mcp" => is_mcp = true,
+            "--attach" => {
+                is_mcp = true;
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with('-') {
+                        mcp_attach_url = Some(next.clone());
+                        i += 1;
+                    } else {
+                        mcp_attach_url = Some(format!("http://{}", flavor.default_web_bind()));
+                    }
+                } else {
+                    mcp_attach_url = Some(format!("http://{}", flavor.default_web_bind()));
+                }
+            }
+            "--pin" => {
+                if let Some(p) = args.get(i + 1) {
+                    cli_mcp_pin = Some(p.clone());
+                    i += 1;
+                }
+            }
             "--export-qa-pack" => {
                 if let Some(dir) = args.get(i + 1) {
                     qa_pack_dir = Some(PathBuf::from(dir));
@@ -706,6 +814,47 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             store_path,
         ) {
             eprintln!("{} service error: {e}", flavor.bin_name());
+        }
+        return Ok(());
+    }
+
+    if is_mcp {
+        if let Some(ref attach_url) = mcp_attach_url {
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let pin_ref = cli_mcp_pin.as_deref();
+            if let Err(e) =
+                cal5700_core::mcp::serve_mcp_stdio_with(stdin.lock(), stdout.lock(), |req| {
+                    forward_mcp_over_http(attach_url, pin_ref, req)
+                })
+            {
+                eprintln!("{} --mcp --attach error: {e}", flavor.bin_name());
+            }
+            return Ok(());
+        }
+
+        let default_fam = match flavor {
+            AppFlavor::Datron4708 => cal5700_core::CalibratorFamily::Datron4808,
+            _ => cal5700_core::CalibratorFamily::Fluke5720A,
+        };
+        let mcp_sess = cal5700_core::mcp::McpEngineSession::spawn_standalone(
+            flavor.bin_name(),
+            updater::APP_VERSION,
+            default_fam,
+            start_in_sim,
+        );
+        if !start_in_sim && store_path.exists() {
+            let mut tmp_app = Cal5700App::new_for_flavor(flavor, EngineChannels::dummy().0, false);
+            let loaded = presets::UserProfilesStore::load_for_flavor(&store_path, flavor);
+            tmp_app.apply_loaded_store(loaded, false, false);
+            tmp_app.sync_config_from_forms();
+            if let Ok(mut g) = mcp_sess.state.lock() {
+                g.run_config = tmp_app.config.clone();
+                g.cal72_config = tmp_app.build_cal72_config();
+            }
+        }
+        if let Err(e) = cal5700_core::mcp::run_standalone_mcp_stdio(&mcp_sess) {
+            eprintln!("{} --mcp stdio error: {e}", flavor.bin_name());
         }
         return Ok(());
     }

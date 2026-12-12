@@ -2,7 +2,7 @@
 //! Displays explicit `Instrument`, `Gateway / Host`, `GPIB / Bus`, and `PAD` columns for every
 //! IEEE-488 frame, and provides direct `Write`, `Read`, and `Query` execution across all apps.
 
-use crate::app::{Cal5700App, DriftLabSubView, EndpointFormState};
+use crate::app::{Cal5700App, DriftLabSubView, EndpointFormState, GpibScannerReturnTarget};
 use crate::theme::{card_frame, draw_pill, Palette};
 use crate::AppFlavor;
 use cal5700_core::{EngineCommand, LogLevel, ManualBusOp};
@@ -25,6 +25,45 @@ fn format_elapsed_us(us: u64) -> String {
 
 impl GpibMonitor {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        if let Some(ret_tgt) = app.gpib_scanner_return_target {
+            let ret_lbl = match ret_tgt {
+                GpibScannerReturnTarget::BenchConnection => "<- Return to Connect the Bench",
+                GpibScannerReturnTarget::MetersAndSchedule => "<- Return to Meters & Schedule",
+            };
+            egui::Frame::NONE
+                .fill(pal.accent_soft_bg)
+                .stroke(egui::Stroke::new(1.2_f32, pal.accent))
+                .corner_radius(egui::CornerRadius::same(7))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let back_btn = egui::Button::new(
+                            RichText::new(ret_lbl)
+                                .size(13.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent)
+                        .min_size(egui::vec2(230.0, 32.0));
+                        if ui.add(back_btn).clicked() {
+                            app.return_from_gpib_scanner();
+                        }
+                        ui.label(
+                            RichText::new(
+                                "1. Verify gateway & click Scan GPIB Bus  ->  2. Click Assign on any found instrument  ->  3. Return to Connect the Bench.",
+                            )
+                            .size(12.5)
+                            .color(pal.text_primary),
+                        );
+                        if let Some(ref assigned_msg) = app.gpib_scanner_last_assigned {
+                            draw_pill(ui, assigned_msg, Color32::WHITE, pal.good);
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
         // The tabs sit on their own wrapping row: sharing the title's row drew them over it.
         ui.heading("I/O Stream Log & Diagnostic Console");
         ui.horizontal_wrapped(|ui| {
@@ -1078,7 +1117,7 @@ impl GpibMonitor {
                         ui.horizontal(|ui| {
                             if app.flavor == AppFlavor::Study3458a {
                                 let btn = egui::Button::new(
-                                    RichText::new("+ Add to 2. Meters & Schedule")
+                                    RichText::new("+ Assign Slot & Return")
                                         .strong()
                                         .color(if is_3458a {
                                             Color32::WHITE
@@ -1094,13 +1133,13 @@ impl GpibMonitor {
                                     {
                                         slot.ep_form =
                                             EndpointFormState::from_endpoint(&hit.endpoint);
-                                        slot.label = lbl;
+                                        slot.label = lbl.clone();
                                         slot.enabled = true;
                                     } else {
                                         let slot_id = format!("pad_{}", hit.pad);
                                         let s = crate::app::Cal72SlotUiState {
                                             slot_id: slot_id.clone(),
-                                            label: lbl,
+                                            label: lbl.clone(),
                                             enabled: true,
                                             visible_on_plot: true,
                                             ep_form: EndpointFormState::from_endpoint(
@@ -1117,25 +1156,101 @@ impl GpibMonitor {
                                         };
                                         app.cal72_slots.push(s);
                                     }
+                                    app.gpib_scanner_last_assigned =
+                                        Some(format!("Assigned {lbl}"));
                                     app.persist_local_state();
+                                    app.return_from_gpib_scanner();
                                 }
                             } else {
-                                if ui.small_button("Set UUT").clicked() {
+                                let is_cal_kind = matches!(
+                                    hit.kind,
+                                    cal5700_instruments::GpibScannedKind::Fluke57xx
+                                        | cal5700_instruments::GpibScannedKind::Datron4708Or4808
+                                );
+                                let is_5790_kind = matches!(
+                                    hit.kind,
+                                    cal5700_instruments::GpibScannedKind::Fluke5790A
+                                );
+
+                                let cal_btn = if is_cal_kind {
+                                    egui::Button::new(
+                                        RichText::new("Use as Calibrator")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(pal.good)
+                                } else {
+                                    egui::Button::new(RichText::new("Use as Calibrator").size(12.0))
+                                };
+                                if ui.add(cal_btn).clicked() {
                                     app.cal_ep_form =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.sync_config_from_forms();
                                     app.persist_local_state();
+                                    app.gpib_scanner_last_assigned = Some(format!(
+                                        "PAD {} -> Source Calibrator",
+                                        hit.pad
+                                    ));
+                                    if app.gpib_scanner_return_target.is_some() {
+                                        app.return_from_gpib_scanner();
+                                    }
                                 }
-                                if ui.small_button("Set 3458A").clicked() {
+
+                                let dmm_btn = if is_3458a {
+                                    egui::Button::new(
+                                        RichText::new("Use as 3458A")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(pal.good)
+                                } else {
+                                    egui::Button::new(RichText::new("Use as 3458A").size(12.0))
+                                };
+                                if ui.add(dmm_btn).clicked() {
                                     app.meter_ep_form =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
+                                    app.config.meter_3458a_enabled = true;
+                                    app.sync_config_from_forms();
                                     app.persist_local_state();
+                                    app.gpib_scanner_last_assigned = Some(format!(
+                                        "PAD {} -> Reference 3458A",
+                                        hit.pad
+                                    ));
+                                    if app.gpib_scanner_return_target.is_some() {
+                                        app.return_from_gpib_scanner();
+                                    }
                                 }
-                                if ui.small_button("Set 5790A").clicked() {
-                                    app.meter_5790a_form =
-                                        EndpointFormState::from_endpoint(&hit.endpoint);
-                                    app.meter_5790a_enabled = true;
-                                    app.persist_local_state();
+
+                                if app.flavor != AppFlavor::Datron4708 {
+                                    let m90_btn = if is_5790_kind {
+                                        egui::Button::new(
+                                            RichText::new("Use as 5790A")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(pal.good)
+                                    } else {
+                                        egui::Button::new(RichText::new("Use as 5790A").size(12.0))
+                                    };
+                                    if ui.add(m90_btn).clicked() {
+                                        app.meter_5790a_form =
+                                            EndpointFormState::from_endpoint(&hit.endpoint);
+                                        app.meter_5790a_enabled = true;
+                                        app.sync_config_from_forms();
+                                        app.persist_local_state();
+                                        app.gpib_scanner_last_assigned = Some(format!(
+                                            "PAD {} -> Fluke 5790A",
+                                            hit.pad
+                                        ));
+                                        if app.gpib_scanner_return_target.is_some() {
+                                            app.return_from_gpib_scanner();
+                                        }
+                                    }
                                 }
+
                                 if ui
                                     .small_button("Console")
                                     .on_hover_text("Select this GPIB device in the GPIB Command & Query Console below")

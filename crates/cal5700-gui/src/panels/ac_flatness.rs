@@ -1072,7 +1072,7 @@ impl AcFlatnessPanel {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "AC Flatness Results ({} points) — Drag-select or right-click any value to copy",
+                        "AC Flatness Results ({} points) — Click any row to select • Right-click to copy",
                         self.records.len()
                     ))
                     .size(13.5)
@@ -1097,11 +1097,11 @@ impl AcFlatnessPanel {
                 .id_salt("ac_flatness_tbl_hscroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.style_mut().interaction.selectable_labels = true;
                     TableBuilder::new(ui)
                         .id_salt("ac_flatness_records_tbl")
                         .striped(true)
                         .resizable(true)
+                        .sense(egui::Sense::click())
                         .max_scroll_height(tbl_h)
                         .column(Column::initial(42.0))
                         .column(Column::initial(84.0))
@@ -1202,10 +1202,24 @@ impl AcFlatnessPanel {
                                     &mdb_str, &sig_str, &env_str,
                                 ] {
                                     row.col(|ui| {
-                                        let resp = ui.monospace(cell_txt);
+                                        let resp = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(cell_txt).monospace(),
+                                                )
+                                                .sense(egui::Sense::click()),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if resp.clicked() {
+                                            next_sel = Some(idx);
+                                        }
                                         let c_val = cell_txt.clone();
                                         let r_tsv = row_tsv.clone();
                                         resp.context_menu(|ui| {
+                                            if ui.button("Select Row").clicked() {
+                                                next_sel = Some(idx);
+                                                ui.close_menu();
+                                            }
                                             if ui.button("Copy Value").clicked() {
                                                 ui.ctx().copy_text(c_val.clone());
                                                 ui.close_menu();
@@ -1216,6 +1230,9 @@ impl AcFlatnessPanel {
                                             }
                                         });
                                     });
+                                }
+                                if row.response().clicked() {
+                                    next_sel = Some(idx);
                                 }
                             });
                         });

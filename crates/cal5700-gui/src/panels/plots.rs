@@ -933,18 +933,33 @@ impl PlotsPanel {
                     }
                 } else if !app.live_pre_samples.is_empty() {
                     if let Some(last) = app.live_pre_samples.last() {
+                        let expected_n = last
+                            .target_samples
+                            .max(last.sample_index + 1)
+                            .max(
+                                app.config
+                                    .readings_per_point
+                                    .saturating_add(app.config.discard_first_readings),
+                            )
+                            .max(4);
                         x_max = if app.plot_x_elapsed {
-                            last.elapsed_secs.max(1.0) * 1.05
+                            crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
+                                last.elapsed_secs.max(5.0) * 1.15,
+                            )
                         } else {
-                            (last.sample_index + 2) as f64
+                            (expected_n + 1) as f64
                         };
                     }
                     let mut first = true;
+                    let mut max_spec_ppm = 0.0_f64;
                     for s in app
                         .live_pre_samples
                         .iter()
                         .chain(app.live_post_samples.iter())
                     {
+                        if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
+                            max_spec_ppm = max_spec_ppm.max(s.spec_ppm);
+                        }
                         let v = if app.plot_y_ppm {
                             s.error_ppm
                         } else {
@@ -974,8 +989,29 @@ impl PlotsPanel {
                             y_max = y_max.max(v + live_tot_bar);
                         }
                     }
+                    if app.plot_y_ppm {
+                        let req_half = y_min
+                            .abs()
+                            .max(y_max.abs())
+                            .max(if app.show_spec_lines && max_spec_ppm > 0.0 {
+                                max_spec_ppm * 1.25
+                            } else {
+                                0.5
+                            })
+                            .max(0.5);
+                        let q_half =
+                            crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
+                                req_half,
+                            );
+                        y_min = -q_half;
+                        y_max = q_half;
+                    }
                 }
-                let pad_y = ((y_max - y_min).abs() * 0.15).max(1e-6);
+                let pad_y = if app.selected_result_idx.is_none() && app.plot_y_ppm {
+                    0.0
+                } else {
+                    ((y_max - y_min).abs() * 0.15).max(1e-6)
+                };
                 apply_time_plot_zoom_and_bounds(
                     plot_ui,
                     "cal5700_strip_chart",

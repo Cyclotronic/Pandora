@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod gum_mc;
 pub mod manual_specs;
+pub mod mcp;
 pub mod protocol;
 pub mod report;
 pub mod vault;

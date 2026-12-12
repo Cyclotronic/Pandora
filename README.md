@@ -252,6 +252,9 @@ All three binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accep
 | `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or `Pandora-3458A.local.json` |
 | `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store (factory default PIN is `901`) |
 | `--clear-pin` | Clear any saved Web Control PIN from the active config store |
+| `--mcp` | Run the built-in Model Context Protocol (`MCP`) JSON-RPC 2.0 server over `stdin`/`stdout` (standalone engine by default) |
+| `--attach [URL]` | With `--mcp`: bridge `stdio` MCP requests to a live desktop GUI or headless daemon (`POST /mcp`, default `http://127.0.0.1:6380`) |
+| `--pin <PIN>` | With `--mcp --attach`: supply the configured Web Control PIN (`X-Pandora-Pin`) for mutating MCP tool calls |
 | `--smoke` | Run the headless Dark/Light UI, modal, and metrology verification self-test and exit |
 | `--capture-screenshots <DIR>` | Render the automated Dark/Light UI screenshot tour to `<DIR>` and exit |
 | `-h`, `--help` | Print command-line usage |
@@ -315,6 +318,49 @@ single binary.
   `X-Cal5700-Token` session header).
 - Physical Emergency Standby (`POST /api/emergency-standby`) is never gated by
   the PIN so any viewer can immediately drop an energized calibrator to `STBY`.
+
+## Built-in Model Context Protocol (MCP) server
+
+Every Pandora binary (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) is a
+skin over the shared `cal5700-core` engine and includes a built-in Model Context
+Protocol (`MCP`) JSON-RPC 2.0 server (`cal5700_core::mcp`) with no external
+wrapper scripts or Python dependencies:
+
+1. **Standalone `stdio` mode (`--mcp`)** — spawns the metrology engine directly
+   in-process (supporting both newline-delimited JSON and `Content-Length:`
+   framing) and drops all instruments to safe standby on EOF:
+   ```json
+   {
+     "mcpServers": {
+       "pandora-57xx": {
+         "command": "Pandora-57xx",
+         "args": ["--mcp"]
+       }
+     }
+   }
+   ```
+   Add `"--sim"` to `"args"` to exercise workflows against the built-in Virtual
+   Bench (`Sim5720A` / `Sim4808` + `Sim3458A`).
+2. **Live-GUI / daemon attach mode (`--mcp --attach`)** — bridges `stdio` MCP
+   clients directly to an already-open Pandora desktop window or headless daemon
+   over `POST /mcp` (`http://127.0.0.1:6380/mcp` by default, using `--pin 901`
+   or your custom Control PIN for mutating tools):
+   ```json
+   {
+     "mcpServers": {
+       "pandora-live": {
+         "command": "Pandora-57xx",
+         "args": ["--mcp", "--attach", "http://127.0.0.1:6380", "--pin", "901"]
+       }
+     }
+   }
+   ```
+
+All MCP tools report explicit hardware state certainty (`verified`, `unknown`,
+`local_control_unknown`), enforce `WriteGateMode::ReadOnly` on manual queries
+(`pandora_manual_readonly_query`), keep non-volatile calibration memory locked,
+and expose `pandora_emergency_standby` and `pandora_release_to_local` without PIN
+gating.
 
 ## Sessions, persistence, and portable config bundles
 

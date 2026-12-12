@@ -530,8 +530,7 @@ impl Cal72MonitorPanel {
                     .on_hover_text("Open the non-invasive GPIB Bus Scanner (PAD 1..30) to discover 3458A units even with dark/dead displays")
                     .clicked()
                 {
-                    app.monitor_subtab = 1;
-                    app.drift_subview = DriftLabSubView::GpibBusMonitor;
+                    app.open_gpib_bus_scanner(crate::app::GpibScannerReturnTarget::MetersAndSchedule);
                 }
             });
 

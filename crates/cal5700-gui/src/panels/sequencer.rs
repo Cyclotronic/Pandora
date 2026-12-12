@@ -644,51 +644,166 @@ impl SequencerPanel {
         }
     }
 
+    /// Snaps a positive Y-axis half-span (ppm) upward to a clean `1 - 1.5 - 2 - 3 - 5 - 7.5 - 10`
+    /// decade step so live streaming plots never jitter or oscillate between frames.
+    pub(crate) fn quantize_live_y_half_span(raw_half: f64) -> f64 {
+        let v = if raw_half.is_finite() {
+            raw_half.abs().max(0.5)
+        } else {
+            1.0
+        };
+        let exp10 = 10.0_f64.powf(v.log10().floor());
+        for m in [1.0, 1.5, 2.0, 3.0, 5.0, 7.5, 10.0] {
+            let cand = m * exp10;
+            if cand >= v - 1e-9 {
+                return cand;
+            }
+        }
+        10.0 * exp10
+    }
+
     fn show_inline_live_sample_strip(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        if app.live_pre_samples.is_empty() && app.live_post_samples.is_empty() {
+        let has_samples = !app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty();
+        if !app.phase_status.3 && !has_samples {
             return;
         }
         ui.add_space(10.0);
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Live Sample Readings — {} (Deviation in ppm)",
-                        if app.active_point_label.is_empty() {
-                            "Active Point"
+
+            // Strictly single-line header so wrapping never shifts the plot vertically during a run.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let pt_title = if app.active_point_label.is_empty() {
+                        if app.phase_status.3 {
+                            "Settling / Preparing Point…"
                         } else {
-                            &app.active_point_label
+                            "Active Point"
                         }
-                    ))
-                    .size(13.5)
-                    .strong()
-                    .color(pal.text_secondary),
-                );
-                if let Some(last) = app.completed_results.last() {
-                    let st = last.post_stats.as_ref().unwrap_or(&last.pre_stats);
-                    draw_pill(
-                        ui,
-                        &format!(
-                            "Last Completed: {} {} ({} • {:?})",
-                            last.human_function_name(),
-                            last.clean_test_point(false),
-                            last.format_error_with_unit(st, false),
-                            last.effective_grade()
-                        ),
-                        Color32::WHITE,
-                        pal.grade_color(last.effective_grade()),
+                    } else {
+                        app.active_point_label.as_str()
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Live Sample Readings — {pt_title} (Deviation in ppm)"
+                            ))
+                            .size(13.5)
+                            .strong()
+                            .color(pal.text_secondary),
+                        )
+                        .truncate(),
                     );
+                    if let Some(last) = app.completed_results.last() {
+                        let st = last.post_stats.as_ref().unwrap_or(&last.pre_stats);
+                        draw_pill(
+                            ui,
+                            &format!(
+                                "Last: {} {} ({} • {:?})",
+                                last.human_function_name(),
+                                last.clean_test_point(false),
+                                last.format_error_with_unit(st, false),
+                                last.effective_grade()
+                            ),
+                            Color32::WHITE,
+                            pal.grade_color(last.effective_grade()),
+                        );
+                    }
+                },
+            );
+
+            let cfg_expected = app
+                .config
+                .readings_per_point
+                .saturating_add(app.config.discard_first_readings)
+                .max(4);
+            let mut target_n = cfg_expected;
+            let mut spec_ppm = 0.0_f64;
+            let mut max_abs_ppm = 0.0_f64;
+            for s in app
+                .live_pre_samples
+                .iter()
+                .chain(app.live_post_samples.iter())
+            {
+                target_n = target_n.max(s.target_samples).max(s.sample_index + 1);
+                if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
+                    spec_ppm = spec_ppm.max(s.spec_ppm);
                 }
+                if s.error_ppm.is_finite() {
+                    max_abs_ppm = max_abs_ppm.max(s.error_ppm.abs());
+                }
+            }
+
+            let base_half = if spec_ppm > 0.0 {
+                (spec_ppm * 1.30).max(0.5)
+            } else {
+                1.0
+            };
+            let needed_half = Self::quantize_live_y_half_span(base_half.max(max_abs_ppm * 1.20));
+
+            // Ratchet Y half-span per active point so Y never shrinks or bounces mid-burst.
+            let ratchet_id = egui::Id::new("seq_inline_live_y_ratchet");
+            let y_half = ui.ctx().data_mut(|d| {
+                let prev = d.get_temp::<(String, usize, f64)>(ratchet_id);
+                let cur_count = app.live_pre_samples.len() + app.live_post_samples.len();
+                let next_half = match prev {
+                    Some((ref prev_lbl, prev_cnt, prev_h))
+                        if prev_lbl == &app.active_point_label && cur_count >= prev_cnt =>
+                    {
+                        prev_h.max(needed_half)
+                    }
+                    _ => needed_half,
+                };
+                d.insert_temp(
+                    ratchet_id,
+                    (app.active_point_label.clone(), cur_count, next_half),
+                );
+                next_half
             });
+
+            let x_max = (target_n as f64) + 0.5;
+            let spec_tick = (spec_ppm > 0.0).then_some(spec_ppm);
 
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                 Plot::new("seq_inline_live_plot")
                     .height(145.0)
                     .legend(Legend::default())
+                    .auto_bounds([false, false])
                     .allow_scroll(false)
+                    .allow_zoom(false)
+                    .allow_drag(false)
+                    .allow_boxed_zoom(false)
+                    .show_grid([false, false])
+                    .y_axis_min_width(48.0)
+                    .y_grid_spacer(crate::panels::plots::spec_aware_y_grid_spacer(spec_tick))
+                    .y_axis_formatter(crate::panels::plots::spec_aware_y_axis_formatter(spec_tick))
                     .show(ui, |plot_ui| {
+                        plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(
+                            [0.5, -y_half],
+                            [x_max, y_half],
+                        ));
                         crate::theme::draw_subtle_grid_marks(plot_ui);
+                        plot_ui.hline(
+                            HLine::new(0.0)
+                                .style(LineStyle::Dotted { spacing: 4.0 })
+                                .color(pal.border_strong),
+                        );
+                        if spec_ppm > 0.0 {
+                            plot_ui.hline(
+                                HLine::new(spec_ppm)
+                                    .style(LineStyle::Dashed { length: 6.0 })
+                                    .color(pal.bad)
+                                    .name("+UUT Spec"),
+                            );
+                            plot_ui.hline(
+                                HLine::new(-spec_ppm)
+                                    .style(LineStyle::Dashed { length: 6.0 })
+                                    .color(pal.bad)
+                                    .name("-UUT Spec"),
+                            );
+                        }
                         if !app.live_pre_samples.is_empty() {
                             let rej_pts: Vec<[f64; 2]> = app
                                 .live_pre_samples
@@ -702,21 +817,6 @@ impl SequencerPanel {
                                 .filter(|s| s.stage != SampleStage::Settling)
                                 .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
                                 .collect();
-                            let sp = app.live_pre_samples[0].spec_ppm;
-                            if sp > 0.0 {
-                                plot_ui.hline(
-                                    HLine::new(sp)
-                                        .style(LineStyle::Dashed { length: 6.0 })
-                                        .color(pal.bad)
-                                        .name("+UUT Spec"),
-                                );
-                                plot_ui.hline(
-                                    HLine::new(-sp)
-                                        .style(LineStyle::Dashed { length: 6.0 })
-                                        .color(pal.bad)
-                                        .name("-UUT Spec"),
-                                );
-                            }
                             if !rej_pts.is_empty() {
                                 plot_ui.line(
                                     Line::new(rej_pts.clone())

@@ -526,16 +526,16 @@ impl ResultsPanel {
 
             let focused = app.focused_result_idx();
 
-            // Enable native text drag-selection & Ctrl+C inside table cells (#16) without row-sense stealing mouse drags!
+            // Click anywhere on any row or cell to focus that test point in the plot above; right-click (or Ctrl+C) to copy!
             egui::ScrollArea::horizontal()
                 .id_salt("results_matrix_hscroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.style_mut().interaction.selectable_labels = true;
                     TableBuilder::new(ui)
                         .id_salt("results_matrix_tbl")
                         .striped(true)
                         .resizable(true)
+                        .sense(egui::Sense::click())
                         .min_scrolled_height(50.0)
                         .max_scroll_height(f32::INFINITY)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -558,9 +558,9 @@ impl ResultsPanel {
                         .column(Column::initial(240.0))
                         .header(26.0, |mut header| {
                             for (title, tip) in [
-                                ("#", "Click # button to focus this point in the plot above"),
-                                ("Function", "Calibrated electrical function"),
-                                ("Test Point", "Nominal calibration point"),
+                                ("#", "Click any row or cell to focus this point in the plot above"),
+                                ("Function", "Calibrated electrical function (click row to focus plot)"),
+                                ("Test Point", "Nominal calibration point (click row to focus plot)"),
                                 ("Cal Range", "Active DUT calibrator hardware range"),
                                 ("Error", "Deviation from nominal (physical SI units on zero points, % above 500 ppm, else ppm)"),
                                 ("DMM Uncert.", "Expanded (k=2, 95%) measurement uncertainty with explicit unit"),
@@ -569,8 +569,8 @@ impl ResultsPanel {
                                 ("% Total", "Error as % of Total Uncertainty"),
                                 ("Total Uncertainty", "RSS-combined uncertainty: sqrt(UUT Spec² + DMM Uncert.²)"),
                                 ("TUR", "Test Uncertainty Ratio: UUT Spec / DMM Uncert."),
-                                ("UUT Output", "Calibrator actual output readback (drag-select or right-click to copy)"),
-                                ("Standard Reading", "Reference DMM / 5790A measured reading (drag-select or right-click to copy)"),
+                                ("UUT Output", "Calibrator actual output readback (click to select row; right-click to copy)"),
+                                ("Standard Reading", "Reference DMM / 5790A measured reading (click to select row; right-click to copy)"),
                                 ("Temp (°C)", "Lab ambient temperature"),
                                 ("RH (%)", "Lab relative humidity"),
                                 ("Press (hPa)", "Lab barometric pressure"),
@@ -655,12 +655,16 @@ impl ResultsPanel {
                                     std_str
                                 );
 
-                                let attach_menu = |resp: egui::Response,
+                                let handle_cell = |resp: egui::Response,
                                                    cell_val: &str,
                                                    sel_out: &mut Option<usize>,
                                                    sun_out: &mut Option<usize>,
                                                    yml_out: &mut Option<usize>,
                                                    pdf_out: &mut Option<std::path::PathBuf>| {
+                                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        *sel_out = Some(orig_idx);
+                                    }
                                     let cell_owned = cell_val.to_string();
                                     let std_owned = std_str.clone();
                                     let tsv_owned = copy_tsv.clone();
@@ -720,7 +724,7 @@ impl ResultsPanel {
                                     });
                                 };
 
-                                // 1. `#` Index selector button (click to focus plot!)
+                                // 1. `#` Index selector button
                                 row.col(|ui| {
                                     let idx_lbl = format!("{}", r.index + 1);
                                     let btn = egui::Button::new(
@@ -741,10 +745,7 @@ impl ResultsPanel {
                                     let resp = ui
                                         .add(btn)
                                         .on_hover_text("Click to focus this test point in the plot above");
-                                    if resp.clicked() {
-                                        deferred_select_idx = Some(orig_idx);
-                                    }
-                                    attach_menu(
+                                    handle_cell(
                                         resp,
                                         &idx_lbl,
                                         &mut deferred_select_idx,
@@ -754,14 +755,16 @@ impl ResultsPanel {
                                     );
                                 });
 
-                                // 2. Function (clickable link-style or selectable text)
+                                // 2. Function
                                 row.col(|ui| {
                                     let fn_s = r.human_function_name();
-                                    let resp = ui.label(fn_s);
-                                    if resp.clicked() {
-                                        deferred_select_idx = Some(orig_idx);
-                                    }
-                                    attach_menu(
+                                    let txt = if is_sel {
+                                        RichText::new(fn_s).strong().color(pal.accent_fg())
+                                    } else {
+                                        RichText::new(fn_s)
+                                    };
+                                    let resp = ui.add(egui::Label::new(txt).sense(egui::Sense::click()));
+                                    handle_cell(
                                         resp,
                                         fn_s,
                                         &mut deferred_select_idx,
@@ -774,8 +777,13 @@ impl ResultsPanel {
                                 // 3. Test Point
                                 row.col(|ui| {
                                     let tp_s = r.clean_test_point(false);
-                                    let resp = ui.label(&tp_s);
-                                    attach_menu(
+                                    let txt = if is_sel {
+                                        RichText::new(&tp_s).strong().color(pal.accent_fg())
+                                    } else {
+                                        RichText::new(&tp_s)
+                                    };
+                                    let resp = ui.add(egui::Label::new(txt).sense(egui::Sense::click()));
+                                    handle_cell(
                                         resp,
                                         &tp_s,
                                         &mut deferred_select_idx,
@@ -785,57 +793,23 @@ impl ResultsPanel {
                                     );
                                 });
 
-                                // 4. Cal Range (#19)
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&cal_rng_str);
-                                    attach_menu(
-                                        resp,
-                                        &cal_rng_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 5. Error (#12)
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&err_str);
-                                    attach_menu(
-                                        resp,
-                                        &err_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 6. DMM Uncert. (#12)
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&dmm_u_str);
-                                    attach_menu(
-                                        resp,
-                                        &dmm_u_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 7. UUT Spec (#12)
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&spec_str);
-                                    attach_menu(
-                                        resp,
-                                        &spec_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
+                                // 4..7. Cal Range, Error, DMM Uncert., UUT Spec
+                                for cell_txt in [&cal_rng_str, &err_str, &dmm_u_str, &spec_str] {
+                                    row.col(|ui| {
+                                        let resp = ui.add(
+                                            egui::Label::new(RichText::new(cell_txt).monospace())
+                                                .sense(egui::Sense::click()),
+                                        );
+                                        handle_cell(
+                                            resp,
+                                            cell_txt,
+                                            &mut deferred_select_idx,
+                                            &mut deferred_run_suncal_idx,
+                                            &mut deferred_export_yaml_idx,
+                                            &mut deferred_open_pdf,
+                                        );
+                                    });
+                                }
 
                                 // 8. Verdict pill (clickable to select point for plot)
                                 row.col(|ui| {
@@ -858,10 +832,7 @@ impl ResultsPanel {
                                     let resp = ui
                                         .add(btn)
                                         .on_hover_text("Click to focus this point in the plot above");
-                                    if resp.clicked() {
-                                        deferred_select_idx = Some(orig_idx);
-                                    }
-                                    attach_menu(
+                                    handle_cell(
                                         resp,
                                         v_lbl,
                                         &mut deferred_select_idx,
@@ -871,105 +842,32 @@ impl ResultsPanel {
                                     );
                                 });
 
-                                // 9. % Total
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&pct_tot_str);
-                                    attach_menu(
-                                        resp,
-                                        &pct_tot_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 10. Total Uncertainty (#12)
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&tot_u_str);
-                                    attach_menu(
-                                        resp,
-                                        &tot_u_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 11. TUR
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&tur_str);
-                                    attach_menu(
-                                        resp,
-                                        &tur_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 12. UUT Output
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&uut_str);
-                                    attach_menu(
-                                        resp,
-                                        &uut_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 13. Standard Reading
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&std_str);
-                                    attach_menu(
-                                        resp,
-                                        &std_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-
-                                // 14..16. THP
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&temp_str);
-                                    attach_menu(
-                                        resp,
-                                        &temp_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&rh_str);
-                                    attach_menu(
-                                        resp,
-                                        &rh_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
-                                row.col(|ui| {
-                                    let resp = ui.monospace(&press_str);
-                                    attach_menu(
-                                        resp,
-                                        &press_str,
-                                        &mut deferred_select_idx,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                });
+                                // 9..16. % Total, Total Uncert., TUR, UUT Output, Standard Reading, THP
+                                for cell_txt in [
+                                    &pct_tot_str,
+                                    &tot_u_str,
+                                    &tur_str,
+                                    &uut_str,
+                                    &std_str,
+                                    &temp_str,
+                                    &rh_str,
+                                    &press_str,
+                                ] {
+                                    row.col(|ui| {
+                                        let resp = ui.add(
+                                            egui::Label::new(RichText::new(cell_txt).monospace())
+                                                .sense(egui::Sense::click()),
+                                        );
+                                        handle_cell(
+                                            resp,
+                                            cell_txt,
+                                            &mut deferred_select_idx,
+                                            &mut deferred_run_suncal_idx,
+                                            &mut deferred_export_yaml_idx,
+                                            &mut deferred_open_pdf,
+                                        );
+                                    });
+                                }
 
                                 // 17. Flags / Notes
                                 row.col(|ui| {
@@ -997,10 +895,21 @@ impl ResultsPanel {
                                             }
                                         }
                                         let Some(st) = stats else {
-                                            ui.label(
-                                                RichText::new("No As-Returned reading")
-                                                    .size(12.0)
-                                                    .color(pal.text_secondary),
+                                            let resp = ui.add(
+                                                egui::Label::new(
+                                                    RichText::new("No As-Returned reading")
+                                                        .size(12.0)
+                                                        .color(pal.text_secondary),
+                                                )
+                                                .sense(egui::Sense::click()),
+                                            );
+                                            handle_cell(
+                                                resp,
+                                                "No As-Returned reading",
+                                                &mut deferred_select_idx,
+                                                &mut deferred_run_suncal_idx,
+                                                &mut deferred_export_yaml_idx,
+                                                &mut deferred_open_pdf,
                                             );
                                             return;
                                         };
@@ -1036,9 +945,13 @@ impl ResultsPanel {
                                         } else {
                                             (flg.trim().to_string(), pal.text_secondary)
                                         };
-                                        let resp =
-                                            ui.label(RichText::new(&text).size(12.0).color(color));
-                                        attach_menu(
+                                        let resp = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&text).size(12.0).color(color),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        );
+                                        handle_cell(
                                             resp,
                                             &text,
                                             &mut deferred_select_idx,
@@ -1048,9 +961,76 @@ impl ResultsPanel {
                                         );
                                     });
                                 });
+
+                                let row_resp = row.response();
+                                handle_cell(
+                                    row_resp,
+                                    &std_str,
+                                    &mut deferred_select_idx,
+                                    &mut deferred_run_suncal_idx,
+                                    &mut deferred_export_yaml_idx,
+                                    &mut deferred_open_pdf,
+                                );
                             });
                         });
                 });
+
+            // Keyboard Up/Down row selection & Ctrl+C copy of the selected row when no input box has focus:
+            if !ui.ctx().wants_keyboard_input() && !filtered_indices.is_empty() {
+                let (go_up, go_down, copy_req) = ui.input(|i| {
+                    let up = i.key_pressed(egui::Key::ArrowUp);
+                    let down = i.key_pressed(egui::Key::ArrowDown);
+                    let copy = i.events.iter().any(|ev| matches!(ev, egui::Event::Copy));
+                    (up, down, copy)
+                });
+                if go_up || go_down {
+                    let cur_pos = focused
+                        .and_then(|sel| filtered_indices.iter().position(|&idx| idx == sel))
+                        .unwrap_or(0);
+                    let next_pos = if go_up {
+                        cur_pos.saturating_sub(1)
+                    } else {
+                        (cur_pos + 1).min(filtered_indices.len() - 1)
+                    };
+                    deferred_select_idx = Some(filtered_indices[next_pos]);
+                }
+                if copy_req {
+                    if let Some(sel) = deferred_select_idx.or(focused) {
+                        if let Some(r) = app.completed_results.get(sel) {
+                            let stats = stage_stats(r, as_returned);
+                            let dash = || "—".to_string();
+                            let cal_rng_str = r.human_cal_range(false);
+                            let (uut_str, std_str) = stats
+                                .map(|s| r.format_uut_and_standard(s, false))
+                                .unwrap_or_else(|| (dash(), dash()));
+                            let err_str = stats
+                                .map(|s| r.format_error_with_unit(s, false))
+                                .unwrap_or_else(dash);
+                            let dmm_u_str = stats
+                                .map(|s| r.format_dmm_unc_with_unit(s, false))
+                                .unwrap_or_else(dash);
+                            let spec_str =
+                                r.format_uut_spec_with_unit(stats.unwrap_or(&r.pre_stats), false);
+                            let tot_u_str = stats
+                                .map(|s| r.format_total_unc_with_unit(s, false))
+                                .unwrap_or_else(dash);
+                            ui.ctx().copy_text(format!(
+                                "#{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                                r.index + 1,
+                                r.human_function_name(),
+                                r.clean_test_point(false),
+                                cal_rng_str,
+                                err_str,
+                                dmm_u_str,
+                                spec_str,
+                                tot_u_str,
+                                uut_str,
+                                std_str
+                            ));
+                        }
+                    }
+                }
+            }
 
             if let Some(idx) = deferred_select_idx {
                 app.selected_result_idx = Some(idx);

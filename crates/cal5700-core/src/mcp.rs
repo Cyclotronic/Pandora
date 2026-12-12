@@ -1,0 +1,1533 @@
+//! Built-in Model Context Protocol (MCP) JSON-RPC 2.0 server for Pandora metrology tools.
+//!
+//! Lives in `cal5700-core` so every standalone Pandora executable (`Pandora-57xx`,
+//! `Pandora-Datron`, `Pandora-3458A`, and future skins) automatically exposes identical,
+//! `WriteGate`-enforced MCP capabilities over both stdio (`--mcp`) and HTTP (`POST /mcp`).
+
+use crate::cal72_monitor::{
+    analyze_slot_with_limit, Cal72MonitorConfig, Cal72PollMode, Cal72Sample, Cal72SlotAnalysis,
+};
+use crate::protocol::{
+    CalibratorFamily, EngineChannels, EngineCommand, EngineEvent, GateDecision, LogLevel,
+    ManualBusOp, OperatorGate, RangePointResult, RunConfiguration,
+};
+use crate::CalibrationPhase;
+use cal5700_instruments::{
+    CalibratorLiveState, Fluke5790ALiveState, GpibScanHit, HardwareStateCertainty,
+    Meter3458ALiveState,
+};
+use cal5700_transport::{BusEvent, DiscoveredResource, EndpointConfig};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Snapshot of one `3458A` stability slot exposed through MCP.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpCal72SlotSnapshot {
+    pub slot_id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub endpoint: EndpointConfig,
+    pub sample_count: usize,
+    pub latest_sample: Option<Cal72Sample>,
+    pub analysis: Cal72SlotAnalysis,
+}
+
+/// Synchronizes live state between an external host snapshot (such as `SharedWebSnapshot`
+/// in a running desktop GUI or web daemon) and [`McpTrackedState`] without consuming
+/// `channels.event_rx` away from the host loop.
+pub trait McpStateSync: Send + Sync {
+    fn pull_into(&self, state: &mut McpTrackedState);
+    fn push_from(&self, state: &McpTrackedState);
+}
+
+/// Self-contained state tracker paired with `EngineChannels` for standalone `--mcp` execution
+/// (or backed by [`McpStateSync`] when serving `POST /mcp` inside a live GUI / web daemon).
+pub struct McpEngineSession {
+    pub tool_name: String,
+    pub tool_version: String,
+    pub channels: EngineChannels,
+    pub state: Mutex<McpTrackedState>,
+    pub external_sync: Option<Arc<dyn McpStateSync>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpTrackedState {
+    pub run_config: RunConfiguration,
+    pub calibrator_state: Option<CalibratorLiveState>,
+    pub meter_state: Option<Meter3458ALiveState>,
+    pub meter_5790a_state: Option<Fluke5790ALiveState>,
+    pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
+    pub pending_gate: Option<(u64, OperatorGate)>,
+    pub completed_results: Vec<RangePointResult>,
+    pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
+    pub bus_events: VecDeque<BusEvent>,
+    pub discovered_visa: Vec<DiscoveredResource>,
+    pub gpib_scan_hits: Vec<GpibScanHit>,
+    pub precheck_summary: Option<(bool, Vec<String>)>,
+    pub last_manual_reply: Option<Result<String, String>>,
+    pub cal72_config: Cal72MonitorConfig,
+    pub cal72_active: bool,
+    pub cal72_status_text: String,
+    pub cal72_slots: Vec<McpCal72SlotSnapshot>,
+}
+
+impl McpTrackedState {
+    pub fn new(default_family: CalibratorFamily, start_in_sim: bool) -> Self {
+        let cal_ep = match (default_family.is_datron(), start_in_sim) {
+            (true, true) => EndpointConfig::Simulated {
+                profile: "4808".to_string(),
+                pad: 16,
+            },
+            (true, false) => EndpointConfig::default_datron_visa(),
+            (false, true) => EndpointConfig::Simulated {
+                profile: "fluke5720a".to_string(),
+                pad: 4,
+            },
+            (false, false) => EndpointConfig::Visa {
+                resource: "GPIB0::4::INSTR".to_string(),
+            },
+        };
+        let meter_ep = if start_in_sim {
+            EndpointConfig::Simulated {
+                profile: "hp3458a_ref".to_string(),
+                pad: 22,
+            }
+        } else {
+            EndpointConfig::default_meter_3458a_visa()
+        };
+        let run_config = RunConfiguration {
+            calibrator_family: default_family,
+            calibrator_endpoint: cal_ep,
+            meter_endpoint: meter_ep,
+            auto_confirm_gates_in_sim: start_in_sim,
+            sim_fast_settle: start_in_sim,
+            ..RunConfiguration::default()
+        };
+        let cal72_config = Cal72MonitorConfig::new_with_mode(start_in_sim);
+        let lim = cal72_config.drift_limit_ppm_per_day;
+        let cal72_slots = cal72_config
+            .slots
+            .iter()
+            .map(|s| McpCal72SlotSnapshot {
+                slot_id: s.slot_id.clone(),
+                label: s.label.clone(),
+                enabled: s.enabled,
+                endpoint: s.endpoint.clone(),
+                sample_count: 0,
+                latest_sample: None,
+                analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
+            })
+            .collect();
+
+        Self {
+            run_config,
+            calibrator_state: None,
+            meter_state: None,
+            meter_5790a_state: None,
+            phase_status: (None, "Idle".to_string(), 0.0, false),
+            pending_gate: None,
+            completed_results: Vec::new(),
+            activity_log: VecDeque::new(),
+            bus_events: VecDeque::new(),
+            discovered_visa: Vec::new(),
+            gpib_scan_hits: Vec::new(),
+            precheck_summary: None,
+            last_manual_reply: None,
+            cal72_config,
+            cal72_active: false,
+            cal72_status_text: "Idle".to_string(),
+            cal72_slots,
+        }
+    }
+
+    pub fn apply_event(&mut self, ev: EngineEvent) {
+        match ev {
+            EngineEvent::VisaResourcesDiscovered(Ok(list)) => {
+                self.discovered_visa = list;
+            }
+            EngineEvent::Bus(b) => {
+                if self.bus_events.len() >= 250 {
+                    self.bus_events.pop_back();
+                }
+                self.bus_events.push_front(b);
+            }
+            EngineEvent::Log {
+                timestamp,
+                level,
+                message,
+            } => {
+                if self.activity_log.len() >= 200 {
+                    self.activity_log.pop_back();
+                }
+                self.activity_log.push_front((timestamp, level, message));
+            }
+            EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s),
+            EngineEvent::MeterState(s) => self.meter_state = Some(s),
+            EngineEvent::Meter5790AState(s) => self.meter_5790a_state = Some(s),
+            EngineEvent::InstrumentStateUnknown { target, reason } => {
+                if target == "calibrator" || target == "all" {
+                    if let Some(ref mut c) = self.calibrator_state {
+                        c.state_certainty = HardwareStateCertainty::Unknown {
+                            reason: reason.clone(),
+                        };
+                    }
+                }
+                if target == "meter_3458a" || target == "all" {
+                    if let Some(ref mut m) = self.meter_state {
+                        m.state_certainty = HardwareStateCertainty::Unknown {
+                            reason: reason.clone(),
+                        };
+                    }
+                }
+                if target == "meter_5790a" || target == "all" {
+                    if let Some(ref mut f) = self.meter_5790a_state {
+                        f.state_certainty = HardwareStateCertainty::Unknown { reason };
+                    }
+                }
+            }
+            EngineEvent::BenchDisconnected => {
+                if let Some(ref mut c) = self.calibrator_state {
+                    c.state_certainty = HardwareStateCertainty::LocalControlUnknown;
+                }
+                if let Some(ref mut m) = self.meter_state {
+                    m.state_certainty = HardwareStateCertainty::LocalControlUnknown;
+                }
+                if let Some(ref mut f) = self.meter_5790a_state {
+                    f.state_certainty = HardwareStateCertainty::LocalControlUnknown;
+                }
+                self.phase_status = (None, "Disconnected (Local)".to_string(), 0.0, false);
+            }
+            EngineEvent::PhaseStatus {
+                phase,
+                step_title,
+                progress_0_to_1,
+                running,
+            } => {
+                self.phase_status = (phase, step_title, progress_0_to_1, running);
+            }
+            EngineEvent::GatePending { gate_id, gate, .. } => {
+                self.pending_gate = Some((gate_id, gate));
+            }
+            EngineEvent::PointCompleted(mut pt) => {
+                pt.index = self.completed_results.len();
+                self.completed_results.push(pt);
+            }
+            EngineEvent::CampaignFinished { summary, .. } => {
+                self.pending_gate = None;
+                self.phase_status = (None, summary, 1.0, false);
+            }
+            EngineEvent::CampaignAborted { reason, .. } => {
+                self.pending_gate = None;
+                self.phase_status = (None, format!("ABORTED: {reason}"), 0.0, false);
+            }
+            EngineEvent::ManualQueryReply { reply, .. } => {
+                self.last_manual_reply = Some(reply);
+            }
+            EngineEvent::PrecheckCompleted { ok, summary_lines } => {
+                self.precheck_summary = Some((ok, summary_lines));
+            }
+            EngineEvent::GpibScanCompleted { hits, .. } => {
+                self.gpib_scan_hits = hits;
+            }
+            EngineEvent::Cal72Status {
+                active,
+                status_text,
+                ..
+            } => {
+                self.cal72_active = active;
+                self.cal72_status_text = status_text;
+            }
+            EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                samples,
+                analysis,
+                ..
+            } => {
+                if let Some(slot) = self.cal72_slots.iter_mut().find(|s| s.slot_id == slot_id) {
+                    slot.sample_count = samples.len();
+                    slot.latest_sample = samples.last().cloned();
+                    slot.analysis = analysis;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl McpEngineSession {
+    pub fn spawn_standalone(
+        tool_name: impl Into<String>,
+        tool_version: impl Into<String>,
+        default_family: CalibratorFamily,
+        start_in_sim: bool,
+    ) -> Arc<Self> {
+        let channels = crate::spawn_engine();
+        Self::with_channels(
+            tool_name,
+            tool_version,
+            channels,
+            default_family,
+            start_in_sim,
+        )
+    }
+
+    pub fn with_channels(
+        tool_name: impl Into<String>,
+        tool_version: impl Into<String>,
+        channels: EngineChannels,
+        default_family: CalibratorFamily,
+        start_in_sim: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            tool_name: tool_name.into(),
+            tool_version: tool_version.into(),
+            channels,
+            state: Mutex::new(McpTrackedState::new(default_family, start_in_sim)),
+            external_sync: None,
+        })
+    }
+
+    pub fn with_external_sync(
+        tool_name: impl Into<String>,
+        tool_version: impl Into<String>,
+        channels: EngineChannels,
+        default_family: CalibratorFamily,
+        sync: Arc<dyn McpStateSync>,
+    ) -> Arc<Self> {
+        let mut init_state = McpTrackedState::new(default_family, false);
+        sync.pull_into(&mut init_state);
+        Arc::new(Self {
+            tool_name: tool_name.into(),
+            tool_version: tool_version.into(),
+            channels,
+            state: Mutex::new(init_state),
+            external_sync: Some(sync),
+        })
+    }
+
+    fn push_external_if_any(&self, state: &McpTrackedState) {
+        if let Some(ref sync) = self.external_sync {
+            sync.push_from(state);
+        }
+    }
+
+    /// Pumps all currently queued `EngineEvent`s into `state` (or pulls from `external_sync`).
+    pub fn drain_events(&self) {
+        if let Some(ref sync) = self.external_sync {
+            if let Ok(mut g) = self.state.lock() {
+                sync.pull_into(&mut g);
+            }
+            return;
+        }
+        while let Ok(ev) = self.channels.event_rx.try_recv() {
+            if let Ok(mut g) = self.state.lock() {
+                g.apply_event(ev);
+            }
+        }
+    }
+
+    /// Pumps `EngineEvent`s until `pred` returns `true` or `timeout` elapses.
+    pub fn wait_until<F>(&self, timeout: Duration, mut pred: F) -> bool
+    where
+        F: FnMut(&McpTrackedState) -> bool,
+    {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.drain_events();
+            if let Ok(g) = self.state.lock() {
+                if pred(&g) {
+                    return true;
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(25));
+            if self.external_sync.is_some() {
+                std::thread::sleep(wait);
+            } else if let Ok(Some(ev)) = self.channels.recv_event_timeout(wait) {
+                if let Ok(mut g) = self.state.lock() {
+                    g.apply_event(ev);
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when an MCP JSON-RPC method/tool call is strictly passive / read-only
+    /// (or `pandora_emergency_standby`) and therefore safe without a mutating Control PIN.
+    pub fn is_readonly_or_emergency_request(req: &Value) -> bool {
+        let Some(method) = req.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        match method {
+            "initialize" | "ping" | "tools/list" | "resources/list" | "prompts/list" => true,
+            m if m.starts_with("notifications/") => true,
+            "tools/call" => {
+                let tool = req
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                matches!(
+                    tool,
+                    "pandora_get_status"
+                        | "pandora_get_bus_events"
+                        | "pandora_get_results"
+                        | "pandora_cal72_get_slots"
+                        | "pandora_emergency_standby"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// Handles a single JSON-RPC 2.0 request object (`Some(Value)` for requests, `None` for notifications).
+    pub fn handle_jsonrpc_value(&self, req: &Value) -> Option<Value> {
+        self.drain_events();
+        let id = req.get("id").cloned();
+        let method = req
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        // JSON-RPC 2.0 notifications omit `id` and produce no response frame.
+        id.as_ref()?;
+        let req_id = id.unwrap_or(Value::Null);
+
+        match method {
+            "initialize" => {
+                let client_proto = req
+                    .get("params")
+                    .and_then(|p| p.get("protocolVersion"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(MCP_PROTOCOL_VERSION);
+                let negotiated = match client_proto {
+                    "2025-03-26" | "2024-11-05" => client_proto,
+                    _ => MCP_PROTOCOL_VERSION,
+                };
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": negotiated,
+                        "capabilities": {
+                            "tools": { "listChanged": false }
+                        },
+                        "serverInfo": {
+                            "name": self.tool_name,
+                            "version": self.tool_version
+                        },
+                        "instructions": "Pandora electrical metrology MCP server. Hardware state certainty is reported explicitly (`verified`, `unknown`, `local_control_unknown`); never assume unpolled values. All manual queries pass through WriteGateMode::ReadOnly, and NVRAM calibration writes remain locked."
+                    }
+                }))
+            }
+            "ping" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {}
+            })),
+            "resources/list" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "resources": [] }
+            })),
+            "prompts/list" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "prompts": [] }
+            })),
+            "tools/list" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "tools": mcp_tool_definitions() }
+            })),
+            "tools/call" => {
+                let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                match self.execute_tool(name, &args) {
+                    Ok(payload) => {
+                        let pretty =
+                            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "content": [{ "type": "text", "text": pretty }],
+                                "structuredContent": payload,
+                                "isError": false
+                            }
+                        }))
+                    }
+                    Err(err_msg) => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{ "type": "text", "text": err_msg }],
+                            "isError": true
+                        }
+                    })),
+                }
+            }
+            other => Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {other}")
+                }
+            })),
+        }
+    }
+
+    fn execute_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "pandora_get_status" => {
+                self.drain_events();
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                let recent_logs: Vec<Value> = g
+                    .activity_log
+                    .iter()
+                    .take(25)
+                    .map(|(ts, lvl, msg)| {
+                        json!({
+                            "timestamp_utc": ts.to_rfc3339(),
+                            "level": format!("{lvl:?}"),
+                            "message": msg,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "tool": self.tool_name,
+                    "version": self.tool_version,
+                    "calibrator_family": g.run_config.calibrator_family,
+                    "calibrator_endpoint": g.run_config.calibrator_endpoint,
+                    "meter_3458a_enabled": g.run_config.meter_3458a_enabled,
+                    "meter_endpoint": g.run_config.meter_endpoint,
+                    "meter_5790a_endpoint": g.run_config.meter_5790a_endpoint,
+                    "calibrator_state": g.calibrator_state,
+                    "meter_3458a_state": g.meter_state,
+                    "meter_5790a_state": g.meter_5790a_state,
+                    "phase": {
+                        "active_phase": g.phase_status.0,
+                        "title": g.phase_status.1,
+                        "progress_0_to_1": g.phase_status.2,
+                        "running": g.phase_status.3,
+                    },
+                    "pending_operator_gate": g.pending_gate.as_ref().map(|(id, gate)| json!({
+                        "gate_id": id,
+                        "gate": gate,
+                    })),
+                    "completed_result_count": g.completed_results.len(),
+                    "cal72_active": g.cal72_active,
+                    "cal72_status_text": g.cal72_status_text,
+                    "recent_logs": recent_logs,
+                }))
+            }
+            "pandora_scan_visa" => {
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::ScanVisaResources)
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(Duration::from_secs(5), |_| false);
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "discovered_visa": g.discovered_visa,
+                }))
+            }
+            "pandora_scan_gpib_bus" => {
+                let start_pad = args
+                    .get("start_pad")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 30) as u8;
+                let end_pad = args
+                    .get("end_pad")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(30)
+                    .clamp(u64::from(start_pad), 30) as u8;
+                let probe_idn = args
+                    .get("probe_idn")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let timeout_ms = args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(600)
+                    .clamp(150, 5000);
+                let template_endpoint = if let Some(ep_obj) = args.get("template_endpoint") {
+                    parse_endpoint_arg(ep_obj)?
+                } else {
+                    self.state
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .run_config
+                        .meter_endpoint
+                        .clone()
+                };
+                if let Ok(mut g) = self.state.lock() {
+                    g.gpib_scan_hits.clear();
+                    self.push_external_if_any(&g);
+                }
+                let before_logs = self.state.lock().map(|g| g.activity_log.len()).unwrap_or(0);
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::ScanGpibBus {
+                        template_endpoint,
+                        start_pad,
+                        end_pad,
+                        probe_idn,
+                        timeout_ms,
+                    })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let max_wait = Duration::from_millis(
+                    u64::from(end_pad - start_pad + 1) * timeout_ms * 2 + 2_500,
+                );
+                let _ = self.wait_until(max_wait, |g| {
+                    g.activity_log.len() > before_logs
+                        && g.activity_log
+                            .front()
+                            .is_some_and(|(_, _, m)| m.contains("GPIB Bus Scan completed"))
+                });
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({ "hits": g.gpib_scan_hits }))
+            }
+            "pandora_configure_endpoint" => {
+                let role = args
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing required string `role` (`calibrator`, `meter_3458a`, or `meter_5790a`)".to_string())?;
+                let ep = parse_endpoint_arg(args)?;
+                let mut g = self.state.lock().map_err(|e| e.to_string())?;
+                match role {
+                    "calibrator" => {
+                        if let Some(fam_s) = args.get("calibrator_family").and_then(Value::as_str) {
+                            g.run_config.calibrator_family = match fam_s
+                                .to_ascii_lowercase()
+                                .as_str()
+                            {
+                                "fluke5700a" | "5700a" => CalibratorFamily::Fluke5700A,
+                                "fluke5720a" | "5720a" => CalibratorFamily::Fluke5720A,
+                                "fluke5730a" | "5730a" => CalibratorFamily::Fluke5730A,
+                                "datron4708" | "4708" => CalibratorFamily::Datron4708,
+                                "datron4808" | "4808" => CalibratorFamily::Datron4808,
+                                other => {
+                                    return Err(format!("Unsupported calibrator_family `{other}`"))
+                                }
+                            };
+                        }
+                        if let Some(tag) = args.get("user_tag").and_then(Value::as_str) {
+                            g.run_config.user_tags.calibrator = tag.to_string();
+                        }
+                        g.run_config.calibrator_endpoint = ep.clone();
+                        if let Some(ref mut c) = g.calibrator_state {
+                            c.state_certainty = HardwareStateCertainty::Unknown {
+                                reason: "Endpoint reconfigured via MCP — poll bench to verify"
+                                    .into(),
+                            };
+                        }
+                    }
+                    "meter_3458a" => {
+                        if let Some(en) = args.get("enabled").and_then(Value::as_bool) {
+                            g.run_config.meter_3458a_enabled = en;
+                        }
+                        if let Some(tag) = args.get("user_tag").and_then(Value::as_str) {
+                            g.run_config.user_tags.meter_3458a = tag.to_string();
+                        }
+                        g.run_config.meter_endpoint = ep.clone();
+                        if let Some(ref mut m) = g.meter_state {
+                            m.state_certainty = HardwareStateCertainty::Unknown {
+                                reason: "Endpoint reconfigured via MCP — poll bench to verify"
+                                    .into(),
+                            };
+                        }
+                    }
+                    "meter_5790a" => {
+                        let en = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                        if let Some(tag) = args.get("user_tag").and_then(Value::as_str) {
+                            g.run_config.user_tags.meter_5790a = tag.to_string();
+                        }
+                        g.run_config.meter_5790a_endpoint = en.then_some(ep.clone());
+                        if let Some(ref mut f) = g.meter_5790a_state {
+                            f.state_certainty = HardwareStateCertainty::Unknown {
+                                reason: "Endpoint reconfigured via MCP — poll bench to verify"
+                                    .into(),
+                            };
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "Invalid `role` `{other}` (expected `calibrator`, `meter_3458a`, or `meter_5790a`)"
+                        ));
+                    }
+                }
+                self.push_external_if_any(&g);
+                Ok(json!({
+                    "configured_role": role,
+                    "endpoint": ep,
+                    "calibrator_family": g.run_config.calibrator_family,
+                    "meter_3458a_enabled": g.run_config.meter_3458a_enabled,
+                }))
+            }
+            "pandora_connect_and_poll" => {
+                let cfg = {
+                    let mut g = self.state.lock().map_err(|e| e.to_string())?;
+                    g.phase_status = (None, "Connecting...".into(), 0.0, true);
+                    self.push_external_if_any(&g);
+                    g.run_config.clone()
+                };
+                let tmo = cfg.io_timeout() * 3 + Duration::from_secs(4);
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::ConnectAndPoll { config: cfg })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(tmo, |g| {
+                    g.phase_status.1.starts_with("Connected")
+                        || g.phase_status.1.starts_with("Connection Failed")
+                });
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "phase_title": g.phase_status.1,
+                    "calibrator_state": g.calibrator_state,
+                    "meter_3458a_state": g.meter_state,
+                    "meter_5790a_state": g.meter_5790a_state,
+                }))
+            }
+            "pandora_precheck_bench" => {
+                let cfg = {
+                    let mut g = self.state.lock().map_err(|e| e.to_string())?;
+                    g.precheck_summary = None;
+                    self.push_external_if_any(&g);
+                    g.run_config.clone()
+                };
+                let tmo = cfg.io_timeout() * 3 + Duration::from_secs(4);
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::PrecheckBench { config: cfg })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(tmo, |g| g.precheck_summary.is_some());
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                let (ok, lines) = g.precheck_summary.clone().unwrap_or((false, Vec::new()));
+                Ok(json!({
+                    "ok": ok,
+                    "summary_lines": lines,
+                    "calibrator_state": g.calibrator_state,
+                    "meter_3458a_state": g.meter_state,
+                    "meter_5790a_state": g.meter_5790a_state,
+                }))
+            }
+            "pandora_emergency_standby" => {
+                self.channels.trigger_emergency_standby();
+                let _ = self.wait_until(Duration::from_millis(250), |_| false);
+                Ok(json!({
+                    "status": "EMERGENCY_STANDBY_TRIGGERED",
+                    "detail": "Hardware STANDBY (STBY / O0=) requested and active sequences signalled to halt."
+                }))
+            }
+            "pandora_release_to_local" => {
+                let cfg = self
+                    .state
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .run_config
+                    .clone();
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::DisconnectBench { config: cfg })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(Duration::from_secs(6), |g| {
+                    g.phase_status.1.contains("Disconnected")
+                });
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "phase_title": g.phase_status.1,
+                    "calibrator_state": g.calibrator_state,
+                    "meter_3458a_state": g.meter_state,
+                }))
+            }
+            "pandora_manual_readonly_query" => {
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or("meter_3458a");
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing required string `query`".to_string())?
+                    .trim()
+                    .to_string();
+                if query.is_empty() {
+                    return Err("`query` must not be empty".to_string());
+                }
+                let (ep, label, is_3458a, tmo) = {
+                    let mut g = self.state.lock().map_err(|e| e.to_string())?;
+                    g.last_manual_reply = None;
+                    self.push_external_if_any(&g);
+                    let tmo = g.run_config.io_timeout() + Duration::from_secs(3);
+                    match target {
+                        "calibrator" => (
+                            g.run_config.calibrator_endpoint.clone(),
+                            g.run_config.calibrator_family.short_label().to_string(),
+                            false,
+                            tmo,
+                        ),
+                        "meter_3458a" => (
+                            g.run_config.meter_endpoint.clone(),
+                            "HP 3458A".to_string(),
+                            true,
+                            tmo,
+                        ),
+                        "meter_5790a" => {
+                            let ep =
+                                g.run_config.meter_5790a_endpoint.clone().ok_or_else(|| {
+                                    "Fluke 5790A endpoint is not enabled in run_config".to_string()
+                                })?;
+                            (ep, "Fluke 5790A".to_string(), false, tmo)
+                        }
+                        other => {
+                            return Err(format!(
+                                "Unsupported `target` `{other}` (expected `calibrator`, `meter_3458a`, or `meter_5790a`)"
+                            ));
+                        }
+                    }
+                };
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::ManualBusCommand {
+                        endpoint: ep,
+                        label,
+                        is_3458a,
+                        op: ManualBusOp::Query,
+                        payload: query.clone(),
+                        allow_hv_above_100v: false,
+                    })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(tmo, |g| g.last_manual_reply.is_some());
+                let reply = self
+                    .state
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .last_manual_reply
+                    .clone();
+                match reply {
+                    Some(Ok(ans)) => Ok(json!({
+                        "target": target,
+                        "query": query,
+                        "reply": ans,
+                    })),
+                    Some(Err(err)) => Err(format!("Query `{query}` on `{target}` failed: {err}")),
+                    None => Err(format!(
+                        "Query `{query}` on `{target}` timed out waiting for reply"
+                    )),
+                }
+            }
+            "pandora_get_bus_events" => {
+                self.drain_events();
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .clamp(1, 250) as usize;
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                let events: Vec<&BusEvent> = g.bus_events.iter().take(limit).collect();
+                Ok(json!({ "bus_events": events }))
+            }
+            "pandora_start_verification" => {
+                let mut cfg = {
+                    let g = self.state.lock().map_err(|e| e.to_string())?;
+                    if g.phase_status.3 {
+                        return Err("A campaign or phase is already running".to_string());
+                    }
+                    g.run_config.clone()
+                };
+                // Safety: MCP verification tool strictly forces non-NVRAM-writing BasicCalibration!
+                cfg.operation_mode = crate::OperationMode::BasicCalibration;
+                cfg.perform_adjustment = false;
+                cfg.adjustments_unlocked = false;
+                if let Some(fns) = args.get("functions").and_then(Value::as_array) {
+                    let parsed: Vec<String> = fns
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_ascii_uppercase())
+                        .filter(|s| {
+                            matches!(s.as_str(), "DCV" | "ACV" | "OHM" | "OHM2W" | "DCI" | "ACI")
+                        })
+                        .collect();
+                    if !parsed.is_empty() {
+                        cfg.enabled_functions = parsed;
+                    }
+                }
+                if let Some(nplc) = args.get("nplc").and_then(Value::as_f64) {
+                    if nplc.is_finite() && nplc > 0.0 {
+                        cfg.nplc = nplc.clamp(0.1, 1000.0);
+                    }
+                }
+                if let Some(rpp) = args.get("readings_per_point").and_then(Value::as_u64) {
+                    cfg.readings_per_point = (rpp as usize).clamp(1, 10_000);
+                }
+                if let Ok(mut g) = self.state.lock() {
+                    g.run_config = cfg.clone();
+                }
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::StartCampaign {
+                        config: cfg,
+                        phases: vec![CalibrationPhase::PerformanceVerification],
+                    })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(Duration::from_millis(350), |g| {
+                    g.phase_status.3 || g.pending_gate.is_some()
+                });
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "started": true,
+                    "phase_title": g.phase_status.1,
+                    "running": g.phase_status.3,
+                    "pending_operator_gate": g.pending_gate.as_ref().map(|(id, gate)| json!({
+                        "gate_id": id,
+                        "gate": gate,
+                    })),
+                }))
+            }
+            "pandora_resolve_operator_gate" => {
+                let decision_str =
+                    args.get("decision")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            "Missing `decision` (`proceed`, `confirm`, `acal`, `skip`, or `abort`)"
+                                .to_string()
+                        })?;
+                let decision = match decision_str {
+                    "proceed" | "confirm" => GateDecision::Proceed,
+                    "acal" => GateDecision::RunAcalThenProceed,
+                    "skip" | "skip_point" | "skip_step" => GateDecision::SkipStep,
+                    "abort" => GateDecision::AbortToStandby,
+                    other => return Err(format!("Invalid gate `decision` `{other}`")),
+                };
+                let gate_id = {
+                    let mut g = self.state.lock().map_err(|e| e.to_string())?;
+                    let id = if let Some(explicit_id) = args.get("gate_id").and_then(Value::as_u64)
+                    {
+                        explicit_id
+                    } else if let Some((id, _)) = g.pending_gate {
+                        id
+                    } else {
+                        return Err("No pending operator gate to resolve".to_string());
+                    };
+                    if g.pending_gate.as_ref().is_some_and(|(pid, _)| *pid == id) {
+                        g.pending_gate = None;
+                    }
+                    self.push_external_if_any(&g);
+                    id
+                };
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::ResolveGate { gate_id, decision })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                Ok(json!({
+                    "resolved_gate_id": gate_id,
+                    "decision": decision_str,
+                }))
+            }
+            "pandora_get_results" => {
+                self.drain_events();
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "count": g.completed_results.len(),
+                    "results": g.completed_results,
+                }))
+            }
+            "pandora_export_reports" => {
+                self.drain_events();
+                let (results, cfg, cal_id, meter_id) = {
+                    let g = self.state.lock().map_err(|e| e.to_string())?;
+                    if g.completed_results.is_empty() {
+                        return Err(
+                            "No completed measurement points available to export".to_string()
+                        );
+                    }
+                    let cal_id = g
+                        .calibrator_state
+                        .as_ref()
+                        .map(|c| {
+                            format!(
+                                "{} SN {}",
+                                crate::protocol::model_display_str(c.model),
+                                c.serial
+                            )
+                        })
+                        .unwrap_or_else(|| g.run_config.calibrator_family.label().to_string());
+                    let meter_id = g
+                        .meter_state
+                        .as_ref()
+                        .map(|m| m.id_string.clone())
+                        .unwrap_or_else(|| "HP 3458A".to_string());
+                    (
+                        g.completed_results.clone(),
+                        g.run_config.clone(),
+                        cal_id,
+                        meter_id,
+                    )
+                };
+                let out_dir = args
+                    .get("output_dir")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| cfg.output_dir.clone());
+                std::fs::create_dir_all(&out_dir)
+                    .map_err(|e| format!("Failed creating {}: {e}", out_dir.display()))?;
+                let stamp = Utc::now().format("%Y%m%d_%H%M%SZ");
+                let pdf_path = out_dir.join(format!("pandora_mcp_certificate_{stamp}.pdf"));
+                let csv_path = out_dir.join(format!("pandora_mcp_results_{stamp}.csv"));
+                let json_path = out_dir.join(format!("pandora_mcp_results_{stamp}.json"));
+                crate::report::export_results_csv(&results, &csv_path)
+                    .map_err(|e| e.to_string())?;
+                crate::report::export_results_json(&results, &cfg, &json_path)
+                    .map_err(|e| e.to_string())?;
+                let written_pdfs = crate::report::generate_pdf_reports_for_session(
+                    &results, &cfg, &cal_id, &meter_id, &pdf_path,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "csv_path": csv_path,
+                    "json_path": json_path,
+                    "pdf_paths": written_pdfs,
+                }))
+            }
+            "pandora_cal72_poll_once" => {
+                let mut cfg = self
+                    .state
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .cal72_config
+                    .clone();
+                if let Some(mode_s) = args.get("poll_mode").and_then(Value::as_str) {
+                    cfg.poll_mode = match mode_s {
+                        "acal_dcv" => Cal72PollMode::AcalDcvAndQuery,
+                        "acal_all" => Cal72PollMode::AcalAllAndQuery,
+                        _ => Cal72PollMode::PassiveReadOnly,
+                    };
+                } else {
+                    cfg.poll_mode = Cal72PollMode::PassiveReadOnly;
+                }
+                let prev_counts: Vec<usize> = self
+                    .state
+                    .lock()
+                    .map(|g| g.cal72_slots.iter().map(|s| s.sample_count).collect())
+                    .unwrap_or_default();
+                self.channels
+                    .cmd_tx
+                    .send(EngineCommand::TriggerCal72PollNow { config: cfg })
+                    .map_err(|e| format!("Engine channel closed: {e}"))?;
+                let _ = self.wait_until(Duration::from_secs(20), |g| {
+                    g.cal72_slots
+                        .iter()
+                        .zip(prev_counts.iter())
+                        .any(|(s, &old)| s.sample_count > old)
+                        || g.cal72_status_text.starts_with("ABORTED")
+                });
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "status_text": g.cal72_status_text,
+                    "slots": g.cal72_slots,
+                }))
+            }
+            "pandora_cal72_get_slots" => {
+                self.drain_events();
+                let g = self.state.lock().map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "active": g.cal72_active,
+                    "status_text": g.cal72_status_text,
+                    "slots": g.cal72_slots,
+                }))
+            }
+            other => Err(format!("Unknown MCP tool `{other}`")),
+        }
+    }
+}
+
+fn parse_endpoint_arg(v: &Value) -> Result<EndpointConfig, String> {
+    let backend = v.get("backend").and_then(Value::as_str).ok_or_else(|| {
+        "Missing `backend` (`visa`, `prologix_tcp`, `prologix_usb`, `vxi11`, or `simulated`)"
+            .to_string()
+    })?;
+    match backend {
+        "visa" => {
+            let resource = v
+                .get("resource")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing `resource` for `visa` backend (e.g. `GPIB0::22::INSTR`)".to_string())?;
+            Ok(EndpointConfig::Visa {
+                resource: resource.trim().to_string(),
+            })
+        }
+        "prologix_tcp" => {
+            let host = v
+                .get("host")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing `host` for `prologix_tcp` backend".to_string())?;
+            let port = v.get("port").and_then(Value::as_u64).unwrap_or(1234) as u16;
+            let pad = v.get("pad").and_then(Value::as_u64).unwrap_or(22).clamp(0, 30) as u8;
+            let sad = v.get("sad").and_then(Value::as_u64).map(|s| s as u8);
+            Ok(EndpointConfig::PrologixEthernet {
+                host: host.trim().to_string(),
+                port,
+                pad,
+                sad,
+            })
+        }
+        "prologix_usb" => {
+            let port_name = v
+                .get("port_name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing `port_name` for `prologix_usb` backend".to_string())?;
+            let baud_rate = v.get("baud_rate").and_then(Value::as_u64).unwrap_or(115_200) as u32;
+            let pad = v.get("pad").and_then(Value::as_u64).unwrap_or(22).clamp(0, 30) as u8;
+            Ok(EndpointConfig::PrologixUsb {
+                port_name: port_name.trim().to_string(),
+                baud_rate,
+                pad,
+                sad: None,
+            })
+        }
+        "vxi11" => {
+            let host = v
+                .get("host")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing `host` for `vxi11` backend".to_string())?;
+            let interface = v
+                .get("interface")
+                .and_then(Value::as_str)
+                .unwrap_or("gpib0");
+            let pad = v.get("pad").and_then(Value::as_u64).unwrap_or(22).clamp(0, 30) as u8;
+            Ok(EndpointConfig::Vxi11Lan {
+                host: host.trim().to_string(),
+                interface: interface.trim().to_string(),
+                pad,
+            })
+        }
+        "simulated" => {
+            let profile = v
+                .get("profile")
+                .and_then(Value::as_str)
+                .unwrap_or("hp3458a_ref");
+            let pad = v.get("pad").and_then(Value::as_u64).unwrap_or(22).clamp(0, 30) as u8;
+            Ok(EndpointConfig::Simulated {
+                profile: profile.trim().to_string(),
+                pad,
+            })
+        }
+        other => Err(format!(
+            "Unknown `backend` `{other}` (expected `visa`, `prologix_tcp`, `prologix_usb`, `vxi11`, or `simulated`)"
+        )),
+    }
+}
+
+pub fn mcp_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "pandora_get_status",
+            "description": "Returns live bench status, configured endpoints, exact instrument state certainty (`verified`, `unknown`, `local_control_unknown`), active phase progress, pending operator safety gates, and recent logs.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_scan_visa",
+            "description": "Scans the host VISA runtime (`visa64.dll` / `libvisa`) for attached GPIB/USB/LAN instruments.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_scan_gpib_bus",
+            "description": "Non-invasively scans GPIB primary addresses (`start_pad..=end_pad`) in ReadOnly mode (safe cold-3458A LF `ID?` probe first, optional `*IDN?` on non-3458A pads).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "start_pad": { "type": "integer", "minimum": 1, "maximum": 30 },
+                    "end_pad": { "type": "integer", "minimum": 1, "maximum": 30 },
+                    "probe_idn": { "type": "boolean" },
+                    "timeout_ms": { "type": "integer", "minimum": 150, "maximum": 5000 },
+                    "template_endpoint": { "type": "object" }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_configure_endpoint",
+            "description": "Configures the transport endpoint (`visa`, `prologix_tcp`, `prologix_usb`, `vxi11`, `simulated`) for `calibrator`, `meter_3458a`, or `meter_5790a`.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["role", "backend"],
+                "properties": {
+                    "role": { "type": "string", "enum": ["calibrator", "meter_3458a", "meter_5790a"] },
+                    "backend": { "type": "string", "enum": ["visa", "prologix_tcp", "prologix_usb", "vxi11", "simulated"] },
+                    "resource": { "type": "string" },
+                    "host": { "type": "string" },
+                    "port": { "type": "integer" },
+                    "port_name": { "type": "string" },
+                    "baud_rate": { "type": "integer" },
+                    "interface": { "type": "string" },
+                    "profile": { "type": "string" },
+                    "pad": { "type": "integer", "minimum": 0, "maximum": 30 },
+                    "enabled": { "type": "boolean" },
+                    "calibrator_family": { "type": "string" },
+                    "user_tag": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_connect_and_poll",
+            "description": "Executes a ReadOnly Connect & Poll across configured instruments, verifying hardware identity, firmware, temperature, function, range, and NPLC.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_precheck_bench",
+            "description": "Runs a ReadOnly handshake and bus latency pre-check across configured instruments, including 3458A Front/Rear switch verification.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_emergency_standby",
+            "description": "Immediately commands hardware STANDBY (`STBY` / `O0=`) on the calibrator and aborts any running phase.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_release_to_local",
+            "description": "Places calibrator in STANDBY, restores 3458A free-run (`TARM AUTO`), parks 5790A at 1000 V, and sends IEEE-488 GTL to unlock front panels.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_manual_readonly_query",
+            "description": "Executes a single WriteGateMode::ReadOnly-enforced query (`ID?`, `TEMP?`, `CAL? 72`, `*IDN?`, `OUT?`, `V3=`, etc.). State-mutating and NVRAM-writing commands are refused.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "target": { "type": "string", "enum": ["calibrator", "meter_3458a", "meter_5790a"] },
+                    "query": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_get_bus_events",
+            "description": "Returns recent timestamped IEEE-488 bus frames (`Tx`, `Rx`, `Spoll`, `Clear`, `Local`, `GateRefused`, `Error`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 250 }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_start_verification",
+            "description": "Starts a non-NVRAM-writing Performance Verification sweep (`BasicCalibration`) across selected functions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "functions": { "type": "array", "items": { "type": "string" } },
+                    "nplc": { "type": "number" },
+                    "readings_per_point": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_resolve_operator_gate",
+            "description": "Resolves a pending operator safety/wiring gate (`confirm`, `skip_point`, `skip_wiring_group`, or `abort`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["decision"],
+                "properties": {
+                    "gate_id": { "type": "integer" },
+                    "decision": { "type": "string", "enum": ["proceed", "confirm", "acal", "skip", "abort"] }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_get_results",
+            "description": "Returns completed measurement point results with mean, ppm deviation, expanded GUM k=2 uncertainty, TUR, and grade.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_export_reports",
+            "description": "Exports completed verification results to PDF calibration certificate, CSV, and JSON files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "output_dir": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_cal72_poll_once",
+            "description": "Triggers one multi-meter HP 3458A `CAL? 72` / `TEMP?` stability poll (`passive` ReadOnly by default, or `acal_dcv` / `acal_all`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "poll_mode": { "type": "string", "enum": ["passive", "acal_dcv", "acal_all"] }
+                }
+            }
+        }),
+        json!({
+            "name": "pandora_cal72_get_slots",
+            "description": "Returns current HP 3458A stability slots, sample counts, ppm/day drift slopes, and Service Note 18A `U180` health verdicts.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+    ]
+}
+
+/// Reads a single JSON-RPC message supporting BOTH MCP newline-delimited JSON and `Content-Length:` framing.
+/// Returns `Ok(Some((value, use_content_length_framing)))`, `Ok(None)` on clean EOF.
+pub fn read_mcp_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<(Value, bool)>> {
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("Content-Length:")
+            .or_else(|| trimmed.strip_prefix("content-length:"))
+        {
+            let len: usize = rest.trim().parse().map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Invalid Content-Length: {e}"),
+                )
+            })?;
+            // Consume remaining headers up to blank line
+            loop {
+                let mut hdr = String::new();
+                let hn = reader.read_line(&mut hdr)?;
+                if hn == 0 || hdr.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body)?;
+            let val: Value = serde_json::from_slice(&body).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Invalid JSON: {e}"),
+                )
+            })?;
+            return Ok(Some((val, true)));
+        }
+        let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Invalid JSON: {e}"),
+            )
+        })?;
+        return Ok(Some((val, false)));
+    }
+}
+
+pub fn write_mcp_frame<W: Write>(
+    writer: &mut W,
+    resp: &Value,
+    use_content_length: bool,
+) -> std::io::Result<()> {
+    let serialized = serde_json::to_string(resp)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    if use_content_length {
+        write!(
+            writer,
+            "Content-Length: {}\r\n\r\n{}",
+            serialized.len(),
+            serialized
+        )?;
+    } else {
+        writeln!(writer, "{serialized}")?;
+    }
+    writer.flush()
+}
+
+/// Runs a synchronous stdio MCP loop against `handler(request_json) -> Option<response_json>`.
+pub fn serve_mcp_stdio_with<R, W, F>(
+    mut reader: R,
+    mut writer: W,
+    mut handler: F,
+) -> std::io::Result<()>
+where
+    R: BufRead,
+    W: Write,
+    F: FnMut(&Value) -> Option<Value>,
+{
+    while let Some((req, use_cl)) = read_mcp_frame(&mut reader)? {
+        if let Some(resp) = handler(&req) {
+            write_mcp_frame(&mut writer, &resp, use_cl)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs `McpEngineSession` directly over `stdin`/`stdout`, placing instruments in safe standby on EOF.
+pub fn run_standalone_mcp_stdio(session: &McpEngineSession) -> std::io::Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let res = serve_mcp_stdio_with(stdin.lock(), stdout.lock(), |req| {
+        session.handle_jsonrpc_value(req)
+    });
+    session.channels.trigger_emergency_standby();
+    let _ = session.channels.cmd_tx.send(EngineCommand::Shutdown);
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn mcp_stdio_initialize_list_connect_readonly_gate_and_standby_succeed() {
+        let sess = McpEngineSession::spawn_standalone(
+            "Pandora-57xx",
+            "0.6.5",
+            CalibratorFamily::Fluke5720A,
+            true,
+        );
+
+        let input_lines = [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list"
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "pandora_connect_and_poll", "arguments": {} }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "pandora_manual_readonly_query", "arguments": { "target": "meter_3458a", "query": "TEMP?" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "pandora_manual_readonly_query", "arguments": { "target": "calibrator", "query": "CAL_STORE" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "pandora_release_to_local", "arguments": {} }
+            }),
+        ]
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .join("\n")
+            + "\n";
+
+        let mut out_buf = Vec::new();
+        serve_mcp_stdio_with(Cursor::new(input_lines.into_bytes()), &mut out_buf, |req| {
+            sess.handle_jsonrpc_value(req)
+        })
+        .unwrap();
+
+        let out_str = String::from_utf8(out_buf).unwrap();
+        let replies: Vec<Value> = out_str
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // 7 input messages minus 1 notification = 6 responses
+        assert_eq!(replies.len(), 6);
+
+        // 1. initialize
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "Pandora-57xx");
+        // 2. tools/list
+        let tools = replies[1]["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 14);
+        // 3. pandora_connect_and_poll -> both Verified!
+        let st_conn = &replies[2]["result"]["structuredContent"];
+        assert_eq!(
+            st_conn["calibrator_state"]["state_certainty"],
+            json!("verified")
+        );
+        assert_eq!(
+            st_conn["meter_3458a_state"]["state_certainty"],
+            json!("verified")
+        );
+        // 4. ReadOnly TEMP? succeeds
+        assert_eq!(replies[3]["result"]["isError"], json!(false));
+        let temp_str = replies[3]["result"]["structuredContent"]["reply"]
+            .as_str()
+            .unwrap();
+        assert!(temp_str.parse::<f64>().is_ok());
+
+        // 5. WriteGate blocks CAL_STORE with isError = true!
+        assert_eq!(replies[4]["result"]["isError"], json!(true));
+        let gate_txt = replies[4]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(gate_txt.to_ascii_lowercase().contains("gate") || gate_txt.contains("CAL_STORE"));
+
+        // 6. Release to local marks LocalControlUnknown
+        assert_eq!(
+            replies[5]["result"]["structuredContent"]["meter_3458a_state"]["state_certainty"],
+            json!("local_control_unknown")
+        );
+
+        let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    #[test]
+    fn mcp_content_length_framing_roundtrips_cleanly() {
+        let sess = McpEngineSession::spawn_standalone(
+            "Pandora-Datron",
+            "0.6.5",
+            CalibratorFamily::Datron4808,
+            true,
+        );
+        let req_str = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": { "name": "pandora_precheck_bench", "arguments": {} }
+        }))
+        .unwrap();
+        let framed = format!("Content-Length: {}\r\n\r\n{}", req_str.len(), req_str);
+        let mut out_buf = Vec::new();
+        serve_mcp_stdio_with(Cursor::new(framed.into_bytes()), &mut out_buf, |req| {
+            sess.handle_jsonrpc_value(req)
+        })
+        .unwrap();
+        let out_s = String::from_utf8(out_buf).unwrap();
+        assert!(out_s.starts_with("Content-Length: "));
+        let (_, json_body) = out_s.split_once("\r\n\r\n").unwrap();
+        let parsed: Value = serde_json::from_str(json_body).unwrap();
+        assert_eq!(parsed["id"], json!(99));
+        assert_eq!(parsed["result"]["structuredContent"]["ok"], json!(true));
+        let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+}

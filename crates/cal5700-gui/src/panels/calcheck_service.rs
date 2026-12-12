@@ -2346,11 +2346,11 @@ impl LinearitySweepPanel {
             let mut deferred_sel_idx: Option<usize> = None;
             let tbl_h = (ui.available_height() - 4.0).max(80.0);
             ui.scope(|ui| {
-                ui.style_mut().interaction.selectable_labels = true;
                 TableBuilder::new(ui)
                     .id_salt("linearity_sweep_records_tbl")
                     .striped(true)
                     .resizable(true)
+                    .sense(egui::Sense::click())
                     .max_scroll_height(tbl_h)
                     .column(Column::initial(42.0))
                     .column(Column::initial(40.0))
@@ -2408,6 +2408,10 @@ impl LinearitySweepPanel {
                             let attach_ctx = |resp: egui::Response,
                                               val: &str,
                                               sel_out: &mut Option<usize>| {
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resp.clicked() {
+                                    *sel_out = Some(r_idx);
+                                }
                                 let v_own = val.to_string();
                                 let tsv_own = row_tsv.clone();
                                 resp.context_menu(move |ui| {
@@ -2444,44 +2448,68 @@ impl LinearitySweepPanel {
                                     pal.card_alt_bg
                                 });
                                 let resp = ui.add(btn);
-                                if resp.clicked() {
-                                    deferred_sel_idx = Some(r_idx);
-                                }
                                 attach_ctx(resp, &s_lbl, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
                                 let o_lbl = (r.sweep_order_index + 1).to_string();
-                                let resp = ui.monospace(&o_lbl);
+                                let resp = ui.add(
+                                    egui::Label::new(RichText::new(&o_lbl).monospace())
+                                        .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &o_lbl, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
                                 let p_lbl = format!("{:+.1}%", r.pct_full_scale);
-                                let resp = ui.monospace(&p_lbl);
+                                let resp = ui.add(
+                                    egui::Label::new(RichText::new(&p_lbl).monospace())
+                                        .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &p_lbl, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
-                                let resp = ui.monospace(&nom_s);
+                                let resp = ui.add(
+                                    egui::Label::new(RichText::new(&nom_s).monospace())
+                                        .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &nom_s, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
-                                let resp = ui.monospace(&meas_s);
+                                let resp = ui.add(
+                                    egui::Label::new(RichText::new(&meas_s).monospace())
+                                        .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &meas_s, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
-                                let resp = ui.monospace(format!("{:+.3}", r.raw_error_ppm_fs));
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{:+.3}", r.raw_error_ppm_fs))
+                                            .monospace(),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &raw_s, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
-                                let resp = ui.label(
-                                    RichText::new(format!("{:+.3}", r.inl_residual_ppm_fs))
-                                        .monospace()
-                                        .strong()
-                                        .color(pal.good),
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{:+.3}", r.inl_residual_ppm_fs))
+                                            .monospace()
+                                            .strong()
+                                            .color(pal.good),
+                                    )
+                                    .sense(egui::Sense::click()),
                                 );
                                 attach_ctx(resp, &inl_s, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
-                                let resp = ui.monospace(format!("±{:.3}", r.stdev_ppm_fs));
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("±{:.3}", r.stdev_ppm_fs))
+                                            .monospace(),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &sig_s, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
@@ -2489,7 +2517,10 @@ impl LinearitySweepPanel {
                                     .meter_temp_c
                                     .map(|t| format!("{t:.2}"))
                                     .unwrap_or_else(|| "—".into());
-                                let resp = ui.monospace(&t_s);
+                                let resp = ui.add(
+                                    egui::Label::new(RichText::new(&t_s).monospace())
+                                        .sense(egui::Sense::click()),
+                                );
                                 attach_ctx(resp, &t_s, &mut deferred_sel_idx);
                             });
                             row.col(|ui| {
@@ -2538,10 +2569,15 @@ impl LinearitySweepPanel {
                                             deferred_open_pdf = Some(pdf_p.clone());
                                         }
                                     }
-                                    let resp = ui.monospace(&env_str);
+                                    let resp = ui.add(
+                                        egui::Label::new(RichText::new(&env_str).monospace())
+                                            .sense(egui::Sense::click()),
+                                    );
                                     attach_ctx(resp, &env_str, &mut deferred_sel_idx);
                                 });
                             });
+                            let row_resp = row.response();
+                            attach_ctx(row_resp, &meas_s, &mut deferred_sel_idx);
                         });
                     });
             });
