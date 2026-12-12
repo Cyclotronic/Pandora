@@ -117,6 +117,12 @@ pub struct LastSessionSnapshot {
     pub ui_zoom: f32,
     #[serde(default)]
     pub raw_scientific_readout: bool,
+    #[serde(default)]
+    pub left_panel_collapsed: bool,
+    #[serde(default = "default_recent_readings_count")]
+    pub cal72_recent_readings_count: usize,
+    #[serde(default = "default_true")]
+    pub cal72_recent_table_open: bool,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
     #[serde(default = "default_true")]
@@ -216,6 +222,10 @@ fn default_datron_installed_opt() -> bool {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_recent_readings_count() -> usize {
+    5
 }
 
 fn default_io_timeout_secs() -> u64 {

@@ -474,6 +474,7 @@ pub fn spawn_web_server(
                             break;
                         }
                         if active_conns.load(Ordering::SeqCst) >= MAX_ACTIVE_CONNECTIONS {
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                             let _ = write_json(&mut stream, 503, r#"{"error":"Server busy"}"#);
                             continue;
@@ -750,6 +751,9 @@ fn handle_http_connection(
     pin_lockout: &Arc<Mutex<(u32, Option<Instant>)>>,
 ) -> std::io::Result<()> {
     let req_start = Instant::now();
+    // On BSD / macOS (XNU), sockets accepted from a non-blocking TcpListener inherit O_NONBLOCK;
+    // explicitly switch accepted client streams to blocking mode so read/write timeouts govern I/O.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(HEADER_DEADLINE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 

@@ -135,6 +135,22 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
             d_h >= 160.0 && t_h >= 150.0,
             "StackedMonitor plots collapsed at 0 samples: drift_h={d_h}, temp_h={t_h}"
         );
+        let empty_note = ctx
+            .data(|d| d.get_temp::<bool>(egui::Id::new("cal72_empty_plot_note_rendered")))
+            .expect("StackedMonitor must record empty-plot waiting note state");
+        assert!(
+            empty_note,
+            "StackedMonitor must display waiting-for-data note when 0 samples exist"
+        );
+        let (chev_open, chev_limit, chev_shown) = ctx
+            .data(|d| {
+                d.get_temp::<(bool, usize, usize)>(egui::Id::new("cal72_recent_chevron_rendered"))
+            })
+            .expect("StackedMonitor must render Recent Readings chevron");
+        assert!(
+            chev_open && chev_limit == 5 && chev_shown == 0,
+            "Default Recent Readings chevron state unexpected at 0 samples: ({chev_open}, {chev_limit}, {chev_shown})"
+        );
     }
 
     app.seed_demo_data();
@@ -223,6 +239,67 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                 }
             }
             AppFlavor::Study3458a => {
+                app.drift_subview = DriftLabSubView::StackedMonitor;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.update_ui(ctx);
+                    },
+                );
+                let empty_after_seed = ctx
+                    .data(|d| d.get_temp::<bool>(egui::Id::new("cal72_empty_plot_note_rendered")))
+                    .unwrap_or(true);
+                assert!(
+                    !empty_after_seed,
+                    "Empty-plot waiting note must clear once samples are populated"
+                );
+                let (_, def_lim, def_shown) = ctx
+                    .data(|d| {
+                        d.get_temp::<(bool, usize, usize)>(egui::Id::new(
+                            "cal72_recent_chevron_rendered",
+                        ))
+                    })
+                    .expect("Recent Readings chevron with seeded data");
+                assert_eq!(def_lim, 5);
+                assert_eq!(def_shown, 5);
+
+                // Verify hideable left panel + slide-out Global Options drawer across 12 frames (0.00 px drift)
+                app.service_status_queried_once = true;
+                for &(collapse_left, open_opts) in
+                    &[(false, true), (true, false), (true, true), (false, false)]
+                {
+                    app.left_panel_collapsed = collapse_left;
+                    app.options_drawer_open = open_opts;
+                    let mut base_rect: Option<egui::Rect> = None;
+                    for f_idx in 0..12 {
+                        let _ = ctx.run(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                ..Default::default()
+                            },
+                            |ctx| {
+                                app.update_ui(ctx);
+                            },
+                        );
+                        if f_idx == 2 {
+                            base_rect = app.last_central_panel_rect;
+                        } else if f_idx >= 3 {
+                            let b = base_rect.expect("CentralPanel rect");
+                            let c = app.last_central_panel_rect.expect("CentralPanel rect");
+                            assert!(
+                                (c.min.x - b.min.x).abs() < 0.05
+                                    && (c.max.x - b.max.x).abs() < 0.05
+                                    && (c.min.y - b.min.y).abs() < 0.05
+                                    && (c.max.y - b.max.y).abs() < 0.05,
+                                "Multi-frame drift on Study3458a (left_collapsed={collapse_left}, opts={open_opts}): {b:?} -> {c:?}"
+                            );
+                        }
+                    }
+                }
+
                 for d_sub in [
                     DriftLabSubView::StackedMonitor,
                     DriftLabSubView::SetupAndSchedule,
@@ -236,9 +313,15 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                         app.cal72_table_subtab = sub % 3;
                         app.cal72_noise_submode = sub % 3;
                         app.cal72_analyzer_subtab = sub;
-                        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                            app.update_ui(ctx);
-                        });
+                        let _ = ctx.run(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                ..Default::default()
+                            },
+                            |ctx| {
+                                app.update_ui(ctx);
+                            },
+                        );
                     }
                 }
             }

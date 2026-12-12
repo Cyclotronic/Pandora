@@ -5,8 +5,9 @@ use crate::panels::{
     ac_flatness::AcFlatnessPanel, cal72_analyzer_ui::compute_deep_for_slot,
     cal72_monitor::Cal72MonitorPanel, calcheck_service::CalCheckAndLinearityWorkspace,
     config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
-    header::HeaderPanel, modals::Modals, plots::PlotsPanel, results::ResultsPanel,
-    sequencer::SequencerPanel, service_panel::ServicePanel, vault::VaultPanel,
+    header::HeaderPanel, modals::Modals, options_drawer::OptionsDrawerPanel, plots::PlotsPanel,
+    results::ResultsPanel, sequencer::SequencerPanel, service_panel::ServicePanel,
+    vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -540,7 +541,14 @@ pub struct Cal5700App {
     pub cal72_file_browser_open: bool,
     pub cal72_browser_dir: PathBuf,
     pub cal72_thp_sensor: cal5700_instruments::thp_sensor::ThpSensorConfig,
+    pub cal72_recent_readings_count: usize,
+    pub cal72_recent_table_open: bool,
+    pub cal72_recent_unit_filter: Option<usize>,
     cal72_deep_cache: Option<((usize, usize, i64, AnalysisWindowSpec), DeepSlotAnalysis)>,
+
+    // Global Panel & Drawer Layout State
+    pub left_panel_collapsed: bool,
+    pub options_drawer_open: bool,
 
     // Embedded Web Interface, Salted SHA-256 PIN Security & Configuration Menu State
     pub web_security: WebSecurityConfig,
@@ -1086,7 +1094,12 @@ impl Cal5700App {
             cal72_file_browser_open: false,
             cal72_browser_dir: cal5700_transport::exe_base_dir(),
             cal72_thp_sensor: default_c72.thp_sensor.clone(),
+            cal72_recent_readings_count: 5,
+            cal72_recent_table_open: true,
+            cal72_recent_unit_filter: None,
             cal72_deep_cache: None,
+            left_panel_collapsed: false,
+            options_drawer_open: false,
             web_security,
             shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim))),
             web_server_handle: None,
@@ -1385,6 +1398,9 @@ impl Cal5700App {
             start_fullscreen: self.start_fullscreen,
             ui_zoom: self.ui_zoom,
             raw_scientific_readout: self.raw_scientific_readout,
+            left_panel_collapsed: self.left_panel_collapsed,
+            cal72_recent_readings_count: self.cal72_recent_readings_count.clamp(1, 500),
+            cal72_recent_table_open: self.cal72_recent_table_open,
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
             meter_3458a_enabled: self.config.meter_3458a_enabled,
@@ -1473,6 +1489,9 @@ impl Cal5700App {
             self.start_fullscreen = snap.start_fullscreen;
             self.ui_zoom = snap.ui_zoom.clamp(0.75, 2.25);
             self.raw_scientific_readout = snap.raw_scientific_readout;
+            self.left_panel_collapsed = snap.left_panel_collapsed;
+            self.cal72_recent_readings_count = snap.cal72_recent_readings_count.clamp(1, 500);
+            self.cal72_recent_table_open = snap.cal72_recent_table_open;
             self.style_dirty = true;
             if !force_sim {
                 self.cal_ep_form = snap.calibrator.clone();
@@ -4117,12 +4136,24 @@ impl Cal5700App {
         ui.add_space(10.0);
         ui.separator();
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("CALIBRATION WORKFLOW")
-                .size(11.5)
-                .strong()
-                .color(pal.text_muted),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("CALIBRATION WORKFLOW")
+                    .size(11.5)
+                    .strong()
+                    .color(pal.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("◀ Hide")
+                    .on_hover_text("Collapse left navigation panel (Ctrl+B)")
+                    .clicked()
+                {
+                    self.left_panel_collapsed = true;
+                    self.persist_local_state();
+                }
+            });
+        });
         let rail_sub = match self.flavor {
             AppFlavor::Datron4708 => "Datron / Wavetek 4708 & 4808",
             _ => "Fluke 5700 / 5720 / 5730A",
@@ -4307,12 +4338,26 @@ impl Cal5700App {
 
     fn show_drift_lab_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(4.0);
-        ui.label(
-            RichText::new("3458A DRIFT & U180 LAB")
-                .size(11.5)
-                .strong()
-                .color(pal.text_muted),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("3458A DRIFT & U180 LAB")
+                    .size(11.5)
+                    .strong()
+                    .color(pal.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(RichText::new("◀ Hide").strong())
+                    .on_hover_text(
+                        "Collapse left navigation panel to maximize chart width (Ctrl+B)",
+                    )
+                    .clicked()
+                {
+                    self.left_panel_collapsed = true;
+                    self.persist_local_state();
+                }
+            });
+        });
         ui.label(
             RichText::new("Multi-Meter CAL? 72 & Stability")
                 .size(12.0)
@@ -4579,6 +4624,14 @@ impl Cal5700App {
             self.toggle_fullscreen(ctx);
         }
 
+        if !ctx.wants_keyboard_input()
+            && ctx
+                .input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::B))
+        {
+            self.left_panel_collapsed = !self.left_panel_collapsed;
+            self.persist_local_state();
+        }
+
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             let energized_or_running = self.phase_status.3
                 || self.service_op_progress.is_some()
@@ -4717,40 +4770,45 @@ impl Cal5700App {
             }
         }
 
-        // 3. Persistent Left Navigation Rail (never hijacked by plot subtabs!)
-        let rail_id = match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => "cal_workspace_rail",
-            AppFlavor::Study3458a => "drift_lab_rail",
-        };
-        egui::SidePanel::left(rail_id)
-            .resizable(true)
-            .default_width(235.0)
-            .width_range(175.0..=620.0)
-            .frame(
-                Frame::NONE
-                    .fill(pal.rail_bg)
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .stroke(Stroke::new(1.0_f32, pal.border)),
-            )
-            .show(ctx, |ui| {
-                ui.set_max_width(ui.available_width());
-                let needed = match self.flavor {
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => 760.0,
-                    AppFlavor::Study3458a => 500.0 + 56.0 * self.cal72_slots.len() as f32,
-                };
-                let height = ui.available_height().max(needed);
-                // A floating scrollbar takes no width from the navigation labels.
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-                egui::ScrollArea::vertical()
-                    .id_salt("left_rail_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-                            ui.set_min_height(height);
-                            self.show_left_rail(ui, &pal);
+        // 3. Persistent (and hideable) Left Navigation Rail (never hijacked by plot subtabs!)
+        if !self.left_panel_collapsed {
+            let rail_id = match self.flavor {
+                AppFlavor::Cal57xx | AppFlavor::Datron4708 => "cal_workspace_rail",
+                AppFlavor::Study3458a => "drift_lab_rail",
+            };
+            egui::SidePanel::left(rail_id)
+                .resizable(true)
+                .default_width(235.0)
+                .width_range(175.0..=620.0)
+                .frame(
+                    Frame::NONE
+                        .fill(pal.rail_bg)
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .stroke(Stroke::new(1.0_f32, pal.border)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    let needed = match self.flavor {
+                        AppFlavor::Cal57xx | AppFlavor::Datron4708 => 760.0,
+                        AppFlavor::Study3458a => 500.0 + 56.0 * self.cal72_slots.len() as f32,
+                    };
+                    let height = ui.available_height().max(needed);
+                    // A floating scrollbar takes no width from the navigation labels.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                    egui::ScrollArea::vertical()
+                        .id_salt("left_rail_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                                ui.set_min_height(height);
+                                self.show_left_rail(ui, &pal);
+                            });
                         });
-                    });
-            });
+                });
+        }
+
+        // 3b. Slide-Out Global Options Drawer (docked right side when open)
+        OptionsDrawerPanel::show(self, ctx, &pal);
 
         if self.show_pyvisa_drawer {
             egui::TopBottomPanel::bottom("scpi_pyvisa_drawer")

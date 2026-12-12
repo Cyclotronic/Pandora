@@ -197,7 +197,8 @@ impl Cal72MonitorPanel {
         let win_h = ui.ctx().screen_rect().height();
         let fit_stacked_no_scroll = matches!(app.drift_subview, DriftLabSubView::StackedMonitor)
             && win_h >= 1000.0
-            && !app.cal72_stack_per_unit_cards;
+            && !app.cal72_stack_per_unit_cards
+            && (!app.cal72_recent_table_open || app.cal72_recent_readings_count <= 6);
 
         if fit_stacked_no_scroll {
             mark_scroll_content_origin(ui);
@@ -236,6 +237,59 @@ impl Cal72MonitorPanel {
         )
         .sense(egui::Sense::hover());
         ui.add(lbl).on_hover_text(tooltip);
+    }
+
+    fn draw_empty_plot_waiting_overlay(
+        ui: &egui::Ui,
+        plot_rect: egui::Rect,
+        y_axis_gutter: f32,
+        pal: &Palette,
+        headline: &str,
+        subline: &str,
+    ) {
+        let canvas_left = (plot_rect.left() + y_axis_gutter).min(plot_rect.right() - 20.0);
+        let canvas =
+            egui::Rect::from_min_max(egui::pos2(canvas_left, plot_rect.top()), plot_rect.max);
+        if canvas.width() < 120.0 || canvas.height() < 56.0 {
+            return;
+        }
+        let painter = ui.painter_at(canvas);
+        let head_galley = painter.layout_no_wrap(
+            headline.to_string(),
+            egui::FontId::proportional(13.0),
+            pal.text_primary,
+        );
+        let sub_galley = painter.layout_no_wrap(
+            subline.to_string(),
+            egui::FontId::proportional(11.4),
+            pal.text_muted,
+        );
+        let box_w = (head_galley.size().x.max(sub_galley.size().x) + 32.0)
+            .min((canvas.width() - 16.0).max(80.0));
+        let box_h = head_galley.size().y + sub_galley.size().y + 20.0;
+        let card = egui::Rect::from_center_size(canvas.center(), egui::vec2(box_w, box_h));
+        let bg = if pal.is_dark {
+            Color32::from_rgba_unmultiplied(20, 26, 36, 236)
+        } else {
+            Color32::from_rgba_unmultiplied(248, 250, 252, 240)
+        };
+        painter.rect_filled(card, CornerRadius::same(7), bg);
+        painter.rect_stroke(
+            card,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, pal.border_strong),
+            egui::StrokeKind::Inside,
+        );
+        let head_pos = egui::pos2(
+            card.center().x - head_galley.size().x * 0.5,
+            card.top() + 8.0,
+        );
+        let sub_pos = egui::pos2(
+            card.center().x - sub_galley.size().x * 0.5,
+            head_pos.y + head_galley.size().y + 4.0,
+        );
+        painter.galley(head_pos, head_galley, pal.text_primary);
+        painter.galley(sub_pos, sub_galley, pal.text_muted);
     }
 
     fn show_setup_and_import_drawer(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -1304,6 +1358,8 @@ impl Cal72MonitorPanel {
             if app.cal72_stack_per_unit_cards {
                 ui.add_space(6.0);
                 Self::show_per_unit_stacked_cards(app, ui, pal);
+                ui.add_space(6.0);
+                Self::show_recent_readings_chevron(app, ui, pal);
                 return;
             }
 
@@ -1481,11 +1537,25 @@ impl Cal72MonitorPanel {
             let avail_h = (ui.clip_rect().bottom() - ui.cursor().top())
                 .max(remaining_viewport_height(ui))
                 .max(240.0);
+            let vis_pts_total: usize = app
+                .cal72_slots
+                .iter()
+                .filter(|s| s.visible_on_plot)
+                .map(|s| s.samples.len())
+                .sum();
+            let shown_recent_rows =
+                vis_pts_total.min(app.cal72_recent_readings_count.clamp(1, 500));
+            let chevron_chrome = if app.cal72_recent_table_open {
+                74.0 + (shown_recent_rows.clamp(1, 6) as f32) * 22.0
+            } else {
+                38.0
+            };
             let extra_chrome = 88.0
+                + chevron_chrome
                 + if any_noise_data { 36.0 } else { 0.0 }
                 + if app.cal72_show_tempco_scatter { 36.0 } else { 0.0 };
             let rem_plot_h = if ui.ctx().screen_rect().height() < 1000.0 {
-                520.0
+                470.0
             } else {
                 (avail_h - extra_chrome).max(260.0)
             };
@@ -1716,7 +1786,34 @@ impl Cal72MonitorPanel {
                         snap_plot_cursor(plot_ui, pal, &snap_refs)
                     })
             });
-            let drift_plot_h = drift_resp.response.rect.height();
+            let drift_plot_rect = drift_resp.response.rect;
+            let drift_plot_h = drift_plot_rect.height();
+            if stack1_traces.is_empty() {
+                let (head, sub) = if app.cal72_polling_now {
+                    (
+                        "Acquiring first 3458A measurement — trace will appear when Sample #1 completes",
+                        app.cal72_status_text.as_str(),
+                    )
+                } else if app.cal72_active {
+                    (
+                        "Session armed — graphs will populate automatically when data has been captured",
+                        app.cal72_status_text.as_str(),
+                    )
+                } else {
+                    (
+                        "Graphs will populate here once data has been captured",
+                        "Click Start Session, Capture Cycle, or Import Log v to begin plotting",
+                    )
+                };
+                Self::draw_empty_plot_waiting_overlay(
+                    ui,
+                    drift_plot_rect,
+                    if y_mode.absolute_mode { 76.0 } else { 54.0 },
+                    pal,
+                    head,
+                    sub,
+                );
+            }
             show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
                 if y_mode.absolute_mode {
                     let delta_ppm = if ref_c0.abs() > 1e-15 {
@@ -1835,14 +1932,34 @@ impl Cal72MonitorPanel {
                     snap_plot_cursor(plot_ui, pal, &snap_refs)
                 })
             });
-            let temp_plot_h = temp_resp.response.rect.height();
+            let temp_plot_rect = temp_resp.response.rect;
+            let temp_plot_h = temp_plot_rect.height();
+            if stack2_traces.is_empty() {
+                let (head, sub) = if app.cal72_polling_now {
+                    (
+                        "Acquiring TEMP? (°C) — temperature trace will appear when Sample #1 completes",
+                        "Reading internal HP 3458A temperature alongside calibration constants",
+                    )
+                } else {
+                    (
+                        "Temperature graph will populate once data has been captured",
+                        "Internal HP 3458A temperature (TEMP? °C) plots automatically with each sample",
+                    )
+                };
+                Self::draw_empty_plot_waiting_overlay(ui, temp_plot_rect, 54.0, pal, head, sub);
+            }
             show_snapped_hover_tooltip(temp_resp.response, pal, temp_resp.inner, |x, y| {
                 format!("Elapsed = {x:.3} {x_unit_lbl}\nTEMP? = {y:.2} °C")
             });
+            let empty_note_drawn = stack1_traces.is_empty() && stack2_traces.is_empty();
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
                     egui::Id::new("cal72_stacked_plots_rendered"),
                     (drift_plot_h, temp_plot_h),
+                );
+                d.insert_temp(
+                    egui::Id::new("cal72_empty_plot_note_rendered"),
+                    empty_note_drawn,
                 );
             });
 
@@ -2193,6 +2310,315 @@ impl Cal72MonitorPanel {
                     format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
                 });
             }
+
+            ui.add_space(6.0);
+            Self::show_recent_readings_chevron(app, ui, pal);
+        });
+    }
+
+    fn show_recent_readings_chevron(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let n_limit = app.cal72_recent_readings_count.clamp(1, 500);
+        let const_key = app.cal72_monitor_constant_key.clone();
+        let const_lbl = constant_short_title(&const_key);
+        let unit_suffix = constant_unit_suffix(&const_key);
+
+        struct RecentReadingRow {
+            slot_idx: usize,
+            seq_no: usize,
+            meter_name: String,
+            timestamp_utc: chrono::DateTime<chrono::Utc>,
+            elapsed_hours: f64,
+            event_kind: String,
+            const_val: Option<f64>,
+            baseline_c0: Option<f64>,
+            temp_c: f64,
+            err_codes: String,
+            env_temp_c: Option<f64>,
+            env_rh_pct: Option<f64>,
+            env_pressure_hpa: Option<f64>,
+        }
+
+        // Gather matching recent samples across visible/selected 3458A meters (newest first)
+        let mut collected: Vec<RecentReadingRow> = Vec::new();
+        let mut active_slot_indices = Vec::new();
+        for (slot_idx, slot) in app.cal72_slots.iter().enumerate() {
+            if slot.enabled || !slot.samples.is_empty() {
+                active_slot_indices.push((slot_idx, slot.label.clone()));
+            }
+            if let Some(only_i) = app.cal72_recent_unit_filter {
+                if only_i != slot_idx {
+                    continue;
+                }
+            } else if !slot.visible_on_plot && slot.samples.is_empty() {
+                continue;
+            }
+            let c0 = slot
+                .samples
+                .iter()
+                .find_map(|p| p.constant_value(&const_key))
+                .filter(|v| v.abs() > 1e-15);
+            for (samp_idx, samp) in slot.samples.iter().enumerate() {
+                collected.push(RecentReadingRow {
+                    slot_idx,
+                    seq_no: samp_idx + 1,
+                    meter_name: slot.label.clone(),
+                    timestamp_utc: samp.timestamp_utc,
+                    elapsed_hours: samp.elapsed_hours,
+                    event_kind: samp.event_kind.clone(),
+                    const_val: samp.constant_value(&const_key),
+                    baseline_c0: c0,
+                    temp_c: samp.temp_c,
+                    err_codes: samp.err_codes.clone(),
+                    env_temp_c: samp.env_temp_c,
+                    env_rh_pct: samp.env_rh_pct,
+                    env_pressure_hpa: samp.env_pressure_hpa,
+                });
+            }
+        }
+        collected.sort_by(|a, b| {
+            b.timestamp_utc
+                .cmp(&a.timestamp_utc)
+                .then_with(|| a.slot_idx.cmp(&b.slot_idx))
+        });
+        let total_available = collected.len();
+        collected.truncate(n_limit);
+        let shown_count = collected.len();
+
+        Frame::NONE
+            .fill(pal.card_alt_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let chevron_glyph = if app.cal72_recent_table_open {
+                        "▼"
+                    } else {
+                        "▶"
+                    };
+                    let hdr_text = if total_available == 0 {
+                        format!("{chevron_glyph} Recent Readings (Last {n_limit} — 0 captured)")
+                    } else {
+                        format!(
+                            "{chevron_glyph} Recent Readings (Showing {shown_count} of {total_available})"
+                        )
+                    };
+                    let toggle_btn = egui::Button::new(
+                        RichText::new(hdr_text)
+                            .size(12.6)
+                            .strong()
+                            .color(pal.text_primary),
+                    )
+                    .frame(false);
+                    if ui
+                        .add(toggle_btn)
+                        .on_hover_text(if app.cal72_recent_table_open {
+                            "Click chevron to collapse Recent Readings table"
+                        } else {
+                            "Click chevron to expand Recent Readings table"
+                        })
+                        .clicked()
+                    {
+                        app.cal72_recent_table_open = !app.cal72_recent_table_open;
+                        app.persist_local_state();
+                    }
+
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Readings to show:")
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                    let mut count_val = app.cal72_recent_readings_count.clamp(1, 500);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut count_val)
+                                .range(1..=500)
+                                .speed(0.5),
+                        )
+                        .on_hover_text("Number of most recent readings to display (default: 5)")
+                        .changed()
+                    {
+                        app.cal72_recent_readings_count = count_val.clamp(1, 500);
+                        app.persist_local_state();
+                    }
+                    for &preset in &[5usize, 10, 25, 50] {
+                        let is_sel = app.cal72_recent_readings_count == preset;
+                        if ui
+                            .selectable_label(is_sel, format!("{preset}"))
+                            .on_hover_text(format!("Show last {preset} readings"))
+                            .clicked()
+                        {
+                            app.cal72_recent_readings_count = preset;
+                            app.cal72_recent_table_open = true;
+                            app.persist_local_state();
+                        }
+                    }
+
+                    if active_slot_indices.len() > 1 {
+                        ui.separator();
+                        if ui
+                            .selectable_label(app.cal72_recent_unit_filter.is_none(), "All Meters")
+                            .clicked()
+                        {
+                            app.cal72_recent_unit_filter = None;
+                        }
+                        for &(si, ref slbl) in &active_slot_indices {
+                            let sc = Self::slot_color(si, pal.is_dark);
+                            if ui
+                                .selectable_label(
+                                    app.cal72_recent_unit_filter == Some(si),
+                                    RichText::new(slbl).color(sc),
+                                )
+                                .clicked()
+                            {
+                                app.cal72_recent_unit_filter = Some(si);
+                            }
+                        }
+                    }
+                });
+
+                if app.cal72_recent_table_open {
+                    ui.add_space(4.0);
+                    if collected.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "No readings captured yet — the last {n_limit} measurements will appear in this table once data is captured."
+                            ))
+                            .size(12.0)
+                            .color(pal.text_muted),
+                        );
+                    } else {
+                        let use_days = app.cal72_plot_x_days;
+                        let sci_fmt = app.raw_scientific_readout;
+                        TableBuilder::new(ui)
+                            .id_salt("cal72_stacked_recent_readings_tbl")
+                            .striped(true)
+                            .resizable(true)
+                            .max_scroll_height(165.0)
+                            .column(Column::initial(152.0))
+                            .column(Column::initial(78.0))
+                            .column(Column::initial(118.0))
+                            .column(Column::initial(92.0))
+                            .column(Column::initial(142.0))
+                            .column(Column::initial(104.0))
+                            .column(Column::initial(84.0))
+                            .column(Column::remainder())
+                            .header(22.0, |mut h| {
+                                let elapsed_hdr = if use_days { "Elapsed (d)" } else { "Elapsed (h)" };
+                                for col in [
+                                    "UTC Timestamp",
+                                    elapsed_hdr,
+                                    "Meter (#)",
+                                    "Mode",
+                                    const_lbl.as_str(),
+                                    "Δ Baseline",
+                                    "TEMP?",
+                                    "Status / Lab THP",
+                                ] {
+                                    h.col(|ui| {
+                                        ui.label(
+                                            RichText::new(col)
+                                                .size(11.8)
+                                                .strong()
+                                                .color(pal.text_secondary),
+                                        );
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(20.0, collected.len(), |mut row| {
+                                    let r = &collected[row.index()];
+                                    let sc = Self::slot_color(r.slot_idx, pal.is_dark);
+                                    row.col(|ui| {
+                                        ui.monospace(
+                                            r.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        if use_days {
+                                            ui.monospace(format!("{:.3} d", r.elapsed_hours / 24.0));
+                                        } else {
+                                            ui.monospace(format!("{:.2} h", r.elapsed_hours));
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{} #{}", r.meter_name, r.seq_no))
+                                                .monospace()
+                                                .strong()
+                                                .color(sc),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(&r.event_kind);
+                                    });
+                                    row.col(|ui| {
+                                        if let Some(cv) = r.const_val {
+                                            let val_s = if sci_fmt {
+                                                format!("{cv:+.8E}{unit_suffix}")
+                                            } else {
+                                                format_abs_value_with_unit(cv, unit_suffix)
+                                            };
+                                            ui.monospace(val_s);
+                                        } else {
+                                            ui.monospace("—");
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if let (Some(cv), Some(base)) =
+                                            (r.const_val, r.baseline_c0)
+                                        {
+                                            let d_ppm = ((cv - base) / base) * 1e6;
+                                            ui.monospace(format!("{d_ppm:+.3} ppm"));
+                                        } else {
+                                            ui.monospace("—");
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!("{:.2} °C", r.temp_c));
+                                    });
+                                    row.col(|ui| {
+                                        let thp = match (
+                                            r.env_temp_c,
+                                            r.env_rh_pct,
+                                            r.env_pressure_hpa,
+                                        ) {
+                                            (Some(t), Some(rh), Some(p)) => {
+                                                format!(" • {t:.2}°C {rh:.1}% {p:.1}hPa")
+                                            }
+                                            (Some(t), Some(rh), None) => {
+                                                format!(" • {t:.2}°C {rh:.1}%")
+                                            }
+                                            (Some(t), None, _) => format!(" • {t:.2}°C"),
+                                            _ => String::new(),
+                                        };
+                                        if r.err_codes.is_empty() {
+                                            ui.monospace(format!("OK{thp}"));
+                                        } else {
+                                            ui.label(
+                                                RichText::new(format!("ERR {}{thp}", r.err_codes))
+                                                    .monospace()
+                                                    .color(pal.bad),
+                                            );
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                }
+            });
+
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("cal72_recent_chevron_rendered"),
+                (
+                    app.cal72_recent_table_open,
+                    app.cal72_recent_readings_count,
+                    shown_count,
+                ),
+            );
         });
     }
 
@@ -2496,6 +2922,17 @@ impl Cal72MonitorPanel {
                                 snap_plot_cursor(plot_ui, pal, &snap_list)
                             })
                     });
+                    let card_plot_rect = card_resp.response.rect;
+                    if raw_pts.is_empty() {
+                        Self::draw_empty_plot_waiting_overlay(
+                            ui,
+                            card_plot_rect,
+                            if y_mode.absolute_mode { 74.0 } else { 52.0 },
+                            pal,
+                            "Graphs will populate here once data has been captured",
+                            "Start Session, Capture Cycle, or Import Log v to record readings",
+                        );
+                    }
                     show_snapped_hover_tooltip(card_resp.response, pal, card_resp.inner, |x, y| {
                         if y_mode.absolute_mode {
                             let delta_ppm = if c0.abs() > 1e-15 {

@@ -6,8 +6,10 @@
 //! 2. `show_calibration_deck`: Dual dark OLED/VFD instrument bezels (`Fluke 5700/5720/5730A` + `HP 3458A`),
 //!    IEEE-488 `Local` disconnect, and `EMERGENCY STANDBY (Esc)`.
 
-use crate::app::Cal5700App;
+use crate::app::{Cal5700App, DriftLabSubView};
 use crate::formatting::{format_frequency, format_metrology_reading, format_setpoint};
+use crate::panels::options_drawer::OptionsDrawerPanel;
+use crate::service_manager::OsServiceState;
 use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode, VfdPalette};
 use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::AppFlavor;
@@ -71,6 +73,119 @@ impl HeaderPanel {
         let mut outer_wrap_right_cluster = false;
 
         let bar_resp = ui.horizontal_wrapped(|ui| {
+            // Hideable Left Navigation Panel toggle (standard on Study3458a, extensible across flavors)
+            if app.flavor == AppFlavor::Study3458a || app.left_panel_collapsed {
+                let rail_lbl = if app.left_panel_collapsed {
+                    "☰ Show Panels ▶"
+                } else {
+                    "◀ Panels"
+                };
+                let rail_btn = egui::Button::new(
+                    RichText::new(rail_lbl)
+                        .size(12.0)
+                        .strong()
+                        .color(if app.left_panel_collapsed {
+                            Color32::WHITE
+                        } else {
+                            top_fg
+                        }),
+                )
+                .fill(if app.left_panel_collapsed {
+                    Color32::from_rgb(2, 132, 199)
+                } else {
+                    inactive_tab_bg
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if app.left_panel_collapsed {
+                        Color32::from_rgb(56, 189, 248)
+                    } else {
+                        inactive_tab_border
+                    },
+                ));
+                if ui
+                    .add(rail_btn)
+                    .on_hover_text(if app.left_panel_collapsed {
+                        "Left navigation panel is currently hidden — click to show navigation & unit analyzers (Ctrl+B)"
+                    } else {
+                        "Left navigation panel is currently visible — click to collapse for full-width graphs (Ctrl+B)"
+                    })
+                    .clicked()
+                {
+                    app.left_panel_collapsed = !app.left_panel_collapsed;
+                    app.persist_local_state();
+                }
+
+                // When left panel is hidden on Study3458a, display a quick view indicator & switcher right beside it!
+                if app.left_panel_collapsed && app.flavor == AppFlavor::Study3458a {
+                    let cur_view_lbl = match app.drift_subview {
+                        DriftLabSubView::StackedMonitor => "View: 1. Stacked Monitor v".to_string(),
+                        DriftLabSubView::SetupAndSchedule => {
+                            "View: 2. Meters & Schedule v".to_string()
+                        }
+                        DriftLabSubView::TempcoAndTables => {
+                            "View: 3. Tempco & CSV Logs v".to_string()
+                        }
+                        DriftLabSubView::GpibBusMonitor => {
+                            "View: 4. I/O Stream Log v".to_string()
+                        }
+                        DriftLabSubView::WebAndService => {
+                            "View: 5. Web & OS Service v".to_string()
+                        }
+                        DriftLabSubView::UnitAnalyzer(idx) => {
+                            let name = app
+                                .cal72_slots
+                                .get(idx)
+                                .map(|s| s.label.as_str())
+                                .unwrap_or("Unit");
+                            format!("View: {name} Analyzer v")
+                        }
+                    };
+                    ui.menu_button(
+                        RichText::new(cur_view_lbl)
+                            .size(12.2)
+                            .strong()
+                            .color(top_fg),
+                        |ui| {
+                            *ui.style_mut() = base_style.clone();
+                            ui.set_min_width(240.0);
+                            for (sv, lbl) in [
+                                (DriftLabSubView::StackedMonitor, "1. Stacked Monitor"),
+                                (DriftLabSubView::SetupAndSchedule, "2. Meters & Schedule"),
+                                (DriftLabSubView::TempcoAndTables, "3. Tempco & CSV Logs"),
+                                (DriftLabSubView::GpibBusMonitor, "4. I/O Stream Log"),
+                                (DriftLabSubView::WebAndService, "5. Web & OS Service"),
+                            ] {
+                                if ui
+                                    .selectable_label(app.drift_subview == sv, lbl)
+                                    .clicked()
+                                {
+                                    app.drift_subview = sv;
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            let mut pick_unit = None;
+                            for (idx, s) in app.cal72_slots.iter().enumerate() {
+                                if ui
+                                    .selectable_label(
+                                        app.drift_subview == DriftLabSubView::UnitAnalyzer(idx),
+                                        format!("{} — Deep Analyzer", s.label),
+                                    )
+                                    .clicked()
+                                {
+                                    pick_unit = Some(idx);
+                                    ui.close_menu();
+                                }
+                            }
+                            if let Some(u) = pick_unit {
+                                app.open_deep_analyzer(u);
+                            }
+                        },
+                    );
+                }
+            }
+
             // Dedicated clickable application + version badge (opens About & Check for Updates)
             let brand_lbl = format!("{} {}", app.flavor.header_brand(), APP_VERSION_TAG);
             let brand_btn = egui::Button::new(
@@ -85,7 +200,7 @@ impl HeaderPanel {
             if ui
                 .add(brand_btn)
                 .on_hover_text(format!(
-                    "{} {} (git {}) — click for About & Check for Updates",
+                    "{} {} (git {}) — click for About & Software Info",
                     app.flavor.bin_name(),
                     APP_VERSION_TAG,
                     APP_GIT_HASH
@@ -193,81 +308,100 @@ impl HeaderPanel {
                 },
             );
 
-            // Dedicated Configuration Menu (Save / Export / Import / Web & PIN Settings)
-            ui.menu_button(
-                RichText::new("Config v")
-                    .size(12.6)
-                    .strong()
-                    .color(top_fg),
-                |ui| {
-                    *ui.style_mut() = base_style.clone();
-                    ui.set_min_width(275.0);
-                    if ui
-                        .button(RichText::new("Web, PIN & OS Service Tab...").strong())
-                        .clicked()
-                    {
-                        app.open_web_and_service_tab();
-                        ui.close_menu();
-                    }
-                    if ui
-                        .button("System & Display Settings...")
-                        .clicked()
-                    {
-                        app.config_modal_open = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Save Configuration Now").clicked() {
-                        app.persist_local_state();
-                        app.push_log(
-                            cal5700_core::LogLevel::Success,
-                            "Saved configuration to local profile.".into(),
-                        );
-                        ui.close_menu();
-                    }
-                    if ui.button("Save Diagnostic Log (.log)").clicked() {
-                        let _ = app.save_diagnostic_log_file();
-                        ui.close_menu();
-                    }
-                    if ui.button("Export Config Bundle (.json)...").clicked() {
-                        app.config_bundle_is_import = false;
-                        if app.config_bundle_path_text.trim().is_empty() {
-                            app.config_bundle_path_text =
-                                app.flavor.default_bundle_filename().into();
+            // On Calibrator flavors, keep Config & Tools menus inline; on Study3458a, Config/Tools/Service/ENG-SCI/Updates
+            // live cleanly inside the slide-out Global Options drawer!
+            if app.flavor.is_calibrator_suite() {
+                ui.menu_button(
+                    RichText::new("Config v")
+                        .size(12.6)
+                        .strong()
+                        .color(top_fg),
+                    |ui| {
+                        *ui.style_mut() = base_style.clone();
+                        ui.set_min_width(275.0);
+                        if ui
+                            .button(RichText::new("Global Options Slide-Out Panel...").strong())
+                            .clicked()
+                        {
+                            app.options_drawer_open = true;
+                            ui.close_menu();
                         }
-                        app.config_bundle_modal_open = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Import Config Bundle (.json)...").clicked() {
-                        app.config_bundle_is_import = true;
-                        app.config_bundle_modal_open = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    let next_theme_lbl = match app.theme_mode {
-                        ThemeMode::Dark => "Switch to High-Contrast Light Mode",
-                        ThemeMode::Light => "Switch to Obsidian Dark Mode",
-                    };
-                    if ui.button(next_theme_lbl).clicked() {
-                        app.theme_mode = match app.theme_mode {
-                            ThemeMode::Dark => ThemeMode::Light,
-                            ThemeMode::Light => ThemeMode::Dark,
+                        if ui
+                            .button("Web, PIN & OS Service Tab...")
+                            .clicked()
+                        {
+                            app.open_web_and_service_tab();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button("System & Display Settings...")
+                            .clicked()
+                        {
+                            app.config_modal_open = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Save Configuration Now").clicked() {
+                            app.persist_local_state();
+                            app.push_log(
+                                cal5700_core::LogLevel::Success,
+                                "Saved configuration to local profile.".into(),
+                            );
+                            ui.close_menu();
+                        }
+                        if ui.button("Save Diagnostic Log (.log)").clicked() {
+                            let _ = app.save_diagnostic_log_file();
+                            ui.close_menu();
+                        }
+                        if ui.button("Export Config Bundle (.json)...").clicked() {
+                            app.config_bundle_is_import = false;
+                            if app.config_bundle_path_text.trim().is_empty() {
+                                app.config_bundle_path_text =
+                                    app.flavor.default_bundle_filename().into();
+                            }
+                            app.config_bundle_modal_open = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Import Config Bundle (.json)...").clicked() {
+                            app.config_bundle_is_import = true;
+                            app.config_bundle_modal_open = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .selectable_label(
+                                app.theme_mode == ThemeMode::Dark,
+                                "Theme: Obsidian Dark",
+                            )
+                            .clicked()
+                        {
+                            app.theme_mode = ThemeMode::Dark;
+                            app.style_dirty = true;
+                            app.persist_local_state();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .selectable_label(
+                                app.theme_mode == ThemeMode::Light,
+                                "Theme: High-Contrast Light",
+                            )
+                            .clicked()
+                        {
+                            app.theme_mode = ThemeMode::Light;
+                            app.style_dirty = true;
+                            app.persist_local_state();
+                            ui.close_menu();
+                        }
+                        let fs_menu_lbl = if app.fullscreen_mode {
+                            "Exit Full Screen (Esc / F11)"
+                        } else {
+                            "Enter Full Screen — Tablet Mode (F11)"
                         };
-                        app.style_dirty = true;
-                        app.persist_local_state();
-                        ui.close_menu();
-                    }
-                    let fs_menu_lbl = if app.fullscreen_mode {
-                        "Exit Full Screen (Esc / F11)"
-                    } else {
-                        "Enter Full Screen — Tablet Mode (F11)"
-                    };
-                    if ui.button(fs_menu_lbl).clicked() {
-                        let ctx = ui.ctx().clone();
-                        app.toggle_fullscreen(&ctx);
-                        ui.close_menu();
-                    }
-                    if app.flavor.is_calibrator_suite() {
+                        if ui.button(fs_menu_lbl).clicked() {
+                            let ctx = ui.ctx().clone();
+                            app.toggle_fullscreen(&ctx);
+                            ui.close_menu();
+                        }
                         ui.menu_button("Instrument Display Theme ->", |ui| {
                             ui.set_min_width(290.0);
                             for dt in DisplayTheme::ALL {
@@ -281,27 +415,27 @@ impl HeaderPanel {
                                 }
                             }
                         });
-                    }
-                    ui.separator();
-                    if ui
-                        .button(
-                            RichText::new(format!(
-                                "About & Version ({APP_VERSION_TAG}, git {APP_GIT_HASH})..."
-                            ))
-                            .strong(),
-                        )
-                        .clicked()
-                    {
-                        app.about_modal_open = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Check GitHub for Updates Now...").clicked() {
-                        let ctx = ui.ctx().clone();
-                        app.trigger_update_check(&ctx);
-                        ui.close_menu();
-                    }
-                },
-            );
+                        ui.separator();
+                        if ui
+                            .button(
+                                RichText::new(format!(
+                                    "About & Version ({APP_VERSION_TAG}, git {APP_GIT_HASH})..."
+                                ))
+                                .strong(),
+                            )
+                            .clicked()
+                        {
+                            app.about_modal_open = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Check GitHub for Updates Now...").clicked() {
+                            let ctx = ui.ctx().clone();
+                            app.trigger_update_check(&ctx);
+                            ui.close_menu();
+                        }
+                    },
+                );
+            }
 
             if app.flavor == AppFlavor::Study3458a {
                 ui.menu_button(
@@ -353,82 +487,91 @@ impl HeaderPanel {
                 );
             }
 
-            // ⏺ REC Button
             let recording = cal5700_transport::BusMonitor::active_session_recording();
-            let rec_btn_text = if let Some((_, frames, _)) = recording {
-                format!("⏺ REC ({frames})")
-            } else {
-                "⏺ REC".to_string()
-            };
-            let rec_color = if recording.is_some() {
-                pal.hv_danger
-            } else {
-                top_fg
-            };
-            if ui
-                .button(RichText::new(rec_btn_text).color(rec_color).size(12.2))
-                .on_hover_text("Start or stop live IEEE-488 session recording (.jsonl)")
-                .clicked()
-            {
-                if recording.is_some() {
-                    if let Some((p, _)) = cal5700_transport::BusMonitor::stop_session_recording() {
+            if app.flavor.is_calibrator_suite() || recording.is_some() {
+                let rec_btn_text = if let Some((_, frames, _)) = recording {
+                    format!("⏺ REC ({frames})")
+                } else {
+                    "⏺ REC".to_string()
+                };
+                let rec_color = if recording.is_some() {
+                    pal.hv_danger
+                } else {
+                    top_fg
+                };
+                if ui
+                    .button(RichText::new(rec_btn_text).color(rec_color).size(12.2))
+                    .on_hover_text(if recording.is_some() {
+                        "Live IEEE-488 session recording ACTIVE — click to stop & save .jsonl"
+                    } else {
+                        "Start live IEEE-488 session recording (.jsonl)"
+                    })
+                    .clicked()
+                {
+                    if recording.is_some() {
+                        if let Some((p, _)) = cal5700_transport::BusMonitor::stop_session_recording()
+                        {
+                            app.push_log(
+                                cal5700_core::LogLevel::Success,
+                                format!("Session recording saved to {}", p.display()),
+                            );
+                        }
+                    } else {
+                        let ts_slug = chrono::Utc::now().format("%Y%m%d_%H%M%SZ");
+                        let file_name =
+                            format!("{}_session_{}.jsonl", app.flavor.bin_name(), ts_slug);
+                        let p = cal5700_transport::resolve_app_path(std::path::Path::new(
+                            "diagnostics",
+                        ))
+                        .join(file_name);
+                        cal5700_transport::BusMonitor::start_session_recording(p.clone());
                         app.push_log(
-                            cal5700_core::LogLevel::Success,
-                            format!("Session recording saved to {}", p.display()),
+                            cal5700_core::LogLevel::Info,
+                            format!("Started session recording to {}", p.display()),
                         );
                     }
-                } else {
-                    let ts_slug = chrono::Utc::now().format("%Y%m%d_%H%M%SZ");
-                    let file_name = format!("{}_session_{}.jsonl", app.flavor.bin_name(), ts_slug);
-                    let p = cal5700_transport::resolve_app_path(std::path::Path::new("diagnostics"))
-                        .join(file_name);
-                    cal5700_transport::BusMonitor::start_session_recording(p.clone());
-                    app.push_log(
-                        cal5700_core::LogLevel::Info,
-                        format!("Started session recording to {}", p.display()),
-                    );
                 }
             }
 
-            // Tools & Diagnostics Dropdown (keeps top bar clean and collision-free at all widths)
-            ui.menu_button(
-                RichText::new("Tools v")
-                    .size(12.4)
-                    .strong()
-                    .color(top_fg),
-                |ui| {
-                    *ui.style_mut() = base_style.clone();
-                    ui.set_min_width(270.0);
-                    if ui
-                        .button(RichText::new("Capture Debug Bundle (.diag.json + .log)").strong())
-                        .clicked()
-                    {
-                        let _ = app.capture_full_debug_bundle();
-                        ui.close_menu();
-                    }
-                    if ui
-                        .checkbox(&mut app.show_pyvisa_drawer, "SCPI / PyVISA Snippet Drawer")
-                        .changed()
-                    {
-                        ui.close_menu();
-                    }
-                    if app.flavor.is_calibrator_suite()
-                        && ui
+            if app.flavor.is_calibrator_suite() {
+                ui.menu_button(
+                    RichText::new("Tools v")
+                        .size(12.4)
+                        .strong()
+                        .color(top_fg),
+                    |ui| {
+                        *ui.style_mut() = base_style.clone();
+                        ui.set_min_width(270.0);
+                        if ui
+                            .button(RichText::new("Capture Debug Bundle (.diag.json + .log)").strong())
+                            .clicked()
+                        {
+                            let _ = app.capture_full_debug_bundle();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .checkbox(&mut app.show_pyvisa_drawer, "SCPI / PyVISA Snippet Drawer")
+                            .changed()
+                        {
+                            ui.close_menu();
+                        }
+                        if ui
                             .checkbox(
                                 &mut app.show_signal_path_strip,
                                 "Signal Path Telemetry Strip",
                             )
                             .changed()
-                    {
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("New Fresh Session...").clicked() {
-                        app.fresh_session_modal_open = true;
-                        ui.close_menu();
-                    }
-                },
-            );
+                        {
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("New Fresh Session...").clicked() {
+                            app.fresh_session_modal_open = true;
+                            ui.close_menu();
+                        }
+                    },
+                );
+            }
 
             // Self-contained Integrated Help button in 57xxCal, DatronCal, and 3458aStudy
             let help_lbl = match app.flavor {
@@ -456,11 +599,11 @@ impl HeaderPanel {
 
             // Decide single-row vs two-row top bar BEFORE drawing any dynamic status pill so
             // Idle <-> Running <-> Paused <-> Settling transitions NEVER wrap/unwrap the top bar!
-            let fs_extra_w = if app.fullscreen_mode { 154.0 } else { 48.0 };
+            let fs_extra_w = if app.fullscreen_mode { 154.0 } else { 0.0 };
             let right_cluster_w = if app.flavor == AppFlavor::Study3458a {
-                680.0 + fs_extra_w
+                475.0 + fs_extra_w
             } else {
-                540.0 + fs_extra_w
+                610.0 + fs_extra_w
             };
             let avail_after_menus = ui.available_size_before_wrap().x;
             let wrap_right_cluster = avail_after_menus < right_cluster_w;
@@ -470,8 +613,8 @@ impl HeaderPanel {
                 (((avail_after_menus - right_cluster_w - 30.0).max(0.0)) / 7.2) as usize
             };
 
-            // Inline Top-Bar Passive Run / Service / Pause Status Pill (#14: passive indicator, never a clickable Resume button)
-            if max_pill_chars >= 10 {
+            // Inline Top-Bar Passive Run / Service / Pause Status Pill (always explicit about state!)
+            if max_pill_chars >= 12 {
                 if app.campaign_paused {
                     draw_pill(
                         ui,
@@ -523,30 +666,54 @@ impl HeaderPanel {
                             Color32::from_rgb(209, 250, 229)
                         },
                     );
-                } else if app.cal72_active && app.flavor == AppFlavor::Study3458a {
-                    let c72_txt = format!(
-                        "⏺ {}",
-                        Self::truncate_bar_text(&app.cal72_status_text, max_pill_chars)
-                    );
-                    draw_pill(
-                        ui,
-                        &c72_txt,
-                        if pal.is_dark {
-                            Color32::from_rgb(209, 250, 229)
-                        } else {
-                            Color32::from_rgb(6, 78, 59)
-                        },
-                        if pal.is_dark {
-                            Color32::from_rgb(12, 58, 38)
-                        } else {
-                            Color32::from_rgb(209, 250, 229)
-                        },
-                    );
+                } else if app.flavor == AppFlavor::Study3458a {
+                    if app.cal72_polling_now {
+                        let c72_txt = format!(
+                            "⏺ ACQUIRING: {}",
+                            Self::truncate_bar_text(
+                                &app.cal72_status_text,
+                                max_pill_chars.saturating_sub(12)
+                            )
+                        );
+                        draw_pill(
+                            ui,
+                            &c72_txt,
+                            Color32::from_rgb(20, 20, 20),
+                            Color32::from_rgb(251, 191, 36),
+                        );
+                    } else if app.cal72_active {
+                        let c72_txt = format!(
+                            "⏺ {}",
+                            Self::truncate_bar_text(&app.cal72_status_text, max_pill_chars)
+                        );
+                        draw_pill(
+                            ui,
+                            &c72_txt,
+                            if pal.is_dark {
+                                Color32::from_rgb(209, 250, 229)
+                            } else {
+                                Color32::from_rgb(6, 78, 59)
+                            },
+                            if pal.is_dark {
+                                Color32::from_rgb(12, 58, 38)
+                            } else {
+                                Color32::from_rgb(209, 250, 229)
+                            },
+                        );
+                    } else {
+                        let total_pts: usize =
+                            app.cal72_slots.iter().map(|s| s.samples.len()).sum();
+                        let idle_txt = Self::truncate_bar_text(
+                            &format!("IDLE ({total_pts} samples)"),
+                            max_pill_chars,
+                        );
+                        draw_pill(ui, &idle_txt, top_muted, inactive_tab_bg);
+                    }
                 }
                 toast_left_x = toast_left_x.max(ui.cursor().min.x);
             }
             let mut toast_right_x: Option<f32> = None;
-            // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
+            // Right-aligned controls
             if wrap_right_cluster {
                 ui.end_row();
             }
@@ -555,6 +722,69 @@ impl HeaderPanel {
                 ui.spacing().interact_size.y,
             );
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 1. Global Slide-Out Options Menu Toggle (replaces opaque 'Service' button; houses
+                //    Theme, ENG/SCI, Zoom, Config, OS Service install/uninstall, and Updates)
+                let has_update = {
+                    let guard = app
+                        .update_check_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    matches!(
+                        &*guard,
+                        UpdateUiState::Checked(rep)
+                            if rep.availability == UpdateAvailability::UpdateAvailable
+                    )
+                };
+                let svc_running = matches!(app.service_cached_state, OsServiceState::Running);
+                let opt_lbl = if app.options_drawer_open {
+                    "⚙ Options ✕".to_string()
+                } else if has_update {
+                    "⚙ Options ↑".to_string()
+                } else if svc_running {
+                    "⚙ Options ●".to_string()
+                } else {
+                    "⚙ Options".to_string()
+                };
+                let opt_btn = egui::Button::new(
+                    RichText::new(opt_lbl)
+                        .size(12.2)
+                        .strong()
+                        .color(if app.options_drawer_open {
+                            Color32::WHITE
+                        } else if has_update {
+                            Color32::from_rgb(254, 243, 199)
+                        } else {
+                            top_fg
+                        }),
+                )
+                .fill(if app.options_drawer_open {
+                    Color32::from_rgb(2, 132, 199)
+                } else if has_update {
+                    Color32::from_rgb(120, 53, 15)
+                } else {
+                    inactive_tab_bg
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if app.options_drawer_open {
+                        Color32::from_rgb(56, 189, 248)
+                    } else if has_update {
+                        Color32::from_rgb(245, 158, 11)
+                    } else {
+                        inactive_tab_border
+                    },
+                ));
+                let opt_resp = ui
+                    .add(opt_btn)
+                    .on_hover_text(
+                        "Open or close Global Options (Dark/Light theme, Engineering/Scientific format, UI scale, Config, OS Service install/remove, and Software Updates)",
+                    );
+                let mut leftmost_right_x = opt_resp.rect.left();
+                if opt_resp.clicked() {
+                    app.options_drawer_open = !app.options_drawer_open;
+                }
+
+                // 2. Always keep a visible 1-tap Exit Full Screen button in the top bar while Full Screen is active!
                 if app.fullscreen_mode {
                     let exit_fs_btn = egui::Button::new(
                         RichText::new("Exit Full Screen (Esc)")
@@ -580,17 +810,17 @@ impl HeaderPanel {
                         },
                     ))
                     .min_size(egui::vec2(142.0, 24.0));
-                    if ui
+                    let fs_r = ui
                         .add(exit_fs_btn)
                         .on_hover_text(
                             "Tap or click to exit Full Screen mode (or press Esc / F11 on a keyboard)",
-                        )
-                        .clicked()
-                    {
+                        );
+                    leftmost_right_x = leftmost_right_x.min(fs_r.rect.left());
+                    if fs_r.clicked() {
                         let ctx = ui.ctx().clone();
                         app.set_fullscreen(&ctx, false);
                     }
-                } else {
+                } else if app.flavor.is_calibrator_suite() {
                     let enter_fs_btn = egui::Button::new(
                         RichText::new("Full")
                             .size(12.0)
@@ -598,66 +828,50 @@ impl HeaderPanel {
                     )
                     .fill(inactive_tab_bg)
                     .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                    if ui
+                    let fs_r = ui
                         .add(enter_fs_btn)
                         .on_hover_text(
                             "Enter Full Screen for Windows Tablet / Bench Display (F11 — press Esc or tap 'Exit Full Screen (Esc)' to exit)",
-                        )
-                        .clicked()
-                    {
+                        );
+                    leftmost_right_x = leftmost_right_x.min(fs_r.rect.left());
+                    if fs_r.clicked() {
                         let ctx = ui.ctx().clone();
                         app.set_fullscreen(&ctx, true);
                     }
                 }
 
-                let zoom_btn = egui::Button::new(
-                    RichText::new(format!("{:.0}%", app.ui_zoom * 100.0))
-                        .size(12.2)
-                        .color(top_fg),
-                )
-                .fill(inactive_tab_bg)
-                .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                if ui
-                    .add(zoom_btn)
-                    .on_hover_text("Click to cycle presets or hold Ctrl + Mouse Wheel anywhere to scale UI (75%..225%)")
-                    .clicked()
-                {
-                    app.ui_zoom = if (app.ui_zoom - 0.75).abs() < 0.03 {
-                        1.00
-                    } else if (app.ui_zoom - 1.00).abs() < 0.03 {
-                        1.15
-                    } else if (app.ui_zoom - 1.15).abs() < 0.03 {
-                        1.25
-                    } else if (app.ui_zoom - 1.25).abs() < 0.03 {
-                        1.50
-                    } else {
-                        0.75
-                    };
-                    app.style_dirty = true;
-                    app.persist_local_state();
-                }
-
-                let theme_lbl = match app.theme_mode {
-                    ThemeMode::Dark => "Dark",
-                    ThemeMode::Light => "Light",
-                };
-                let t_btn = egui::Button::new(RichText::new(theme_lbl).size(12.2).color(top_fg))
+                // 3. On Calibrator flavors, keep quick segmented Dark/Light, Display Bezel & ENG/SCI controls
+                //    (using unambiguous segmented buttons so clicking 'Dark' sets Dark and 'Light' sets Light!).
+                if app.flavor.is_calibrator_suite() {
+                    let zoom_btn = egui::Button::new(
+                        RichText::new(format!("{:.0}%", app.ui_zoom * 100.0))
+                            .size(12.2)
+                            .color(top_fg),
+                    )
                     .fill(inactive_tab_bg)
                     .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                if ui
-                    .add(t_btn)
-                    .on_hover_text("Switch Dark / Light theme")
-                    .clicked()
-                {
-                    app.theme_mode = match app.theme_mode {
-                        ThemeMode::Dark => ThemeMode::Light,
-                        ThemeMode::Light => ThemeMode::Dark,
-                    };
-                    app.style_dirty = true;
-                    app.persist_local_state();
-                }
+                    let zr = ui
+                        .add(zoom_btn)
+                        .on_hover_text("Click to cycle presets or hold Ctrl + Mouse Wheel anywhere to scale UI (75%..225%)");
+                    leftmost_right_x = leftmost_right_x.min(zr.rect.left());
+                    if zr.clicked() {
+                        app.ui_zoom = if (app.ui_zoom - 0.75).abs() < 0.03 {
+                            1.00
+                        } else if (app.ui_zoom - 1.00).abs() < 0.03 {
+                            1.15
+                        } else if (app.ui_zoom - 1.15).abs() < 0.03 {
+                            1.25
+                        } else if (app.ui_zoom - 1.25).abs() < 0.03 {
+                            1.50
+                        } else {
+                            0.75
+                        };
+                        app.style_dirty = true;
+                        app.persist_local_state();
+                    }
 
-                if app.flavor.is_calibrator_suite() {
+                    OptionsDrawerPanel::show_theme_segmented(app, ui, pal);
+
                     ui.menu_button(
                         RichText::new(format!("{} v", app.display_theme.short_label()))
                             .size(12.0)
@@ -684,49 +898,18 @@ impl HeaderPanel {
                             }
                         },
                     );
+
+                    OptionsDrawerPanel::show_notation_segmented(app, ui, pal);
+                    leftmost_right_x = leftmost_right_x.min(ui.cursor().min.x);
                 }
 
-                let fmt_lbl = if app.raw_scientific_readout {
-                    "SCI"
-                } else {
-                    "ENG"
-                };
-                let d_btn = egui::Button::new(RichText::new(fmt_lbl).size(12.2).color(top_fg))
-                    .fill(inactive_tab_bg)
-                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                if ui
-                    .add(d_btn)
-                    .on_hover_text("Toggle engineering vs scientific notation")
-                    .clicked()
-                {
-                    app.raw_scientific_readout = !app.raw_scientific_readout;
-                    app.persist_local_state();
-                }
-
-                // Clickable Web URL Pill + 1-Click Web/Service Config Button
-                let web_cfg_btn = egui::Button::new(
-                    RichText::new("Service")
-                        .size(12.0)
-                        .color(top_fg),
-                )
-                .fill(inactive_tab_bg)
-                .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                if ui
-                    .add(web_cfg_btn)
-                    .on_hover_text(
-                        "Open Web & OS Service tab (configure localhost vs 0.0.0.0, port 6380, PIN 901, systemd & Windows Service)",
-                    )
-                    .clicked()
-                {
-                    app.open_web_and_service_tab();
-                }
-
+                // 4. Explicit Web Console Status Indicator
                 let display_url = app
                     .clickable_lan_web_url()
                     .unwrap_or_else(|| app.clickable_local_web_url());
                 if app.web_running_bind().is_some() {
                     let web_pill = egui::Button::new(
-                        RichText::new(format!("{display_url} ↗"))
+                        RichText::new(format!("● {display_url} ↗"))
                             .monospace()
                             .size(12.0)
                             .strong()
@@ -735,17 +918,18 @@ impl HeaderPanel {
                     .fill(if pal.is_dark { Color32::from_rgb(10, 42, 30) } else { Color32::from_rgb(220, 253, 230) })
                     .stroke(Stroke::new(1.0_f32, if pal.is_dark { Color32::from_rgb(34, 197, 94) } else { Color32::from_rgb(22, 163, 74) }));
                     let resp = ui.add(web_pill).on_hover_text(format!(
-                        "Embedded Web Console LIVE at {display_url} (default PIN: 901) — Left-click to open in browser, Right-click to configure",
+                        "Embedded Web Console RUNNING at {display_url} — Left-click to open in browser, Right-click to open Web & Service options",
                     ));
+                    leftmost_right_x = leftmost_right_x.min(resp.rect.left());
                     if resp.clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&display_url));
                     } else if resp.secondary_clicked() {
-                        app.open_web_and_service_tab();
+                        app.options_drawer_open = true;
                     }
                 } else {
                     let (_, port_num) = app.web_security.host_and_port();
                     let web_off = egui::Button::new(
-                        RichText::new(format!("Web: Off (:{port_num})"))
+                        RichText::new(format!("○ Web Off (:{port_num})"))
                             .monospace()
                             .size(12.0)
                             .color(top_muted),
@@ -753,100 +937,33 @@ impl HeaderPanel {
                     .fill(inactive_tab_bg)
                     .stroke(Stroke::new(1.0_f32, inactive_tab_border));
                     let resp = ui.add(web_off).on_hover_text(format!(
-                        "Embedded Web Console stopped ({display_url}, default PIN: 901) — Left-click to start & open in browser, Right-click or click 'Service' to configure",
+                        "Embedded Web Console STOPPED ({display_url}) — Click to open Options where you can start, stop, or configure Web & OS Service",
                     ));
-                    if resp.clicked() {
-                        app.web_security.enabled = true;
-                        app.start_or_restart_web_server();
-                        let live_u = app
-                            .clickable_lan_web_url()
-                            .unwrap_or_else(|| app.clickable_local_web_url());
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&live_u));
-                    } else if resp.secondary_clicked() {
-                        app.open_web_and_service_tab();
+                    leftmost_right_x = leftmost_right_x.min(resp.rect.left());
+                    if resp.clicked() || resp.secondary_clicked() {
+                        app.options_drawer_open = true;
                     }
                 }
 
-                // Right-bar Update Status / Check button (always visible in both 57xxCal and 3458aStudy)
-                let (upd_txt, upd_fg, upd_bg, upd_border) = {
-                    let guard = app
-                        .update_check_state
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    match &*guard {
-                        UpdateUiState::Idle => (
-                            "Updates".to_string(),
-                            top_fg,
-                            inactive_tab_bg,
-                            inactive_tab_border,
-                        ),
-                        UpdateUiState::Checking => (
-                            "Checking…".to_string(),
-                            if pal.is_dark { Color32::from_rgb(186, 230, 253) } else { Color32::from_rgb(3, 105, 161) },
-                            if pal.is_dark { Color32::from_rgb(17, 44, 74) } else { Color32::from_rgb(224, 242, 254) },
-                            if pal.is_dark { Color32::from_rgb(56, 189, 248) } else { Color32::from_rgb(2, 132, 199) },
-                        ),
-                        UpdateUiState::Checked(rep) => match rep.availability {
-                            UpdateAvailability::UpdateAvailable => (
-                                format!("Update {} ↑", rep.latest_tag),
-                                if pal.is_dark { Color32::from_rgb(254, 243, 199) } else { Color32::from_rgb(146, 64, 14) },
-                                if pal.is_dark { Color32::from_rgb(120, 53, 15) } else { Color32::from_rgb(254, 243, 199) },
-                                if pal.is_dark { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(217, 119, 6) },
-                            ),
-                            UpdateAvailability::UpToDate | UpdateAvailability::AheadOfRelease => (
-                                format!("{APP_VERSION_TAG} ✓"),
-                                if pal.is_dark { Color32::from_rgb(167, 243, 208) } else { Color32::from_rgb(6, 95, 70) },
-                                if pal.is_dark { Color32::from_rgb(10, 42, 30) } else { Color32::from_rgb(209, 250, 229) },
-                                if pal.is_dark { Color32::from_rgb(34, 197, 94) } else { Color32::from_rgb(16, 185, 129) },
-                            ),
-                        },
-                        UpdateUiState::Failed { .. } => (
-                            "Updates (!)".to_string(),
-                            if pal.is_dark { Color32::from_rgb(253, 230, 138) } else { Color32::from_rgb(146, 64, 14) },
-                            if pal.is_dark { Color32::from_rgb(66, 32, 6) } else { Color32::from_rgb(254, 243, 199) },
-                            Color32::from_rgb(217, 119, 6),
-                        ),
-                    }
-                };
-                let upd_btn = egui::Button::new(
-                    RichText::new(upd_txt).size(12.0).strong().color(upd_fg),
-                )
-                .fill(upd_bg)
-                .stroke(Stroke::new(1.0_f32, upd_border));
-                let upd_resp = ui
-                    .add(upd_btn)
-                    .on_hover_text(format!(
-                        "Running {} {} (git {}) — click to open About & Check GitHub for Updates",
-                        app.flavor.bin_name(),
-                        APP_VERSION_TAG,
-                        APP_GIT_HASH
-                    ));
-                let mut leftmost_right_x = upd_resp.rect.left();
-                if upd_resp.clicked() {
-                    let is_idle = matches!(
-                        *app.update_check_state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()),
-                        UpdateUiState::Idle
-                    );
-                    if is_idle {
-                        let ctx = ui.ctx().clone();
-                        app.trigger_update_check(&ctx);
-                    } else {
-                        app.about_modal_open = true;
-                    }
-                }
-
+                // 5. Primary Study3458a Session Controls (with explicit live state labels)
                 if app.flavor == AppFlavor::Study3458a {
+                    let one_shot_lbl = if app.cal72_polling_now {
+                        "Capturing…"
+                    } else {
+                        "Capture Cycle"
+                    };
                     let one_shot = egui::Button::new(
-                        RichText::new("Capture Cycle")
+                        RichText::new(one_shot_lbl)
                             .size(12.2)
                             .strong()
                             .color(top_fg),
                     )
                     .fill(inactive_tab_bg)
                     .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                    let one_shot_resp = ui.add_enabled(!app.cal72_polling_now, one_shot);
+                    let one_shot_resp = ui
+                        .add_enabled(!app.cal72_polling_now, one_shot)
+                        .on_hover_text("Trigger one immediate ACAL / CAL? capture cycle across enabled 3458As")
+                        .on_disabled_hover_text("A 3458A capture cycle is currently in progress");
                     leftmost_right_x = leftmost_right_x.min(one_shot_resp.rect.left());
                     if one_shot_resp.clicked() {
                         let cfg = app.build_cal72_config();

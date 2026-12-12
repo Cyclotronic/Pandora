@@ -522,20 +522,28 @@ impl ServicePanel {
             });
 
             ui.add_space(8.0);
-            // Primary Service Control Action Buttons
+            // Primary Service Control Action Buttons (explicit state-driven enablement & symmetric remove)
+            let is_installed = !matches!(app.service_cached_state, OsServiceState::NotInstalled);
+            let is_running = matches!(app.service_cached_state, OsServiceState::Running);
             ui.horizontal_wrapped(|ui| {
-                let inst_btn = egui::Button::new(
-                    RichText::new(if cfg!(windows) {
-                        "Install / Update Windows Service"
+                let inst_lbl = if is_installed {
+                    if cfg!(windows) {
+                        "Update Registered Windows Service"
                     } else if cfg!(target_os = "macos") {
-                        "Install & Load macOS LaunchAgent"
+                        "Update macOS LaunchAgent"
                     } else {
-                        "Install & Enable systemd Service"
-                    })
-                    .strong()
-                    .color(Color32::WHITE),
-                )
-                .fill(pal.accent);
+                        "Update systemd Service"
+                    }
+                } else if cfg!(windows) {
+                    "Install Windows Service"
+                } else if cfg!(target_os = "macos") {
+                    "Install & Load macOS LaunchAgent"
+                } else {
+                    "Install & Enable systemd Service"
+                };
+                let inst_btn =
+                    egui::Button::new(RichText::new(inst_lbl).strong().color(Color32::WHITE))
+                        .fill(pal.accent);
                 if ui.add(inst_btn).clicked() {
                     // Save current settings to the target service config file first!
                     let spec = Self::build_service_spec(app);
@@ -557,7 +565,15 @@ impl ServicePanel {
                     RichText::new("Start Service").strong().color(Color32::WHITE),
                 )
                 .fill(pal.good);
-                if ui.add(start_svc_btn).clicked() {
+                if ui
+                    .add_enabled(is_installed && !is_running, start_svc_btn)
+                    .on_disabled_hover_text(if !is_installed {
+                        "Service is not installed yet"
+                    } else {
+                        "Service is already running"
+                    })
+                    .clicked()
+                {
                     // If desktop GUI is currently holding the exact same port, release it cleanly first
                     if app.web_running_bind().as_deref() == Some(app.service_web_bind_text.trim()) {
                         app.stop_web_server();
@@ -575,7 +591,14 @@ impl ServicePanel {
                     }
                 }
 
-                if ui.button(RichText::new("Stop Service").strong()).clicked() {
+                if ui
+                    .add_enabled(
+                        is_installed,
+                        egui::Button::new(RichText::new("Stop Service").strong()),
+                    )
+                    .on_disabled_hover_text("Service is not installed")
+                    .clicked()
+                {
                     let spec = Self::build_service_spec(app);
                     match control_os_service(&spec, "stop", app.service_allow_uac_elevation) {
                         Ok(msg) => {
@@ -589,7 +612,11 @@ impl ServicePanel {
                     }
                 }
 
-                if ui.button("Restart Service").clicked() {
+                if ui
+                    .add_enabled(is_installed, egui::Button::new("Restart Service"))
+                    .on_disabled_hover_text("Service is not installed")
+                    .clicked()
+                {
                     let spec = Self::build_service_spec(app);
                     match control_os_service(&spec, "restart", app.service_allow_uac_elevation) {
                         Ok(msg) => {
@@ -603,15 +630,24 @@ impl ServicePanel {
                     }
                 }
 
+                let uninst_btn = egui::Button::new(
+                    RichText::new("Stop & Remove Service (Uninstall)")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.fail);
                 if ui
-                    .button(RichText::new("Uninstall Service").color(pal.bad))
+                    .add_enabled(is_installed, uninst_btn)
+                    .on_hover_text("Stops the background service and completely removes its OS service registration")
+                    .on_disabled_hover_text("No background service is currently installed")
                     .clicked()
                 {
                     let spec = Self::build_service_spec(app);
                     match control_os_service(&spec, "uninstall", app.service_allow_uac_elevation) {
                         Ok(msg) => {
-                            app.push_log(LogLevel::Info, msg);
-                            Self::refresh_service_status(app);
+                            app.push_log(LogLevel::Info, msg.clone());
+                            ServicePanel::refresh_service_status(app);
+                            app.service_status_message = msg;
                         }
                         Err(err) => {
                             app.push_log(LogLevel::Error, err.clone());
