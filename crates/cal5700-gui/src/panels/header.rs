@@ -145,8 +145,8 @@ impl HeaderPanel {
                             {
                                 let _ = app.channels.cmd_tx.send(
                                     EngineCommand::LoadOrResumeCal72Session {
-                                        log_dir: std::path::PathBuf::from(
-                                            app.cal72_log_dir_text.trim(),
+                                        log_dir: cal5700_transport::resolve_app_path(
+                                            std::path::Path::new(app.cal72_log_dir_text.trim()),
                                         ),
                                         allow_auto_resume: false,
                                     },

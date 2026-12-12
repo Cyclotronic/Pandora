@@ -1315,7 +1315,9 @@ impl Cal5700App {
             noise_nplc: self.cal72_noise_nplc,
             noise_samples: self.cal72_noise_samples.clamp(3, 200),
             run_aperture_linearity_probe: self.cal72_run_aperture_probe,
-            log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
+            log_dir: cal5700_transport::resolve_app_path(std::path::Path::new(
+                self.cal72_log_dir_text.trim(),
+            )),
             auto_resume_on_launch: self.cal72_auto_resume_on_launch,
             io_timeout_secs: self.cal72_io_timeout_secs.clamp(2, 4_294_967),
             acal_dcv_wait_secs: self.cal72_acal_dcv_wait_secs.clamp(10, 1800),
@@ -1618,7 +1620,9 @@ impl Cal5700App {
                 .channels
                 .cmd_tx
                 .send(EngineCommand::LoadOrResumeCal72Session {
-                    log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
+                    log_dir: cal5700_transport::resolve_app_path(std::path::Path::new(
+                        self.cal72_log_dir_text.trim(),
+                    )),
                     allow_auto_resume: true,
                 });
         }

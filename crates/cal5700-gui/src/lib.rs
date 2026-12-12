@@ -113,10 +113,31 @@ impl AppFlavor {
 pub fn run_headless_smoke(flavor: AppFlavor) {
     let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
     let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
-    app.seed_demo_data();
 
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+    if flavor == AppFlavor::Study3458a {
+        // Verify Clean Day-0 startup (0 samples) STILL renders both Stacked Monitor graphs & controls!
+        app.drift_subview = DriftLabSubView::StackedMonitor;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
+        let (d_h, t_h) = ctx
+            .data(|d| d.get_temp::<(f32, f32)>(egui::Id::new("cal72_stacked_plots_rendered")))
+            .expect("StackedMonitor must render both drift and temp graphs even at 0 samples");
+        assert!(
+            d_h >= 160.0 && t_h >= 150.0,
+            "StackedMonitor plots collapsed at 0 samples: drift_h={d_h}, temp_h={t_h}"
+        );
+    }
+
+    app.seed_demo_data();
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         app.theme_mode = mode;
         app.style_dirty = true;

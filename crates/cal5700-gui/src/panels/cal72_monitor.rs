@@ -23,7 +23,6 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke}
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{GridMark, HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
 
 pub struct Cal72MonitorPanel;
 
@@ -331,7 +330,9 @@ impl Cal72MonitorPanel {
                         .channels
                         .cmd_tx
                         .send(EngineCommand::LoadOrResumeCal72Session {
-                            log_dir: PathBuf::from(app.cal72_log_dir_text.trim()),
+                            log_dir: cal5700_transport::resolve_app_path(std::path::Path::new(
+                                app.cal72_log_dir_text.trim(),
+                            )),
                             allow_auto_resume: false,
                         });
                 }
@@ -963,22 +964,79 @@ impl Cal72MonitorPanel {
                     return;
                 }
             } else {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Clean Day-0 session — click 'Start New Session' to begin polling your 3458As, or import an existing WinGPIB / 3458a_diag / X18 log.",
-                    )
-                    .color(pal.text_secondary),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Configure Meters & Schedule").clicked() {
-                        app.drift_subview = DriftLabSubView::SetupAndSchedule;
-                    }
-                    if ui.button("Import External 3458A Log...").clicked() {
-                        app.open_import_modal_for_format(ExternalLogFormat::AutoDetect);
-                    }
-                });
-                return;
+                ui.add_space(4.0);
+                Frame::NONE
+                    .fill(pal.card_alt_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if app.cal72_polling_now {
+                                draw_pill(
+                                    ui,
+                                    "POLLING FIRST SAMPLE",
+                                    Color32::from_rgb(20, 20, 20),
+                                    Color32::from_rgb(251, 191, 36),
+                                );
+                                ui.label(
+                                    RichText::new(&app.cal72_status_text)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                            } else if app.cal72_active {
+                                draw_pill(ui, "SESSION ARMED", Color32::WHITE, pal.good);
+                                ui.label(
+                                    RichText::new(&app.cal72_status_text)
+                                        .color(pal.text_secondary),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "No samples recorded in this session yet — start scheduled ACAL polling, poll once now, or import an existing 3458A log:",
+                                    )
+                                    .color(pal.text_secondary),
+                                );
+                                let start_btn = egui::Button::new(
+                                    RichText::new("Start Session")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(16, 163, 104));
+                                if ui.add(start_btn).clicked() {
+                                    let cfg = app.build_cal72_config();
+                                    app.persist_local_state();
+                                    let _ = app
+                                        .channels
+                                        .cmd_tx
+                                        .send(EngineCommand::StartCal72Monitor {
+                                            config: cfg,
+                                            capture_immediately: true,
+                                        });
+                                }
+                            }
+                            if ui
+                                .add_enabled(
+                                    !app.cal72_polling_now,
+                                    egui::Button::new("Poll Once Now"),
+                                )
+                                .clicked()
+                            {
+                                let cfg = app.build_cal72_config();
+                                app.persist_local_state();
+                                let _ = app.channels.cmd_tx.send(
+                                    EngineCommand::TriggerCal72PollNow { config: cfg },
+                                );
+                            }
+                            if ui.button("Configure Meters & Schedule").clicked() {
+                                app.drift_subview = DriftLabSubView::SetupAndSchedule;
+                            }
+                            if ui.button("Import External 3458A Log...").clicked() {
+                                app.open_import_modal_for_format(ExternalLogFormat::AutoDetect);
+                            }
+                        });
+                    });
             }
 
             ui.add_space(7.0);
@@ -1291,11 +1349,22 @@ impl Cal72MonitorPanel {
                     continue;
                 }
                 let col = Self::slot_color(i, pal.is_dark);
-                let rate_s = slot
-                    .analysis
-                    .temp_decoupled_ppm_per_day
-                    .map(|r| format!(" ({r:+.3} ppm/d)"))
-                    .unwrap_or_default();
+                let rate_s = if let Some(r) = slot.analysis.temp_decoupled_ppm_per_day {
+                    format!(" ({r:+.3} ppm/d)")
+                } else if slot.samples.len() == 1 {
+                    let s0 = &slot.samples[0];
+                    if let Some(cv) = s0.constant_value(&app.cal72_monitor_constant_key) {
+                        format!(
+                            " (Day-0 baseline: {}, {:.1} °C, n=1)",
+                            format_abs_value_with_unit(cv, unit_suffix),
+                            s0.temp_c
+                        )
+                    } else {
+                        format!(" (Day-0 baseline: {:.1} °C, n=1)", s0.temp_c)
+                    }
+                } else {
+                    format!(" (n={})", slot.samples.len())
+                };
                 ext_legend_owned.push((
                     LegendGlyph::SolidLine(col),
                     format!("{}{}", slot.label, rate_s),
@@ -1613,7 +1682,19 @@ impl Cal72MonitorPanel {
                                         ))
                                         .width(1.8_f32),
                                 );
-                                if pts.len() <= 120 {
+                                if pts.len() == 1 {
+                                    plot_ui.hline(
+                                        HLine::new(pts[0][1])
+                                            .color(col.gamma_multiply(0.55))
+                                            .style(LineStyle::Dotted { spacing: 5.0 }),
+                                    );
+                                    plot_ui.points(
+                                        Points::new(pts.clone())
+                                            .color(*col)
+                                            .radius(5.8_f32)
+                                            .shape(MarkerShape::Diamond),
+                                    );
+                                } else if pts.len() <= 120 {
                                     plot_ui.points(
                                         Points::new(pts.clone())
                                             .color(*col)
@@ -1635,6 +1716,7 @@ impl Cal72MonitorPanel {
                         snap_plot_cursor(plot_ui, pal, &snap_refs)
                     })
             });
+            let drift_plot_h = drift_resp.response.rect.height();
             show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
                 if y_mode.absolute_mode {
                     let delta_ppm = if ref_c0.abs() > 1e-15 {
@@ -1711,7 +1793,19 @@ impl Cal72MonitorPanel {
                                 .color(*col)
                                 .width(1.9_f32),
                         );
-                        if t_pts.len() <= 120 {
+                        if t_pts.len() == 1 {
+                            plot_ui.hline(
+                                HLine::new(t_pts[0][1])
+                                    .color(col.gamma_multiply(0.55))
+                                    .style(LineStyle::Dotted { spacing: 5.0 }),
+                            );
+                            plot_ui.points(
+                                Points::new(t_pts.clone())
+                                    .color(*col)
+                                    .radius(5.8_f32)
+                                    .shape(MarkerShape::Diamond),
+                            );
+                        } else if t_pts.len() <= 120 {
                             plot_ui.points(
                                 Points::new(t_pts.clone())
                                     .color(*col)
@@ -1741,8 +1835,15 @@ impl Cal72MonitorPanel {
                     snap_plot_cursor(plot_ui, pal, &snap_refs)
                 })
             });
+            let temp_plot_h = temp_resp.response.rect.height();
             show_snapped_hover_tooltip(temp_resp.response, pal, temp_resp.inner, |x, y| {
                 format!("Elapsed = {x:.3} {x_unit_lbl}\nTEMP? = {y:.2} °C")
+            });
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("cal72_stacked_plots_rendered"),
+                    (drift_plot_h, temp_plot_h),
+                );
             });
 
             if any_thp_data {
