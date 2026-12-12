@@ -93,6 +93,25 @@ impl GpibMonitor {
             {
                 let _ = app.save_diagnostic_log_file();
             }
+            let clr_if_btn = egui::Button::new(
+                RichText::new("Clear Interface")
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(180, 83, 9));
+            if ui
+                .add(clr_if_btn)
+                .on_hover_text(
+                    "Issues IEEE-488 Device/Interface Clear (VXI-11 device_abort + device_clear, Prologix ++ifc + ++clr, or VISA viClear) across configured bench interfaces and parks Fluke 5790A on RANGE 1000",
+                )
+                .clicked()
+            {
+                app.sync_config_from_forms();
+                let _ = app.channels.cmd_tx.send(EngineCommand::ClearBusInterfaces {
+                    config: app.config.clone(),
+                    extra_endpoint: None,
+                });
+            }
         });
         ui.label(
             RichText::new(
@@ -1029,23 +1048,48 @@ impl GpibMonitor {
                 );
             } else {
                 let scan_btn = egui::Button::new(
-                    RichText::new("Scan GPIB Bus (END ALWAYS; ID?)")
+                    RichText::new("Scan GPIB Bus (2 s timeout)")
                         .strong()
                         .color(Color32::WHITE),
                 )
                 .fill(pal.accent);
-                if ui.add(scan_btn).clicked() {
+                if ui
+                    .add(scan_btn)
+                    .on_hover_text(
+                        "Probes PADs 1..Max with a strict 2-second timeout per address (sends clear first, then END ALWAYS; ID? and optional *IDN?)",
+                    )
+                    .clicked()
+                {
                     let max_pad = app.gpib_scan_max_pad.clamp(1, 30);
                     let _ = app.channels.cmd_tx.send(EngineCommand::ScanGpibBus {
                         template_endpoint: app.gpib_scan_template_form.to_endpoint(),
                         start_pad: 1,
                         end_pad: max_pad,
                         probe_idn: app.gpib_scan_probe_idn,
-                        timeout_ms: 750,
+                        timeout_ms: 2_000,
                     });
                     app.gpib_scan_hits.clear();
                     app.gpib_scan_running = true;
                     app.gpib_scan_progress = (1, max_pad);
+                }
+                let clr_scan_btn = egui::Button::new(
+                    RichText::new("Clear Interface")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(180, 83, 9));
+                if ui
+                    .add(clr_scan_btn)
+                    .on_hover_text(
+                        "Issues IEEE-488 Device/Interface Clear (device_abort + device_clear / ++ifc + ++clr / viClear) on the selected gateway and configured bench instruments",
+                    )
+                    .clicked()
+                {
+                    app.sync_config_from_forms();
+                    let _ = app.channels.cmd_tx.send(EngineCommand::ClearBusInterfaces {
+                        config: app.config.clone(),
+                        extra_endpoint: Some(app.gpib_scan_template_form.to_endpoint()),
+                    });
                 }
             }
         });

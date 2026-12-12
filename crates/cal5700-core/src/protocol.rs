@@ -176,6 +176,89 @@ impl Meter5790AInputChoice {
     }
 }
 
+/// Fluke 5790A digital filter response selection (`DFILT <OFF|FAST|MEDIUM|SLOW>`, or `Auto` frequency-adaptive).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Meter5790ADfiltMode {
+    #[default]
+    Auto,
+    Off,
+    Fast,
+    Medium,
+    Slow,
+}
+
+impl Meter5790ADfiltMode {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Off, Self::Fast, Self::Medium, Self::Slow];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (By Freq)",
+            Self::Off => "OFF",
+            Self::Fast => "FAST",
+            Self::Medium => "MEDIUM",
+            Self::Slow => "SLOW",
+        }
+    }
+
+    pub const fn scpi_token(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Off => Some("OFF"),
+            Self::Fast => Some("FAST"),
+            Self::Medium => Some("MEDIUM"),
+            Self::Slow => Some("SLOW"),
+        }
+    }
+
+    pub const fn as_option_str(self) -> &'static str {
+        match self.scpi_token() {
+            Some(tok) => tok,
+            None => "AUTO",
+        }
+    }
+}
+
+/// Fluke 5790A digital filter restart threshold (`DFILT <mode>,<FINE|MEDIUM|COARSE>`, or `Auto` -> `MEDIUM`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Meter5790ADfiltRestart {
+    #[default]
+    Auto,
+    Fine,
+    Medium,
+    Coarse,
+}
+
+impl Meter5790ADfiltRestart {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Fine, Self::Medium, Self::Coarse];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (MEDIUM)",
+            Self::Fine => "FINE",
+            Self::Medium => "MEDIUM",
+            Self::Coarse => "COARSE",
+        }
+    }
+
+    pub const fn scpi_token(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Fine => Some("FINE"),
+            Self::Medium => Some("MEDIUM"),
+            Self::Coarse => Some("COARSE"),
+        }
+    }
+
+    pub const fn as_option_str(self) -> &'static str {
+        match self.scpi_token() {
+            Some(tok) => tok,
+            None => "MEDIUM",
+        }
+    }
+}
+
 /// Persistent operator-entered instrument nicknames ("User tag") documented in UI headers, logs, CSV/JSON, and PDF reports.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstrumentUserTags {
@@ -424,6 +507,12 @@ pub fn default_editable_points_for_profile(
         detector_override: PointDetectorChoice::Auto,
     };
     match profile {
+        VerificationPointProfile::Fluke5790AAcv => {
+            let mut out =
+                fluke_5790a_alternate_acv_points(CalibratorFamily::Fluke5720A, false, true);
+            out.extend(fluke_5790a_granular_aci_points(false));
+            out
+        }
         VerificationPointProfile::Dmm3458AAligned | VerificationPointProfile::CustomTable => {
             let mut out = Vec::new();
             for fn_code in ["DCV", "OHM", "OHM2W", "ACV", "DCI", "ACI"] {
@@ -817,6 +906,8 @@ pub struct RunConfiguration {
     pub operation_mode: OperationMode,
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u64,
+    #[serde(default)]
+    pub io_timeout_ms: Option<u32>,
     pub serial_override: Option<String>,
     pub ambient_temp_c: f64,
     pub nplc: f64,
@@ -898,8 +989,14 @@ pub struct RunConfiguration {
     pub meter_5790a_input: Meter5790AInputChoice,
     #[serde(default)]
     pub meter_5790a_ext_guard: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub meter_5790a_hires: bool,
+    #[serde(default)]
+    pub meter_5790a_dfilt_mode: Meter5790ADfiltMode,
+    #[serde(default)]
+    pub meter_5790a_dfilt_restart: Meter5790ADfiltRestart,
+    #[serde(default)]
+    pub pre_run_5790a_cmds: String,
     /// Configured `CAL_SECURE` passcode on a physical Fluke 5730A (redacted on bundle export).
     #[serde(default)]
     pub cal_secure_5730a_passcode: String,
@@ -933,6 +1030,7 @@ impl Default for RunConfiguration {
             user_tags: InstrumentUserTags::default(),
             operation_mode: OperationMode::BasicCalibration,
             io_timeout_secs: default_io_timeout_secs(),
+            io_timeout_ms: None,
             serial_override: None,
             ambient_temp_c: 23.0,
             nplc: 10.0,
@@ -975,7 +1073,10 @@ impl Default for RunConfiguration {
             a40b_shunt_resistance_override_ohms: None,
             meter_5790a_input: Meter5790AInputChoice::Input1,
             meter_5790a_ext_guard: false,
-            meter_5790a_hires: false,
+            meter_5790a_hires: true,
+            meter_5790a_dfilt_mode: Meter5790ADfiltMode::Auto,
+            meter_5790a_dfilt_restart: Meter5790ADfiltRestart::Auto,
+            pre_run_5790a_cmds: String::new(),
             cal_secure_5730a_passcode: String::new(),
             datron_opt_20_acv: true,
             datron_opt_30_hv_1000v: true,
@@ -990,8 +1091,18 @@ impl Default for RunConfiguration {
 }
 
 impl RunConfiguration {
+    pub fn effective_io_timeout_ms(&self) -> u32 {
+        self.io_timeout_ms
+            .unwrap_or_else(|| {
+                self.io_timeout_secs
+                    .saturating_mul(1_000)
+                    .min(u32::MAX as u64) as u32
+            })
+            .max(1_000)
+    }
+
     pub fn io_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.io_timeout_secs.clamp(3, 120))
+        std::time::Duration::from_millis(self.effective_io_timeout_ms() as u64)
     }
 
     pub fn effective_meter_ref_tier(&self) -> Meter3458ARefTier {
@@ -2042,8 +2153,14 @@ pub struct LinearitySweepConfig {
     pub meter_5790a_input: Meter5790AInputChoice,
     #[serde(default)]
     pub meter_5790a_ext_guard: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub meter_5790a_hires: bool,
+    #[serde(default)]
+    pub meter_5790a_dfilt_mode: Meter5790ADfiltMode,
+    #[serde(default)]
+    pub meter_5790a_dfilt_restart: Meter5790ADfiltRestart,
+    #[serde(default)]
+    pub pre_run_5790a_cmds: String,
     #[serde(default)]
     pub aux_meters: Vec<LinearityAuxMeter>,
 }
@@ -2072,7 +2189,10 @@ impl Default for LinearitySweepConfig {
             ref_meter: LinearityRefMeter::Hp3458A,
             meter_5790a_input: Meter5790AInputChoice::Input1,
             meter_5790a_ext_guard: false,
-            meter_5790a_hires: false,
+            meter_5790a_hires: true,
+            meter_5790a_dfilt_mode: Meter5790ADfiltMode::Auto,
+            meter_5790a_dfilt_restart: Meter5790ADfiltRestart::Auto,
+            pre_run_5790a_cmds: String::new(),
             aux_meters: Vec::new(),
         }
     }
@@ -2291,8 +2411,14 @@ pub struct AcFlatnessSweepConfig {
     pub meter_5790a_input: Meter5790AInputChoice,
     #[serde(default)]
     pub meter_5790a_ext_guard: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub meter_5790a_hires: bool,
+    #[serde(default)]
+    pub meter_5790a_dfilt_mode: Meter5790ADfiltMode,
+    #[serde(default)]
+    pub meter_5790a_dfilt_restart: Meter5790ADfiltRestart,
+    #[serde(default)]
+    pub pre_run_5790a_cmds: String,
 }
 
 impl Default for AcFlatnessSweepConfig {
@@ -2320,7 +2446,10 @@ impl Default for AcFlatnessSweepConfig {
             dmm_range_override: None,
             meter_5790a_input: Meter5790AInputChoice::Input1,
             meter_5790a_ext_guard: false,
-            meter_5790a_hires: false,
+            meter_5790a_hires: true,
+            meter_5790a_dfilt_mode: Meter5790ADfiltMode::Auto,
+            meter_5790a_dfilt_restart: Meter5790ADfiltRestart::Auto,
+            pre_run_5790a_cmds: String::new(),
         }
     }
 }
@@ -2814,6 +2943,16 @@ pub enum EngineCommand {
     SetPaused {
         paused: bool,
     },
+    /// Issue IEEE-488 Selected Device Clear (`SDC` / `clear()`) across configured bench endpoints
+    /// and safely park Fluke 5790A on its locked `1000 V` range.
+    ClearBusInterfaces {
+        config: RunConfiguration,
+        extra_endpoint: Option<EndpointConfig>,
+    },
+    /// Convenience alias clearing configured bench interfaces (`extra_endpoint: None`) and parking 5790A on `1000 V`.
+    ClearInterfaces {
+        config: RunConfiguration,
+    },
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
@@ -2947,6 +3086,13 @@ pub enum EngineEvent {
         estimated_total_secs: u64,
         active: bool,
     },
+    BusInterfacesCleared {
+        count: usize,
+        summary: String,
+    },
+    Detector5790AFault {
+        message: String,
+    },
 }
 
 /// Asynchronous handle linking `cal5700-gui` (or headless test harnesses) to the background engine thread.
@@ -3051,6 +3197,15 @@ pub fn default_editable_points_for_datron_profile(
     profile: VerificationPointProfile,
     allow_extended_5790a: bool,
 ) -> Vec<EditableTestPoint> {
+    if profile == VerificationPointProfile::Fluke5790AAcv {
+        let fam = match model {
+            cal5700_instruments::DatronModel::Datron4708 => CalibratorFamily::Datron4708,
+            cal5700_instruments::DatronModel::Datron4808 => CalibratorFamily::Datron4808,
+        };
+        let mut out = fluke_5790a_alternate_acv_points(fam, false, true);
+        out.extend(fluke_5790a_granular_aci_points(true));
+        return out;
+    }
     let opts = model.default_options();
     let table = crate::datron_specs::generate_datron_verification_table_for_profile(
         model,
@@ -3092,6 +3247,145 @@ pub fn default_editable_points_for_datron(
         VerificationPointProfile::ServiceManual,
         allow_extended_5790a,
     )
+}
+
+/// Canonical 27-frequency grid (`10 Hz .. 1 MHz`) for the Fluke 5790A ACV verification matrix.
+pub const F5790_ACV_FREQS: [f64; 27] = [
+    10.0, 15.0, 20.0, 40.0, 50.0, 60.0, 100.0, 200.0, 400.0, 1e3, 2e3, 3e3, 4e3, 5e3, 6.25e3, 8e3,
+    10e3, 15e3, 20e3, 30e3, 50e3, 100e3, 200e3, 300e3, 500e3, 700e3, 1e6,
+];
+
+/// Canonical 46-entry ACV amplitude sequence (`1 mV .. 1000 V`) paired 1:1 with [`F5790_ACV_RANGES`].
+pub const F5790_ACV_AMPS: [f64; 46] = [
+    1e-3, 2e-3, 2e-3, 6e-3, 6e-3, 10e-3, 19e-3, 20e-3, 20e-3, 30e-3, 60e-3, 60e-3, 100e-3, 190e-3,
+    200e-3, 210e-3, 210e-3, 300e-3, 600e-3, 600e-3, 1.00, 2.0, 2.1, 2.1, 3.0, 6.0, 6.0, 10.00,
+    20.0, 21.0, 21.000, 30.0, 60.0, 60.0, 100.0, 190.0, 200.0, 210.0, 210.0, 300.0, 400.0, 600.0,
+    600.0, 700.0, 750.0, 1000.00,
+];
+
+/// Canonical 46-entry locked Fluke 5790A voltage range sequence (`2.2 mV .. 1000 V`) paired 1:1 with [`F5790_ACV_AMPS`].
+pub const F5790_ACV_RANGES: [f64; 46] = [
+    2.2e-3, 2.2e-3, 7e-3, 7e-3, 22e-3, 22e-3, 22e-3, 22e-3, 70e-3, 70e-3, 70e-3, 220e-3, 220e-3,
+    220e-3, 220e-3, 220e-3, 700e-3, 700e-3, 700e-3, 2.2, 2.2, 2.2, 2.2, 7.0, 7.0, 7.0, 22.0, 22.00,
+    22.0, 22.0, 70.00, 70.00, 70.0, 220.0, 220.0, 220.0, 220.0, 220.0, 700.0, 700.0, 700.0, 700.0,
+    1000.0, 1000.0, 1000.0, 1000.00,
+];
+
+/// Generates the specification-validated 46-amplitude × 27-frequency Fluke 5790A ACV test matrix,
+/// filtering every `(amplitude, locked_5790a_range, frequency)` tuple against both the Fluke 5790A
+/// input/range/V·Hz specification envelope and the active calibrator family's source envelope.
+pub fn fluke_5790a_alternate_acv_points(
+    family: CalibratorFamily,
+    has_5725a: bool,
+    _use_input1: bool,
+) -> Vec<EditableTestPoint> {
+    let mut out = Vec::with_capacity(720);
+    for i in 0..F5790_ACV_AMPS.len() {
+        let amp = F5790_ACV_AMPS[i];
+        let rng5790 = F5790_ACV_RANGES[i];
+        let range_token = if family.is_fluke() {
+            if amp <= 0.0022 {
+                "AC2_2MV"
+            } else if amp <= 0.022 {
+                "AC22MV"
+            } else if amp <= 0.220 {
+                "AC220MV"
+            } else if amp <= 2.2 {
+                "AC2_2V"
+            } else if amp <= 22.0 {
+                "AC22V"
+            } else if amp <= 220.0 {
+                "AC220V"
+            } else {
+                "AC1100V"
+            }
+        } else if amp < 0.020 {
+            "R3"
+        } else if amp < 0.200 {
+            "R4"
+        } else if amp < 2.0 {
+            "R5"
+        } else if amp < 20.0 {
+            "R6"
+        } else if amp < 200.0 {
+            "R7"
+        } else {
+            "R8"
+        };
+
+        for &freq in &F5790_ACV_FREQS {
+            // 1) Fluke 5790A spec envelope check (Fluke 5790A Specifications pp. 3-10)
+            if amp > rng5790 * 1.001 || (amp * freq) > 1.0e8 {
+                continue;
+            }
+            let max_5790_freq = if rng5790 >= 700.0 {
+                100_000.0
+            } else if rng5790 >= 220.0 {
+                500_000.0
+            } else {
+                1_000_000.0
+            };
+            if !(10.0..=max_5790_freq).contains(&freq) {
+                continue;
+            }
+
+            // 2) Calibrator source spec envelope check
+            let source_ok = if family.is_fluke() {
+                if amp <= 22.0 {
+                    (10.0..=1_000_000.0).contains(&freq)
+                } else if amp <= 220.0 {
+                    (10.0..=1_000_000.0).contains(&freq) && (amp * freq) <= 2.2e7
+                } else if !has_5725a {
+                    (amp <= 250.0 && (15.0..=1_000.0).contains(&freq))
+                        || (amp <= 1100.0 && (50.0..=1_000.0).contains(&freq))
+                } else {
+                    (amp <= 1100.0 && (40.0..=30_000.0).contains(&freq))
+                        || (amp <= 750.0 && (40.0..=100_000.0).contains(&freq))
+                }
+            } else if amp < 10e-3 {
+                (10.0..=100_000.0).contains(&freq)
+            } else if amp < 20.0 {
+                (10.0..=1_000_000.0).contains(&freq)
+            } else if amp < 200.0 {
+                (10.0..=100_000.0).contains(&freq)
+            } else {
+                (10.0..=30_000.0).contains(&freq)
+            };
+            if !source_ok {
+                continue;
+            }
+
+            out.push(EditableTestPoint {
+                enabled: true,
+                function: "ACV".to_string(),
+                range_token: range_token.to_string(),
+                value: amp,
+                unit: "V".to_string(),
+                freq_hz: freq,
+                range_lock_from: None,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: Some(rng5790),
+                samples_override: None,
+                reject_override: None,
+                nplc_override: None,
+                soak_delay_secs: None,
+                detector_override: PointDetectorChoice::Fluke5790A,
+            });
+        }
+    }
+    out
+}
+
+/// Builds the complete editable protocol for [`VerificationPointProfile::Fluke5790AAcv`] (`"5790A ACV"`),
+/// combining the 27×46 V-f-validated Fluke 5790A ACV matrix with 5790A ACI points.
+pub fn default_editable_points_for_5790a_acv(
+    family: CalibratorFamily,
+    has_5725a: bool,
+    use_input1: bool,
+) -> Vec<EditableTestPoint> {
+    let mut out = fluke_5790a_alternate_acv_points(family, has_5725a, use_input1);
+    out.extend(fluke_5790a_granular_aci_points(family.is_datron()));
+    out
 }
 
 /// Generates granular Fluke 5790A ACV verification points spanning all 13 Fluke 5790A voltage ranges
@@ -3484,7 +3778,7 @@ pub struct SimulatedAdjustmentStep {
 pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjustmentStep> {
     let mut steps = Vec::new();
     let mut next_no = 1usize;
-    let io_to = config.io_timeout_secs.clamp(5, 120);
+    let io_to = (config.effective_io_timeout_ms() as u64 / 1_000).max(5);
 
     if config.operation_mode == OperationMode::ArtifactAdjustment3458A {
         let a = &config.artifact_3458a;
@@ -4348,5 +4642,140 @@ mod tests {
         assert!((log_f[0] - 100.0).abs() < 0.2);
         assert!((log_f[2] - 1000.0).abs() < 0.2);
         assert!((log_f[4] - 10_000.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn test_io_timeout_supports_u32_max_ms_and_1000ms_floor() {
+        let mut cfg = RunConfiguration::default();
+        assert_eq!(cfg.effective_io_timeout_ms(), 15_000);
+        assert_eq!(cfg.io_timeout(), std::time::Duration::from_secs(15));
+
+        cfg.io_timeout_ms = Some(u32::MAX);
+        assert_eq!(cfg.effective_io_timeout_ms(), u32::MAX);
+        assert_eq!(
+            cfg.io_timeout(),
+            std::time::Duration::from_millis(4_294_967_295)
+        );
+
+        cfg.io_timeout_ms = Some(150);
+        assert_eq!(cfg.effective_io_timeout_ms(), 1_000);
+        assert_eq!(cfg.io_timeout(), std::time::Duration::from_secs(1));
+
+        cfg.io_timeout_ms = None;
+        cfg.io_timeout_secs = 600;
+        assert_eq!(cfg.effective_io_timeout_ms(), 600_000);
+        let steps = simulate_adjustment_plan(&cfg);
+        assert_eq!(steps[0].timeout_secs, 600);
+
+        cfg.io_timeout_secs = 10_000_000;
+        assert_eq!(cfg.effective_io_timeout_ms(), u32::MAX);
+    }
+
+    #[test]
+    fn test_5790a_dfilt_enums_and_alternate_acv_matrix() {
+        assert_eq!(Meter5790ADfiltMode::Auto.scpi_token(), None);
+        assert_eq!(Meter5790ADfiltMode::Auto.as_option_str(), "AUTO");
+        assert_eq!(Meter5790ADfiltMode::Slow.scpi_token(), Some("SLOW"));
+        assert_eq!(Meter5790ADfiltRestart::Auto.scpi_token(), None);
+        assert_eq!(Meter5790ADfiltRestart::Auto.as_option_str(), "MEDIUM");
+        assert_eq!(Meter5790ADfiltRestart::Fine.scpi_token(), Some("FINE"));
+
+        assert_eq!(VerificationPointProfile::ALL.len(), 4);
+        assert_eq!(VerificationPointProfile::Fluke5790AAcv.label(), "5790A ACV");
+        assert_eq!(F5790_ACV_FREQS.len(), 27);
+        assert_eq!(F5790_ACV_AMPS.len(), 46);
+        assert_eq!(F5790_ACV_RANGES.len(), 46);
+
+        // 1. Standalone Fluke 5720A (no 5725A)
+        let standalone =
+            fluke_5790a_alternate_acv_points(CalibratorFamily::Fluke5720A, false, true);
+        assert!(!standalone.is_empty());
+        for pt in &standalone {
+            assert_eq!(pt.function, "ACV");
+            assert_eq!(pt.detector_override, PointDetectorChoice::Fluke5790A);
+            let rng = pt.dmm_range_override.expect("locked 5790A range");
+            assert!(
+                F5790_ACV_AMPS
+                    .iter()
+                    .zip(F5790_ACV_RANGES.iter())
+                    .any(|(&a, &r)| (a - pt.value).abs() < 1e-12 && (r - rng).abs() < 1e-12),
+                "Unpaired (amp={}, rng={}) row",
+                pt.value,
+                rng
+            );
+            assert!(pt.value * pt.freq_hz <= 1.0e8 + 1e-3);
+            if rng >= 700.0 {
+                assert!(pt.freq_hz <= 100_000.0);
+            } else if rng >= 220.0 {
+                assert!(pt.freq_hz <= 500_000.0);
+            }
+            if pt.value > 22.0 && pt.value <= 220.0 {
+                assert!(pt.value * pt.freq_hz <= 2.2e7 + 1e-3);
+            } else if pt.value > 220.0 {
+                assert!(
+                    (pt.value <= 250.0 && (15.0..=1_000.0).contains(&pt.freq_hz))
+                        || (pt.value <= 1100.0 && (50.0..=1_000.0).contains(&pt.freq_hz))
+                );
+            }
+        }
+        // Check exact boundary inclusions/exclusions on standalone 5720A
+        assert!(standalone
+            .iter()
+            .any(|p| (p.value - 100.0).abs() < 1e-9 && (p.freq_hz - 200e3).abs() < 1e-3));
+        assert!(!standalone
+            .iter()
+            .any(|p| (p.value - 100.0).abs() < 1e-9 && p.freq_hz >= 300e3));
+        assert!(!standalone
+            .iter()
+            .any(|p| (p.value - 300.0).abs() < 1e-9 && p.freq_hz < 50.0));
+        assert!(standalone
+            .iter()
+            .any(|p| (p.value - 1000.0).abs() < 1e-9 && (p.freq_hz - 1_000.0).abs() < 1e-3));
+        assert!(!standalone
+            .iter()
+            .any(|p| (p.value - 1000.0).abs() < 1e-9 && p.freq_hz > 1_000.0));
+        // 60 V is emitted on both 70 V (<= 1 MHz, capped by 2.2e7 V*Hz -> 300 kHz) and 220 V (<= 500 kHz)
+        assert!(standalone.iter().any(|p| {
+            (p.value - 60.0).abs() < 1e-9
+                && p.dmm_range_override == Some(70.0)
+                && (p.freq_hz - 300e3).abs() < 1e-3
+        }));
+        assert!(standalone.iter().any(|p| {
+            (p.value - 60.0).abs() < 1e-9
+                && p.dmm_range_override == Some(220.0)
+                && (p.freq_hz - 300e3).abs() < 1e-3
+        }));
+
+        // 2. Fluke 5720A + 5725A Amplifier: 750 V up to 100 kHz, 1000 V up to 30 kHz
+        let boosted = fluke_5790a_alternate_acv_points(CalibratorFamily::Fluke5720A, true, true);
+        assert!(boosted
+            .iter()
+            .any(|p| (p.value - 1000.0).abs() < 1e-9 && (p.freq_hz - 30e3).abs() < 1e-3));
+        assert!(!boosted
+            .iter()
+            .any(|p| (p.value - 1000.0).abs() < 1e-9 && p.freq_hz > 30e3));
+        assert!(boosted
+            .iter()
+            .any(|p| (p.value - 750.0).abs() < 1e-9 && (p.freq_hz - 100e3).abs() < 1e-3));
+        assert!(!boosted
+            .iter()
+            .any(|p| (p.value - 750.0).abs() < 1e-9 && p.freq_hz > 100e3));
+
+        // 3. Datron 4808 envelope: R3..R8 tokens, <=100 kHz on <10 mV, <=30 kHz on >=200 V
+        let datron_pts =
+            fluke_5790a_alternate_acv_points(CalibratorFamily::Datron4808, false, true);
+        assert!(datron_pts.iter().all(|p| p.range_token.starts_with('R')));
+        assert!(!datron_pts
+            .iter()
+            .any(|p| p.value < 10e-3 && p.freq_hz > 100e3));
+        assert!(datron_pts
+            .iter()
+            .any(|p| (p.value - 10.0).abs() < 1e-9 && (p.freq_hz - 1e6).abs() < 1e-3));
+        assert!(datron_pts
+            .iter()
+            .any(|p| (p.value - 200.0).abs() < 1e-9 && (p.freq_hz - 30e3).abs() < 1e-3));
+        assert!(!datron_pts
+            .iter()
+            .any(|p| p.value >= 200.0 && p.freq_hz > 30e3));
     }
 }

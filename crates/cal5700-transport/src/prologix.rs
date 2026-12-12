@@ -289,23 +289,23 @@ impl PrologixSession {
         Ok(s.trim_end_matches('\r').to_string())
     }
 
-    /// Reads a complete IEEE-488 EOI-terminated payload (including multi-line replies such as
+    /// Reads an IEEE-488 EOI-terminated payload slice (including multi-line replies such as
     /// 435-line `CAL_CLST? CAL`, 5-line `GETCCO`, `CAL_RPT?`, and `FATALITY?`) delimited by
     /// the Prologix `++eot_enable 1` + `++eot_char 4` (`0x04`) hardware EOI marker.
-    fn read_until_eot(
+    fn read_until_eot_into(
         &self,
         link: &mut PrologixLinkState,
-        timeout: Duration,
-    ) -> Result<String, TransportError> {
-        let slice = timeout.min(Duration::from_millis(100));
-        link.handle.set_timeouts(slice, timeout).unwrap_or(());
-        let mut out = Vec::with_capacity(256);
+        step_timeout: Duration,
+        out: &mut Vec<u8>,
+    ) -> Result<(), TransportError> {
+        let slice = step_timeout.min(Duration::from_millis(100));
+        link.handle.set_timeouts(slice, step_timeout).unwrap_or(());
         let mut chunk = [0u8; 4096];
         let start = Instant::now();
 
         loop {
-            if start.elapsed() > timeout {
-                return Err(TransportError::Timeout(timeout));
+            if start.elapsed() > step_timeout {
+                return Err(TransportError::Timeout(step_timeout));
             }
             match link.handle.read(&mut chunk) {
                 Ok(0) => {
@@ -327,21 +327,16 @@ impl PrologixSession {
                     if let Some(eot_pos) = slice_bytes.iter().position(|&b| b == 0x04) {
                         out.extend_from_slice(&slice_bytes[..eot_pos]);
                         if out.is_empty() {
-                            // Empty EOT sentinel (`\x04\r\n`) on read timeout
-                            return Err(TransportError::Timeout(timeout));
+                            // Empty EOT sentinel (`\x04\r\n`) on Prologix read slice timeout
+                            return Err(TransportError::Timeout(step_timeout));
                         }
-                        let text = String::from_utf8_lossy(&out);
-                        return Ok(text
-                            .trim_end_matches("\r\n")
-                            .trim_end_matches('\n')
-                            .trim_end_matches('\r')
-                            .to_string());
+                        return Ok(());
                     }
                     out.extend_from_slice(slice_bytes);
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
-                    if start.elapsed() > timeout {
-                        return Err(TransportError::Timeout(timeout));
+                    if start.elapsed() > step_timeout {
+                        return Err(TransportError::Timeout(step_timeout));
                     }
                 }
                 Err(e) => return Err(TransportError::Io(format!("Read error: {}", e))),
@@ -407,45 +402,19 @@ impl GpibSession for PrologixSession {
         Ok(())
     }
 
-    fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError> {
+    fn read_bytes_to_eoi(&mut self, timeout: Duration) -> Result<Vec<u8>, TransportError> {
         if self.desync_suspected {
             return Err(TransportError::DesyncSuspected);
         }
 
-        let mut link = self.link.lock();
-        self.ensure_addr(&mut link)?;
+        let effective_timeout =
+            Duration::from_millis((timeout.as_millis().min(u32::MAX as u128)) as u64);
+        let overall_start = Instant::now();
+        let mut out: Vec<u8> = Vec::with_capacity(256);
 
-        let tmo_ms = timeout.as_millis().clamp(1, 3000) as u32;
-        if link.current_tmo_ms != Some(tmo_ms) {
-            let cmd = format!("++read_tmo_ms {}\n", tmo_ms);
-            link.handle
-                .write_all(cmd.as_bytes())
-                .map_err(|e| TransportError::Io(format!("TMO write error: {}", e)))?;
-            link.current_tmo_ms = Some(tmo_ms);
-        }
-
-        let start = Instant::now();
-        if let Err(e) = link.handle.write_all(b"++read eoi\n") {
-            return Err(TransportError::Io(format!("Read command error: {}", e)));
-        }
-        link.handle.flush().unwrap_or(());
-
-        match self.read_until_eot(&mut link, timeout) {
-            Ok(reply) => {
-                self.monitor.broadcast(BusEvent {
-                    seq: 0,
-                    timestamp: Utc::now(),
-                    backend: "prologix".into(),
-                    target: self.target_name.clone(),
-                    direction: BusDirection::Rx,
-                    payload: reply.clone(),
-                    eoi: true,
-                    stb: None,
-                    elapsed_us: start.elapsed().as_micros() as u64,
-                });
-                Ok(reply)
-            }
-            Err(TransportError::Timeout(t)) => {
+        loop {
+            let elapsed = overall_start.elapsed();
+            if elapsed >= effective_timeout && !effective_timeout.is_zero() {
                 self.desync_suspected = true;
                 self.monitor.broadcast(BusEvent {
                     seq: 0,
@@ -456,12 +425,89 @@ impl GpibSession for PrologixSession {
                     payload: "Timeout".into(),
                     eoi: false,
                     stb: None,
-                    elapsed_us: start.elapsed().as_micros() as u64,
+                    elapsed_us: elapsed.as_micros() as u64,
                 });
-                Err(TransportError::Timeout(t))
+                let _ = self.clear();
+                return Err(TransportError::Timeout(timeout));
             }
-            Err(e) => Err(e),
+
+            // Prologix hardware caps `++read_tmo_ms` at 3000 ms per `++read eoi`; poll outer loop
+            // up to the full `timeout` (`Duration::from_millis(u32::MAX as u64)` supported cleanly).
+            let remaining = effective_timeout.saturating_sub(elapsed);
+            let step_tmo = remaining
+                .min(Duration::from_millis(3000))
+                .max(Duration::from_millis(1));
+            let tmo_ms = (step_tmo.as_millis().clamp(1, 3000)) as u32;
+
+            let step_res = {
+                let mut link = self.link.lock();
+                self.ensure_addr(&mut link)?;
+
+                if link.current_tmo_ms != Some(tmo_ms) {
+                    let cmd = format!("++read_tmo_ms {}\n", tmo_ms);
+                    link.handle
+                        .write_all(cmd.as_bytes())
+                        .map_err(|e| TransportError::Io(format!("TMO write error: {}", e)))?;
+                    link.current_tmo_ms = Some(tmo_ms);
+                }
+
+                if let Err(e) = link.handle.write_all(b"++read eoi\n") {
+                    return Err(TransportError::Io(format!("Read command error: {}", e)));
+                }
+                link.handle.flush().unwrap_or(());
+                self.read_until_eot_into(&mut link, step_tmo, &mut out)
+            };
+
+            match step_res {
+                Ok(()) => {
+                    let mut reply_str = String::from_utf8_lossy(&out).into_owned();
+                    while reply_str.ends_with('\r') || reply_str.ends_with('\n') {
+                        reply_str.pop();
+                    }
+                    self.monitor.broadcast(BusEvent {
+                        seq: 0,
+                        timestamp: Utc::now(),
+                        backend: "prologix".into(),
+                        target: self.target_name.clone(),
+                        direction: BusDirection::Rx,
+                        payload: reply_str,
+                        eoi: true,
+                        stb: None,
+                        elapsed_us: overall_start.elapsed().as_micros() as u64,
+                    });
+                    return Ok(out);
+                }
+                Err(TransportError::Timeout(_)) => {
+                    if overall_start.elapsed() >= effective_timeout {
+                        self.desync_suspected = true;
+                        self.monitor.broadcast(BusEvent {
+                            seq: 0,
+                            timestamp: Utc::now(),
+                            backend: "prologix".into(),
+                            target: self.target_name.clone(),
+                            direction: BusDirection::Error,
+                            payload: "Timeout".into(),
+                            eoi: false,
+                            stb: None,
+                            elapsed_us: overall_start.elapsed().as_micros() as u64,
+                        });
+                        let _ = self.clear();
+                        return Err(TransportError::Timeout(timeout));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(e),
+            }
         }
+    }
+
+    fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError> {
+        let bytes = self.read_bytes_to_eoi(timeout)?;
+        let mut s = String::from_utf8_lossy(&bytes).into_owned();
+        while s.ends_with('\r') || s.ends_with('\n') {
+            s.pop();
+        }
+        Ok(s)
     }
 
     fn read_stb(&mut self) -> Result<u8, TransportError> {
@@ -499,7 +545,7 @@ impl GpibSession for PrologixSession {
 
         let start = Instant::now();
         link.handle
-            .write_all(b"++clr\n")
+            .write_all(b"++ifc\n++clr\n")
             .map_err(|e| TransportError::Io(format!("Clear write error: {}", e)))?;
         link.handle.flush().unwrap_or(());
 
@@ -521,7 +567,7 @@ impl GpibSession for PrologixSession {
             backend: "prologix".into(),
             target: self.target_name.clone(),
             direction: BusDirection::Clear,
-            payload: "".into(),
+            payload: "++ifc; ++clr".into(),
             eoi: false,
             stb: None,
             elapsed_us: start.elapsed().as_micros() as u64,
@@ -609,7 +655,8 @@ mod tests {
                     }
                 } else if line.starts_with("++spoll") {
                     stream.write_all(b"64\n").unwrap();
-                } else if line.starts_with("++clr")
+                } else if line.starts_with("++ifc")
+                    || line.starts_with("++clr")
                     || line.starts_with("++read_tmo_ms")
                     || line.starts_with("++eot_")
                 {
@@ -674,16 +721,27 @@ mod tests {
         assert_eq!(clst.lines().count(), 2);
         assert!(clst.contains("\"TW1\""));
 
-        // Test timeout and desync
+        // Test timeout -> automatic `++ifc` + `++clr` clear and immediate recovery
+        let rx = monitor.subscribe();
         sess9.write("*ESR?", Duration::from_secs(1)).unwrap();
+        while rx.try_recv().is_ok() {}
         let err = sess9.read_to_eoi(Duration::from_millis(100));
         assert!(matches!(err, Err(TransportError::Timeout(_))));
-        assert!(sess9.is_desync_suspected());
+        assert!(
+            !sess9.is_desync_suspected(),
+            "Prologix timeout must automatically invoke clear() (++ifc / ++clr)"
+        );
 
-        let err2 = sess9.read_to_eoi(Duration::from_millis(100));
-        assert!(matches!(err2, Err(TransportError::DesyncSuspected)));
+        let mut dirs = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            dirs.push(ev.direction);
+        }
+        assert_eq!(dirs, vec![BusDirection::Error, BusDirection::Clear]);
 
-        sess9.clear().unwrap();
-        assert!(!sess9.is_desync_suspected());
+        // Subsequent query with `u32::MAX` ms timeout succeeds cleanly (clamped to 3000ms slice per ++read eoi)
+        let max_tmo = Duration::from_millis(u32::MAX as u64);
+        sess9.write("*IDN?", max_tmo).unwrap();
+        let rep_after = sess9.read_to_eoi(max_tmo).unwrap();
+        assert_eq!(rep_after, "5720A_REPLY");
     }
 }

@@ -1,0 +1,287 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" modified="2026-12-12T07:30:00.000Z" agent="Pandora-Architecture-Generator" version="24.7.17" type="device">
+  <diagram id="pandora-arch-v067" name="Pandora v0.6.7 Architecture &amp; Pathways">
+    <mxGraphModel dx="2200" dy="1600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2400" pageHeight="1720" background="#121417" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title_banner" value="Pandora Metrology Suite (v0.6.7) - Crate Architecture, Module Functions, Data Pathways &amp;amp; Parameter Pathways&lt;br&gt;&lt;font style='font-size:12px;font-weight:normal;color:#94A3B8;'&gt;Standalone Binaries: Pandora-57xx | Pandora-Datron | Pandora-3458A &amp;nbsp;&amp;bull;&amp;nbsp; 4 Workspace Crates + PPS v1.0 Spells + Out-of-Band Safety Interlocks&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1A1D23;strokeColor=#38BDF8;fontColor=#F8FAFC;fontSize=16;fontStyle=1;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1660" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="Pathway &amp;amp; Signal Legend" style="swimlane;whiteSpace=wrap;html=1;fillColor=#1A1D23;strokeColor=#475569;fontColor=#F8FAFC;fontSize=13;fontStyle=1;startSize=28;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="1730" y="20" width="630" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_d_src" value=" Telemetry / Measured Data" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#BAE6FD;fontSize=10;" vertex="1" parent="legend">
+          <mxGeometry x="16" y="38" width="160" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_d_dst" value=" UI / Plots / PDF / Vault" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#BAE6FD;fontSize=10;" vertex="1" parent="legend">
+          <mxGeometry x="440" y="38" width="170" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_e_data" value="Solid Cyan: Data &amp;amp; Readbacks" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="legend" source="leg_d_src" target="leg_d_dst">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_p_src" value=" Config / PPS / UiCommand" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#FDE68A;fontSize=10;" vertex="1" parent="legend">
+          <mxGeometry x="16" y="66" width="160" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_p_dst" value=" Engine / Drivers / Bus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#FDE68A;fontSize=10;" vertex="1" parent="legend">
+          <mxGeometry x="440" y="66" width="170" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_e_param" value="Dashed Amber: Parameters &amp;amp; Commands" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="legend" source="leg_p_src" target="leg_p_dst">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_s_src" value=" Stop / Timeout / Esc" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#3B1219;strokeColor=#EF4444;fontColor=#FECACA;fontSize=10;" vertex="1" parent="legend">
+          <mxGeometry x="16" y="94" width="160" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_s_dst" value=" STBY + Clear + 5790A 1000V" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#3B1219;strokeColor=#EF4444;fontColor=#FECACA;fontSize=10;" vertex="1" parent="legend">
+          <mxGeometry x="440" y="94" width="170" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_e_safe" value="Bold Red: Hardware Safety &amp;amp; Bus Clear" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="legend" source="leg_s_src" target="leg_s_dst">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="lane_gui" value="1. crates/cal5700-gui  (eframe/egui Desktop + Embedded HTTP/1.1 Web Console + OS Service)" style="swimlane;whiteSpace=wrap;html=1;fillColor=#161B22;strokeColor=#38BDF8;fontColor=#38BDF8;fontSize=14;fontStyle=1;startSize=32;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="155" width="1820" height="305" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_bins" value="&lt;b&gt;Entrypoints &amp;amp; Skins&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; &lt;code&gt;bin/main.rs&lt;/code&gt; &amp;rarr; &lt;b&gt;Pandora-57xx&lt;/b&gt;&lt;br&gt;&amp;bull; &lt;code&gt;bin/datron.rs&lt;/code&gt; &amp;rarr; &lt;b&gt;Pandora-Datron&lt;/b&gt;&lt;br&gt;&amp;bull; &lt;code&gt;bin/study.rs&lt;/code&gt; &amp;rarr; &lt;b&gt;Pandora-3458A&lt;/b&gt;&lt;br&gt;&amp;bull; CLI: &lt;code&gt;--sim&lt;/code&gt;, &lt;code&gt;--fullscreen&lt;/code&gt;, &lt;code&gt;--headless&lt;/code&gt;, &lt;code&gt;--mcp&lt;/code&gt;, &lt;code&gt;--smoke&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="20" y="44" width="250" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_app" value="&lt;b&gt;State &amp;amp; Channel Controller (&lt;code&gt;app.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; &lt;code&gt;Cal5700App&lt;/code&gt; + &lt;code&gt;presets.rs&lt;/code&gt; (&lt;code&gt;.local.json&lt;/code&gt;)&lt;br&gt;&amp;bull; Sends &lt;code&gt;UiCommand&lt;/code&gt; (mpsc) &amp;amp; polls &lt;code&gt;EngineEvent&lt;/code&gt;&lt;br&gt;&amp;bull; Full Screen (&lt;code&gt;F11&lt;/code&gt; / &lt;code&gt;Esc&lt;/code&gt;), Zoom (75%-225%)&lt;br&gt;&amp;bull; VFD / Amber / Crisp OLED / Light Display Themes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="290" y="44" width="290" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_header" value="&lt;b&gt;Equal-Height Bezels &amp;amp; Safety Rail (&lt;code&gt;header.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Equal-height Calibrator, 3458A &amp;amp; 5790A VFD Bezels&lt;br&gt;&amp;bull; Dedicated 5790A fault/status routing + Center Toast&lt;br&gt;&amp;bull; Top-left &lt;b&gt;EMERGENCY STANDBY&lt;/b&gt; &amp;amp; &lt;b&gt;Release to Local&lt;/b&gt;&lt;br&gt;&amp;bull; Smoke-test verified pixel-height lock" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#3B1219;strokeColor=#EF4444;strokeWidth=2;fontColor=#FECACA;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="600" y="44" width="310" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_conn" value="&lt;b&gt;1. Bench &amp;amp; GPIB Scanner (&lt;code&gt;connection.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Calibrator + Reference DMM + Inline Sim Profiles&lt;br&gt;&amp;bull; Collapsible Optional 5790A, THP &amp;amp; 3458A Settings&lt;br&gt;&amp;bull; Timeout up to &lt;code&gt;4,294,967,295 ms&lt;/code&gt; (&lt;code&gt;u32::MAX&lt;/code&gt;)&lt;br&gt;&amp;bull; &lt;b&gt;GPIB Scanner&lt;/b&gt; (&lt;code&gt;2 s&lt;/code&gt; probe + &lt;b&gt;Clear Interface&lt;/b&gt;)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="930" y="44" width="300" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_seq" value="&lt;b&gt;2-3. Settings, PPS &amp;amp; Protocol (&lt;code&gt;sequencer.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Capture Stage (&lt;code&gt;As-Found&lt;/code&gt; / &lt;code&gt;As-Returned&lt;/code&gt;), Soak (s)&lt;br&gt;&amp;bull; 5790A &lt;code&gt;HIRES&lt;/code&gt;, &lt;code&gt;DFILT&lt;/code&gt; &amp;amp; &lt;code&gt;5790A Pre-Run Cmds&lt;/code&gt;&lt;br&gt;&amp;bull; Profiles: Service, 3458A, &lt;b&gt;5790A ACV&lt;/b&gt;, Custom&lt;br&gt;&amp;bull; &lt;b&gt;PPS Spells&lt;/b&gt; (&lt;code&gt;Import / Export .pps&lt;/code&gt;) + Per-pt Detector" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="1250" y="44" width="300" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_log" value="&lt;b&gt;9. I/O Stream Log (&lt;code&gt;gpib_monitor.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Live SCPI / HPL / R2D2 bus trace +ms&lt;br&gt;&amp;bull; &lt;b&gt;Clear Interface&lt;/b&gt; button (&lt;code&gt;DEVICE_CLEAR&lt;/code&gt;)&lt;br&gt;&amp;bull; Read-only manual query &amp;amp; Export &lt;code&gt;.log&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="1570" y="44" width="230" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_results_plots" value="&lt;b&gt;4, 6, 7. Results &amp;amp; Metrology Plots (&lt;code&gt;results.rs&lt;/code&gt;, &lt;code&gt;plots.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Full-row click selection + &lt;code&gt;Ctrl/Shift&lt;/code&gt; multi-row TSV copy&lt;br&gt;&amp;bull; &lt;code&gt;GUM + Monte Carlo&lt;/code&gt;: opaque bars, subtle gradient spec hatch, zero-pt SI units&lt;br&gt;&amp;bull; Hysteresis-locked &lt;code&gt;Live Sample Readings&lt;/code&gt;; &lt;code&gt;DUT Linearity&lt;/code&gt; &amp;amp; Log10 &lt;code&gt;AC Flatness&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="20" y="176" width="560" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_service_cal72" value="&lt;b&gt;5, 8. Adjustments, Service, CalCheck &amp;amp; 3458A Lab (&lt;code&gt;service.rs&lt;/code&gt;, &lt;code&gt;calcheck_service.rs&lt;/code&gt;, &lt;code&gt;cal72_monitor.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Password-free &lt;b&gt;Simulate Adjustment&lt;/b&gt; dry-run + guarded &lt;code&gt;I_am_expert_PPM&lt;/code&gt; adjustment wizard&lt;br&gt;&amp;bull; &lt;code&gt;*TST? + DIAG&lt;/code&gt; live SPOLL progress, &lt;b&gt;CalCheck Constant &amp;amp; Range Shifts&lt;/b&gt; vertical bar chart (&amp;plusmn;100% limits)&lt;br&gt;&amp;bull; SHA-256 Cal Data Vault &amp;amp; 3458A 2x2 Deep Stability Analyzer across all 253 &lt;code&gt;CAL?&lt;/code&gt; constants" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="600" y="176" width="630" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="gui_web_svc" value="&lt;b&gt;10. Embedded Web &amp;amp; OS Service (&lt;code&gt;web_server.rs&lt;/code&gt;, &lt;code&gt;service_manager.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Zero-dep HTTP/1.1 JSON server (&lt;code&gt;127.0.0.1:6380&lt;/code&gt;, salted SHA-256 PIN, &lt;code&gt;/help&lt;/code&gt;)&lt;br&gt;&amp;bull; Un-gated &lt;code&gt;POST /api/emergency-standby&lt;/code&gt; + &lt;code&gt;POST /mcp&lt;/code&gt; live attach endpoint&lt;br&gt;&amp;bull; Windows SCM Service, Linux &lt;code&gt;systemd&lt;/code&gt;, and macOS &lt;code&gt;launchd&lt;/code&gt; management" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#38BDF8;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_gui">
+          <mxGeometry x="1250" y="176" width="550" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="lane_ext" value="External Clients, Agents &amp;amp; Artifacts" style="swimlane;whiteSpace=wrap;html=1;fillColor=#1A1D23;strokeColor=#94A3B8;fontColor=#E2E8F0;fontSize=13;fontStyle=1;startSize=30;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="1890" y="155" width="470" height="665" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_web" value="&lt;b&gt;Browser / Tablet Web Client&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Live VFD telemetry, strip charts &amp;amp; wiring gates&lt;br&gt;&amp;bull; PIN-authenticated control + un-gated Emergency STBY" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#242932;strokeColor=#94A3B8;fontColor=#F1F5F9;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_ext">
+          <mxGeometry x="20" y="44" width="430" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_mcp" value="&lt;b&gt;AI / Automation MCP Client (&lt;code&gt;cal5700_core::mcp&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; JSON-RPC 2.0 over &lt;code&gt;stdio&lt;/code&gt; (&lt;code&gt;--mcp&lt;/code&gt;) or HTTP (&lt;code&gt;--attach&lt;/code&gt;)&lt;br&gt;&amp;bull; Enforces &lt;code&gt;WriteGateMode::ReadOnly&lt;/code&gt; &amp;amp; explicit state certainty" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#242932;strokeColor=#94A3B8;fontColor=#F1F5F9;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_ext">
+          <mxGeometry x="20" y="154" width="430" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_pps" value="&lt;b&gt;Pandora Protocol Script Spells (&lt;code&gt;*.pps&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Human-readable TOML/line DSL (&lt;code&gt;@pps 1.0&lt;/code&gt;)&lt;br&gt;&amp;bull; Bench roles, safety bounds, soak, detector, 5790A filters &amp;amp; points&lt;br&gt;&amp;bull; Portable across GUI, CLI, and version control" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#242932;strokeColor=#94A3B8;fontColor=#F1F5F9;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_ext">
+          <mxGeometry x="20" y="268" width="430" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_suncal" value="&lt;b&gt;Sandia SunCAL Cross-Check (&lt;code&gt;suncalf&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Standalone signed-exponent &lt;code&gt;.yaml&lt;/code&gt; uncertainty export&lt;br&gt;&amp;bull; Optional external JCGM 100/101 validation report" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#242932;strokeColor=#94A3B8;fontColor=#F1F5F9;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_ext">
+          <mxGeometry x="20" y="392" width="430" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_files" value="&lt;b&gt;Traceable Output Artifacts&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; ISO/IEC 17025 Vector PDF Certificates (As-Found / As-Returned)&lt;br&gt;&amp;bull; Signed &lt;code&gt;.cal5700.json&lt;/code&gt; EEPROM/NVRAM Vaults (SHA-256)&lt;br&gt;&amp;bull; 14-col Protocol CSV, Dataset JSON, 3458A 253-const &lt;code&gt;.dsv&lt;/code&gt;, Flight &lt;code&gt;.log&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#242932;strokeColor=#94A3B8;fontColor=#F1F5F9;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_ext">
+          <mxGeometry x="20" y="502" width="430" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="lane_core" value="2. crates/cal5700-core  (Background Worker Thread, Safety Interlocks, Protocol Matrices, PPS Parser &amp;amp; GUM Engine)" style="swimlane;whiteSpace=wrap;html=1;fillColor=#181A24;strokeColor=#A855F7;fontColor=#C084FC;fontSize=14;fontStyle=1;startSize=32;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="500" width="1820" height="320" as="geometry" />
+        </mxCell>
+        <mxCell id="core_engine" value="&lt;b&gt;Campaign Worker &amp;amp; Safety Sequencer (&lt;code&gt;engine.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; &lt;code&gt;EngineWorker&lt;/code&gt;: owns sessions on background thread; emits &lt;code&gt;EngineEvent&lt;/code&gt;&lt;br&gt;&amp;bull; &lt;code&gt;connect_bench()&lt;/code&gt;: sends &lt;code&gt;device_clear()&lt;/code&gt; FIRST on every opened session&lt;br&gt;&amp;bull; &lt;code&gt;run_verification_campaign()&lt;/code&gt; &amp;amp; &lt;code&gt;run_datron_campaign()&lt;/code&gt; (As-Found / As-Returned)&lt;br&gt;&amp;bull; Interactive Wiring Gate + HV Interlock (&lt;code&gt;&amp;gt; 100 V&lt;/code&gt;) in verified &lt;code&gt;STBY&lt;/code&gt; / &lt;code&gt;O0=&lt;/code&gt;&lt;br&gt;&amp;bull; 5790A Setup: applies &lt;code&gt;HIRES&lt;/code&gt;, &lt;code&gt;DFILT&lt;/code&gt;, &lt;code&gt;5790A Pre-Run Cmds&lt;/code&gt; &amp;amp; non-overload range lock" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#231E34;strokeColor=#A855F7;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_core">
+          <mxGeometry x="20" y="44" width="540" height="136" as="geometry" />
+        </mxCell>
+        <mxCell id="core_safety_park" value="&lt;b&gt;Mandatory Stop / Timeout Recovery (&lt;code&gt;engine.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Out-of-band &lt;code&gt;AtomicBool&lt;/code&gt; &lt;b&gt;EmergencyStandby&lt;/b&gt; (&amp;lt;50 ms)&lt;br&gt;&amp;bull; &lt;code&gt;park_5790a_safe_1000v_and_clear_buses()&lt;/code&gt;:&lt;br&gt;  1. &lt;code&gt;STBY&lt;/code&gt; / &lt;code&gt;O0=&lt;/code&gt; on Calibrator&lt;br&gt;  2. &lt;code&gt;device_clear()&lt;/code&gt; on Cal, DMM &amp;amp; 5790A buses&lt;br&gt;  3. &lt;code&gt;5790A RANGE 1000&lt;/code&gt; on INPUT1 &amp;amp; INPUT2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#3B1219;strokeColor=#EF4444;strokeWidth=2;fontColor=#FECACA;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_core">
+          <mxGeometry x="580" y="44" width="360" height="136" as="geometry" />
+        </mxCell>
+        <mxCell id="core_specs" value="&lt;b&gt;Protocols &amp;amp; Envelope Specs (&lt;code&gt;protocol.rs&lt;/code&gt;, &lt;code&gt;manual_specs.rs&lt;/code&gt;, &lt;code&gt;datron_specs.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Profiles: &lt;code&gt;FlukeServiceManual&lt;/code&gt;, &lt;code&gt;Hp3458aAligned&lt;/code&gt;, &lt;code&gt;Fluke5790aAcv&lt;/code&gt;, &lt;code&gt;Custom&lt;/code&gt;&lt;br&gt;&amp;bull; &lt;code&gt;fluke_5790a_acv_matrix_points()&lt;/code&gt;: 27 freqs &amp;times; 46 amp/range pairs filtered by&lt;br&gt;  &lt;code&gt;is_valid_57xx_acv_point()&lt;/code&gt; (2.2e7 V&amp;bull;Hz, 5725A) &amp;amp; &lt;code&gt;is_valid_5790a_acv_point()&lt;/code&gt; (1e8 V&amp;bull;Hz)&lt;br&gt;&amp;bull; Same-range &lt;code&gt;0 / + / -&lt;/code&gt; grouping, full &lt;code&gt;OHM2W&lt;/code&gt;, Datron &lt;code&gt;1.9x&lt;/code&gt; &amp;amp; &lt;code&gt;S0=/S1=&lt;/code&gt; rules" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#231E34;strokeColor=#A855F7;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_core">
+          <mxGeometry x="960" y="44" width="510" height="136" as="geometry" />
+        </mxCell>
+        <mxCell id="core_pps" value="&lt;b&gt;Pandora Protocol Script (&lt;code&gt;pps.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; &lt;code&gt;PpsSpell&lt;/code&gt; AST + strict validator&lt;br&gt;&amp;bull; &lt;code&gt;parse_pps_str()&lt;/code&gt; / &lt;code&gt;render_pps_string()&lt;/code&gt;&lt;br&gt;&amp;bull; Compiles &lt;code&gt;point&lt;/code&gt;, &lt;code&gt;sweep_freq&lt;/code&gt; (lin/log10)&lt;br&gt;  &amp;amp; &lt;code&gt;sweep_lin&lt;/code&gt; into safe &lt;code&gt;Vec&amp;lt;TestPoint&amp;gt;&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#231E34;strokeColor=#A855F7;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_core">
+          <mxGeometry x="1490" y="44" width="310" height="136" as="geometry" />
+        </mxCell>
+        <mxCell id="core_math" value="&lt;b&gt;Uncertainty, Linearity &amp;amp; Deep Drift Math (&lt;code&gt;gum_mc.rs&lt;/code&gt;, &lt;code&gt;linearity.rs&lt;/code&gt;, &lt;code&gt;stability_deep.rs&lt;/code&gt;, &lt;code&gt;suncal.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Analytical JCGM 100:2008 + 200k-trial JCGM 101:2008 Monte Carlo (&lt;code&gt;u_ref&lt;/code&gt; + UUT spec + Type A)&lt;br&gt;&amp;bull; O(N) Hampel/MAD outlier rejection, DAC INL/DNL, Log10 AC Flatness, Allan deviation &amp;amp; Theil-Sen drift" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#231E34;strokeColor=#A855F7;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_core">
+          <mxGeometry x="20" y="196" width="880" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="core_vault_report" value="&lt;b&gt;Signed Calibration Vault, Vector PDF Reports &amp;amp; MCP Server (&lt;code&gt;vault.rs&lt;/code&gt;, &lt;code&gt;report.rs&lt;/code&gt;, &lt;code&gt;dry_run.rs&lt;/code&gt;, &lt;code&gt;mcp.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; SHA-256 &lt;code&gt;.cal5700.json&lt;/code&gt; constant snapshots (57xx &lt;code&gt;CAL_CLST?&lt;/code&gt;, Datron &lt;code&gt;X0..X8&lt;/code&gt;, 3458A &lt;code&gt;CAL? 1..253&lt;/code&gt; + &lt;code&gt;MREAD&lt;/code&gt;)&lt;br&gt;&amp;bull; Landscape A4 ISO/IEC 17025 vector PDF generator (&lt;code&gt;printpdf&lt;/code&gt;), Simulate Adjustment dry-run, &amp;amp; MCP tools" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#231E34;strokeColor=#A855F7;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_core">
+          <mxGeometry x="920" y="196" width="880" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="lane_inst" value="3. crates/cal5700-instruments  (Typed Instrument Drivers - Zero Unverified Commands)" style="swimlane;whiteSpace=wrap;html=1;fillColor=#16201D;strokeColor=#34D399;fontColor=#34D399;fontSize=14;fontStyle=1;startSize=32;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="860" width="1820" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="inst_5700" value="&lt;b&gt;Fluke 5700A / 5720A / 5730A (&lt;code&gt;fluke5700.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Pre-&lt;code&gt;OPER&lt;/code&gt; &lt;code&gt;FUNC?&lt;/code&gt; &amp;amp; &lt;code&gt;OUT?&lt;/code&gt; verification; true &lt;code&gt;OUT?&lt;/code&gt; ohms&lt;br&gt;&amp;bull; &lt;code&gt;RCOMP OFF&lt;/code&gt; before &lt;code&gt;&amp;gt;19 kOhm&lt;/code&gt;; &lt;code&gt;CUR_POST AUX/IB5725&lt;/code&gt;&lt;br&gt;&amp;bull; &lt;code&gt;*TST? + DIAG D5700; *OPC&lt;/code&gt; via hardware &lt;code&gt;read_stb()&lt;/code&gt; SPOLL&lt;br&gt;&amp;bull; RAII &lt;code&gt;WizardSession&lt;/code&gt; + 16-slot FIFO &lt;code&gt;FAULT?&lt;/code&gt; drain" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#182B26;strokeColor=#34D399;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_inst">
+          <mxGeometry x="20" y="44" width="370" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="inst_datron" value="&lt;b&gt;Datron / Wavetek 4708 &amp;amp; 4808 (&lt;code&gt;datron4708.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Native R2D2 framing (&lt;code&gt;K0L0Q2=&lt;/code&gt;, never &lt;code&gt;*IDN?&lt;/code&gt;)&lt;br&gt;&amp;bull; &lt;code&gt;V3=&lt;/code&gt; model check, &lt;code&gt;V2=&lt;/code&gt; state &amp;amp; &lt;code&gt;V0=&lt;/code&gt; stored ohms&lt;br&gt;&amp;bull; &lt;code&gt;S0=&lt;/code&gt; enforced on ACV &lt;code&gt;100V/1000V&lt;/code&gt;; two-step HV &lt;code&gt;O1=&lt;/code&gt;&lt;br&gt;&amp;bull; Fixed-point LSB &lt;code&gt;M&lt;/code&gt; formatter (&amp;le;19,999,999 BCD counts)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#182B26;strokeColor=#34D399;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_inst">
+          <mxGeometry x="410" y="44" width="360" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="inst_3458a" value="&lt;b&gt;HP / Agilent / Keysight 3458A (&lt;code&gt;hp3458a.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Native HPL: &lt;code&gt;TARM HOLD&lt;/code&gt;, &lt;code&gt;NPLC&lt;/code&gt;, &lt;code&gt;AZERO&lt;/code&gt;, &lt;code&gt;NDIG 8&lt;/code&gt;&lt;br&gt;&amp;bull; &lt;code&gt;OCOMP ON&lt;/code&gt; strictly &amp;le;&lt;code&gt;100 kOhm&lt;/code&gt; (prevents Err 106)&lt;br&gt;&amp;bull; Parallel &lt;code&gt;ACAL&lt;/code&gt; SPOLL, &lt;code&gt;CAL? 1,1..253,1&lt;/code&gt;, high-byte &lt;code&gt;MREAD&lt;/code&gt;&lt;br&gt;&amp;bull; Input envelope guard (&amp;le;1000V DC, &amp;le;700V RMS AC, &amp;le;1.05A)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#182B26;strokeColor=#34D399;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_inst">
+          <mxGeometry x="790" y="44" width="360" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="inst_5790a" value="&lt;b&gt;Fluke 5790A AC Standard (&lt;code&gt;fluke5790a.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Non-overload &lt;code&gt;covering_5790a_range()&lt;/code&gt; lock before &lt;code&gt;OPER&lt;/code&gt;&lt;br&gt;&amp;bull; &lt;code&gt;HIRES ON/OFF&lt;/code&gt;, &lt;code&gt;DFILT&lt;/code&gt; mode + restart threshold&lt;br&gt;&amp;bull; &lt;code&gt;park_safe_1000v()&lt;/code&gt;: locks &lt;code&gt;INPUT1&lt;/code&gt; &amp;amp; &lt;code&gt;INPUT2&lt;/code&gt; to &lt;code&gt;RANGE 1000&lt;/code&gt;&lt;br&gt;&amp;bull; Full 16-entry &lt;code&gt;ERR?&lt;/code&gt; FIFO drain until &lt;code&gt;0,&amp;quot;No Error&amp;quot;&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#3B1219;strokeColor=#EF4444;strokeWidth=2;fontColor=#FECACA;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_inst">
+          <mxGeometry x="1170" y="44" width="360" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="inst_thp" value="&lt;b&gt;LAN THP Sensor (&lt;code&gt;thp_sensor.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; TCP &lt;code&gt;:10001&lt;/code&gt; client&lt;br&gt;&amp;bull; Queries &lt;code&gt;READ?3&lt;/code&gt; / &lt;code&gt;READ?1&lt;/code&gt;&lt;br&gt;&amp;bull; Logs ambient &amp;deg;C, %RH &amp;amp; hPa&lt;br&gt;  onto every burst &amp;amp; certificate" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#182B26;strokeColor=#34D399;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_inst">
+          <mxGeometry x="1550" y="44" width="250" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="lane_trans" value="4. crates/cal5700-transport  (MessageSession Trait, WriteGate Allowlist, Auto-Clear on Timeout &amp;amp; Bus Flight Recorder)" style="swimlane;whiteSpace=wrap;html=1;fillColor=#211C16;strokeColor=#FBBF24;fontColor=#FBBF24;fontSize=14;fontStyle=1;startSize=32;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1145" width="1820" height="240" as="geometry" />
+        </mxCell>
+        <mxCell id="trans_gate" value="&lt;b&gt;Command Write Gate &amp;amp; Flight Journal (&lt;code&gt;write_gate.rs&lt;/code&gt;, &lt;code&gt;journal.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; &lt;code&gt;WriteGateMode&lt;/code&gt;: &lt;code&gt;ReadOnly&lt;/code&gt;, &lt;code&gt;SafeOperate&lt;/code&gt;, &lt;code&gt;AdjustmentUnlocked&lt;/code&gt;&lt;br&gt;&amp;bull; Positive allowlist parser for SCPI/HPL &amp;amp; Datron R2D2 tokens (blocks NVM writes)&lt;br&gt;&amp;bull; &lt;code&gt;MessageSession&lt;/code&gt; trait: &lt;code&gt;u32::MAX&lt;/code&gt; ms timeouts, &lt;code&gt;read_stb()&lt;/code&gt;, &lt;code&gt;device_clear()&lt;/code&gt;&lt;br&gt;&amp;bull; Microsecond &lt;code&gt;.jsonl&lt;/code&gt; &amp;amp; &lt;code&gt;Pandora-*_debug_*.log&lt;/code&gt; ring buffer" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_trans">
+          <mxGeometry x="20" y="44" width="490" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="trans_vxi11" value="&lt;b&gt;VXI-11 LAN RPC (&lt;code&gt;vxi11.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Pure-Rust ONC-RPC (&lt;code&gt;gpib0,pad&lt;/code&gt;)&lt;br&gt;&amp;bull; &lt;code&gt;device_clear()&lt;/code&gt;: RPC &lt;code&gt;device_abort&lt;/code&gt;&lt;br&gt;  + IEEE-488 &lt;code&gt;SDC&lt;/code&gt; (&lt;code&gt;device_clear&lt;/code&gt;)&lt;br&gt;&amp;bull; Auto-clears on read/query timeout&lt;br&gt;&amp;bull; Out-of-band &lt;code&gt;read_stb&lt;/code&gt; &amp;amp; &lt;code&gt;device_local&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_trans">
+          <mxGeometry x="530" y="44" width="310" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="trans_prologix" value="&lt;b&gt;Prologix LAN &amp;amp; USB (&lt;code&gt;prologix*.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Shared-gateway serialized mutex&lt;br&gt;&amp;bull; Strictly enforces &lt;code&gt;++auto 0&lt;/code&gt;, &lt;code&gt;++eoi 1&lt;/code&gt;&lt;br&gt;&amp;bull; &lt;code&gt;device_clear()&lt;/code&gt;: &lt;code&gt;++addr N&lt;/code&gt;, &lt;code&gt;++clr&lt;/code&gt;,&lt;br&gt;  &lt;code&gt;++ifc&lt;/code&gt; + stale socket drain&lt;br&gt;&amp;bull; Hardware &lt;code&gt;++spoll&lt;/code&gt; &amp;amp; &lt;code&gt;++loc&lt;/code&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_trans">
+          <mxGeometry x="860" y="44" width="310" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="trans_visa" value="&lt;b&gt;Host VISA Dynamic Loader (&lt;code&gt;visa.rs&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Runtime &lt;code&gt;dlopen&lt;/code&gt; (&lt;code&gt;visa64.dll&lt;/code&gt; /&lt;br&gt;  &lt;code&gt;VISA.framework&lt;/code&gt; / &lt;code&gt;libvisa.so&lt;/code&gt;)&lt;br&gt;&amp;bull; Zero install required if unused&lt;br&gt;&amp;bull; &lt;code&gt;viClear()&lt;/code&gt; + auto-clear on timeout&lt;br&gt;&amp;bull; &lt;code&gt;viReadSTB()&lt;/code&gt; &amp;amp; &lt;code&gt;GTL&lt;/code&gt; local release" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_trans">
+          <mxGeometry x="1190" y="44" width="300" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="trans_sim" value="&lt;b&gt;Virtual Bench (&lt;code&gt;sim/&lt;/code&gt;)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; &lt;code&gt;Sim5720A&lt;/code&gt; (FIFO faults, 5725A)&lt;br&gt;&amp;bull; &lt;code&gt;Sim4808&lt;/code&gt; (R2D2, BCD limits)&lt;br&gt;&amp;bull; &lt;code&gt;Sim3458A&lt;/code&gt; (U180, 253 CAL?)&lt;br&gt;&amp;bull; &lt;code&gt;Sim5790A&lt;/code&gt; (13 ranges, DFILT)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2C2418;strokeColor=#FBBF24;fontColor=#E2E8F0;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_trans">
+          <mxGeometry x="1510" y="44" width="290" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="lane_hw" value="5. Physical Bench Hardware  (IEEE-488 GPIB Gateways, PCIe/USB Interfaces &amp;amp; LAN Sensors)" style="swimlane;whiteSpace=wrap;html=1;fillColor=#221619;strokeColor=#F87171;fontColor=#F87171;fontSize=14;fontStyle=1;startSize=32;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1425" width="2320" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="hw_57xx" value="&lt;b&gt;Fluke 5700A / 5720A / 5730A + 5725A&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Multifunction Calibrator + Amplifier&lt;br&gt;&amp;bull; Pentahose / Hexahose / Direct Posts&lt;br&gt;&amp;bull; Rear CAL Switch &amp;amp; &lt;code&gt;STBY&lt;/code&gt; Relay" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2E1A1E;strokeColor=#F87171;fontColor=#FEE2E2;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_hw">
+          <mxGeometry x="20" y="48" width="420" height="155" as="geometry" />
+        </mxCell>
+        <mxCell id="hw_datron" value="&lt;b&gt;Datron / Wavetek 4708 / 4808&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Autocal Multifunction Standard&lt;br&gt;&amp;bull; &lt;code&gt;RS1&lt;/code&gt; / &lt;code&gt;RS2&lt;/code&gt; (1kV) / &lt;code&gt;RS3&lt;/code&gt; (I+/I-)&lt;br&gt;&amp;bull; Non-SCPI R2D2 IEEE-488 Bus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2E1A1E;strokeColor=#F87171;fontColor=#FEE2E2;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_hw">
+          <mxGeometry x="465" y="48" width="420" height="155" as="geometry" />
+        </mxCell>
+        <mxCell id="hw_3458a" value="&lt;b&gt;HP / Agilent / Keysight 3458A (&amp;times;1..8)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; 8.5-Digit Reference Multimeter(s)&lt;br&gt;&amp;bull; Std / Opt 002 / HFL Reference Specs&lt;br&gt;&amp;bull; Parallel &lt;code&gt;ACAL&lt;/code&gt; &amp;amp; &lt;code&gt;U180&lt;/code&gt; Monitoring" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2E1A1E;strokeColor=#F87171;fontColor=#FEE2E2;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_hw">
+          <mxGeometry x="910" y="48" width="440" height="155" as="geometry" />
+        </mxCell>
+        <mxCell id="hw_5790a" value="&lt;b&gt;Fluke 5790A + A40B Shunts&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; AC Measurement / Transfer Standard&lt;br&gt;&amp;bull; Thermal Sensor Protection:&lt;br&gt;  &lt;b&gt;Always parked at &lt;code&gt;RANGE 1000&lt;/code&gt; on stop!&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#3B1219;strokeColor=#EF4444;strokeWidth=2;fontColor=#FECACA;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_hw">
+          <mxGeometry x="1375" y="48" width="460" height="155" as="geometry" />
+        </mxCell>
+        <mxCell id="hw_thp" value="&lt;b&gt;Lab THP Sensor (TCP :10001)&lt;/b&gt;&lt;hr size='1'/&gt;&amp;bull; Temperature (&amp;deg;C), Humidity (%RH),&lt;br&gt;  Barometric Pressure (hPa)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2E1A1E;strokeColor=#F87171;fontColor=#FEE2E2;fontSize=11;align=left;verticalAlign=top;spacing=6;" vertex="1" parent="lane_hw">
+          <mxGeometry x="1860" y="48" width="435" height="155" as="geometry" />
+        </mxCell>
+        <mxCell id="e_bins_app" value="Init Skin &amp;amp; CLI Flags" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_bins" target="gui_app">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_conn_engine" value="UiCommand::Connect / ScanGpib (2s)&#10;BenchConfig + u32 Timeout" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_conn" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_seq_engine" value="UiCommand::RunVerification&#10;5790A HIRES/DFILT/PreRun + Soak" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_seq" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_seq_pps" value="Import / Export .pps" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_seq" target="core_pps">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ext_pps" value="Load / Save Spell File" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="ext_pps" target="core_pps">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_pps_specs" value="Validated Vec&amp;lt;TestPoint&amp;gt;" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_pps" target="core_specs">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_specs_engine" value="Ordered TestPoints + Spec Limits" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_specs" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hdr_safety" value="EMERGENCY STANDBY (AtomicBool)&#10;Abort / Release to Local" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_header" target="core_safety_park">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_log_clear" value="UiCommand::ClearInterfaces" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_log" target="core_safety_park">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_safety" value="Any Stop / Abort / Sync Fault / Timeout" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="core_safety_park">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_safety_5790" value="park_safe_1000v()&#10;INPUT1/2 RANGE 1000" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_safety_park" target="inst_5790a">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_safety_5700" value="STBY / O0=" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_safety_park" target="inst_5700">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_safety_clear" value="device_clear()&#10;(SDC / ++clr / viClear)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF4444;strokeWidth=3;fontColor=#FCA5A5;fontSize=10;fontStyle=1;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_safety_park" target="trans_vxi11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_app" value="EngineEvent Stream&#10;(States, LiveSample, Gates, Toasts)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="gui_app">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_app_hdr" value="Verified Cal / 3458A / 5790A Telemetry" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_app" target="gui_header">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_math_plots" value="GUM + MC PDF, Burst Stats, Linearity &amp;amp; Flatness" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_math" target="gui_results_plots">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_math" value="Raw Samples + Ambient THP" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="core_math">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_math_suncal" value=".yaml Model" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_math" target="ext_suncal">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_vault_files" value="PDF Certs, Vault JSON, CSV/DSV" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_vault_report" target="ext_files">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_vault_svc" value="Diagnostics, CalCheck Bars &amp;amp; Dry-Run" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_vault_report" target="gui_service_cal72">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_web_ext" value="REST JSON + SSE State" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="gui_web_svc" target="ext_web">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mcp_core" value="JSON-RPC 2.0 Tool Calls" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="ext_mcp" target="core_vault_report">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_5700" value="Source Amplitude / Range / Guard" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="inst_5700">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_5700_eng" value="Verified FUNC?/OUT? &amp;amp; SPOLL" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_5700" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_datron" value="R2D2 F/R/M/S/O Tokens" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="inst_datron">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_3458" value="Function / Range / NPLC / OCOMP" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="inst_3458a">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_3458_eng" value="8.5d Readings, TEMP?, CAL? 1..253" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_3458a" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eng_5790" value="ACV/ACI Range, HIRES, DFILT, PreRun" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="core_engine" target="inst_5790a">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_5790_eng" value="MEAS? AC Transfer + 5790A Status/ERR?" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_5790a" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_thp_eng" value="Ambient C / %RH / hPa" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_thp" target="core_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_5700_gate" value="SCPI Commands" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_5700" target="trans_gate">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_datron_gate" value="R2D2 Commands" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_datron" target="trans_gate">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_3458_vxi" value="HPL Queries" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_3458a" target="trans_vxi11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_5790_pro" value="5790A Queries" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FBBF24;strokeWidth=2;dashed=1;dashPattern=6 4;fontColor=#FDE68A;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_5790a" target="trans_prologix">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_journal_log" value="BusLogEntry Stream" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="trans_gate" target="gui_log">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_vxi_hw57" value="VXI-11 LAN GPIB" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="trans_vxi11" target="hw_57xx">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_vxi_hw34" value="VXI-11 LAN GPIB" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="trans_vxi11" target="hw_3458a">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_pro_hwdat" value="Prologix ++auto 0" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="trans_prologix" target="hw_datron">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_visa_hw5790" value="VISA / VXI-11 / Prologix" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="trans_visa" target="hw_5790a">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_thp_hw" value="TCP :10001 READ?3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#38BDF8;strokeWidth=2;fontColor=#BAE6FD;fontSize=10;labelBackgroundColor=#121417;" edge="1" parent="1" source="inst_thp" target="hw_thp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

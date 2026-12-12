@@ -625,61 +625,66 @@ impl ServiceFunctionsPanel {
                 .filter(|r| r.shift_ppm_or_val.is_finite() && r.shift_ppm_or_val.abs() <= 100_000.0)
                 .collect();
 
-            let mut timestamps: Vec<String> = Vec::new();
-            for r in &valid_hist {
-                if !timestamps.contains(&r.captured_at_utc) {
-                    timestamps.push(r.captured_at_utc.clone());
-                }
-            }
-            let multi_run = timestamps.len() >= 2;
+            let mut y_lo = -100.0_f64;
+            let mut y_hi = 100.0_f64;
+            let mut bar_items: Vec<(String, f64, f64, f64)> = Vec::new();
 
-            let mut y_lo = 0.0_f64;
-            let mut y_hi = 0.0_f64;
-            let mut x_max = 8.0_f64;
-            let mut by_const: BTreeMap<String, Vec<[f64; 2]>> = BTreeMap::new();
-            let mut single_bars: Vec<Bar> = Vec::new();
-
-            if multi_run {
-                x_max = (timestamps.len() as f64) + 1.0;
+            if !valid_hist.is_empty() {
+                let mut grouped: BTreeMap<String, Vec<f64>> = BTreeMap::new();
                 for r in &valid_hist {
                     if !filt.is_empty() && !r.constant_or_range.to_ascii_uppercase().contains(&filt)
                     {
                         continue;
                     }
-                    if let Some(ti) = timestamps.iter().position(|t| t == &r.captured_at_utc) {
-                        y_lo = y_lo.min(r.shift_ppm_or_val);
-                        y_hi = y_hi.max(r.shift_ppm_or_val);
-                        by_const
-                            .entry(r.constant_or_range.clone())
-                            .or_default()
-                            .push([(ti + 1) as f64, r.shift_ppm_or_val]);
+                    grouped
+                        .entry(r.constant_or_range.clone())
+                        .or_default()
+                        .push(r.shift_ppm_or_val);
+                }
+                for (name, vals) in grouped {
+                    if vals.is_empty() {
+                        continue;
                     }
+                    let latest = *vals.last().unwrap_or(&0.0);
+                    let v_min = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                    let v_max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    y_lo = y_lo.min(v_min);
+                    y_hi = y_hi.max(v_max);
+                    bar_items.push((name, latest, v_min, v_max));
                 }
             } else if let Some(ref cc) = self.last_calcheck {
-                for (i, s) in cc
-                    .shifts
-                    .iter()
-                    .filter(|s| {
-                        s.shift_ppm_or_val.is_finite()
-                            && s.shift_ppm_or_val.abs() <= 100_000.0
-                            && (filt.is_empty()
-                                || s.constant_or_range.to_ascii_uppercase().contains(&filt))
-                    })
-                    .enumerate()
-                {
-                    y_lo = y_lo.min(s.shift_ppm_or_val);
-                    y_hi = y_hi.max(s.shift_ppm_or_val);
-                    single_bars.push(
-                        Bar::new((i + 1) as f64, s.shift_ppm_or_val)
-                            .width(0.62)
-                            .name(&s.constant_or_range)
-                            .fill(pal.accent),
-                    );
+                for s in cc.shifts.iter().filter(|s| {
+                    s.shift_ppm_or_val.is_finite()
+                        && s.shift_ppm_or_val.abs() <= 100_000.0
+                        && (filt.is_empty()
+                            || s.constant_or_range.to_ascii_uppercase().contains(&filt))
+                }) {
+                    let v = s.shift_ppm_or_val;
+                    y_lo = y_lo.min(v);
+                    y_hi = y_hi.max(v);
+                    bar_items.push((s.constant_or_range.clone(), v, v, v));
                 }
-                x_max = (single_bars.len().max(4) as f64) + 1.0;
             }
+
+            let mut single_bars: Vec<Bar> = Vec::with_capacity(bar_items.len());
+            let mut span_segments: Vec<([f64; 2], [f64; 2])> = Vec::new();
+            for (i, (name, latest, v_min, v_max)) in bar_items.iter().enumerate() {
+                let x = (i + 1) as f64;
+                let col = if latest.abs() >= 100.0 {
+                    pal.bad
+                } else if latest.abs() >= 75.0 {
+                    pal.weak
+                } else {
+                    pal.accent
+                };
+                single_bars.push(Bar::new(x, *latest).width(0.62).name(name).fill(col));
+                if (*v_max - *v_min).abs() > 1e-9 {
+                    span_segments.push(([x, *v_min], [x, *v_max]));
+                }
+            }
+            let x_max = (single_bars.len().max(4) as f64) + 1.0;
             let y_span = (y_hi - y_lo).abs();
-            let y_pad = (y_span * 0.16).max(1.0);
+            let y_pad = (y_span * 0.14).max(12.0);
             let static_y_bounds = (y_lo - y_pad, y_hi + y_pad);
             let mut filter_hash = 0u64;
             for b in filt.bytes() {
@@ -687,14 +692,26 @@ impl ServiceFunctionsPanel {
             }
             let calcheck_nonce =
                 ((valid_hist.len() as u64) << 16) ^ ((single_bars.len() as u64) << 4) ^ filter_hash;
+            let bar_labels: Vec<String> = bar_items.iter().map(|(n, _, _, _)| n.clone()).collect();
 
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                 crate::theme::interactive_plot("service_calcheck_drift_plot", calcheck_nonce)
-                    .height(210.0)
+                    .height(220.0)
                     .legend(Legend::default())
                     .auto_bounds([false, false])
-                    .x_axis_label("CalCheck Run / Constant Index")
-                    .y_axis_label("Shift (ppm / % Spec)")
+                    .x_axis_label("Constant / Range")
+                    .y_axis_label("Shift (% Spec / ppm)")
+                    .x_axis_formatter(move |mark, _range| {
+                        let idx = mark.value.round() as isize - 1;
+                        if (mark.value - mark.value.round()).abs() < 0.05
+                            && idx >= 0
+                            && (idx as usize) < bar_labels.len()
+                        {
+                            bar_labels[idx as usize].clone()
+                        } else {
+                            String::new()
+                        }
+                    })
                     .show(ui, |plot_ui| {
                         crate::theme::apply_time_plot_zoom_and_bounds(
                             plot_ui,
@@ -710,13 +727,43 @@ impl ServiceFunctionsPanel {
                                 .color(pal.border_strong)
                                 .style(LineStyle::Dashed { length: 5.0 }),
                         );
-                        if multi_run {
-                            for (name, pts) in by_const.into_iter().take(16) {
-                                plot_ui.line(Line::new(pts.clone()).name(&name).width(2.0_f32));
-                                plot_ui.points(Points::new(pts).name(name).radius(4.2_f32));
-                            }
-                        } else if !single_bars.is_empty() {
+                        plot_ui.hline(
+                            HLine::new(100.0)
+                                .name("+100% Spec Limit")
+                                .color(pal.bad)
+                                .width(1.6_f32)
+                                .style(LineStyle::Dashed { length: 6.0 }),
+                        );
+                        plot_ui.hline(
+                            HLine::new(-100.0)
+                                .name("-100% Spec Limit")
+                                .color(pal.bad)
+                                .width(1.6_f32)
+                                .style(LineStyle::Dashed { length: 6.0 }),
+                        );
+                        if !single_bars.is_empty() {
                             plot_ui.bar_chart(BarChart::new(single_bars).name("CAL_CHK Shift"));
+                        }
+                        for (idx_s, (lo_pt, hi_pt)) in span_segments.into_iter().enumerate() {
+                            let x = lo_pt[0];
+                            let cap_w = 0.18_f64;
+                            let mut line = Line::new(vec![lo_pt, hi_pt])
+                                .color(pal.text_primary)
+                                .width(1.8_f32);
+                            if idx_s == 0 {
+                                line = line.name("Min/Max History Span");
+                            }
+                            plot_ui.line(line);
+                            plot_ui.line(
+                                Line::new(vec![[x - cap_w, lo_pt[1]], [x + cap_w, lo_pt[1]]])
+                                    .color(pal.text_primary)
+                                    .width(1.6_f32),
+                            );
+                            plot_ui.line(
+                                Line::new(vec![[x - cap_w, hi_pt[1]], [x + cap_w, hi_pt[1]]])
+                                    .color(pal.text_primary)
+                                    .width(1.6_f32),
+                            );
                         }
                     });
             });

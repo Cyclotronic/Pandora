@@ -437,6 +437,7 @@ pub struct Sim5720AState {
     diag_steps_queue: VecDeque<(u16, String)>,
     diag_current_step_idx: usize,
     diag_halted_step: Option<String>,
+    diag_opc_armed: bool,
 
     rng: SimRng,
     tx_queue: VecDeque<SimReply>,
@@ -584,6 +585,7 @@ impl Sim5720AState {
             diag_steps_queue: VecDeque::new(),
             diag_current_step_idx: 0,
             diag_halted_step: None,
+            diag_opc_armed: false,
             rng,
             tx_queue: VecDeque::new(),
         }
@@ -598,7 +600,36 @@ impl Sim5720AState {
         self.esr |= 0x08; // Device Dependent Error bit
     }
 
-    pub fn stb_byte(&self) -> u8 {
+    pub fn stb_byte(&mut self) -> u8 {
+        if !self.diag_steps_queue.is_empty() && self.diag_halted_step.is_none() {
+            if let Some((_gross, sub)) = self.diag_steps_queue.pop_front() {
+                let step_idx = self.diag_current_step_idx;
+                self.diag_current_step_idx += 1;
+                if let Some((inj_idx, fault_code)) = self.diag_inject_fault_at_step {
+                    if inj_idx == step_idx {
+                        self.push_fault(fault_code);
+                        match self.diagflt_mode.as_str() {
+                            "HALT" => {
+                                self.diag_halted_step = Some(sub);
+                            }
+                            "ABORT" => {
+                                self.diag_steps_queue.clear();
+                                self.diag_opc_armed = false;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if self.diag_steps_queue.is_empty()
+            && self.diag_halted_step.is_none()
+            && self.diag_opc_armed
+        {
+            self.esr |= 0x01;
+            self.diag_opc_armed = false;
+        }
+
         let mut stb = 0;
         if !self.faults.is_empty() {
             stb |= 0x08;
@@ -838,7 +869,11 @@ impl Sim5720AState {
             }
             "*WAI" => {}
             "*OPC" => {
-                self.esr |= 0x01;
+                if !self.diag_steps_queue.is_empty() || self.diag_halted_step.is_some() {
+                    self.diag_opc_armed = true;
+                } else {
+                    self.esr |= 0x01;
+                }
             }
             "*CLS" => {
                 self.faults.clear();
@@ -856,6 +891,7 @@ impl Sim5720AState {
                 self.diag_steps_queue.clear();
                 self.diag_current_step_idx = 0;
                 self.diag_halted_step = None;
+                self.diag_opc_armed = false;
                 self.value = 0.0;
                 self.unit = "V".to_string();
                 self.freq_hz = 0.0;
@@ -922,6 +958,13 @@ impl Sim5720AState {
                     } else {
                         self.tx_queue
                             .push_back(SimReply::Message(format!("{gross},\"{sub}\"")));
+                    }
+                    if self.diag_steps_queue.is_empty()
+                        && self.diag_halted_step.is_none()
+                        && self.diag_opc_armed
+                    {
+                        self.esr |= 0x01;
+                        self.diag_opc_armed = false;
                     }
                 } else {
                     let desc = match self.active_function() {
@@ -997,6 +1040,7 @@ impl Sim5720AState {
                         self.operate = false;
                         self.diag_steps_queue.clear();
                         self.diag_halted_step = None;
+                        self.diag_opc_armed = false;
                     }
                     _ => {
                         self.push_fault(2203);
@@ -4620,10 +4664,12 @@ pub struct Sim5790AState {
     pub extguard: bool,
     pub guard_needs_off_on_refresh: bool,
     pub dfilt: String,
+    pub dfilt_restart: String,
     pub hires: bool,
     pub extrig: bool,
     pub ref_val: Option<f64>,
     pub dunit: String,
+    pub errors: VecDeque<(u16, String)>,
     pub(crate) tx_queue: VecDeque<SimReply>,
 }
 
@@ -4643,11 +4689,19 @@ impl Sim5790AState {
             extguard: false,
             guard_needs_off_on_refresh: false,
             dfilt: "MEDIUM".to_string(),
+            dfilt_restart: "MEDIUM".to_string(),
             hires: false,
             extrig: false,
             ref_val: None,
             dunit: "PPM".to_string(),
+            errors: VecDeque::new(),
             tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn push_error(&mut self, code: u16, msg: impl Into<String>) {
+        if self.errors.len() < 16 {
+            self.errors.push_back((code, msg.into()));
         }
     }
 
@@ -4675,9 +4729,15 @@ impl Sim5790AState {
                     .tx_queue
                     .push_back(SimReply::Message("WBND".to_string())),
                 "ISR?" => self.tx_queue.push_back(SimReply::Message("2".to_string())),
-                "ERR?" => self
-                    .tx_queue
-                    .push_back(SimReply::Message("0,\"No Error\"".to_string())),
+                "ERR?" => {
+                    if let Some((code, msg)) = self.errors.pop_front() {
+                        self.tx_queue
+                            .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
+                    } else {
+                        self.tx_queue
+                            .push_back(SimReply::Message("0,\"No Error\"".to_string()));
+                    }
+                }
                 "FAULT?" => self.tx_queue.push_back(SimReply::Message("0".to_string())),
                 "EXPLAIN?" => self
                     .tx_queue
@@ -4764,13 +4824,30 @@ impl Sim5790AState {
                     if self.extguard { "ON" } else { "OFF" }.to_string(),
                 )),
                 "DFILT" => {
-                    if tokens.len() > 1 {
-                        self.dfilt = tokens[1].to_string();
+                    if let Some(&mode) = tokens.get(1) {
+                        if matches!(mode, "OFF" | "FAST" | "MEDIUM" | "SLOW") {
+                            self.dfilt = mode.to_string();
+                        } else {
+                            self.push_error(1203, "Invalid DFILT Mode");
+                        }
+                    } else {
+                        self.push_error(1201, "Invalid Number Of Parameters");
+                    }
+                    if let Some(&restart) = tokens.get(2) {
+                        if matches!(restart, "FINE" | "MEDIUM" | "COARSE") {
+                            self.dfilt_restart = restart.to_string();
+                        } else {
+                            self.push_error(1203, "Invalid DFILT Restart Threshold");
+                        }
+                    }
+                    if tokens.len() > 3 {
+                        self.push_error(1201, "Invalid Number Of Parameters");
                     }
                 }
-                "DFILT?" => self
-                    .tx_queue
-                    .push_back(SimReply::Message(self.dfilt.clone())),
+                "DFILT?" => self.tx_queue.push_back(SimReply::Message(format!(
+                    "{},{}",
+                    self.dfilt, self.dfilt_restart
+                ))),
                 "HIRES" => {
                     if tokens.len() > 1 {
                         self.hires = tokens[1] == "ON" || tokens[1] == "1";
@@ -4869,7 +4946,20 @@ impl Sim5790AState {
                     self.tx_queue
                         .push_back(SimReply::Message(format!("{d:+.6E},{0}", self.dunit)));
                 }
-                "*CLS" | "*WAI" | "*RST" => {}
+                "*CLS" | "*WAI" => {}
+                "*RST" => {
+                    self.input = "INPUT2".to_string();
+                    self.range_val = 1000.0;
+                    self.locked = false;
+                    self.extguard = false;
+                    self.guard_needs_off_on_refresh = false;
+                    self.dfilt = "MEDIUM".to_string();
+                    self.dfilt_restart = "MEDIUM".to_string();
+                    self.hires = false;
+                    self.extrig = false;
+                    self.ref_val = None;
+                    self.errors.clear();
+                }
                 _ => {}
             }
         }

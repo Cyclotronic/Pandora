@@ -342,7 +342,7 @@ impl Cal72MonitorPanel {
                 ui.label(RichText::new("I/O Timeout:").strong());
                 ui.add(
                     egui::DragValue::new(&mut app.cal72_io_timeout_secs)
-                        .range(2..=120)
+                        .range(2..=4_294_967)
                         .suffix(" s"),
                 );
                 Self::draw_help_badge(

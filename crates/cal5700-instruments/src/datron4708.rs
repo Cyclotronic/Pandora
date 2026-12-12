@@ -794,6 +794,10 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         }
     }
 
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout.max(Duration::from_secs(2));
+    }
+
     pub fn session_mut(&mut self) -> &mut S {
         self.session
     }
@@ -863,8 +867,10 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     /// scientific + legend, SRQ off) and queries `V3=` (firmware part/issue), `V2=` (status word),
     /// and `X8=` (16-char cal stamp). Never sends `*IDN?` or chained R2D2 writes!
     pub fn identify(&mut self) -> Result<DatronIdentity, DatronError> {
-        if self.session.is_desync_suspected() {
-            self.session.clear()?;
+        let is_sim = self.is_simulated();
+        let _ = self.session.clear();
+        if !is_sim {
+            std::thread::sleep(Duration::from_millis(30));
         }
         let stb = self.init_framing_single_tokens()?;
 
@@ -1694,20 +1700,26 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         &mut self,
     ) -> Result<(i32, Vec<(u16, String)>), DatronError> {
         let _ = self.write_single_r2d2("O0=");
+        let pre_stb = self.serial_poll().ok();
         let id = self.identify()?;
         let _ = self.standby()?;
 
         let mut status_code: i32 = 0;
         let mut findings: Vec<(u16, String)> = Vec::new();
 
-        if id.stb.error_mode {
-            let code = u16::from(id.stb.error_code.unwrap_or(1));
+        let connect_err_stb = pre_stb.filter(|s| s.error_mode).or(if id.stb.error_mode {
+            Some(id.stb)
+        } else {
+            None
+        });
+        if let Some(err_stb) = connect_err_stb {
+            let code = u16::from(err_stb.error_code.unwrap_or(1));
             status_code = 1;
             findings.push((
                 code,
                 format!(
                     "Active Datron STB error/fail code on connect (STB=0x{:02X}, code={code})",
-                    id.stb.raw
+                    err_stb.raw
                 ),
             ));
         }

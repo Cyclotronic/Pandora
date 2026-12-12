@@ -54,6 +54,8 @@ pub struct SavedWorkflowPreset {
     pub operation_mode: OperationMode,
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u64,
+    #[serde(default)]
+    pub io_timeout_ms: Option<u32>,
     pub phase_preflight: bool,
     pub phase_zero: bool,
     pub phase_ext_artifact: bool,
@@ -79,6 +81,12 @@ pub struct SavedWorkflowPreset {
     pub meter_5790a_ext_guard: bool,
     #[serde(default)]
     pub meter_5790a_hires: bool,
+    #[serde(default)]
+    pub meter_5790a_dfilt_mode: cal5700_core::Meter5790ADfiltMode,
+    #[serde(default)]
+    pub meter_5790a_dfilt_restart: cal5700_core::Meter5790ADfiltRestart,
+    #[serde(default)]
+    pub pre_run_5790a_cmds: String,
     pub perform_adjustment: bool,
     pub nplc: f64,
     pub readings_per_point: usize,
@@ -132,9 +140,17 @@ pub struct LastSessionSnapshot {
     #[serde(default)]
     pub meter_5790a_hires: bool,
     #[serde(default)]
+    pub meter_5790a_dfilt_mode: cal5700_core::Meter5790ADfiltMode,
+    #[serde(default)]
+    pub meter_5790a_dfilt_restart: cal5700_core::Meter5790ADfiltRestart,
+    #[serde(default)]
+    pub pre_run_5790a_cmds: String,
+    #[serde(default)]
     pub operation_mode: OperationMode,
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u64,
+    #[serde(default)]
+    pub io_timeout_ms: Option<u32>,
     #[serde(default)]
     pub extended_standards: ExtendedStandardsConfig,
     #[serde(default)]
@@ -598,6 +614,7 @@ mod tests {
             name: "Daily DCV Check".into(),
             operation_mode: OperationMode::BasicCalibration,
             io_timeout_secs: 12,
+            io_timeout_ms: None,
             phase_preflight: true,
             phase_zero: false,
             phase_ext_artifact: false,
@@ -616,6 +633,9 @@ mod tests {
             meter_5790a_input: Meter5790AInputChoice::Input2,
             meter_5790a_ext_guard: false,
             meter_5790a_hires: false,
+            meter_5790a_dfilt_mode: cal5700_core::Meter5790ADfiltMode::Auto,
+            meter_5790a_dfilt_restart: cal5700_core::Meter5790ADfiltRestart::Auto,
+            pre_run_5790a_cmds: String::new(),
             perform_adjustment: false,
             nplc: 100.0,
             readings_per_point: 32,

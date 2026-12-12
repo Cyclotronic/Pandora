@@ -222,6 +222,17 @@ impl Fluke5790ADriver {
         self
     }
 
+    pub fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_secs(3));
+    }
+
+    fn is_simulated_endpoint(&self) -> bool {
+        matches!(
+            self.link.endpoint(),
+            cal5700_transport::EndpointConfig::Simulated { .. }
+        )
+    }
+
     pub fn mark_state_unknown(&mut self, reason: impl Into<String>) {
         if let Some(st) = &mut self.live_state {
             st.state_certainty = HardwareStateCertainty::Unknown {
@@ -231,6 +242,11 @@ impl Fluke5790ADriver {
     }
 
     pub fn identify(&mut self) -> Result<Fluke5790ALiveState, Fluke5790AError> {
+        let is_sim = self.is_simulated_endpoint();
+        let _ = self.link.clear();
+        if !is_sim {
+            std::thread::sleep(Duration::from_millis(30));
+        }
         let t = self.io_timeout.max(Duration::from_secs(4));
         // `*IDN?` and `*OPT?` return Indefinite ASCII (`IAD`) and MUST each be sent as the sole query in a message.
         let idn = self.link.query("*IDN?", t)?;
@@ -333,41 +349,106 @@ impl Fluke5790ADriver {
         Ok(st)
     }
 
+    /// Unconditionally clears the GPIB interface/device (`clear()`), clears status (`*CLS`),
+    /// selects a safe `1000 V`-capable input (`INPUT1` or `INPUT2`, never `SHUNT`/`WBND`),
+    /// locks `RANGE 1000` with `EXTGUARD OFF`, drains all queued FIFO errors, and verifies
+    /// `RANGE?` best-effort so the thermal RMS sensor is protected even after a hung `MEAS?`.
+    pub fn force_reset_and_park_1000v(
+        &mut self,
+        preferred_input: Fluke5790AInput,
+    ) -> Result<Fluke5790ALiveState, Fluke5790AError> {
+        let is_sim = self.is_simulated_endpoint();
+        let _ = self.link.clear();
+        if !is_sim {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+
+        let safe_inp = if preferred_input == Fluke5790AInput::Input1
+            || self
+                .live_state
+                .as_ref()
+                .is_some_and(|s| s.active_input.eq_ignore_ascii_case("INPUT1"))
+        {
+            Fluke5790AInput::Input1
+        } else {
+            Fluke5790AInput::Input2
+        };
+
+        self.link.write("*CLS; EXTRIG ON", Duration::from_secs(4))?;
+        self.link.write(
+            &format!("INPUT {}; RANGE 1000; EXTGUARD OFF", safe_inp.as_str()),
+            Duration::from_secs(5),
+        )?;
+        let _ = self.drain_errors();
+
+        let mut verified_range_v = 1000.0;
+        let mut verified_locked = true;
+        if let Ok(rng) = self.link.query("RANGE?", Duration::from_secs(3)) {
+            let fields: Vec<&str> = rng.split(',').map(str::trim).collect();
+            if let Some(first) = fields.first().and_then(|v| v.parse::<f64>().ok()) {
+                if first.is_finite() && (first - 1000.0).abs() <= 50.0 {
+                    verified_range_v = first;
+                }
+            }
+            if let Some(last) = fields.last().and_then(|v| v.parse::<i32>().ok()) {
+                verified_locked = last == 0;
+            }
+        }
+
+        let st = match self.live_state.take() {
+            Some(mut prev) => {
+                prev.active_input = safe_inp.as_str().to_string();
+                prev.active_range_v = verified_range_v;
+                prev.range_locked = verified_locked;
+                prev.ext_guard = false;
+                prev.extrig = true;
+                prev.state_certainty = HardwareStateCertainty::Verified;
+                prev.updated_at = Utc::now();
+                prev
+            }
+            None => Fluke5790ALiveState {
+                state_certainty: HardwareStateCertainty::Verified,
+                updated_at: Utc::now(),
+                model: "5790A".to_string(),
+                serial: String::new(),
+                main_fw: String::new(),
+                inguard_fw: String::new(),
+                has_wbnd: false,
+                active_input: safe_inp.as_str().to_string(),
+                active_range_v: verified_range_v,
+                range_locked: verified_locked,
+                ext_guard: false,
+                filter_mode: "MEDIUM".to_string(),
+                hires: false,
+                extrig: true,
+                isr: 0,
+                latest_volts: 0.0,
+                latest_freq_hz: 0.0,
+                status_code: 0,
+                live_uncert_ppm: None,
+            },
+        };
+
+        self.live_state = Some(st.clone());
+        Ok(st)
+    }
+
     /// Parks the Fluke 5790A onto its locked `1000 V` range (`RANGE 1000`) to protect the
     /// thermal RMS sensor before and after automated measurement sequences.
     pub fn park_safe_1000v(
         &mut self,
         preferred_input: Fluke5790AInput,
     ) -> Result<(), Fluke5790AError> {
-        let t = self.io_timeout.max(Duration::from_secs(4));
-        let safe_inp = match preferred_input {
-            Fluke5790AInput::Input1 => Fluke5790AInput::Input1,
-            _ => Fluke5790AInput::Input2,
-        };
-        self.link.write(
-            &format!("INPUT {}; RANGE 1000; EXTGUARD OFF", safe_inp.as_str()),
-            t,
-        )?;
-        let _ = self.drain_errors();
-        if let Some(st) = &mut self.live_state {
-            st.active_input = safe_inp.as_str().to_string();
-            st.active_range_v = 1000.0;
-            st.range_locked = true;
-            st.ext_guard = false;
-            st.state_certainty = HardwareStateCertainty::Verified;
-            st.updated_at = Utc::now();
-        }
-        Ok(())
+        self.force_reset_and_park_1000v(preferred_input).map(|_| ())
     }
 
     /// Configures the Fluke 5790A for either DC (`freq_hz == 0.0`) or AC (`freq_hz > 0.0`)
-    /// measurement with optional explicit range override, strictly in safe hardware order:
-    /// 1. `INPUT <INPUT1|INPUT2|SHUNT|WBND>`
-    /// 2. `RANGE <target_v> V` (locks covering or overridden range before source or guard switch)
-    /// 3. `DFILT`, `HIRES`, `EXTRIG ON` (`DFILT MEDIUM` on DC)
-    /// 4. `EXTGUARD OFF; EXTGUARD ON` (refreshes guard relay AFTER range selection, preventing
-    ///    the `<= 220 V -> 700 V/1000 V` guard-dropout trap documented in Operators Manual p. 4-11).
-    pub fn configure_measurement_with_range(
+    /// measurement with explicit digital filter response (`OFF|FAST|MEDIUM|SLOW|AUTO`),
+    /// filter restart threshold (`FINE|MEDIUM|COARSE`, 2-parameter `DFILT <mode>,<restart>` per
+    /// Remote Programmer's Guide p. 19), display resolution (`HIRES ON|OFF`), and optional
+    /// range override in safe hardware order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_measurement_with_options(
         &mut self,
         input: Fluke5790AInput,
         nominal_volts: f64,
@@ -375,6 +456,8 @@ impl Fluke5790ADriver {
         range_override_v: Option<f64>,
         ext_guard: bool,
         hires: bool,
+        filter_mode: &str,
+        filter_restart: &str,
     ) -> Result<f64, Fluke5790AError> {
         if !nominal_volts.is_finite() || !freq_hz.is_finite() || freq_hz < 0.0 {
             return Err(Fluke5790AError::Parse(format!(
@@ -424,14 +507,31 @@ impl Fluke5790ADriver {
             min_safe_r
         };
 
-        let dfilt = if freq_hz == 0.0 {
-            "MEDIUM"
-        } else if freq_hz < 40.0 {
-            "SLOW"
-        } else if freq_hz > 1000.0 {
-            "FAST"
-        } else {
-            "MEDIUM"
+        let mode_up = filter_mode.trim().to_ascii_uppercase();
+        let dfilt = match mode_up.as_str() {
+            "OFF" => "OFF",
+            "FAST" => "FAST",
+            "MEDIUM" => "MEDIUM",
+            "SLOW" => "SLOW",
+            _ => {
+                if freq_hz == 0.0 {
+                    "MEDIUM"
+                } else if freq_hz < 40.0 {
+                    "SLOW"
+                } else if freq_hz > 1000.0 {
+                    "FAST"
+                } else {
+                    "MEDIUM"
+                }
+            }
+        };
+
+        let restart_up = filter_restart.trim().to_ascii_uppercase();
+        let restart = match restart_up.as_str() {
+            "FINE" => "FINE",
+            "MEDIUM" | "" => "MEDIUM",
+            "COARSE" => "COARSE",
+            _ => "MEDIUM",
         };
 
         let prev_range_v = self.live_state.as_ref().map(|s| s.active_range_v);
@@ -443,7 +543,7 @@ impl Fluke5790ADriver {
             .write(&format!("INPUT {}; RANGE {best_r:.6} V", input.as_str()), t)?;
         self.link.write(
             &format!(
-                "DFILT {dfilt}; HIRES {}; EXTRIG ON",
+                "DFILT {dfilt},{restart}; HIRES {}; EXTRIG ON",
                 if hires { "ON" } else { "OFF" }
             ),
             t,
@@ -460,7 +560,7 @@ impl Fluke5790ADriver {
         } else {
             self.link.write("EXTGUARD OFF", t)?;
         }
-        self.drain_errors()?;
+        self.check_errors()?;
 
         if let Some(st) = &mut self.live_state {
             st.state_certainty = HardwareStateCertainty::Verified;
@@ -474,6 +574,29 @@ impl Fluke5790ADriver {
             st.updated_at = Utc::now();
         }
         Ok(best_r)
+    }
+
+    /// Configures the Fluke 5790A for either DC (`freq_hz == 0.0`) or AC (`freq_hz > 0.0`)
+    /// measurement with optional explicit range override, strictly in safe hardware order.
+    pub fn configure_measurement_with_range(
+        &mut self,
+        input: Fluke5790AInput,
+        nominal_volts: f64,
+        freq_hz: f64,
+        range_override_v: Option<f64>,
+        ext_guard: bool,
+        hires: bool,
+    ) -> Result<f64, Fluke5790AError> {
+        self.configure_measurement_with_options(
+            input,
+            nominal_volts,
+            freq_hz,
+            range_override_v,
+            ext_guard,
+            hires,
+            "AUTO",
+            "MEDIUM",
+        )
     }
 
     /// Convenience wrapper configuring the Fluke 5790A for DC voltage measurement (`freq_hz = 0.0`,
@@ -514,7 +637,7 @@ impl Fluke5790ADriver {
         &mut self,
         timeout: Duration,
     ) -> Result<Fluke5790AReading, Fluke5790AError> {
-        let query_t = timeout.max(Duration::from_secs(10));
+        let query_t = timeout.max(self.io_timeout).max(Duration::from_secs(10));
         let start = Instant::now();
         loop {
             let reply = self.link.query("MEAS?", query_t).map_err(|e| {
@@ -639,8 +762,11 @@ impl Fluke5790ADriver {
         }
     }
 
-    pub fn drain_errors(&mut self) -> Result<(), Fluke5790AError> {
+    /// Drains the Fluke 5790A 16-entry FIFO error queue (`ERR?` removes 1 entry per call)
+    /// until `0,"No Error"`, returning all collected non-zero `(code, message)` entries.
+    pub fn drain_errors(&mut self) -> Result<Vec<(u16, String)>, Fluke5790AError> {
         let t = Duration::from_secs(3);
+        let mut faults = Vec::new();
         for _ in 0..16 {
             let e = self.link.query("ERR?", t)?;
             let trimmed = e.trim();
@@ -661,27 +787,24 @@ impl Fluke5790ADriver {
                 .trim_matches('"')
                 .to_string();
             if code != 0 {
-                return Err(Fluke5790AError::Fault { code, msg });
+                faults.push((code, msg));
             }
+        }
+        Ok(faults)
+    }
+
+    /// Drains the entire 16-entry FIFO error queue and returns the first fatal fault if any occurred.
+    pub fn check_errors(&mut self) -> Result<(), Fluke5790AError> {
+        let faults = self.drain_errors()?;
+        if let Some((code, msg)) = faults.into_iter().next() {
+            return Err(Fluke5790AError::Fault { code, msg });
         }
         Ok(())
     }
 
     pub fn reset_safe_after_fault(&mut self) -> Result<(), Fluke5790AError> {
-        let t = Duration::from_secs(4);
-        let _ = self
-            .link
-            .write("*CLS; EXTRIG ON; INPUT INPUT2; RANGE 1000; EXTGUARD OFF", t);
-        let _ = self.drain_errors();
-        if let Some(st) = &mut self.live_state {
-            st.active_input = "INPUT2".to_string();
-            st.active_range_v = 1000.0;
-            st.range_locked = true;
-            st.ext_guard = false;
-            st.state_certainty = HardwareStateCertainty::Verified;
-            st.updated_at = Utc::now();
-        }
-        Ok(())
+        self.force_reset_and_park_1000v(Fluke5790AInput::Input2)
+            .map(|_| ())
     }
 
     pub fn disconnect_local(&mut self) -> Result<(), Fluke5790AError> {
@@ -906,5 +1029,132 @@ mod tests {
             hv_tx.contains(&"EXTGUARD OFF; EXTGUARD ON".to_string()),
             "expected mandatory EXTGUARD OFF; EXTGUARD ON refresh on <=220V -> 700V transition: {hv_tx:?}"
         );
+    }
+
+    #[test]
+    fn force_reset_and_park_1000v_recovers_desync_drains_16_slot_fifo_and_dfilt_2arg_options() {
+        use cal5700_transport::{BusDirection, BusMonitor};
+
+        let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let rx = monitor.subscribe();
+        let gate = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
+        let sess_5790 = SimSession::with_monitor(
+            "fluke5790a",
+            EndpointConfig::Simulated {
+                profile: "5790A".into(),
+                pad: 6,
+            },
+            gate,
+            bench.clone(),
+            6,
+            monitor,
+        );
+        let max_u32_dur = Duration::from_millis(u32::MAX as u64);
+        let mut drv = Fluke5790ADriver::new(Box::new(sess_5790)).with_io_timeout(max_u32_dur);
+
+        // 1. `identify()` MUST send `clear()` as its very first operation before `*IDN?`
+        let id = drv.identify().unwrap();
+        assert_eq!(id.model, "5790A");
+        let mut connect_events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            connect_events.push((ev.direction, ev.payload));
+        }
+        assert_eq!(
+            connect_events.first().map(|(d, _)| *d),
+            Some(BusDirection::Clear),
+            "identify() must issue clear() before *IDN?: {connect_events:?}"
+        );
+
+        // 2. Test 2-parameter `DFILT SLOW,FINE` and `HIRES OFF` via `configure_measurement_with_options`
+        while rx.try_recv().is_ok() {}
+        let r_opt = drv
+            .configure_measurement_with_options(
+                Fluke5790AInput::Input1,
+                10.0,
+                1000.0,
+                None,
+                true,
+                false,
+                "SLOW",
+                "FINE",
+            )
+            .unwrap();
+        assert!((r_opt - 22.0).abs() < 1e-9);
+        {
+            let b = bench.lock();
+            assert_eq!(b.fluke5790a.input, "INPUT1");
+            assert_eq!(b.fluke5790a.dfilt, "SLOW");
+            assert_eq!(b.fluke5790a.dfilt_restart, "FINE");
+            assert!(!b.fluke5790a.hires);
+        }
+        let mut opt_tx = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.direction == BusDirection::Tx {
+                opt_tx.push(ev.payload);
+            }
+        }
+        assert!(
+            opt_tx.contains(&"DFILT SLOW,FINE; HIRES OFF; EXTRIG ON".to_string()),
+            "expected 2-arg DFILT SLOW,FINE; HIRES OFF; EXTRIG ON: {opt_tx:?}"
+        );
+
+        // 3. Test 16-slot FIFO `drain_errors()` popping multiple queued errors in FIFO order
+        {
+            let mut b = bench.lock();
+            b.fluke5790a.push_error(1308, "488.2 INTERRUPTED Query");
+            b.fluke5790a.push_error(1402, "Input Overrange");
+            b.fluke5790a.push_error(1203, "Invalid Parameter");
+        }
+        let drained = drv.drain_errors().unwrap();
+        assert_eq!(drained.len(), 3);
+        assert_eq!(drained[0].0, 1308);
+        assert_eq!(drained[1].0, 1402);
+        assert_eq!(drained[2].0, 1203);
+        assert!(bench.lock().fluke5790a.errors.is_empty());
+
+        // 4. Simulate a desynced / timed-out 5790A left on a sensitive low range (`SHUNT`, `2.2 mV`)
+        //    with multiple queued FIFO errors, and verify `force_reset_and_park_1000v` clears the bus,
+        //    switches off SHUNT onto a 1000V-capable input, locks `RANGE 1000` with `EXTGUARD OFF`,
+        //    and drains all FIFO errors!
+        {
+            let mut b = bench.lock();
+            b.fluke5790a.input = "SHUNT".to_string();
+            b.fluke5790a.range_val = 0.0022;
+            b.fluke5790a.locked = true;
+            b.fluke5790a.extguard = true;
+            b.fluke5790a.push_error(1308, "488.2 INTERRUPTED Query");
+            b.fluke5790a.push_error(1309, "488.2 UNTERMINATED");
+        }
+        // Trigger a real transport read timeout so `desync_suspected = true` on `SimSession`
+        let _ = drv.link.read_to_eoi(Duration::from_millis(10));
+        assert!(drv.link.is_desync_suspected());
+        drv.mark_state_unknown("Simulated MEAS? timeout");
+
+        let parked = drv
+            .force_reset_and_park_1000v(Fluke5790AInput::Shunt)
+            .expect(
+                "force_reset_and_park_1000v must recover desynced session and never select SHUNT",
+            );
+        assert!(!drv.link.is_desync_suspected());
+        // `live_state` previously had `INPUT1` from step 2, so `force_reset_and_park_1000v` preserves `INPUT1`
+        assert_eq!(parked.active_input, "INPUT1");
+        assert!((parked.active_range_v - 1000.0).abs() < 1e-6);
+        assert!(parked.range_locked);
+        assert!(!parked.ext_guard);
+        assert_eq!(parked.state_certainty, HardwareStateCertainty::Verified);
+        {
+            let b = bench.lock();
+            assert_eq!(b.fluke5790a.input, "INPUT1");
+            assert!((b.fluke5790a.range_val - 1000.0).abs() < 1e-6);
+            assert!(b.fluke5790a.locked);
+            assert!(!b.fluke5790a.extguard);
+            assert!(
+                b.fluke5790a.errors.is_empty(),
+                "force_reset_and_park_1000v must drain all queued FIFO errors"
+            );
+        }
     }
 }

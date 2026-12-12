@@ -75,7 +75,7 @@ impl Meter3458ARefTier {
     }
 }
 
-/// Verification test-point protocol selection (`Service Manual` vs `3458A 10%/50%/100% Aligned` vs `Custom Editable`).
+/// Verification test-point protocol selection (`Service Manual`, `3458A Aligned`, `5790A ACV`, or `Custom Editable`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationPointProfile {
@@ -84,14 +84,17 @@ pub enum VerificationPointProfile {
     ServiceManual,
     /// HP 3458A `10% / 50% / 100% / 110%` range-aligned verification table (`±0.019 V..±1000 V`, ascending `100 µA..1 A`, etc.).
     Dmm3458AAligned,
+    /// Validated 27-frequency × 46-amplitude Fluke 5790A ACV verification matrix (`2.2 mV..1000 V`, `10 Hz..1 MHz`).
+    Fluke5790AAcv,
     /// User-editable custom test point table (`RunConfiguration::custom_points`).
     CustomTable,
 }
 
 impl VerificationPointProfile {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::ServiceManual,
         Self::Dmm3458AAligned,
+        Self::Fluke5790AAcv,
         Self::CustomTable,
     ];
 
@@ -99,6 +102,7 @@ impl VerificationPointProfile {
         match self {
             Self::ServiceManual => "Fluke Service Manual Tables",
             Self::Dmm3458AAligned => "HP 3458A Aligned (10% / 50% / 100% / 110%)",
+            Self::Fluke5790AAcv => "5790A ACV",
             Self::CustomTable => "Custom Editable Test Point Table",
         }
     }
@@ -107,6 +111,7 @@ impl VerificationPointProfile {
         match self {
             Self::ServiceManual => "Service Manual",
             Self::Dmm3458AAligned => "3458A 10%/50%/100%",
+            Self::Fluke5790AAcv => "5790A ACV",
             Self::CustomTable => "Custom Points",
         }
     }
@@ -116,6 +121,7 @@ impl VerificationPointProfile {
             match self {
                 Self::ServiceManual => "Datron Section 7 Cardinal",
                 Self::Dmm3458AAligned => "3458A & 1.9x Overrange (10%/50%/100%/190%)",
+                Self::Fluke5790AAcv => "5790A ACV",
                 Self::CustomTable => "Custom Editable Table",
             }
         } else {
@@ -3103,8 +3109,10 @@ static FLUKE_5790A_TABLE: &[Fluke5790ARangeTable] = &[
 ];
 
 /// Checked Fluke 5790A Measurement Mode Absolute Uncertainty (`±5 °C` of calibration temperature)
-/// in **ppm of reading** across `2.2 mV..1000 V` (`700 µV..1050 V`) and `9.5 Hz..1 MHz`.
-pub fn fluke_5790a_acv_uncert_ppm_checked(
+/// in **ppm of reading** across `2.2 mV..1000 V` (`600 µV..1050 V`) and `9.5 Hz..1 MHz`,
+/// honoring an explicit locked 5790A voltage range when `range_override_v` is `Some`.
+pub fn fluke_5790a_acv_uncert_ppm_on_range(
+    range_override_v: Option<f64>,
     voltage_rms: f64,
     freq_hz: f64,
     interval: CalInterval,
@@ -3113,9 +3121,13 @@ pub fn fluke_5790a_acv_uncert_ppm_checked(
     if !v.is_finite() || !freq_hz.is_finite() || v < 600e-6 || v > 1050.0 || freq_hz < 9.5 {
         return None;
     }
+    let lookup_v = match range_override_v.filter(|r| r.is_finite() && *r > 0.0) {
+        Some(ovr) => ovr.abs().max(v),
+        None => v,
+    };
     let rng = FLUKE_5790A_TABLE
         .iter()
-        .find(|r| v <= r.upper_v * (1.0 + 1e-9))?;
+        .find(|r| lookup_v <= r.upper_v * (1.0 + 1e-9))?;
     if freq_hz > rng.max_freq_hz * (1.0 + 1e-9) {
         return None;
     }
@@ -3154,11 +3166,31 @@ pub fn fluke_5790a_acv_uncert_ppm_checked(
     Some(ppm + uv / v)
 }
 
+/// Checked Fluke 5790A Measurement Mode Absolute Uncertainty (`±5 °C` of calibration temperature)
+/// in **ppm of reading** across `2.2 mV..1000 V` (`700 µV..1050 V`) and `9.5 Hz..1 MHz`.
+pub fn fluke_5790a_acv_uncert_ppm_checked(
+    voltage_rms: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+) -> Option<f64> {
+    fluke_5790a_acv_uncert_ppm_on_range(None, voltage_rms, freq_hz, interval)
+}
+
 /// Computes Fluke 5790A Measurement Mode Absolute Uncertainty in **ppm of reading**
 /// across `2.2 mV..1000 V` (`10 Hz..1 MHz`) per official Fluke 5790A specifications.
 /// Falls back to `f64::NAN` only if `voltage_rms` or `freq_hz` lies outside the 5790A operating envelope.
 pub fn fluke_5790a_acv_uncert_ppm(voltage_rms: f64, freq_hz: f64, interval: CalInterval) -> f64 {
     fluke_5790a_acv_uncert_ppm_checked(voltage_rms, freq_hz, interval).unwrap_or(f64::NAN)
+}
+
+/// Returns the specification-validated 46-amplitude × 27-frequency Fluke 5790A ACV test matrix
+/// for [`VerificationPointProfile::Fluke5790AAcv`].
+pub fn fluke_5790a_acv_matrix_points(
+    family: crate::protocol::CalibratorFamily,
+    has_5725a: bool,
+    use_input1: bool,
+) -> Vec<crate::protocol::EditableTestPoint> {
+    crate::protocol::fluke_5790a_alternate_acv_points(family, has_5725a, use_input1)
 }
 
 // ============================================================================

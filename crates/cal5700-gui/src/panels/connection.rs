@@ -1067,10 +1067,26 @@ impl ConnectionPanel {
                             }
                         } else {
                             ui.label(RichText::new("GPIB I/O Timeout:").strong());
-                            ui.add(
-                                egui::DragValue::new(&mut app.config.io_timeout_secs)
-                                    .range(3..=120)
-                                    .suffix(" s"),
+                            let mut tmo_ms: u32 = app.config.effective_io_timeout_ms();
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut tmo_ms)
+                                        .speed(500.0)
+                                        .range(1_000..=u32::MAX)
+                                        .suffix(" ms"),
+                                )
+                                .on_hover_text(
+                                    "32-bit GPIB I/O timeout (1,000 .. 4,294,967,295 ms = u32::MAX)",
+                                )
+                                .changed()
+                            {
+                                app.config.io_timeout_ms = Some(tmo_ms);
+                                app.config.io_timeout_secs = ((tmo_ms as u64) / 1_000).max(1);
+                            }
+                            ui.label(
+                                RichText::new(format!("({:.1} s)", tmo_ms as f64 / 1000.0))
+                                    .size(12.0)
+                                    .color(pal.text_muted),
                             );
                             ui.label(
                                 RichText::new(if is_datron {

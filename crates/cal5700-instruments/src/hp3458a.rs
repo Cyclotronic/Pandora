@@ -258,12 +258,12 @@ impl Hp3458ADriver {
     }
 
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
-        self.io_timeout = timeout.max(self.io_timeout.max(Duration::from_secs(15)));
+        self.io_timeout = timeout.max(Duration::from_secs(2));
         self
     }
 
     pub fn set_io_timeout(&mut self, timeout: Duration) {
-        self.io_timeout = timeout.max(self.io_timeout.max(Duration::from_secs(15)));
+        self.io_timeout = timeout.max(Duration::from_secs(2));
     }
 
     pub fn live_state(&self) -> &Meter3458ALiveState {
@@ -382,9 +382,9 @@ impl Hp3458ADriver {
             return Ok(());
         }
         let is_sim = matches!(self.session.endpoint(), EndpointConfig::Simulated { .. });
-        self.session.clear()?;
+        let _ = self.session.clear();
         if !is_sim {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(30));
         }
         let t = io_timeout.max(Duration::from_secs(2));
         self.session.write("END ALWAYS", t)?;
@@ -456,6 +456,9 @@ impl Hp3458ADriver {
         io_timeout: Duration,
     ) -> Result<(String, String), MeterError> {
         let t = io_timeout.max(Duration::from_secs(2));
+        // Always send `clear()` first on connect (`identify`) before `END ALWAYS` so any
+        // interrupted query or queued readings on the 3458A are flushed immediately.
+        self.bus_prepared = false;
         self.prepare_for_queries_with_timeout(t)?;
         let id = self.query_id_only()?;
         let rev = self.session.query("REV?", t)?.trim().to_string();
@@ -778,7 +781,7 @@ impl Hp3458ADriver {
         self.prepare_for_queries()?;
         let _ = self.session.write("INBUF OFF", self.io_timeout);
         let cmd = Self::format_3458a_cal_cmd("0", security_code);
-        let cal_t = Duration::from_secs(600);
+        let cal_t = self.io_timeout.max(Duration::from_secs(600));
         self.session.write(&cmd, cal_t)?;
         let errs = self.drain_errors()?;
         if !errs.is_empty() {
@@ -802,7 +805,7 @@ impl Hp3458ADriver {
         self.prepare_for_queries()?;
         let _ = self.session.write("INBUF OFF", self.io_timeout);
         let cmd = Self::format_3458a_cal_cmd(&format!("{exact_volts:.8}"), security_code);
-        let cal_t = Duration::from_secs(600);
+        let cal_t = self.io_timeout.max(Duration::from_secs(600));
         self.session.write(&cmd, cal_t)?;
         let errs = self.drain_errors()?;
         if !errs.is_empty() {
@@ -826,7 +829,7 @@ impl Hp3458ADriver {
         self.prepare_for_queries()?;
         let _ = self.session.write("INBUF OFF", self.io_timeout);
         let cmd = Self::format_3458a_cal_cmd(&format!("{exact_ohms:.5}"), security_code);
-        let cal_t = Duration::from_secs(600);
+        let cal_t = self.io_timeout.max(Duration::from_secs(600));
         self.session.write(&cmd, cal_t)?;
         let errs = self.drain_errors()?;
         if !errs.is_empty() {
@@ -1336,8 +1339,9 @@ impl Hp3458ADriver {
         } else {
             0
         };
-        let per_read_timeout =
-            Duration::from_millis((nplc * 50.0 + 25_000.0) as u64 + ocomp_extra_ms);
+        let per_read_timeout = Duration::from_millis((nplc * 50.0 + 25_000.0) as u64)
+            .saturating_add(Duration::from_millis(ocomp_extra_ms))
+            .max(self.io_timeout);
         let mut readings = Vec::with_capacity(nreads);
 
         for i in 0..nreads {

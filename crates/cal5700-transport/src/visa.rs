@@ -556,9 +556,10 @@ impl GpibSession for VisaSession {
             payload.push('\n');
         }
 
+        let tmo_ms = (timeout.as_millis().min(u32::MAX as u128)) as u32;
         unsafe {
             self.backend
-                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, timeout.as_millis() as usize);
+                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
         }
 
         let mut ret_cnt = 0;
@@ -585,7 +586,24 @@ impl GpibSession for VisaSession {
             });
         }
 
-        if status < 0 {
+        if status == VI_ERROR_TMO {
+            self.desync_suspected = true;
+            if let Some(m) = &self.monitor {
+                m.broadcast(BusEvent {
+                    seq: 0,
+                    timestamp: Utc::now(),
+                    backend: "VISA".to_string(),
+                    target: self.target_name().to_string(),
+                    direction: BusDirection::Error,
+                    payload: "TIMEOUT".to_string(),
+                    eoi: false,
+                    stb: None,
+                    elapsed_us: start.elapsed().as_micros() as u64,
+                });
+            }
+            let _ = self.clear();
+            return Err(TransportError::Timeout(timeout));
+        } else if status < 0 {
             return Err(TransportError::Io(format!(
                 "viWrite failed: {}",
                 self.backend.describe_status(self.vi, status)
@@ -601,9 +619,10 @@ impl GpibSession for VisaSession {
         }
 
         let start = Instant::now();
+        let tmo_ms = (timeout.as_millis().min(u32::MAX as u128)) as u32;
         unsafe {
             self.backend
-                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, timeout.as_millis() as usize);
+                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
         }
 
         let mut out = Vec::new();
@@ -631,6 +650,7 @@ impl GpibSession for VisaSession {
                         elapsed_us: start.elapsed().as_micros() as u64,
                     });
                 }
+                let _ = self.clear();
                 return Err(TransportError::Timeout(timeout));
             } else if status < 0 {
                 return Err(TransportError::Io(format!(
@@ -704,7 +724,9 @@ impl GpibSession for VisaSession {
     fn clear(&mut self) -> Result<(), TransportError> {
         let start = Instant::now();
         let status = unsafe { self.backend.viClear(self.vi) };
-        self.desync_suspected = false;
+        if status >= 0 {
+            self.desync_suspected = false;
+        }
 
         if let Some(m) = &self.monitor {
             m.broadcast(BusEvent {
@@ -783,6 +805,7 @@ mod tests {
         read_chunks: Mutex<Vec<(ViStatus, Vec<u8>)>>,
         read_stb_val: Mutex<u16>,
         attrs_set: Mutex<Vec<(ViAttr, ViAttrState)>>,
+        clear_count: Mutex<u32>,
     }
 
     impl VisaBackend for MockVisaBackend {
@@ -850,6 +873,7 @@ mod tests {
             VI_SUCCESS
         }
         unsafe fn viClear(&self, _vi: ViSession) -> ViStatus {
+            *self.clear_count.lock() += 1;
             VI_SUCCESS
         }
         unsafe fn viSetAttribute(
@@ -872,6 +896,7 @@ mod tests {
             ]),
             read_stb_val: Mutex::new(0x40),
             attrs_set: Mutex::new(Vec::new()),
+            clear_count: Mutex::new(0),
         });
 
         let monitor = BusMonitor::new();
@@ -904,13 +929,20 @@ mod tests {
         assert_eq!(data.len(), 16384 + 2); // 'A'*16384 + "BC"
         assert!(data.ends_with("BC"));
 
-        // 3. Timeout -> DesyncSuspected
-        let err = session.read_to_eoi(Duration::from_secs(1)).unwrap_err();
+        // 3. Timeout -> automatically invokes `viClear` (`clear()`) right away!
+        let max_u32_dur = Duration::from_millis(u32::MAX as u64);
+        let err = session.read_to_eoi(max_u32_dur).unwrap_err();
         assert!(matches!(err, TransportError::Timeout(_)));
-        assert!(session.is_desync_suspected());
+        assert_eq!(*backend.clear_count.lock(), 1);
+        assert!(!session.is_desync_suspected());
+        assert!(backend
+            .attrs_set
+            .lock()
+            .contains(&(VI_ATTR_TMO_VALUE, u32::MAX as usize)));
 
-        // 4. clear() recovery
+        // 4. explicit clear() also succeeds
         session.clear().unwrap();
+        assert_eq!(*backend.clear_count.lock(), 2);
         assert!(!session.is_desync_suspected());
 
         // 5. read_stb
@@ -928,6 +960,7 @@ mod tests {
             read_chunks: Mutex::new(vec![(VI_SUCCESS_TERM_CHAR, b"HP3458A\r\n".to_vec())]),
             read_stb_val: Mutex::new(0x10),
             attrs_set: Mutex::new(Vec::new()),
+            clear_count: Mutex::new(0),
         });
         let mut session = VisaSession::with_backend_for_target(
             "hp3458a",

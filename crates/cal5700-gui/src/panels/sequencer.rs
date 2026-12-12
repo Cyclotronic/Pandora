@@ -13,12 +13,14 @@
 use crate::app::{Cal5700App, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{
-    default_editable_points_for_profile,
+    default_editable_points_for_profile, export_pps_spell,
     manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile},
+    parse_pps_spell,
     protocol::{
-        default_editable_points_for_5790a_ac, default_editable_points_for_datron_profile,
-        default_soak_delay_secs_for_point, simulate_adjustment_plan, CalibratorFamily,
-        CaptureStageMode, CurrentPostChoice, EditableTestPoint, Meter5790AInputChoice,
+        default_editable_points_for_5790a_ac, default_editable_points_for_5790a_acv,
+        default_editable_points_for_datron_profile, default_soak_delay_secs_for_point,
+        simulate_adjustment_plan, CalibratorFamily, CaptureStageMode, CurrentPostChoice,
+        EditableTestPoint, Meter5790ADfiltMode, Meter5790ADfiltRestart, Meter5790AInputChoice,
         PointDetectorChoice, SampleStage, SimulatedAdjustmentStep,
     },
     CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate,
@@ -1686,25 +1688,30 @@ impl SequencerPanel {
                                 ui.end_row();
 
                                 ui.label("GPIB I/O Timeout:");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.io_timeout_secs)
-                                            .range(3..=120)
-                                            .suffix(" s"),
-                                    )
-                                    .on_hover_text(if is_datron {
-                                        "Minimum per-command read timeout across VXI-11 / GPIB"
-                                    } else {
-                                        "Minimum per-command read timeout (post-relay switch steps automatically allow >= 15 s for 5720A *WAI over VXI-11)"
-                                    });
-                                    ui.label(
-                                        RichText::new(if is_datron {
-                                            "(unchained single-token R2D2 writes)"
+                                ui.horizontal_wrapped(|ui| {
+                                    let mut tmo_ms: u32 = app.config.effective_io_timeout_ms();
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut tmo_ms)
+                                                .speed(500.0)
+                                                .range(1_000..=u32::MAX)
+                                                .suffix(" ms"),
+                                        )
+                                        .on_hover_text(if is_datron {
+                                            "Per-command GPIB read timeout up to 4,294,967,295 ms (u32::MAX)"
                                         } else {
-                                            "(>= 15 s on relay switch)"
+                                            "Per-command GPIB read timeout up to 4,294,967,295 ms (u32::MAX; post-relay switch steps allow >= 15 s)"
                                         })
-                                        .size(12.0)
-                                        .color(pal.text_muted),
+                                        .changed()
+                                    {
+                                        app.config.io_timeout_ms = Some(tmo_ms);
+                                        app.config.io_timeout_secs =
+                                            ((tmo_ms as u64) / 1_000).max(1);
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("({:.1} s)", tmo_ms as f64 / 1000.0))
+                                            .size(12.0)
+                                            .color(pal.text_muted),
                                     );
                                 });
                                 ui.end_row();
@@ -1850,19 +1857,70 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("5790A High Res:");
+                                ui.label("5790A Resolution:");
                                 ui.horizontal_wrapped(|ui| {
                                     ui.radio_value(
                                         &mut app.config.meter_5790a_hires,
                                         false,
-                                        "Disable (HIRES OFF)",
+                                        "Standard (HIRES OFF)",
                                     );
                                     ui.radio_value(
                                         &mut app.config.meter_5790a_hires,
                                         true,
-                                        "Enable (HIRES ON)",
+                                        "High Res (HIRES ON)",
                                     );
                                 });
+                                ui.end_row();
+
+                                ui.label("5790A Digital Filter:");
+                                ui.horizontal_wrapped(|ui| {
+                                    egui::ComboBox::from_id_salt("seq_5790a_dfilt_mode")
+                                        .selected_text(app.config.meter_5790a_dfilt_mode.label())
+                                        .width(142.0)
+                                        .show_ui(ui, |ui| {
+                                            for m in Meter5790ADfiltMode::ALL {
+                                                ui.selectable_value(
+                                                    &mut app.config.meter_5790a_dfilt_mode,
+                                                    m,
+                                                    m.label(),
+                                                );
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text(
+                                            "Fluke 5790A digital filter speed (DFILT <OFF|FAST|MEDIUM|SLOW>, or Auto by frequency)",
+                                        );
+                                    ui.label(RichText::new("Restart:").size(12.0));
+                                    egui::ComboBox::from_id_salt("seq_5790a_dfilt_restart")
+                                        .selected_text(app.config.meter_5790a_dfilt_restart.label())
+                                        .width(126.0)
+                                        .show_ui(ui, |ui| {
+                                            for r in Meter5790ADfiltRestart::ALL {
+                                                ui.selectable_value(
+                                                    &mut app.config.meter_5790a_dfilt_restart,
+                                                    r,
+                                                    r.label(),
+                                                );
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text(
+                                            "Fluke 5790A digital filter restart window (DFILT <mode>,<FINE|MEDIUM|COARSE>)",
+                                        );
+                                });
+                                ui.end_row();
+
+                                ui.label("5790A Pre-Run Cmds:");
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut app.config.pre_run_5790a_cmds,
+                                    )
+                                    .desired_width(290.0)
+                                    .hint_text("e.g. *CLS; DFILT MEDIUM,MEDIUM; HIRES ON"),
+                                )
+                                .on_hover_text(
+                                    "Optional setup SCPI commands sent to the Fluke 5790A before a calibration run starts (semicolon or newline separated)",
+                                );
                                 ui.end_row();
 
                                 ui.label("Custom Ref Uncert:");
@@ -2018,6 +2076,19 @@ impl SequencerPanel {
                                     .code_editor()
                                     .hint_text("e.g. AZERO ON; NDIG 8"),
                             );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Fluke 5790A pre-run commands:")
+                                    .size(12.0)
+                                    .color(pal.text_secondary),
+                            );
+                            ui.add(
+                                egui::TextEdit::multiline(&mut app.config.pre_run_5790a_cmds)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .code_editor()
+                                    .hint_text("e.g. DFILT MEDIUM,MEDIUM; HIRES ON"),
+                            );
                         });
                     });
                 });
@@ -2050,17 +2121,28 @@ impl SequencerPanel {
             || app.config.use_5790a_for_acv
             || app.config.use_5790a_for_aci;
 
+        let has_5725a_amp = app.calibrator_state.as_ref().is_some_and(|c| c.boost_5725a)
+            || app.config.current_post == CurrentPostChoice::Boost5725A;
+        let use_5790a_input1 = app.config.meter_5790a_input == Meter5790AInputChoice::Input1;
         let builtin_preview = if app.config.point_profile != VerificationPointProfile::CustomTable {
-            Some(if is_datron {
-                default_editable_points_for_datron_profile(
-                    d_model,
-                    d_intv,
-                    app.config.point_profile,
-                    allow_ext_5790a,
-                )
-            } else {
-                default_editable_points_for_profile(app.config.point_profile)
-            })
+            Some(
+                if app.config.point_profile == VerificationPointProfile::Fluke5790AAcv {
+                    default_editable_points_for_5790a_acv(
+                        app.config.calibrator_family,
+                        has_5725a_amp,
+                        use_5790a_input1,
+                    )
+                } else if is_datron {
+                    default_editable_points_for_datron_profile(
+                        d_model,
+                        d_intv,
+                        app.config.point_profile,
+                        allow_ext_5790a,
+                    )
+                } else {
+                    default_editable_points_for_profile(app.config.point_profile)
+                },
+            )
         } else {
             None
         };
@@ -2210,6 +2292,24 @@ impl SequencerPanel {
                         }
                         if ui
                             .button(
+                                RichText::new("Load 5790A ACV -> Custom")
+                                    .strong()
+                                    .color(pal.accent_fg()),
+                            )
+                            .on_hover_text(
+                                "Populate Custom Editable Table with the spec-filtered 27-frequency x 46-pair Fluke 5790A ACV matrix",
+                            )
+                            .clicked()
+                        {
+                            app.config.custom_points = default_editable_points_for_5790a_acv(
+                                app.config.calibrator_family,
+                                has_5725a_amp,
+                                use_5790a_input1,
+                            );
+                            app.config.point_profile = VerificationPointProfile::CustomTable;
+                        }
+                        if ui
+                            .button(
                                 RichText::new("Load 5790A Granular ACV/ACI -> Custom")
                                     .color(pal.accent_fg()),
                             )
@@ -2299,6 +2399,117 @@ impl SequencerPanel {
                                 });
                             });
                     }
+                    ui.add_space(6.0);
+
+                    // Pandora Protocol Spell (.pps) Import / Export Bar (available on all profiles)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Protocol Spell (.pps):").strong());
+                        if app.protocol_pps_path_text.trim().is_empty() {
+                            app.protocol_pps_path_text = cal5700_transport::resolve_app_path(
+                                std::path::Path::new(&app.output_dir_text),
+                            )
+                            .join("protocol_custom.pps")
+                            .display()
+                            .to_string();
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.protocol_pps_path_text)
+                                .desired_width(270.0),
+                        );
+                        if ui
+                            .button(RichText::new("Export .pps Spell").strong())
+                            .on_hover_text(
+                                "Save the active protocol (points, per-point detectors/soak/NPLC, and pre-run commands) as a human-editable .pps Pandora Protocol Spell",
+                            )
+                            .clicked()
+                        {
+                            let path = cal5700_transport::resolve_app_path(
+                                std::path::Path::new(app.protocol_pps_path_text.trim()),
+                            );
+                            if let Some(parent) = path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let active_pts: Vec<EditableTestPoint> =
+                                if let Some(ref pv) = builtin_preview {
+                                    pv.clone()
+                                } else {
+                                    app.config.custom_points.clone()
+                                };
+                            let spell_name = path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Pandora Spell");
+                            let text = export_pps_spell(spell_name, &app.config, &active_pts);
+                            match std::fs::write(&path, text.as_bytes()) {
+                                Ok(()) => {
+                                    app.protocol_pps_path_text = path.display().to_string();
+                                    app.push_log(
+                                        LogLevel::Success,
+                                        format!(
+                                            "Exported .pps spell ({} steps) -> {}",
+                                            active_pts.len(),
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                                Err(e) => {
+                                    app.push_log(
+                                        LogLevel::Error,
+                                        format!("Failed to write .pps spell: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                        if ui
+                            .button(RichText::new("Import .pps Spell").strong())
+                            .on_hover_text(
+                                "Load a .pps Pandora Protocol Spell (text script or JSON) into the Custom Editable Table",
+                            )
+                            .clicked()
+                        {
+                            let path = cal5700_transport::resolve_app_path(
+                                std::path::Path::new(app.protocol_pps_path_text.trim()),
+                            );
+                            match std::fs::read_to_string(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|raw| parse_pps_spell(&raw))
+                            {
+                                Ok(spell) => {
+                                    let step_cnt = spell.points.len();
+                                    app.config.custom_points = spell.points;
+                                    app.config.point_profile = VerificationPointProfile::CustomTable;
+                                    if let Some(cpre) = spell.calibrator_pre_commands {
+                                        app.config.pre_run_calibrator_cmds = cpre;
+                                    }
+                                    if let Some(mpre) = spell.meter_3458a_pre_commands {
+                                        app.config.pre_run_meter_cmds = mpre;
+                                    }
+                                    if let Some(fpre) = spell.meter_5790a_pre_commands {
+                                        app.config.pre_run_5790a_cmds = fpre;
+                                    }
+                                    if spell.global_soak_delay_secs.is_some() {
+                                        app.config.global_soak_delay_secs =
+                                            spell.global_soak_delay_secs;
+                                    }
+                                    app.protocol_pps_path_text = path.display().to_string();
+                                    app.push_log(
+                                        LogLevel::Success,
+                                        format!(
+                                            "Imported .pps spell '{}' ({step_cnt} steps) <- {}",
+                                            spell.name,
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                                Err(e) => {
+                                    app.push_log(
+                                        LogLevel::Error,
+                                        format!("Failed to import .pps spell: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    });
                     ui.add_space(6.0);
 
                     if app.config.point_profile == VerificationPointProfile::CustomTable {

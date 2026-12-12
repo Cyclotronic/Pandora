@@ -413,6 +413,11 @@ saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
   (`target/release/{Pandora-57xx,Pandora-Datron,Pandora-3458A}`, or `.exe` on Windows).
 
 See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
+[docs/architecture/README.md](docs/architecture/README.md) (and the editable
+Draw.io diagram [pandora-architecture.drawio](docs/architecture/pandora-architecture.drawio))
+for the workspace module map and data vs parameter pathways,
+[docs/PPS-SPEC.md](docs/PPS-SPEC.md) for the `Pandora Protocol Script` (`*.pps`
+spells) specification,
 [the command index](docs/commands/README.md) for IEEE-488, HPL, R2D2 and THP,
 [the calibrator model matrix](docs/commands/calibrator-models.md) for the selectors
 and manual coverage, [the calibration reference](docs/commands/calibrator-calibration-reference.md)
@@ -540,7 +545,7 @@ Cargo writes the compiled release executables to `target/release/Pandora-57xx`,
 
 ## Verification status
 
-Version 0.6.3 passes automated unit and integration tests covering positive
+Version 0.6.7 passes automated unit and integration tests covering positive
 allowlist write gates across both SCPI/HPL and unchained Datron R2D2 token
 parsers, `CUR_POST IB5725` / `AUX` / `NORMAL` terminal selection with `CUR_POST?`
 readback verification, configurable `5730A` `CAL_SECURE` unlock and relock,

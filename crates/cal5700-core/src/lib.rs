@@ -8,6 +8,7 @@ pub mod engine;
 pub mod gum_mc;
 pub mod manual_specs;
 pub mod mcp;
+pub mod pps;
 pub mod protocol;
 pub mod report;
 pub mod vault;
@@ -16,6 +17,7 @@ pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
 pub use diagnostics::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
+pub use pps::{export_pps_spell, parse_pps_spell, ParsedPpsSpell};
 pub use protocol::*;
 pub use report::{
     write_ac_flatness_pdf_report, write_calcheck_pdf_report, write_linearity_pdf_report,

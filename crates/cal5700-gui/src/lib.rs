@@ -131,7 +131,47 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                     let _ = ctx.run(raw, |ctx| {
                         app.update_ui(ctx);
                     });
+                    let (cal_h, ref_h) = app
+                        .last_bezel_heights
+                        .expect("top VFD bezel heights must be recorded");
+                    assert!(
+                        (cal_h - ref_h).abs() < 0.05,
+                        "Top header bezel height mismatch on {flavor:?} {mode:?} {disp_theme:?}: cal={cal_h:.2} vs ref={ref_h:.2}"
+                    );
                 }
+                // Also verify equal bezel height + dedicated fault isolation when 5790A bezel & fault are active!
+                let prev_cal_fault = app
+                    .calibrator_state
+                    .as_ref()
+                    .and_then(|c| c.last_fault.clone());
+                app.handle_event(cal5700_core::EngineEvent::Detector5790AFault {
+                    message: "Simulated 5790A timeout -> parked RANGE 1000".to_string(),
+                });
+                assert_eq!(
+                    app.calibrator_state
+                        .as_ref()
+                        .and_then(|c| c.last_fault.clone()),
+                    prev_cal_fault,
+                    "5790A fault must NEVER pollute Calibrator bezel last_fault"
+                );
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.update_ui(ctx);
+                    },
+                );
+                let (cal_h_f, ref_h_f) = app
+                    .last_bezel_heights
+                    .expect("top VFD bezel heights under 5790A fault");
+                assert!(
+                    (cal_h_f - ref_h_f).abs() < 0.05,
+                    "Top header bezel height mismatch under 5790A fault on {flavor:?}: cal={cal_h_f:.2} vs ref={ref_h_f:.2}"
+                );
+                app.detector_5790a_last_fault = None;
+                app.active_meter_bezel_5790a = false;
                 app.display_theme = DisplayTheme::ClassicTealVfd;
                 for ws in WorkspaceTab::ALL_CALIBRATOR {
                     app.active_workspace = ws;

@@ -66,6 +66,10 @@ impl HeaderPanel {
             v.widgets.open.fg_stroke = v.widgets.hovered.fg_stroke;
         }
 
+        let mut outer_toast_left_x = 0.0_f32;
+        let mut outer_toast_right_x: Option<f32> = None;
+        let mut outer_wrap_right_cluster = false;
+
         let bar_resp = ui.horizontal_wrapped(|ui| {
             // Dedicated clickable application + version badge (opens About & Check for Updates)
             let brand_lbl = format!("{} {}", app.flavor.header_brand(), APP_VERSION_TAG);
@@ -439,13 +443,13 @@ impl HeaderPanel {
             )
             .fill(if pal.is_dark { Color32::from_rgb(16, 48, 42) } else { Color32::from_rgb(209, 250, 229) })
             .stroke(Stroke::new(1.0_f32, if pal.is_dark { Color32::from_rgb(52, 211, 153) } else { Color32::from_rgb(16, 185, 129) }));
-            if ui
+            let help_resp = ui
                 .add(help_btn)
                 .on_hover_text(
                     "Open the self-contained Integrated Help & Reference Manual (built directly into this binary)",
-                )
-                .clicked()
-            {
+                );
+            let mut toast_left_x = help_resp.rect.right();
+            if help_resp.clicked() {
                 let ctx = ui.ctx().clone();
                 app.open_wiring_help_guide(&ctx, "#overview");
             }
@@ -539,7 +543,9 @@ impl HeaderPanel {
                         },
                     );
                 }
+                toast_left_x = toast_left_x.max(ui.cursor().min.x);
             }
+            let mut toast_right_x: Option<f32> = None;
             // Right-aligned Web Indicator + Drift Quick Actions + Theme/Digits/Zoom
             if wrap_right_cluster {
                 ui.end_row();
@@ -807,16 +813,16 @@ impl HeaderPanel {
                 )
                 .fill(upd_bg)
                 .stroke(Stroke::new(1.0_f32, upd_border));
-                if ui
+                let upd_resp = ui
                     .add(upd_btn)
                     .on_hover_text(format!(
                         "Running {} {} (git {}) — click to open About & Check GitHub for Updates",
                         app.flavor.bin_name(),
                         APP_VERSION_TAG,
                         APP_GIT_HASH
-                    ))
-                    .clicked()
-                {
+                    ));
+                let mut leftmost_right_x = upd_resp.rect.left();
+                if upd_resp.clicked() {
                     let is_idle = matches!(
                         *app.update_check_state
                             .lock()
@@ -840,7 +846,9 @@ impl HeaderPanel {
                     )
                     .fill(inactive_tab_bg)
                     .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                    if ui.add_enabled(!app.cal72_polling_now, one_shot).clicked() {
+                    let one_shot_resp = ui.add_enabled(!app.cal72_polling_now, one_shot);
+                    leftmost_right_x = leftmost_right_x.min(one_shot_resp.rect.left());
+                    if one_shot_resp.clicked() {
                         let cfg = app.build_cal72_config();
                         app.persist_local_state();
                         let _ = app
@@ -858,13 +866,13 @@ impl HeaderPanel {
                         )
                         .fill(Color32::from_rgb(220, 38, 38))
                         .stroke(Stroke::new(1.2_f32, Color32::from_rgb(248, 113, 113)));
-                        if ui
+                        let stop_resp = ui
                             .add(stop_btn)
                             .on_hover_text(
                                 "Immediately aborts any active ACAL wait or scheduled cycle (< 250 ms) and returns 3458As to LOCAL",
-                            )
-                            .clicked()
-                        {
+                            );
+                        leftmost_right_x = leftmost_right_x.min(stop_resp.rect.left());
+                        if stop_resp.clicked() {
                             app.channels.trigger_emergency_standby();
                             let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
                         }
@@ -882,15 +890,15 @@ impl HeaderPanel {
                                 .color(Color32::WHITE),
                         )
                         .fill(Color32::from_rgb(16, 163, 104));
-                        if ui
+                        let start_resp = ui
                             .add(start_btn)
                             .on_hover_text(if has_existing {
                                 "Resumes scheduled ACAL / CAL? polling while preserving your existing Day-0 CSV baseline"
                             } else {
                                 "Starts scheduled ACAL / CAL? polling on all enabled 3458A units"
-                            })
-                            .clicked()
-                        {
+                            });
+                        leftmost_right_x = leftmost_right_x.min(start_resp.rect.left());
+                        if start_resp.clicked() {
                             let cfg = app.build_cal72_config();
                             app.persist_local_state();
                             let _ = app.channels.cmd_tx.send(EngineCommand::StartCal72Monitor {
@@ -900,10 +908,19 @@ impl HeaderPanel {
                         }
                     }
                 }
+                toast_right_x = Some(leftmost_right_x);
             });
+            outer_toast_left_x = outer_toast_left_x.max(toast_left_x);
+            outer_toast_right_x = toast_right_x;
+            outer_wrap_right_cluster = wrap_right_cluster;
         });
 
-        Self::show_header_toast_overlay(app, ui, pal, bar_resp.response.rect);
+        let toast_gap_x = (!outer_wrap_right_cluster)
+            .then_some(outer_toast_right_x)
+            .flatten()
+            .filter(|&rx| rx > outer_toast_left_x + 120.0)
+            .map(|rx| (outer_toast_left_x, rx));
+        Self::show_header_toast_overlay(app, ui, pal, bar_resp.response.rect, toast_gap_x);
     }
 
     fn show_header_toast_overlay(
@@ -911,6 +928,7 @@ impl HeaderPanel {
         ui: &mut egui::Ui,
         pal: &Palette,
         bar_rect: egui::Rect,
+        toast_gap_x: Option<(f32, f32)>,
     ) {
         let now = std::time::Instant::now();
         let Some((level, full_msg)) = app.header_toast.as_mut().and_then(|toast| {
@@ -986,16 +1004,27 @@ impl HeaderPanel {
             }
         };
 
-        let max_chars = (((bar_rect.width() * 0.40) / 7.2) as usize).clamp(26, 70);
-        let display_msg = Self::truncate_bar_text(&full_msg, max_chars);
+        let clean_msg = Self::clean_single_line(&full_msg);
+        let (x_offset, max_chars, max_toast_w) = if let Some((lx, rx)) = toast_gap_x {
+            let avail_gap = (rx - lx - 14.0).max(110.0);
+            let chars = (((avail_gap - 52.0).max(60.0)) / 7.1) as usize;
+            let gap_mid_x = 0.5 * (lx + rx);
+            let screen_mid_x = ui.ctx().screen_rect().center().x;
+            (gap_mid_x - screen_mid_x, chars.clamp(12, 80), avail_gap)
+        } else {
+            let chars = (((bar_rect.width() * 0.40) / 7.2) as usize).clamp(24, 70);
+            (0.0, chars, (bar_rect.width() * 0.46).max(200.0))
+        };
+        let display_msg = Self::truncate_bar_text(&clean_msg, max_chars);
         let y_offset = (bar_rect.center().y - 12.5).max(2.0);
         let mut dismiss_clicked = false;
 
         egui::Area::new(egui::Id::new("top_header_toast_banner"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, y_offset))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(x_offset, y_offset))
             .interactable(true)
             .show(ui.ctx(), |ui| {
+                ui.set_max_width(max_toast_w);
                 Frame::NONE
                     .fill(bg)
                     .stroke(Stroke::new(1.25_f32, border))
@@ -1005,8 +1034,13 @@ impl HeaderPanel {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(RichText::new(icon).size(12.2).strong().color(fg));
-                            ui.label(RichText::new(&display_msg).size(12.0).strong().color(fg))
-                                .on_hover_text(&full_msg);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&display_msg).size(12.0).strong().color(fg),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&full_msg);
                             let close_btn =
                                 egui::Button::new(RichText::new("×").size(13.5).strong().color(fg))
                                     .fill(Color32::TRANSPARENT)
@@ -1028,6 +1062,10 @@ impl HeaderPanel {
                 toast.dismissed = true;
             }
         }
+    }
+
+    fn clean_single_line(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn truncate_bar_text(s: &str, max_chars: usize) -> String {
@@ -1151,6 +1189,35 @@ impl HeaderPanel {
         });
     }
 
+    fn draw_locked_bezel_shell(
+        ui: &mut egui::Ui,
+        inst_w: f32,
+        deck_h: f32,
+        vfd: &VfdPalette,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> f32 {
+        let (outer_rect, _) =
+            ui.allocate_exact_size(egui::vec2(inst_w, deck_h), egui::Sense::hover());
+        ui.painter().rect(
+            outer_rect,
+            CornerRadius::same(8),
+            vfd.bezel_bg,
+            Stroke::new(1.3_f32, vfd.bezel_stroke),
+            egui::epaint::StrokeKind::Inside,
+        );
+        let inner_rect = outer_rect.shrink2(egui::vec2(12.0, 8.0));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        child.set_clip_rect(outer_rect.shrink(1.5));
+        child.spacing_mut().item_spacing.y = 5.0;
+        child.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        add_contents(&mut child);
+        outer_rect.height()
+    }
+
     /// Renders full-width dual VFD/LCD instrument displays (Source Calibrator + Reference Multimeter)
     /// with recessed smoked-glass primary readouts, split calibration-procedure auxiliary panes, and
     /// separated illuminated annunciator tiles. Pure stateless sizing guarantees 0.00 px layout drift.
@@ -1159,11 +1226,11 @@ impl HeaderPanel {
         let total_w = ui.available_width();
         let gap = 6.0_f32;
         let inst_w = ((total_w - gap).max(360.0) * 0.5).floor();
-        let deck_h = 162.0_f32;
-        // Frame overhead = inner_margin(Margin::symmetric(12, 8)) + stroke(1.3) = 26.6 px W, 18.6 px H
-        let inner_w = (inst_w - 26.6_f32).max(160.0);
-        let inner_min_h = deck_h - 18.6_f32;
-        let glass_h = 80.0_f32;
+        let deck_h = 184.0_f32;
+        let inner_w = (inst_w - 24.0_f32).max(160.0);
+        let glass_h = 92.0_f32;
+        let mut cal_bezel_h = deck_h;
+        let mut ref_bezel_h = deck_h;
         let primary_digit_sz = if inst_w >= 620.0 {
             28.5_f32
         } else if inst_w >= 500.0 {
@@ -1186,22 +1253,7 @@ impl HeaderPanel {
             // =========================================================================
             // 1. Source Calibrator VFD Bezel (Fluke 5700/5720/5730A or Datron 4708/4808)
             // =========================================================================
-            ui.allocate_ui_with_layout(
-                egui::vec2(inst_w, deck_h),
-                egui::Layout::top_down(egui::Align::LEFT),
-                |ui| {
-                    ui.set_max_width(inst_w);
-                    Frame::NONE
-                        .fill(vfd.bezel_bg)
-                        .stroke(Stroke::new(1.3_f32, vfd.bezel_stroke))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_min_size(egui::vec2(inner_w, inner_min_h));
-                            ui.set_max_size(egui::vec2(inner_w, inner_min_h));
-                            ui.spacing_mut().item_spacing.y = 5.0;
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-
+            cal_bezel_h = Self::draw_locked_bezel_shell(ui, inst_w, deck_h, &vfd, |ui| {
                             if let Some(cs) = &app.calibrator_state {
                                 let is_datron = cs.serial.starts_with("Datron")
                                     || matches!(
@@ -1617,7 +1669,7 @@ impl HeaderPanel {
                                     _ => "Fluke 5700 / 5720 / 5730A Calibrator",
                                 };
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(inner_w, 22.0),
+                                    egui::vec2(inner_w, 24.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         draw_pill(
@@ -1684,29 +1736,12 @@ impl HeaderPanel {
                                 ];
                                 Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &idle_tiles);
                             }
-                        });
-                },
-            );
+            });
 
             // =========================================================================
             // 2. Reference Meter VFD Bezel (HP / Keysight 3458A or Fluke 5790A)
             // =========================================================================
-            ui.allocate_ui_with_layout(
-                egui::vec2(inst_w, deck_h),
-                egui::Layout::top_down(egui::Align::LEFT),
-                |ui| {
-                    ui.set_max_width(inst_w);
-                    Frame::NONE
-                        .fill(vfd.bezel_bg)
-                        .stroke(Stroke::new(1.3_f32, vfd.bezel_stroke))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_min_size(egui::vec2(inner_w, inner_min_h));
-                            ui.set_max_size(egui::vec2(inner_w, inner_min_h));
-                            ui.spacing_mut().item_spacing.y = 5.0;
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-
+            ref_bezel_h = Self::draw_locked_bezel_shell(ui, inst_w, deck_h, &vfd, |ui| {
                             let both_meters_available = app.config.meter_3458a_enabled
                                 && app.meter_state.is_some()
                                 && app.meter_5790a_state.is_some();
@@ -1714,8 +1749,11 @@ impl HeaderPanel {
                                 !app.config.meter_3458a_enabled && app.meter_5790a_enabled;
                             let show_5790a_now = prefer_5790a_only
                                 || (app.active_meter_bezel_5790a
-                                    && app.meter_5790a_state.is_some())
-                                || (app.meter_state.is_none() && app.meter_5790a_state.is_some());
+                                    && (app.meter_5790a_state.is_some()
+                                        || app.detector_5790a_last_fault.is_some()))
+                                || (app.meter_state.is_none()
+                                    && (app.meter_5790a_state.is_some()
+                                        || app.detector_5790a_last_fault.is_some()));
                             let ref_nom_opt = app
                                 .calibrator_state
                                 .as_ref()
@@ -2224,6 +2262,13 @@ impl HeaderPanel {
                                                 Color32::from_rgb(20, 20, 20),
                                                 pal.weak,
                                             );
+                                        } else if app.detector_5790a_last_fault.is_some() {
+                                            draw_pill(
+                                                ui,
+                                                "5790A FAULT",
+                                                Color32::WHITE,
+                                                pal.bad,
+                                            );
                                         } else if fs.status_code != 0 {
                                             draw_pill(
                                                 ui,
@@ -2415,27 +2460,43 @@ impl HeaderPanel {
                                                             &uncert_str,
                                                             vfd.title_fg,
                                                         );
-                                                        Self::draw_vfd_aux_kv(
-                                                            ui,
-                                                            &vfd,
-                                                            "STATUS",
-                                                            if fs.status_code == 0 {
-                                                                "SETTLED"
-                                                            } else {
-                                                                "CHECK"
-                                                            },
-                                                            vfd.tile_active_fg,
-                                                        );
+                                                        if let Some(ref fmsg) =
+                                                            app.detector_5790a_last_fault
+                                                        {
+                                                            Self::draw_vfd_aux_kv(
+                                                                ui,
+                                                                &vfd,
+                                                                "FAULT",
+                                                                fmsg,
+                                                                pal.bad,
+                                                            );
+                                                        } else {
+                                                            Self::draw_vfd_aux_kv(
+                                                                ui,
+                                                                &vfd,
+                                                                "STATUS",
+                                                                if fs.status_code == 0 {
+                                                                    "SETTLED"
+                                                                } else {
+                                                                    "CHECK"
+                                                                },
+                                                                vfd.tile_active_fg,
+                                                            );
+                                                        }
                                                     },
                                                 );
                                             });
                                         }
                                     });
 
+                                let rng_lbl =
+                                    cal5700_instruments::fluke5790a::format_5790a_range_label(
+                                        fs.active_range_v,
+                                    );
                                 let rng_s = if fs.range_locked {
-                                    format!("{} V LCK", fs.active_range_v)
+                                    format!("{rng_lbl} LCK")
                                 } else {
-                                    format!("{} V AUTO", fs.active_range_v)
+                                    format!("{rng_lbl} AUTO")
                                 };
                                 let tiles = [
                                     ("INPUT", fs.active_input.clone(), true),
@@ -2463,15 +2524,19 @@ impl HeaderPanel {
                                 Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
                             } else {
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(inner_w, 22.0),
+                                    egui::vec2(inner_w, 24.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        draw_pill(
-                                            ui,
-                                            "OFFLINE",
-                                            vfd.title_fg,
-                                            vfd.tile_stroke,
-                                        );
+                                        if app.detector_5790a_last_fault.is_some() {
+                                            draw_pill(ui, "5790A FAULT", Color32::WHITE, pal.bad);
+                                        } else {
+                                            draw_pill(
+                                                ui,
+                                                "OFFLINE",
+                                                vfd.title_fg,
+                                                vfd.tile_stroke,
+                                            );
+                                        }
                                         if !m5790a_tag.is_empty() {
                                             draw_pill(
                                                 ui,
@@ -2507,20 +2572,35 @@ impl HeaderPanel {
                                         ui.set_max_size(egui::vec2(gw, gh));
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 4.0;
-                                            ui.label(
-                                                RichText::new("NOT CONNECTED")
-                                                    .monospace()
-                                                    .size(primary_digit_sz * 0.85)
-                                                    .strong()
+                                            if let Some(ref fmsg) = app.detector_5790a_last_fault {
+                                                ui.label(
+                                                    RichText::new("5790A FAULT")
+                                                        .monospace()
+                                                        .size(primary_digit_sz * 0.85)
+                                                        .strong()
+                                                        .color(pal.bad),
+                                                );
+                                                ui.label(
+                                                    RichText::new(fmsg)
+                                                        .size(12.4)
+                                                        .color(pal.bad),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("NOT CONNECTED")
+                                                        .monospace()
+                                                        .size(primary_digit_sz * 0.85)
+                                                        .strong()
+                                                        .color(vfd.label_muted),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Configure Fluke 5790A in Connect the Bench and click Connect & Verify.",
+                                                    )
+                                                    .size(12.4)
                                                     .color(vfd.label_muted),
-                                            );
-                                            ui.label(
-                                                RichText::new(
-                                                    "Configure Fluke 5790A in Connect the Bench and click Connect & Verify.",
-                                                )
-                                                .size(12.4)
-                                                .color(vfd.label_muted),
-                                            );
+                                                );
+                                            }
                                         });
                                     });
                                 let idle_tiles = [
@@ -2532,9 +2612,8 @@ impl HeaderPanel {
                                 ];
                                 Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &idle_tiles);
                             }
-                        });
-                },
-            );
+            });
         });
+        app.last_bezel_heights = Some((cal_bezel_h, ref_bezel_h));
     }
 }

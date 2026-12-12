@@ -377,11 +377,13 @@ pub struct Cal5700App {
     pub adj_password_input: String,
     pub adj_password_error: Option<String>,
     pub protocol_csv_path_text: String,
+    pub protocol_pps_path_text: String,
 
     // Live Instrument & Campaign Telemetry
     pub calibrator_state: Option<CalibratorLiveState>,
     pub meter_state: Option<Meter3458ALiveState>,
     pub meter_5790a_state: Option<Fluke5790ALiveState>,
+    pub detector_5790a_last_fault: Option<String>,
     pub active_meter_bezel_5790a: bool,
     pub latest_measured_freq_hz: Option<f64>,
     pub calibrator_unknown_reason: Option<String>,
@@ -577,6 +579,7 @@ pub struct Cal5700App {
     pub screenshot_tour: Option<ScreenshotTour>,
     pub last_central_panel_rect: Option<egui::Rect>,
     pub last_inner_split_bottom_rect: Option<egui::Rect>,
+    pub last_bezel_heights: Option<(f32, f32)>,
     pub last_modal_rects: BTreeMap<&'static str, egui::Rect>,
 }
 
@@ -622,6 +625,7 @@ impl Cal5700App {
     }
 
     pub fn clear_fault_toast_on_new_run(&mut self) {
+        self.detector_5790a_last_fault = None;
         if let Some(ref mut toast) = self.header_toast {
             if matches!(toast.level, LogLevel::Warn | LogLevel::Error) {
                 toast.dismissed = true;
@@ -929,9 +933,11 @@ impl Cal5700App {
             adj_password_input: String::new(),
             adj_password_error: None,
             protocol_csv_path_text: String::new(),
+            protocol_pps_path_text: String::new(),
             calibrator_state: None,
             meter_state: None,
             meter_5790a_state: None,
+            detector_5790a_last_fault: None,
             active_meter_bezel_5790a: false,
             latest_measured_freq_hz: None,
             calibrator_unknown_reason: None,
@@ -1114,6 +1120,7 @@ impl Cal5700App {
             screenshot_tour: None,
             last_central_panel_rect: None,
             last_inner_split_bottom_rect: None,
+            last_bezel_heights: None,
             last_modal_rects: BTreeMap::new(),
         }
     }
@@ -1310,7 +1317,7 @@ impl Cal5700App {
             run_aperture_linearity_probe: self.cal72_run_aperture_probe,
             log_dir: PathBuf::from(self.cal72_log_dir_text.trim()),
             auto_resume_on_launch: self.cal72_auto_resume_on_launch,
-            io_timeout_secs: self.cal72_io_timeout_secs.clamp(2, 120),
+            io_timeout_secs: self.cal72_io_timeout_secs.clamp(2, 4_294_967),
             acal_dcv_wait_secs: self.cal72_acal_dcv_wait_secs.clamp(10, 1800),
             acal_all_wait_secs: self.cal72_acal_all_wait_secs.clamp(30, 3600),
             drift_limit_ppm_per_day: self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0),
@@ -1388,8 +1395,12 @@ impl Cal5700App {
             meter_5790a_input: self.config.meter_5790a_input,
             meter_5790a_ext_guard: self.config.meter_5790a_ext_guard,
             meter_5790a_hires: self.config.meter_5790a_hires,
+            meter_5790a_dfilt_mode: self.config.meter_5790a_dfilt_mode,
+            meter_5790a_dfilt_restart: self.config.meter_5790a_dfilt_restart,
+            pre_run_5790a_cmds: self.config.pre_run_5790a_cmds.clone(),
             operation_mode: self.config.operation_mode,
-            io_timeout_secs: self.config.io_timeout_secs.clamp(3, 120),
+            io_timeout_secs: self.config.io_timeout_secs.clamp(1, 4_294_967),
+            io_timeout_ms: self.config.io_timeout_ms,
             extended_standards: self.config.extended_standards.clone(),
             artifact_3458a: self.config.artifact_3458a.clone(),
             meter_has_opt002: self.config.meter_has_opt002,
@@ -1475,6 +1486,9 @@ impl Cal5700App {
             self.config.meter_5790a_input = snap.meter_5790a_input;
             self.config.meter_5790a_ext_guard = snap.meter_5790a_ext_guard;
             self.config.meter_5790a_hires = snap.meter_5790a_hires;
+            self.config.meter_5790a_dfilt_mode = snap.meter_5790a_dfilt_mode;
+            self.config.meter_5790a_dfilt_restart = snap.meter_5790a_dfilt_restart;
+            self.config.pre_run_5790a_cmds = snap.pre_run_5790a_cmds.clone();
             // Never persist unlocked NVM adjustments across restarts (#8).
             self.config.adjustments_unlocked = false;
             if snap.operation_mode.writes_nvm() {
@@ -1483,7 +1497,8 @@ impl Cal5700App {
             } else {
                 self.apply_operation_mode(snap.operation_mode);
             }
-            self.config.io_timeout_secs = snap.io_timeout_secs.clamp(3, 120);
+            self.config.io_timeout_secs = snap.io_timeout_secs.clamp(1, 4_294_967);
+            self.config.io_timeout_ms = snap.io_timeout_ms.map(|ms| ms.max(1_000));
             self.config.extended_standards = snap.extended_standards.clone();
             self.config.artifact_3458a = snap.artifact_3458a.clone();
             self.config.meter_has_opt002 = snap.meter_has_opt002;
@@ -1530,7 +1545,7 @@ impl Cal5700App {
                 self.cal72_noise_samples = c72.noise_samples;
                 self.cal72_run_aperture_probe = c72.run_aperture_linearity_probe;
                 self.cal72_auto_resume_on_launch = c72.auto_resume_on_launch;
-                self.cal72_io_timeout_secs = c72.io_timeout_secs.clamp(2, 120);
+                self.cal72_io_timeout_secs = c72.io_timeout_secs.clamp(2, 4_294_967);
                 self.cal72_acal_dcv_wait_secs = c72.acal_dcv_wait_secs.clamp(10, 1800);
                 self.cal72_acal_all_wait_secs = c72.acal_all_wait_secs.clamp(30, 3600);
                 self.cal72_drift_limit_ppm_day = c72.drift_limit_ppm_per_day.clamp(0.005, 50.0);
@@ -1783,7 +1798,8 @@ impl Cal5700App {
         self.profiles_store.upsert_workflow(SavedWorkflowPreset {
             name: trimmed.clone(),
             operation_mode: self.config.operation_mode,
-            io_timeout_secs: self.config.io_timeout_secs.clamp(3, 120),
+            io_timeout_secs: self.config.io_timeout_secs.clamp(1, 4_294_967),
+            io_timeout_ms: self.config.io_timeout_ms,
             phase_preflight: self.phase_preflight,
             phase_zero: self.phase_zero,
             phase_ext_artifact: self.phase_ext_artifact,
@@ -1802,6 +1818,9 @@ impl Cal5700App {
             meter_5790a_input: self.config.meter_5790a_input,
             meter_5790a_ext_guard: self.config.meter_5790a_ext_guard,
             meter_5790a_hires: self.config.meter_5790a_hires,
+            meter_5790a_dfilt_mode: self.config.meter_5790a_dfilt_mode,
+            meter_5790a_dfilt_restart: self.config.meter_5790a_dfilt_restart,
+            pre_run_5790a_cmds: self.config.pre_run_5790a_cmds.clone(),
             perform_adjustment: self.config.perform_adjustment,
             nplc: self.config.nplc,
             readings_per_point: self.config.readings_per_point,
@@ -1822,7 +1841,8 @@ impl Cal5700App {
         if let Some(p) = self.profiles_store.workflow_presets.get(idx).cloned() {
             self.workflow_preset_name_input = p.name.clone();
             self.config.operation_mode = p.operation_mode;
-            self.config.io_timeout_secs = p.io_timeout_secs.clamp(3, 120);
+            self.config.io_timeout_secs = p.io_timeout_secs.clamp(1, 4_294_967);
+            self.config.io_timeout_ms = p.io_timeout_ms.map(|ms| ms.max(1_000));
             self.active_preset = ProcedurePreset::Custom;
             self.custom_phases_override = true;
             self.phase_preflight = p.phase_preflight;
@@ -1843,6 +1863,9 @@ impl Cal5700App {
             self.config.meter_5790a_input = p.meter_5790a_input;
             self.config.meter_5790a_ext_guard = p.meter_5790a_ext_guard;
             self.config.meter_5790a_hires = p.meter_5790a_hires;
+            self.config.meter_5790a_dfilt_mode = p.meter_5790a_dfilt_mode;
+            self.config.meter_5790a_dfilt_restart = p.meter_5790a_dfilt_restart;
+            self.config.pre_run_5790a_cmds = p.pre_run_5790a_cmds;
             if p.use_5790a_for_acv || p.use_5790a_for_aci {
                 self.meter_5790a_enabled = true;
             }
@@ -1969,7 +1992,10 @@ impl Cal5700App {
             || self.config.use_5790a_for_aci
             || !self.config.meter_3458a_enabled)
             .then(|| self.meter_5790a_form.to_endpoint());
-        self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(3, 120);
+        self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(1, 4_294_967);
+        if let Some(ref mut ms) = self.config.io_timeout_ms {
+            *ms = (*ms).max(1_000);
+        }
         self.config.readings_per_point = self.config.readings_per_point.clamp(1, 10_000_000);
         self.config.discard_first_readings = self
             .config
@@ -2113,7 +2139,13 @@ impl Cal5700App {
                     "Enabled Functions : {:?}",
                     self.config.enabled_functions
                 );
-                let _ = writeln!(buf, "I/O Timeout (s)   : {}", self.config.io_timeout_secs);
+                let eff_ms = self.config.effective_io_timeout_ms();
+                let _ = writeln!(
+                    buf,
+                    "I/O Timeout (ms)  : {} ({:.1} s)",
+                    eff_ms,
+                    eff_ms as f64 / 1000.0
+                );
                 let _ = writeln!(
                     buf,
                     "Perform Adjust    : {}",
@@ -5088,6 +5120,9 @@ impl Cal5700App {
                 self.meter_state = Some(s);
             }
             EngineEvent::Meter5790AState(s) => {
+                if s.status_code == 0 && s.state_certainty == HardwareStateCertainty::Verified {
+                    self.detector_5790a_last_fault = None;
+                }
                 if s.latest_freq_hz > 0.0 {
                     self.latest_measured_freq_hz = Some(s.latest_freq_hz);
                 }
@@ -5103,6 +5138,7 @@ impl Cal5700App {
                 self.calibrator_state = None;
                 self.meter_state = None;
                 self.meter_5790a_state = None;
+                self.detector_5790a_last_fault = None;
                 self.active_meter_bezel_5790a = false;
                 self.latest_measured_freq_hz = None;
                 self.settling_countdown = None;
@@ -5323,7 +5359,7 @@ impl Cal5700App {
                     self.cal72_noise_samples = cfg.noise_samples;
                     self.cal72_run_aperture_probe = cfg.run_aperture_linearity_probe;
                     self.cal72_auto_resume_on_launch = cfg.auto_resume_on_launch;
-                    self.cal72_io_timeout_secs = cfg.io_timeout_secs.clamp(2, 120);
+                    self.cal72_io_timeout_secs = cfg.io_timeout_secs.clamp(2, 4_294_967);
                     self.cal72_acal_dcv_wait_secs = cfg.acal_dcv_wait_secs.clamp(10, 1800);
                     self.cal72_acal_all_wait_secs = cfg.acal_all_wait_secs.clamp(30, 3600);
                     self.cal72_drift_limit_ppm_day = cfg.drift_limit_ppm_per_day.clamp(0.005, 50.0);
@@ -5465,6 +5501,39 @@ impl Cal5700App {
             }
             EngineEvent::PrecheckCompleted { ok, summary_lines } => {
                 self.precheck_summary = Some((ok, summary_lines));
+            }
+            EngineEvent::BusInterfacesCleared { count, summary } => {
+                self.detector_5790a_last_fault = None;
+                self.header_toast = Some(HeaderToast {
+                    message: summary.clone(),
+                    level: LogLevel::Success,
+                    created_at: std::time::Instant::now(),
+                    dismissed: false,
+                });
+                self.push_log(
+                    LogLevel::Success,
+                    format!("Cleared {count} bus interface(s): {summary}"),
+                );
+            }
+            EngineEvent::Detector5790AFault { message } => {
+                // Route Fluke 5790A errors strictly to the dedicated 5790A bezel + top-center toast,
+                // NEVER into `calibrator_state.last_fault`.
+                self.detector_5790a_last_fault = Some(message.clone());
+                self.active_meter_bezel_5790a = true;
+                self.header_toast = Some(HeaderToast {
+                    message: format!("5790A: {message}"),
+                    level: LogLevel::Error,
+                    created_at: std::time::Instant::now(),
+                    dismissed: false,
+                });
+                if self.activity_log.len() >= 1000 {
+                    self.activity_log.pop_back();
+                }
+                self.activity_log.push_front((
+                    Utc::now(),
+                    LogLevel::Error,
+                    format!("5790A: {message}"),
+                ));
             }
         }
     }
@@ -6687,6 +6756,99 @@ mod tests {
             err_txt.contains("Option 40"),
             "Expected Option 40 diagnostic in error, got: {err_txt}"
         );
+        drop(sess);
+
+        // 9. Replay the three 2026-12-12 Fluke 57xx + 5790A captures:
+        //    (a) `Pandora-57xx_debug_20261212_031039Z.log` & `Pandora-57xx_debug_20261212_054038Z.log`:
+        //        verify `MEAS?` timeout + `1308 "488.2 INTERRUPTED Query"` traces exist and that
+        //        `Fluke5790ADriver::force_reset_and_park_1000v` clears the bus, drains up to 16 FIFO
+        //        errors, and parks the 5790A on `RANGE 1000` (`1000.0 V`, locked)!
+        //    (b) `Pandora-57xx_data_20261212_050534.json`: load all 76 real ACV transfer points into
+        //        `Cal5700App`, render every plot tab, and verify equal-height VFD bezels!
+        let log_5790_0310 = std::fs::read_to_string(
+            corpus.join("captures/fluke57xx/Pandora-57xx_debug_20261212_031039Z.log"),
+        )
+        .expect("read 031039Z 57xx+5790A timeout log");
+        assert!(
+            log_5790_0310.contains("MEAS?") && log_5790_0310.contains("RANGE 0.002200 V"),
+            "031039Z log must capture 2.2 mV MEAS? timeout state"
+        );
+        let log_5790_0540 = std::fs::read_to_string(
+            corpus.join("captures/fluke57xx/Pandora-57xx_debug_20261212_054038Z.log"),
+        )
+        .expect("read 054038Z 57xx+5790A interrupted-query log");
+        assert!(
+            log_5790_0540.contains("INTERRUPTED Query"),
+            "054038Z log must document 1308 488.2 INTERRUPTED Query without prior clear"
+        );
+
+        {
+            let mut sb = hub.sim_bench.lock();
+            sb.fluke5790a.range_val = 0.0022;
+            sb.fluke5790a.locked = true;
+            for i in 0..5 {
+                sb.fluke5790a
+                    .errors
+                    .push_back((1308 + i, "488.2 INTERRUPTED Query".to_string()));
+            }
+        }
+        let ep_5790 = cal5700_transport::EndpointConfig::Simulated {
+            profile: "Sim5790A".into(),
+            pad: 6,
+        };
+        let sess_5790 = hub
+            .open_session_with_timeout(
+                "Fluke 5790A",
+                ep_5790,
+                cal5700_transport::WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: true,
+                },
+                std::time::Duration::from_secs(5),
+            )
+            .expect("open simulated Fluke 5790A");
+        let mut drv_5790 = cal5700_instruments::fluke5790a::Fluke5790ADriver::new(sess_5790);
+        let parked = drv_5790
+            .force_reset_and_park_1000v(cal5700_instruments::fluke5790a::Fluke5790AInput::Input1)
+            .expect("force_reset_and_park_1000v must recover and park on 1000 V");
+        assert!(
+            (parked.active_range_v - 1000.0).abs() < 1e-6 && parked.range_locked,
+            "5790A must be parked on locked 1000 V range, got {:?}",
+            parked
+        );
+        assert!(
+            hub.sim_bench.lock().fluke5790a.errors.is_empty(),
+            "force_reset_and_park_1000v must drain the entire 5790A error FIFO"
+        );
+        drop(drv_5790);
+
+        let data_050534_path =
+            corpus.join("captures/fluke57xx/Pandora-57xx_data_20261212_050534.json");
+        let (ch57, _rx57, _tx57) = EngineChannels::dummy();
+        let mut app57 = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch57, true);
+        app57
+            .load_results_dataset_from_path(&data_050534_path, false)
+            .expect("load 76-point 2026-12-12 57xx+5790A dataset JSON");
+        assert_eq!(app57.completed_results.len(), 76);
+        app57.active_workspace = WorkspaceTab::GraphAndResults;
+        let ctx57 = egui::Context::default();
+        let screen57 = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        for p_tab in 0..5 {
+            app57.plot_tab = p_tab;
+            let _ = ctx57.run(
+                egui::RawInput {
+                    screen_rect: Some(screen57),
+                    ..Default::default()
+                },
+                |ctx| app57.update_ui(ctx),
+            );
+            let (cal_h, ref_h) = app57
+                .last_bezel_heights
+                .expect("rendered VFD bezel heights");
+            assert!(
+                (cal_h - ref_h).abs() < 0.05,
+                "Bezel height mismatch on real 050534 dataset tab {p_tab}: {cal_h} vs {ref_h}"
+            );
+        }
     }
 
     #[test]
