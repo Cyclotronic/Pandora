@@ -127,6 +127,216 @@ pub(crate) fn spec_aware_y_axis_formatter(
     }
 }
 
+/// Infers the full-scale physical SI range denominator for a zero-amplitude test point
+/// from a Fluke token (`DC220MV`, `OHM10K`, `DC220UA`), Datron token (`R1..R9`), or point label.
+pub(crate) fn infer_zero_range_full_scale_si(
+    function: &str,
+    range_token_or_label: &str,
+    unit: &str,
+) -> f64 {
+    let fn_up = function.trim().to_ascii_uppercase();
+    let u_up = unit.trim().to_ascii_uppercase();
+    let is_ohm = fn_up.contains("OHM") || fn_up.contains("RES") || u_up == "OHM" || u_up == "Ω";
+    let is_amp = fn_up == "DCI" || fn_up == "ACI" || u_up == "A";
+
+    let tok = range_token_or_label.trim();
+    let tok_up = tok.to_ascii_uppercase();
+
+    // Datron R1..R9 range codes
+    let r_code = if let Some(rest) = tok_up.strip_prefix('R') {
+        rest.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u8>()
+            .ok()
+    } else if tok_up.contains("(R") {
+        tok_up
+            .split("(R")
+            .nth(1)
+            .and_then(|s| s.chars().next())
+            .and_then(|c| c.to_digit(10))
+            .map(|d| d as u8)
+    } else {
+        None
+    };
+    if let Some(rc) = r_code {
+        return if is_ohm {
+            match rc {
+                1 => 1.0,
+                2 => 10.0,
+                3 => 100.0,
+                4 => 1.0e3,
+                5 => 1.0e4,
+                6 => 1.0e5,
+                7 => 1.0e6,
+                8 => 1.0e7,
+                9 => 1.0e8,
+                _ => 10.0,
+            }
+        } else if is_amp {
+            match rc {
+                1 => 100.0e-6,
+                2 => 1.0e-3,
+                3 => 10.0e-3,
+                4 => 100.0e-3,
+                5 => 1.0,
+                6 => 10.0,
+                _ => 1.0e-3,
+            }
+        } else {
+            match rc {
+                1 => 100.0e-6,
+                2 => 1.0e-3,
+                3 => 10.0e-3,
+                4 => 100.0e-3,
+                5 => 1.0,
+                6 => 10.0,
+                7 => 100.0,
+                8 => 1000.0,
+                _ => 0.22,
+            }
+        };
+    }
+
+    // Parse numeric + SI suffix from Fluke range tokens (`DC220MV`, `DC2_2V`, `OHM1.9K`, `OHM19M`, `DC220UA`)
+    // or human point labels (`"0 V (Locked DC220MV)"`, `"0 V (220 mV)"`).
+    let normalized = tok_up.replace('_', ".");
+    let search_slice = if let Some(idx) = normalized.find('(') {
+        &normalized[idx + 1..]
+    } else {
+        normalized.as_str()
+    };
+    let mut num_str = String::new();
+    let mut suffix_start = 0usize;
+    let mut started = false;
+    for (i, ch) in search_slice.char_indices() {
+        if ch.is_ascii_digit() || (started && ch == '.') {
+            if !started && ch == '0' && num_str.is_empty() && search_slice[i..].starts_with("0 ") {
+                continue;
+            }
+            started = true;
+            num_str.push(ch);
+            suffix_start = i + ch.len_utf8();
+        } else if started {
+            break;
+        }
+    }
+    if let Ok(val) = num_str.parse::<f64>() {
+        if val > 0.0 {
+            let tail = search_slice[suffix_start..].trim_start();
+            let mult = if is_ohm {
+                if tail.starts_with("MOHM") || tail.starts_with("MΩ") {
+                    if tok.contains("mΩ") || tok.contains("mOhm") {
+                        1.0e-3
+                    } else {
+                        1.0e6
+                    }
+                } else if tail.starts_with('M') {
+                    1.0e6
+                } else if tail.starts_with('K') {
+                    1.0e3
+                } else {
+                    1.0
+                }
+            } else if tail.starts_with("UV")
+                || tail.starts_with("µV")
+                || tail.starts_with("UA")
+                || tail.starts_with("µA")
+            {
+                1.0e-6
+            } else if tail.starts_with("NV") || tail.starts_with("NA") {
+                1.0e-9
+            } else if tail.starts_with("MV") || tail.starts_with("MA") {
+                1.0e-3
+            } else if tail.starts_with("KV") {
+                1.0e3
+            } else {
+                1.0
+            };
+            return val * mult;
+        }
+    }
+
+    if is_ohm {
+        10.0
+    } else if is_amp {
+        220.0e-6
+    } else {
+        0.22
+    }
+}
+
+/// Computes physical SI zero-point metadata `(zero_fs_si, spec_abs_si, si_scale, si_unit, si_decimals)`.
+/// Guarantees `spec_abs_si > 0.0` ALWAYS (falling back to `3.5 µV` / `50 mΩ` / `2 nA` if `spec_ppm <= 0.0`).
+pub(crate) fn zero_point_si_meta(
+    function: &str,
+    range_token_or_label: &str,
+    unit: &str,
+    spec_ppm: f64,
+    zero_ref_scale: Option<f64>,
+    sample_mag_si: f64,
+) -> (f64, f64, f64, String, usize) {
+    let fn_up = function.trim().to_ascii_uppercase();
+    let u_up = unit.trim().to_ascii_uppercase();
+    let is_ohm = fn_up.contains("OHM") || fn_up.contains("RES") || u_up == "OHM" || u_up == "Ω";
+    let is_amp = fn_up == "DCI" || fn_up == "ACI" || u_up == "A";
+
+    let zero_fs_si = zero_ref_scale
+        .filter(|v| v.is_finite() && v.abs() > 1e-15)
+        .map(f64::abs)
+        .unwrap_or_else(|| infer_zero_range_full_scale_si(function, range_token_or_label, unit));
+
+    let default_floor_si = if is_ohm {
+        50.0e-3 // 50 mΩ
+    } else if is_amp {
+        2.0e-9 // 2 nA
+    } else {
+        3.5e-6 // 3.5 µV
+    };
+
+    let raw_spec_si = if spec_ppm.is_finite() && spec_ppm.abs() > 0.0 {
+        zero_fs_si * spec_ppm.abs() * 1e-6
+    } else {
+        0.0
+    };
+    let spec_abs_si = if raw_spec_si.is_finite() && raw_spec_si > 1e-18 {
+        raw_spec_si
+    } else {
+        default_floor_si
+    };
+
+    let ref_mag = spec_abs_si.max(sample_mag_si.abs());
+    let (si_scale, si_unit, si_dec) = if is_ohm {
+        if ref_mag > 0.0 && ref_mag < 1.0e-3 {
+            (1.0e-6, "µΩ".to_string(), 2)
+        } else if ref_mag < 1.0 {
+            (1.0e-3, "mΩ".to_string(), 3)
+        } else {
+            (1.0, "Ω".to_string(), 4)
+        }
+    } else if is_amp {
+        if ref_mag > 0.0 && ref_mag < 1.0e-9 {
+            (1.0e-12, "pA".to_string(), 2)
+        } else if ref_mag < 1.0e-6 {
+            (1.0e-9, "nA".to_string(), 2)
+        } else if ref_mag < 1.0e-3 {
+            (1.0e-6, "µA".to_string(), 3)
+        } else {
+            (1.0e-3, "mA".to_string(), 4)
+        }
+    } else if ref_mag > 0.0 && ref_mag < 1.0e-7 {
+        (1.0e-9, "nV".to_string(), 2)
+    } else if ref_mag < 1.0e-3 {
+        (1.0e-6, "µV".to_string(), 2)
+    } else if ref_mag < 1.0 {
+        (1.0e-3, "mV".to_string(), 3)
+    } else {
+        (1.0, "V".to_string(), 4)
+    };
+
+    (zero_fs_si, spec_abs_si, si_scale, si_unit, si_dec)
+}
+
 pub struct PlotsPanel;
 
 impl PlotsPanel {
@@ -144,10 +354,32 @@ impl PlotsPanel {
                 .ctx()
                 .data(|d| d.get_temp::<bool>(uncert_bar_id).unwrap_or(true));
 
+            let active_point_is_zero = app
+                .focused_result_idx()
+                .and_then(|i| app.completed_results.get(i))
+                .map(|r| r.is_zero_point() || r.nominal.abs() <= 1e-15)
+                .or_else(|| {
+                    app.live_pre_samples
+                        .first()
+                        .or_else(|| app.live_post_samples.first())
+                        .map(|s| s.nominal.abs() <= 1e-15)
+                })
+                .unwrap_or(false);
+
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Stage:").strong());
-                ui.selectable_value(&mut app.results_stage_as_returned, false, "As-Found");
-                ui.selectable_value(&mut app.results_stage_as_returned, true, "As-Returned");
+                if ui
+                    .selectable_value(&mut app.results_stage_as_returned, false, "As-Found")
+                    .clicked()
+                {
+                    app.sync_capture_stage_from_view(false);
+                }
+                if ui
+                    .selectable_value(&mut app.results_stage_as_returned, true, "As-Returned")
+                    .clicked()
+                {
+                    app.sync_capture_stage_from_view(true);
+                }
                 ui.separator();
                 ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
                 ui.selectable_value(&mut app.plot_tab, Self::SAMPLES, "Sample Detail");
@@ -167,8 +399,17 @@ impl PlotsPanel {
                     ui.selectable_value(&mut app.gum_view_mode, 0, "Tolerance Gauge");
                     if app.gum_view_mode == 1 {
                         ui.separator();
-                        ui.selectable_value(&mut app.gum_hist_in_ppm, true, "ppm");
-                        ui.selectable_value(&mut app.gum_hist_in_ppm, false, "SI Units");
+                        if active_point_is_zero {
+                            draw_pill(
+                                ui,
+                                "SI Units (Zero Pt)",
+                                pal.accent_fg(),
+                                pal.accent_soft_bg,
+                            );
+                        } else {
+                            ui.selectable_value(&mut app.gum_hist_in_ppm, true, "ppm");
+                            ui.selectable_value(&mut app.gum_hist_in_ppm, false, "SI Units");
+                        }
                         ui.checkbox(&mut app.show_spec_lines, "±Spec");
                         if app.phase_status.3
                             && app.selected_result_idx.is_some()
@@ -217,7 +458,27 @@ impl PlotsPanel {
                     if app.selected_result_idx.is_some() {
                         ui.checkbox(&mut app.overlay_both_stages, "Overlay both stages");
                     }
-                    ui.checkbox(&mut app.plot_y_ppm, "ppm");
+                    let strip_is_zero = app
+                        .selected_result_idx
+                        .and_then(|i| app.completed_results.get(i))
+                        .map(|r| r.is_zero_point() || r.nominal.abs() <= 1e-15)
+                        .or_else(|| {
+                            app.live_pre_samples
+                                .first()
+                                .or_else(|| app.live_post_samples.first())
+                                .map(|s| s.nominal.abs() <= 1e-15)
+                        })
+                        .unwrap_or(false);
+                    if strip_is_zero {
+                        draw_pill(
+                            ui,
+                            "SI Units (Zero Pt)",
+                            pal.accent_fg(),
+                            pal.accent_soft_bg,
+                        );
+                    } else {
+                        ui.checkbox(&mut app.plot_y_ppm, "ppm");
+                    }
                     ui.checkbox(&mut app.plot_x_elapsed, "Time (s)");
                     if ui
                         .checkbox(&mut show_uncert_bars, "±Total Uncert")
@@ -370,6 +631,20 @@ impl PlotsPanel {
             .stage_tur(selected)
             .map(|t| format!("  •  TUR {t:.2}:1"))
             .unwrap_or_default();
+        let is_zero = r.is_zero_point() || r.nominal.abs() <= 1e-15;
+        let (zero_fs_si, spec_abs_si, z_scale, z_unit, z_dec) = zero_point_si_meta(
+            &r.function,
+            &r.range_token,
+            &r.unit,
+            r.spec_ppm,
+            selected.zero_ref_scale,
+            selected.mean.abs(),
+        );
+        let median_disp = if is_zero {
+            format!("{:+.z_dec$} {z_unit}", selected.median / z_scale)
+        } else {
+            format!("{:+.2} ppm", selected.median_ppm)
+        };
         ui.horizontal_wrapped(|ui| {
             for (name, value) in [
                 ("Error", err_disp),
@@ -382,8 +657,7 @@ impl PlotsPanel {
             }
             ui.label(
                 RichText::new(format!(
-                    "Median {:+.2} ppm  •  Total (RSS) {tot_disp}{tur}  •  kept {}, rejected {}",
-                    selected.median_ppm,
+                    "Median {median_disp}  •  Total (RSS) {tot_disp}{tur}  •  kept {}, rejected {}",
                     selected.effective_kept_count(),
                     selected.effective_discarded_count(),
                 ))
@@ -395,39 +669,91 @@ impl PlotsPanel {
         if detail {
             ui.add_space(3.0);
             let overlay = app.overlay_both_stages;
-            let show_pre = (!as_returned || overlay) && !before.errors_ppm.is_empty();
-            let show_post =
-                (as_returned || overlay) && after.is_some_and(|s| !s.errors_ppm.is_empty());
+            let before_kept: Vec<f64> = if is_zero {
+                before.readings.iter().map(|&v| v / z_scale).collect()
+            } else {
+                before.errors_ppm.clone()
+            };
+            let before_rej: Vec<f64> = if is_zero {
+                before
+                    .discarded_readings
+                    .iter()
+                    .map(|&v| v / z_scale)
+                    .collect()
+            } else {
+                before.discarded_errors_ppm.clone()
+            };
+            let after_kept: Vec<f64> = after
+                .map(|ps| {
+                    if is_zero {
+                        ps.readings.iter().map(|&v| v / z_scale).collect()
+                    } else {
+                        ps.errors_ppm.clone()
+                    }
+                })
+                .unwrap_or_default();
+            let after_rej: Vec<f64> = after
+                .map(|ps| {
+                    if is_zero {
+                        ps.discarded_readings.iter().map(|&v| v / z_scale).collect()
+                    } else {
+                        ps.discarded_errors_ppm.clone()
+                    }
+                })
+                .unwrap_or_default();
+
+            let show_pre = (!as_returned || overlay) && !before_kept.is_empty();
+            let show_post = (as_returned || overlay) && !after_kept.is_empty();
 
             let show_uncert_bars = ui.ctx().data(|d| {
                 d.get_temp::<bool>(egui::Id::new("cal5700_show_total_uncert_bars"))
                     .unwrap_or(true)
             });
+            let spec_plot = if is_zero {
+                (spec_abs_si / z_scale).max(1e-9)
+            } else {
+                r.spec_ppm.abs()
+            };
             let pre_tot_u = if show_uncert_bars {
-                r.total_uncertainty_ppm(before).abs()
+                if is_zero {
+                    let u_si = (r.total_uncertainty_ppm(before).abs() * 1e-6)
+                        * r.zero_scale(before).max(zero_fs_si);
+                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                } else {
+                    r.total_uncertainty_ppm(before).abs()
+                }
             } else {
                 0.0
             };
             let post_tot_u = if show_uncert_bars {
-                after.map_or(0.0, |ps| r.total_uncertainty_ppm(ps).abs())
+                after.map_or(0.0, |ps| {
+                    if is_zero {
+                        let u_si = (r.total_uncertainty_ppm(ps).abs() * 1e-6)
+                            * r.zero_scale(ps).max(zero_fs_si);
+                        (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                    } else {
+                        r.total_uncertainty_ppm(ps).abs()
+                    }
+                })
             } else {
                 0.0
             };
-            let n_total = (before.discarded_errors_ppm.len() + before.errors_ppm.len())
-                .max(after.map_or(0, |ps| ps.discarded_errors_ppm.len() + ps.errors_ppm.len()))
+            let n_total = (before_rej.len() + before_kept.len())
+                .max(after_rej.len() + after_kept.len())
                 .max(4) as f64;
-            let mut y_lo = -r.spec_ppm.abs().max(0.5);
-            let mut y_hi = r.spec_ppm.abs().max(0.5);
-            for &v in before
-                .errors_ppm
-                .iter()
-                .chain(before.discarded_errors_ppm.iter())
-            {
+            let min_half = if is_zero {
+                spec_plot.max(1e-6)
+            } else {
+                spec_plot.max(0.5)
+            };
+            let mut y_lo = -min_half;
+            let mut y_hi = min_half;
+            for &v in before_kept.iter().chain(before_rej.iter()) {
                 y_lo = y_lo.min(v - pre_tot_u - 0.12 * y_hi.abs());
                 y_hi = y_hi.max(v + pre_tot_u + 0.12 * y_hi.abs());
             }
-            if let Some(ps) = after {
-                for &v in ps.errors_ppm.iter().chain(ps.discarded_errors_ppm.iter()) {
+            if after.is_some() {
+                for &v in after_kept.iter().chain(after_rej.iter()) {
                     y_lo = y_lo.min(v - post_tot_u - 0.12 * y_hi.abs());
                     y_hi = y_hi.max(v + post_tot_u + 0.12 * y_hi.abs());
                 }
@@ -436,7 +762,16 @@ impl PlotsPanel {
                 ^ (as_returned as u64)
                 ^ ((app.overlay_both_stages as u64) << 1)
                 ^ ((show_uncert_bars as u64) << 20)
+                ^ ((is_zero as u64) << 21)
                 ^ app.cal72_plot_bounds_nonce;
+
+            let unit_lbl = if is_zero {
+                z_unit.clone()
+            } else {
+                "ppm".to_string()
+            };
+            let unit_dec = if is_zero { z_dec } else { 2 };
+            let hover_unit = unit_lbl.clone();
 
             with_subtle_plot_grid(ui, pal, |ui| {
                 // The legend is drawn only when the plot is tall enough to keep readings clear.
@@ -450,17 +785,31 @@ impl PlotsPanel {
                     );
                 }
                 let y_title = if ui.available_height() >= 130.0 {
-                    "Error (ppm)"
+                    if is_zero {
+                        format!("Measured Zero ({unit_lbl})")
+                    } else {
+                        "Error (ppm)".to_string()
+                    }
                 } else {
-                    ""
+                    String::new()
                 };
-                let spec_tick_opt = (app.show_spec_lines && r.spec_ppm > 0.0).then_some(r.spec_ppm);
+                let spec_tick_opt = (app.show_spec_lines && spec_plot > 0.0).then_some(spec_plot);
                 plot.grid_spacing(13.0..=28.0)
                     .y_grid_spacer(spec_aware_y_grid_spacer(spec_tick_opt))
                     .y_axis_formatter(spec_aware_y_axis_formatter(spec_tick_opt))
                     .y_axis_min_width(52.0)
                     .x_axis_label("Reading Index")
                     .y_axis_label(y_title)
+                    .label_formatter(move |name, val| {
+                        if name.is_empty() {
+                            format!("Reading #{:.0}\n{:+.unit_dec$} {hover_unit}", val.x, val.y)
+                        } else {
+                            format!(
+                                "{name}\nReading #{:.0}: {:+.unit_dec$} {hover_unit}",
+                                val.x, val.y
+                            )
+                        }
+                    })
                     .show(ui, |p| {
                         apply_time_plot_zoom_and_bounds(
                             p,
@@ -476,11 +825,25 @@ impl PlotsPanel {
                                 .color(pal.border_strong)
                                 .style(LineStyle::Dashed { length: 4.0 }),
                         );
+                        if app.show_spec_lines && spec_plot > 0.0 {
+                            p.hline(
+                                HLine::new(spec_plot)
+                                    .name(format!("±UUT Spec (±{spec_plot:.unit_dec$} {unit_lbl})"))
+                                    .color(pal.bad)
+                                    .width(1.4_f32)
+                                    .style(LineStyle::Dashed { length: 7.0 }),
+                            );
+                            p.hline(
+                                HLine::new(-spec_plot)
+                                    .color(pal.bad)
+                                    .width(1.4_f32)
+                                    .style(LineStyle::Dashed { length: 7.0 }),
+                            );
+                        }
                         if show_pre {
-                            let rej = before.discarded_errors_ppm.len();
+                            let rej = before_rej.len();
                             if rej > 0 {
-                                let rej_pts: Vec<[f64; 2]> = before
-                                    .discarded_errors_ppm
+                                let rej_pts: Vec<[f64; 2]> = before_rej
                                     .iter()
                                     .enumerate()
                                     .map(|(i, &v)| [(i + 1) as f64, v])
@@ -493,19 +856,29 @@ impl PlotsPanel {
                                         .shape(MarkerShape::Cross),
                                 );
                             }
-                            let n = before.errors_ppm.len();
+                            let n = before_kept.len();
                             let x0 = (rej + 1) as f64;
                             let x1 = (rej + n) as f64;
-                            if n >= 2 && before.stdev_ppm > 0.0 && !show_post {
+                            let pre_mean = if is_zero {
+                                before.mean / z_scale
+                            } else {
+                                before.mean_ppm
+                            };
+                            let pre_sigma = if is_zero {
+                                before.stdev_si() / z_scale
+                            } else {
+                                before.stdev_ppm
+                            };
+                            if n >= 2 && pre_sigma > 0.0 && !show_post {
                                 let poly = vec![
-                                    [x0, before.mean_ppm - before.stdev_ppm],
-                                    [x1, before.mean_ppm - before.stdev_ppm],
-                                    [x1, before.mean_ppm + before.stdev_ppm],
-                                    [x0, before.mean_ppm + before.stdev_ppm],
+                                    [x0, pre_mean - pre_sigma],
+                                    [x1, pre_mean - pre_sigma],
+                                    [x1, pre_mean + pre_sigma],
+                                    [x0, pre_mean + pre_sigma],
                                 ];
                                 p.polygon(
                                     Polygon::new(PlotPoints::from(poly))
-                                        .name("As-Found ±1σ Band")
+                                        .name(format!("As-Found ±1σ Band ({unit_lbl})"))
                                         .fill_color(pal.pass.gamma_multiply(0.16))
                                         .stroke(egui::Stroke::new(
                                             0.8_f32,
@@ -513,18 +886,16 @@ impl PlotsPanel {
                                         )),
                                 );
                                 p.hline(
-                                    HLine::new(before.mean_ppm)
+                                    HLine::new(pre_mean)
                                         .name(format!(
-                                            "As-Found Mean ({:+.2} ppm)",
-                                            before.mean_ppm
+                                            "As-Found Mean ({pre_mean:+.unit_dec$} {unit_lbl})"
                                         ))
                                         .color(pal.pass)
                                         .width(1.6_f32)
                                         .style(LineStyle::Dashed { length: 5.0 }),
                                 );
                             }
-                            let pts: Vec<[f64; 2]> = before
-                                .errors_ppm
+                            let pts: Vec<[f64; 2]> = before_kept
                                 .iter()
                                 .enumerate()
                                 .map(|(i, &v)| [(rej + i + 1) as f64, v])
@@ -536,15 +907,14 @@ impl PlotsPanel {
                                     pre_tot_u,
                                     0.14,
                                     pal.pass.gamma_multiply(0.58),
-                                    Some(&format!("±Total Uncert (±{pre_tot_u:.2} ppm)")),
+                                    Some(&format!(
+                                        "±Total Uncert (±{pre_tot_u:.unit_dec$} {unit_lbl})"
+                                    )),
                                 );
                             }
                             p.points(
                                 Points::new(pts)
-                                    .name(format!(
-                                        "As-Found Readings (n={})",
-                                        before.errors_ppm.len()
-                                    ))
+                                    .name(format!("As-Found Readings (n={})", before_kept.len()))
                                     .color(pal.pass)
                                     .radius(4.8_f32)
                                     .shape(MarkerShape::Diamond),
@@ -552,10 +922,9 @@ impl PlotsPanel {
                         }
                         if show_post {
                             if let Some(ps) = after {
-                                let rej = ps.discarded_errors_ppm.len();
+                                let rej = after_rej.len();
                                 if rej > 0 && !show_pre {
-                                    let rej_pts: Vec<[f64; 2]> = ps
-                                        .discarded_errors_ppm
+                                    let rej_pts: Vec<[f64; 2]> = after_rej
                                         .iter()
                                         .enumerate()
                                         .map(|(i, &v)| [(i + 1) as f64, v])
@@ -568,19 +937,29 @@ impl PlotsPanel {
                                             .shape(MarkerShape::Cross),
                                     );
                                 }
-                                let n = ps.errors_ppm.len();
+                                let n = after_kept.len();
                                 let x0 = (rej + 1) as f64;
                                 let x1 = (rej + n) as f64;
-                                if n >= 2 && ps.stdev_ppm > 0.0 {
+                                let post_mean = if is_zero {
+                                    ps.mean / z_scale
+                                } else {
+                                    ps.mean_ppm
+                                };
+                                let post_sigma = if is_zero {
+                                    ps.stdev_si() / z_scale
+                                } else {
+                                    ps.stdev_ppm
+                                };
+                                if n >= 2 && post_sigma > 0.0 {
                                     let poly = vec![
-                                        [x0, ps.mean_ppm - ps.stdev_ppm],
-                                        [x1, ps.mean_ppm - ps.stdev_ppm],
-                                        [x1, ps.mean_ppm + ps.stdev_ppm],
-                                        [x0, ps.mean_ppm + ps.stdev_ppm],
+                                        [x0, post_mean - post_sigma],
+                                        [x1, post_mean - post_sigma],
+                                        [x1, post_mean + post_sigma],
+                                        [x0, post_mean + post_sigma],
                                     ];
                                     p.polygon(
                                         Polygon::new(PlotPoints::from(poly))
-                                            .name("As-Returned ±1σ Band")
+                                            .name(format!("As-Returned ±1σ Band ({unit_lbl})"))
                                             .fill_color(pal.good.gamma_multiply(0.16))
                                             .stroke(egui::Stroke::new(
                                                 0.8_f32,
@@ -588,18 +967,16 @@ impl PlotsPanel {
                                             )),
                                     );
                                     p.hline(
-                                        HLine::new(ps.mean_ppm)
+                                        HLine::new(post_mean)
                                             .name(format!(
-                                                "As-Returned Mean ({:+.2} ppm)",
-                                                ps.mean_ppm
+                                                "As-Returned Mean ({post_mean:+.unit_dec$} {unit_lbl})"
                                             ))
                                             .color(pal.good)
                                             .width(1.6_f32)
                                             .style(LineStyle::Dashed { length: 5.0 }),
                                     );
                                 }
-                                let pts: Vec<[f64; 2]> = ps
-                                    .errors_ppm
+                                let pts: Vec<[f64; 2]> = after_kept
                                     .iter()
                                     .enumerate()
                                     .map(|(i, &v)| [(rej + i + 1) as f64, v])
@@ -613,7 +990,9 @@ impl PlotsPanel {
                                         pal.good.gamma_multiply(0.58),
                                         (!show_pre)
                                             .then(|| {
-                                                format!("±Total Uncert (±{post_tot_u:.2} ppm)")
+                                                format!(
+                                                    "±Total Uncert (±{post_tot_u:.unit_dec$} {unit_lbl})"
+                                                )
                                             })
                                             .as_deref(),
                                     );
@@ -634,16 +1013,45 @@ impl PlotsPanel {
         } else {
             // KPI Row + Cleveland Dot-and-Interval Tolerance Gauge
             ui.add_space(4.0);
+            let gauge_unit = if is_zero { z_unit.as_str() } else { "ppm" };
+            let gauge_dec = if is_zero { z_dec } else { 2 };
+            let pre_u_ppm = r
+                .measurement_uncert_ppm(before)
+                .unwrap_or(before.expanded_u_k2_ppm);
+            let pre_mean_g = if is_zero {
+                before.mean / z_scale
+            } else {
+                before.mean_ppm
+            };
+            let pre_u_g = if is_zero {
+                ((pre_u_ppm.abs() * 1e-6) * r.zero_scale(before).max(zero_fs_si)) / z_scale
+            } else {
+                pre_u_ppm
+            };
+            let tot_u_g = if is_zero {
+                let u_si = (r.total_uncertainty_ppm(selected).abs() * 1e-6)
+                    * r.zero_scale(selected).max(zero_fs_si);
+                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+            } else {
+                r.total_uncertainty_ppm(selected)
+            };
+            let spec_u_g = if is_zero {
+                spec_abs_si / z_scale
+            } else {
+                r.spec_ppm
+            };
+
             if ui.available_height() >= 175.0 {
                 ui.columns(3, |cols| {
-                    let pre_u = r
-                        .measurement_uncert_ppm(before)
-                        .unwrap_or(before.expanded_u_k2_ppm);
-                    cols[0].weak("As-Found (Rel. Dev. ± DMM Uncert., k=2)");
+                    cols[0].weak(if is_zero {
+                        "As-Found (Zero Offset ± DMM Uncert., k=2)"
+                    } else {
+                        "As-Found (Rel. Dev. ± DMM Uncert., k=2)"
+                    });
                     let pre_txt = if before.readings.is_empty() {
                         "—".to_string()
                     } else {
-                        format!("{:+.2} ± {pre_u:.2} ppm", before.mean_ppm)
+                        format!("{pre_mean_g:+.gauge_dec$} ± {pre_u_g:.gauge_dec$} {gauge_unit}")
                     };
                     cols[0].label(
                         RichText::new(pre_txt)
@@ -653,12 +1061,27 @@ impl PlotsPanel {
                             .color(pal.pass),
                     );
 
-                    cols[1].weak("As-Returned (Rel. Dev. ± DMM Uncert., k=2)");
+                    cols[1].weak(if is_zero {
+                        "As-Returned (Zero Offset ± DMM Uncert., k=2)"
+                    } else {
+                        "As-Returned (Rel. Dev. ± DMM Uncert., k=2)"
+                    });
                     let post_txt = match after.filter(|s| !s.readings.is_empty()) {
                         Some(ps) => {
-                            let post_u =
+                            let post_u_ppm =
                                 r.measurement_uncert_ppm(ps).unwrap_or(ps.expanded_u_k2_ppm);
-                            format!("{:+.2} ± {post_u:.2} ppm", ps.mean_ppm)
+                            let post_m_g = if is_zero {
+                                ps.mean / z_scale
+                            } else {
+                                ps.mean_ppm
+                            };
+                            let post_u_g = if is_zero {
+                                ((post_u_ppm.abs() * 1e-6) * r.zero_scale(ps).max(zero_fs_si))
+                                    / z_scale
+                            } else {
+                                post_u_ppm
+                            };
+                            format!("{post_m_g:+.gauge_dec$} ± {post_u_g:.gauge_dec$} {gauge_unit}")
                         }
                         None => "No reading".to_string(),
                     };
@@ -670,13 +1093,11 @@ impl PlotsPanel {
                             .color(pal.good),
                     );
 
-                    let tot_u = r.total_uncertainty_ppm(selected);
                     cols[2].weak(format!(
-                        "Total Uncertainty (RSS: UUT ±{:.2} & DMM)",
-                        r.spec_ppm
+                        "Total Uncertainty (RSS: UUT ±{spec_u_g:.gauge_dec$} {gauge_unit} & DMM)"
                     ));
                     cols[2].label(
-                        RichText::new(format!("±{tot_u:.2} ppm"))
+                        RichText::new(format!("±{tot_u_g:.gauge_dec$} {gauge_unit}"))
                             .monospace()
                             .size(20.0)
                             .strong()
@@ -686,21 +1107,29 @@ impl PlotsPanel {
             }
 
             ui.add_space(4.0);
-            let spec = r.total_uncertainty_ppm(selected).abs().max(1e-3);
+            let spec = tot_u_g.abs().max(1e-6);
             let mut lo = -spec * 1.18;
             let mut hi = spec * 1.18;
             for s in std::iter::once(before)
                 .chain(after)
                 .filter(|s| !s.readings.is_empty())
             {
-                let u_full = r.measurement_uncert_ppm(s).unwrap_or(s.expanded_u_k2_ppm);
-                lo = lo.min(s.mean_ppm - u_full - 0.08 * spec);
-                hi = hi.max(s.mean_ppm + u_full + 0.08 * spec);
+                let u_ppm = r.measurement_uncert_ppm(s).unwrap_or(s.expanded_u_k2_ppm);
+                let (m_g, u_g) = if is_zero {
+                    (
+                        s.mean / z_scale,
+                        ((u_ppm.abs() * 1e-6) * r.zero_scale(s).max(zero_fs_si)) / z_scale,
+                    )
+                } else {
+                    (s.mean_ppm, u_ppm)
+                };
+                lo = lo.min(m_g - u_g - 0.08 * spec);
+                hi = hi.max(m_g + u_g + 0.08 * spec);
             }
             let half_sym = lo.abs().max(hi.abs());
             lo = -half_sym;
             hi = half_sym;
-            let span = (hi - lo).max(1e-6);
+            let span = (hi - lo).max(1e-9);
 
             let gauge_h = ui.available_height().clamp(68.0, 96.0);
             let (rect, _) = ui.allocate_exact_size(
@@ -762,9 +1191,13 @@ impl PlotsPanel {
                 egui::Stroke::new(1.0_f32, pal.border),
             );
             for (val, txt, col) in [
-                (-spec, format!("-{spec:.2}"), pal.bad),
-                (0.0, "0.00 ppm".to_string(), pal.text_primary),
-                (spec, format!("+{spec:.2}"), pal.bad),
+                (-spec, format!("-{spec:.gauge_dec$} {gauge_unit}"), pal.bad),
+                (
+                    0.0,
+                    format!("{:.gauge_dec$} {gauge_unit}", 0.0_f64),
+                    pal.text_primary,
+                ),
+                (spec, format!("+{spec:.gauge_dec$} {gauge_unit}"), pal.bad),
             ] {
                 let px = x(val);
                 painter.line_segment(
@@ -796,10 +1229,18 @@ impl PlotsPanel {
                 ("As-Returned", after, y_mid - 4.5, -17.0_f32, pal.good, true),
             ] {
                 if let Some(s) = stats_opt.filter(|s| !s.readings.is_empty()) {
-                    let u_full = r.measurement_uncert_ppm(s).unwrap_or(s.expanded_u_k2_ppm);
-                    let cx = x(s.mean_ppm);
-                    let lx = x(s.mean_ppm - u_full);
-                    let rx = x(s.mean_ppm + u_full);
+                    let u_ppm = r.measurement_uncert_ppm(s).unwrap_or(s.expanded_u_k2_ppm);
+                    let (m_g, u_g) = if is_zero {
+                        (
+                            s.mean / z_scale,
+                            ((u_ppm.abs() * 1e-6) * r.zero_scale(s).max(zero_fs_si)) / z_scale,
+                        )
+                    } else {
+                        (s.mean_ppm, u_ppm)
+                    };
+                    let cx = x(m_g);
+                    let lx = x(m_g - u_g);
+                    let rx = x(m_g + u_g);
                     painter.line_segment(
                         [egui::pos2(lx, y_row), egui::pos2(rx, y_row)],
                         egui::Stroke::new(1.8_f32, color),
@@ -852,15 +1293,101 @@ impl PlotsPanel {
                 return;
             }
         }
+
+        let zero_meta_opt: Option<(f64, f64, f64, String, usize)> = if let Some(r) = app
+            .selected_result_idx
+            .and_then(|i| app.completed_results.get(i))
+        {
+            if r.is_zero_point() || r.nominal.abs() <= 1e-15 {
+                let st = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
+                Some(zero_point_si_meta(
+                    &r.function,
+                    &r.range_token,
+                    &r.unit,
+                    r.spec_ppm,
+                    st.zero_ref_scale,
+                    st.mean.abs(),
+                ))
+            } else {
+                None
+            }
+        } else if let Some(s0) = app
+            .live_pre_samples
+            .first()
+            .or_else(|| app.live_post_samples.first())
+        {
+            if s0.nominal.abs() <= 1e-15 {
+                let max_mag = app
+                    .live_pre_samples
+                    .iter()
+                    .chain(app.live_post_samples.iter())
+                    .map(|s| s.raw_reading.abs())
+                    .fold(0.0_f64, f64::max);
+                Some(zero_point_si_meta(
+                    &s0.function,
+                    &s0.point_label,
+                    "",
+                    s0.spec_ppm,
+                    None,
+                    max_mag,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let is_strip_zero = zero_meta_opt.is_some();
+        let use_ppm = app.plot_y_ppm && !is_strip_zero;
+        let (zero_fs_si, spec_abs_si, z_scale, z_unit, z_dec) =
+            zero_meta_opt
+                .clone()
+                .unwrap_or((1.0, 3.5e-6, 1.0, "V".to_string(), 6));
+
         let x_lbl = if app.plot_x_elapsed && app.selected_result_idx.is_none() {
             "Elapsed Time (s)"
         } else {
             "Sample Number"
         };
-        let y_lbl = if app.plot_y_ppm {
-            "Error (ppm)"
+        let y_unit_lbl = if is_strip_zero {
+            z_unit.clone()
+        } else if use_ppm {
+            "ppm".to_string()
+        } else if let Some(r) = app
+            .selected_result_idx
+            .and_then(|i| app.completed_results.get(i))
+        {
+            let u = r.unit.trim();
+            if u.eq_ignore_ascii_case("OHM") {
+                "Ω".to_string()
+            } else if u.is_empty() {
+                "V".to_string()
+            } else {
+                u.to_string()
+            }
+        } else if let Some(s0) = app
+            .live_pre_samples
+            .first()
+            .or_else(|| app.live_post_samples.first())
+        {
+            let fn_up = s0.function.trim().to_ascii_uppercase();
+            if fn_up.contains("OHM") || fn_up.contains("RES") {
+                "Ω".to_string()
+            } else if fn_up == "DCI" || fn_up == "ACI" {
+                "A".to_string()
+            } else {
+                "V".to_string()
+            }
         } else {
-            "Measured Value"
+            "unit".to_string()
+        };
+        let y_lbl = if is_strip_zero {
+            format!("Measured Zero ({y_unit_lbl})")
+        } else if use_ppm {
+            "Error (ppm)".to_string()
+        } else {
+            format!("Measured Value ({y_unit_lbl})")
         };
 
         let show_uncert_bars = ui.ctx().data(|d| {
@@ -870,20 +1397,37 @@ impl PlotsPanel {
         let mut cursor_readout: Option<String> = None;
         let strip_nonce = app.cal72_plot_bounds_nonce
             ^ (app.selected_result_idx.unwrap_or(usize::MAX) as u64)
-            ^ ((app.plot_y_ppm as u64) << 16)
+            ^ ((use_ppm as u64) << 16)
+            ^ ((is_strip_zero as u64) << 17)
             ^ ((show_uncert_bars as u64) << 20)
             ^ ((as_returned as u64) << 24)
             ^ ((overlay as u64) << 25);
 
-        let strip_spec_tick = if app.show_spec_lines && app.plot_y_ppm {
-            app.selected_result_idx
-                .and_then(|i| app.completed_results.get(i))
-                .map(|r| r.spec_ppm)
-                .or_else(|| app.live_pre_samples.first().map(|s| s.spec_ppm))
-                .filter(|&sp| sp > 0.0)
+        let strip_spec_tick = if app.show_spec_lines {
+            if is_strip_zero {
+                Some((spec_abs_si / z_scale).max(1e-9))
+            } else if use_ppm {
+                app.selected_result_idx
+                    .and_then(|i| app.completed_results.get(i))
+                    .map(|r| r.spec_ppm)
+                    .or_else(|| app.live_pre_samples.first().map(|s| s.spec_ppm))
+                    .filter(|&sp| sp > 0.0)
+            } else {
+                None
+            }
         } else {
             None
         };
+
+        let hover_u = y_unit_lbl.clone();
+        let hover_dec = if is_strip_zero {
+            z_dec
+        } else if use_ppm {
+            2
+        } else {
+            7
+        };
+        let hover_x_elapsed = app.plot_x_elapsed && app.selected_result_idx.is_none();
 
         with_subtle_plot_grid(ui, pal, |ui| {
             let plot = interactive_plot("cal5700_strip_chart", strip_nonce)
@@ -893,7 +1437,19 @@ impl PlotsPanel {
                 .y_axis_formatter(spec_aware_y_axis_formatter(strip_spec_tick))
                 .y_axis_min_width(52.0)
                 .x_axis_label(x_lbl)
-                .y_axis_label(y_lbl);
+                .y_axis_label(y_lbl)
+                .label_formatter(move |name, val| {
+                    let x_txt = if hover_x_elapsed {
+                        format!("t = {:.2} s", val.x)
+                    } else {
+                        format!("Sample #{:.0}", val.x)
+                    };
+                    if name.is_empty() {
+                        format!("{x_txt}\n{:+.hover_dec$} {hover_u}", val.y)
+                    } else {
+                        format!("{name}\n{x_txt}: {:+.hover_dec$} {hover_u}", val.y)
+                    }
+                });
 
             plot.show(ui, |plot_ui| {
                 let mut x_max = 10.0_f64;
@@ -902,15 +1458,20 @@ impl PlotsPanel {
                 if let Some(sel_idx) = app.selected_result_idx {
                     if let Some(r) = app.completed_results.get(sel_idx) {
                         let shown = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
-                        let vals = if app.plot_y_ppm {
-                            &shown.errors_ppm
+                        let vals: Vec<f64> = if is_strip_zero {
+                            shown.readings.iter().map(|&v| v / z_scale).collect()
+                        } else if use_ppm {
+                            shown.errors_ppm.clone()
                         } else {
-                            &shown.readings
+                            shown.readings.clone()
                         };
                         x_max = (vals.len().max(2) as f64) + 1.0;
                         let tot_bar = if show_uncert_bars {
                             let u_ppm = r.total_uncertainty_ppm(shown).abs();
-                            if app.plot_y_ppm {
+                            if is_strip_zero {
+                                let u_si = (u_ppm * 1e-6) * r.zero_scale(shown).max(zero_fs_si);
+                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                            } else if use_ppm {
                                 u_ppm
                             } else {
                                 (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
@@ -921,12 +1482,16 @@ impl PlotsPanel {
                         if let Some(&v0) = vals.first() {
                             y_min = v0 - tot_bar;
                             y_max = v0 + tot_bar;
-                            for &v in vals {
+                            for &v in &vals {
                                 y_min = y_min.min(v - tot_bar);
                                 y_max = y_max.max(v + tot_bar);
                             }
                         }
-                        if app.plot_y_ppm && r.spec_ppm > 0.0 && app.show_spec_lines {
+                        if is_strip_zero && app.show_spec_lines {
+                            let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                            y_min = y_min.min(-sp_z * 1.15);
+                            y_max = y_max.max(sp_z * 1.15);
+                        } else if use_ppm && r.spec_ppm > 0.0 && app.show_spec_lines {
                             y_min = y_min.min(-r.spec_ppm * 1.1);
                             y_max = y_max.max(r.spec_ppm * 1.1);
                         }
@@ -960,7 +1525,9 @@ impl PlotsPanel {
                         if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
                             max_spec_ppm = max_spec_ppm.max(s.spec_ppm);
                         }
-                        let v = if app.plot_y_ppm {
+                        let v = if is_strip_zero {
+                            s.raw_reading / z_scale
+                        } else if use_ppm {
                             s.error_ppm
                         } else {
                             s.raw_reading
@@ -972,7 +1539,10 @@ impl PlotsPanel {
                                 .map(|t| s.spec_ppm.abs() / t)
                                 .unwrap_or(0.0);
                             let u_ppm = s.spec_ppm.abs().hypot(ref_u);
-                            if app.plot_y_ppm {
+                            if is_strip_zero {
+                                let u_si = (u_ppm * 1e-6) * zero_fs_si;
+                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                            } else if use_ppm {
                                 u_ppm
                             } else {
                                 (u_ppm * 1e-6) * s.nominal.abs().max(1e-12)
@@ -989,7 +1559,24 @@ impl PlotsPanel {
                             y_max = y_max.max(v + live_tot_bar);
                         }
                     }
-                    if app.plot_y_ppm {
+                    if is_strip_zero {
+                        let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                        let req_half = y_min
+                            .abs()
+                            .max(y_max.abs())
+                            .max(if app.show_spec_lines {
+                                sp_z * 1.25
+                            } else {
+                                sp_z * 0.5
+                            })
+                            .max(1e-6);
+                        let q_half =
+                            crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
+                                req_half,
+                            );
+                        y_min = -q_half;
+                        y_max = q_half;
+                    } else if use_ppm {
                         let req_half = y_min
                             .abs()
                             .max(y_max.abs())
@@ -1007,7 +1594,7 @@ impl PlotsPanel {
                         y_max = q_half;
                     }
                 }
-                let pad_y = if app.selected_result_idx.is_none() && app.plot_y_ppm {
+                let pad_y = if app.selected_result_idx.is_none() && (use_ppm || is_strip_zero) {
                     0.0
                 } else {
                     ((y_max - y_min).abs() * 0.15).max(1e-6)
@@ -1024,7 +1611,14 @@ impl PlotsPanel {
                 if let Some(sel_idx) = app.selected_result_idx {
                     if let Some(r) = app.completed_results.get(sel_idx) {
                         if !as_returned || overlay {
-                            let pre_series: Vec<[f64; 2]> = if app.plot_y_ppm {
+                            let pre_series: Vec<[f64; 2]> = if is_strip_zero {
+                                r.pre_stats
+                                    .readings
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
+                                    .collect()
+                            } else if use_ppm {
                                 r.pre_stats
                                     .errors_ppm
                                     .iter()
@@ -1041,7 +1635,11 @@ impl PlotsPanel {
                             };
                             let pre_bar = if show_uncert_bars {
                                 let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
-                                if app.plot_y_ppm {
+                                if is_strip_zero {
+                                    let u_si =
+                                        (u_ppm * 1e-6) * r.zero_scale(&r.pre_stats).max(zero_fs_si);
+                                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                } else if use_ppm {
                                     u_ppm
                                 } else {
                                     (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
@@ -1056,7 +1654,7 @@ impl PlotsPanel {
                                     pre_bar,
                                     0.14,
                                     pal.pass.gamma_multiply(0.55),
-                                    Some("±Total Uncert"),
+                                    Some(&format!("±Total Uncert ({y_unit_lbl})")),
                                 );
                             }
                             plot_ui.line(
@@ -1076,7 +1674,7 @@ impl PlotsPanel {
                                 plot_ui,
                                 pal,
                                 "cal5700_strip_chart",
-                                if app.plot_y_ppm { "ppm" } else { "unit" },
+                                &y_unit_lbl,
                                 "rdg",
                                 &pre_series,
                             );
@@ -1087,7 +1685,9 @@ impl PlotsPanel {
                                     .outlier_indices
                                     .iter()
                                     .filter_map(|&oi| {
-                                        let y = if app.plot_y_ppm {
+                                        let y = if is_strip_zero {
+                                            (*r.pre_stats.readings.get(oi)?) / z_scale
+                                        } else if use_ppm {
                                             *r.pre_stats.errors_ppm.get(oi)?
                                         } else {
                                             *r.pre_stats.readings.get(oi)?
@@ -1105,7 +1705,13 @@ impl PlotsPanel {
                         }
 
                         if let Some(ps) = r.post_stats.as_ref().filter(|_| as_returned || overlay) {
-                            let post_series: Vec<[f64; 2]> = if app.plot_y_ppm {
+                            let post_series: Vec<[f64; 2]> = if is_strip_zero {
+                                ps.readings
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
+                                    .collect()
+                            } else if use_ppm {
                                 ps.errors_ppm
                                     .iter()
                                     .enumerate()
@@ -1120,7 +1726,10 @@ impl PlotsPanel {
                             };
                             let post_bar = if show_uncert_bars {
                                 let u_ppm = r.total_uncertainty_ppm(ps).abs();
-                                if app.plot_y_ppm {
+                                if is_strip_zero {
+                                    let u_si = (u_ppm * 1e-6) * r.zero_scale(ps).max(zero_fs_si);
+                                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                } else if use_ppm {
                                     u_ppm
                                 } else {
                                     (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
@@ -1154,7 +1763,48 @@ impl PlotsPanel {
                         }
 
                         let active = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
-                        if app.plot_y_ppm {
+                        if is_strip_zero {
+                            let mean_z = active.mean / z_scale;
+                            let sigma_z = active.stdev_si() / z_scale;
+                            let spec_z = (spec_abs_si / z_scale).max(1e-9);
+                            plot_ui.hline(
+                                HLine::new(mean_z)
+                                    .name(format!("Mean ({z_unit})"))
+                                    .color(pal.good),
+                            );
+                            if app.show_sigma_band && sigma_z > 0.0 && active.readings.len() >= 2 {
+                                let n = active.readings.len() as f64;
+                                let poly = vec![
+                                    [1.0, mean_z - sigma_z],
+                                    [n, mean_z - sigma_z],
+                                    [n, mean_z + sigma_z],
+                                    [1.0, mean_z + sigma_z],
+                                ];
+                                plot_ui.polygon(
+                                    Polygon::new(PlotPoints::from(poly))
+                                        .name(format!("±1σ Band ({z_unit})"))
+                                        .fill_color(pal.weak.gamma_multiply(0.14))
+                                        .stroke(egui::Stroke::new(
+                                            0.9_f32,
+                                            pal.weak.gamma_multiply(0.55),
+                                        )),
+                                );
+                            }
+                            if app.show_spec_lines && spec_z > 0.0 {
+                                plot_ui.hline(
+                                    HLine::new(spec_z)
+                                        .style(LineStyle::Dashed { length: 8.0 })
+                                        .color(pal.bad)
+                                        .name(format!("+Spec (+{spec_z:.z_dec$} {z_unit})")),
+                                );
+                                plot_ui.hline(
+                                    HLine::new(-spec_z)
+                                        .style(LineStyle::Dashed { length: 8.0 })
+                                        .color(pal.bad)
+                                        .name(format!("-Spec (-{spec_z:.z_dec$} {z_unit})")),
+                                );
+                            }
+                        } else if use_ppm {
                             plot_ui.hline(
                                 HLine::new(active.mean_ppm)
                                     .name("Mean (ppm)")
@@ -1226,7 +1876,9 @@ impl PlotsPanel {
                             } else {
                                 (s.sample_index + 1) as f64
                             };
-                            let y = if app.plot_y_ppm {
+                            let y = if is_strip_zero {
+                                s.raw_reading / z_scale
+                            } else if use_ppm {
                                 s.error_ppm
                             } else {
                                 s.raw_reading
@@ -1242,7 +1894,10 @@ impl PlotsPanel {
                                 .map(|t| s0.spec_ppm.abs() / t)
                                 .unwrap_or(0.0);
                             let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
-                            let live_bar = if app.plot_y_ppm {
+                            let live_bar = if is_strip_zero {
+                                let u_si = (u_ppm * 1e-6) * zero_fs_si;
+                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                            } else if use_ppm {
                                 u_ppm
                             } else {
                                 (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
@@ -1255,7 +1910,7 @@ impl PlotsPanel {
                                     live_bar,
                                     cap_w,
                                     pal.pass.gamma_multiply(0.55),
-                                    Some("±Total Uncert"),
+                                    Some(&format!("±Total Uncert ({y_unit_lbl})")),
                                 );
                             }
                         }
@@ -1271,12 +1926,26 @@ impl PlotsPanel {
                         plot_ui,
                         pal,
                         "cal5700_strip_chart",
-                        if app.plot_y_ppm { "ppm" } else { "unit" },
+                        &y_unit_lbl,
                         if app.plot_x_elapsed { "s" } else { "rdg" },
                         &pre_pts,
                     );
 
-                    if app.show_spec_lines && app.plot_y_ppm {
+                    if app.show_spec_lines && is_strip_zero {
+                        let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                        plot_ui.hline(
+                            HLine::new(sp_z)
+                                .style(LineStyle::Dashed { length: 8.0 })
+                                .color(pal.bad)
+                                .name(format!("+Spec (+{sp_z:.z_dec$} {z_unit})")),
+                        );
+                        plot_ui.hline(
+                            HLine::new(-sp_z)
+                                .style(LineStyle::Dashed { length: 8.0 })
+                                .color(pal.bad)
+                                .name(format!("-Spec (-{sp_z:.z_dec$} {z_unit})")),
+                        );
+                    } else if app.show_spec_lines && use_ppm {
                         let sp = app.live_pre_samples[0].spec_ppm;
                         if sp > 0.0 {
                             plot_ui.hline(
@@ -1328,7 +1997,9 @@ impl PlotsPanel {
                             } else {
                                 (s.sample_index + 1) as f64
                             };
-                            let y = if app.plot_y_ppm {
+                            let y = if is_strip_zero {
+                                s.raw_reading / z_scale
+                            } else if use_ppm {
                                 s.error_ppm
                             } else {
                                 s.raw_reading
@@ -1344,7 +2015,10 @@ impl PlotsPanel {
                                 .map(|t| s0.spec_ppm.abs() / t)
                                 .unwrap_or(0.0);
                             let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
-                            let live_bar = if app.plot_y_ppm {
+                            let live_bar = if is_strip_zero {
+                                let u_si = (u_ppm * 1e-6) * zero_fs_si;
+                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                            } else if use_ppm {
                                 u_ppm
                             } else {
                                 (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
@@ -1566,31 +2240,75 @@ impl PlotsPanel {
         }
     }
 
-    fn draw_hatched_danger_rect(ui: &egui::Ui, zone_rect: egui::Rect) {
+    /// Draws a subtle horizontally-faded out-of-tolerance zone outside `±Spec`:
+    /// `fill alpha = 30` and `hatch stroke alpha = 56` right at the `-Spec` / `+Spec` dashed boundary,
+    /// smoothly fading outward across 12 vertical slices to `alpha = 0` at the outer edge.
+    fn draw_gradient_hatched_danger_zone(
+        ui: &egui::Ui,
+        zone_rect: egui::Rect,
+        boundary_on_right: bool,
+    ) {
         if zone_rect.width() < 1.5 || zone_rect.height() < 4.0 || !ui.is_rect_visible(zone_rect) {
             return;
         }
-        let p = ui.painter().with_clip_rect(zone_rect);
-        p.rect_filled(
-            zone_rect,
-            0.0,
-            Color32::from_rgba_unmultiplied(239, 68, 68, 18),
-        );
-        let hatch_stroke =
-            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(239, 68, 68, 56));
-        let h = zone_rect.height();
+        const SLICES: usize = 12;
         let w = zone_rect.width();
-        let step = 14.0_f32;
-        let mut offset = -h;
-        while offset <= w + h {
-            p.line_segment(
-                [
-                    egui::pos2(zone_rect.left() + offset, zone_rect.bottom()),
-                    egui::pos2(zone_rect.left() + offset + h, zone_rect.top()),
-                ],
-                hatch_stroke,
+        let h = zone_rect.height();
+        let step = 16.0_f32;
+
+        for i in 0..SLICES {
+            let x0 = zone_rect.left() + w * (i as f32 / SLICES as f32);
+            let x1 = zone_rect.left() + w * ((i + 1) as f32 / SLICES as f32);
+            let slice_rect = egui::Rect::from_min_max(
+                egui::pos2(x0, zone_rect.top()),
+                egui::pos2(x1, zone_rect.bottom()),
             );
-            offset += step;
+            if slice_rect.width() < 0.25 {
+                continue;
+            }
+            // `dist_idx = 0` touches the ±Spec line; `dist_idx = SLICES - 1` is furthest outside spec.
+            let dist_idx = if boundary_on_right {
+                (SLICES - 1) - i
+            } else {
+                i
+            };
+            let u = dist_idx as f32 / ((SLICES - 1) as f32);
+            let fade = (1.0 - u).powf(1.55);
+            let fill_a = (30.0 * fade).round() as u8;
+            let hatch_a = (56.0 * fade).round() as u8;
+            if fill_a == 0 && hatch_a == 0 {
+                continue;
+            }
+
+            let p = ui.painter().with_clip_rect(slice_rect);
+            if fill_a > 0 {
+                p.rect_filled(
+                    slice_rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(220, 52, 52, fill_a),
+                );
+            }
+            if hatch_a > 0 {
+                let hatch_stroke = egui::Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(220, 52, 52, hatch_a),
+                );
+                let mut offset = -h;
+                while offset <= w + h {
+                    let seg_x0 = zone_rect.left() + offset;
+                    let seg_x1 = seg_x0 + h;
+                    if seg_x1 >= slice_rect.left() - 2.0 && seg_x0 <= slice_rect.right() + 2.0 {
+                        p.line_segment(
+                            [
+                                egui::pos2(seg_x0, zone_rect.bottom()),
+                                egui::pos2(seg_x1, zone_rect.top()),
+                            ],
+                            hatch_stroke,
+                        );
+                    }
+                    offset += step;
+                }
+            }
         }
     }
 
@@ -1603,15 +2321,27 @@ impl PlotsPanel {
         let Some(last) = combined_live.last() else {
             return;
         };
+        let is_zero = last.nominal.abs() <= 1e-15;
+        let fn_up = last.function.trim().to_ascii_uppercase();
+        let base_unit = if fn_up.contains("OHM") || fn_up.contains("RES") {
+            "OHM"
+        } else if fn_up == "DCI" || fn_up == "ACI" {
+            "A"
+        } else {
+            "V"
+        };
+        let zero_fs_opt = is_zero
+            .then(|| infer_zero_range_full_scale_si(&last.function, &last.point_label, base_unit));
+        let in_ppm = app.gum_hist_in_ppm && !is_zero;
         let ref_u = last
             .tur
             .filter(|&t| t > 0.0)
             .map(|t| last.spec_ppm.abs() / t);
         let Some(dist) = cal5700_core::gum_mc::compute_live_samples_gum_mc(
             &combined_live,
-            app.gum_hist_in_ppm,
-            "",
-            None,
+            in_ppm,
+            base_unit,
+            zero_fs_opt,
             ref_u,
         ) else {
             return;
@@ -1641,9 +2371,22 @@ impl PlotsPanel {
         let live_nonce = 0x4C49_5645_0000_0000_u64
             ^ ((dist.sample_count as u64) << 8)
             ^ ((app.show_spec_lines as u64) << 2)
-            ^ (app.gum_hist_in_ppm as u64)
+            ^ ((is_zero as u64) << 3)
+            ^ (in_ppm as u64)
             ^ app.cal72_plot_bounds_nonce;
-        Self::render_gum_mc_distribution(app, &dist, last.spec_ppm, live_nonce, ui, pal);
+        Self::render_gum_mc_distribution(
+            app,
+            &dist,
+            last.spec_ppm,
+            is_zero,
+            &last.function,
+            &last.point_label,
+            base_unit,
+            zero_fs_opt,
+            live_nonce,
+            ui,
+            pal,
+        );
     }
 
     fn show_gum_mc_plot(
@@ -1657,55 +2400,114 @@ impl PlotsPanel {
             (usize, bool, bool, i64),
             cal5700_core::gum_mc::GumMcDistribution,
         );
+        let is_zero = r.is_zero_point() || r.nominal.abs() <= 1e-15;
+        let in_ppm = app.gum_hist_in_ppm && !is_zero;
         let cache_id = egui::Id::new("cal5700_gum_mc_cache");
-        let key = (
-            r.index,
-            use_post,
-            app.gum_hist_in_ppm,
-            r.completed_at.timestamp_millis(),
-        );
+        let key = (r.index, use_post, in_ppm, r.completed_at.timestamp_millis());
         let dist = ui
             .ctx()
             .data(|d| d.get_temp::<GumCacheEntry>(cache_id))
             .filter(|(k, _)| *k == key)
             .map(|(_, v)| v)
             .unwrap_or_else(|| {
-                let computed = cal5700_core::gum_mc::compute_point_gum_mc(
-                    r,
-                    use_post,
-                    app.gum_hist_in_ppm,
-                    25_000,
-                );
+                let computed =
+                    cal5700_core::gum_mc::compute_point_gum_mc(r, use_post, in_ppm, 25_000);
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(cache_id, (key, computed.clone())));
                 computed
             });
 
+        let st = stage_stats(r, use_post).unwrap_or(&r.pre_stats);
         let gum_nonce = ((r.index as u64) << 12)
             ^ ((use_post as u64) << 4)
             ^ ((app.show_spec_lines as u64) << 2)
-            ^ (app.gum_hist_in_ppm as u64)
+            ^ ((is_zero as u64) << 3)
+            ^ (in_ppm as u64)
             ^ app.cal72_plot_bounds_nonce;
-        Self::render_gum_mc_distribution(app, &dist, r.spec_ppm, gum_nonce, ui, pal);
+        Self::render_gum_mc_distribution(
+            app,
+            &dist,
+            r.spec_ppm,
+            is_zero,
+            &r.function,
+            &r.range_token,
+            &r.unit,
+            st.zero_ref_scale,
+            gum_nonce,
+            ui,
+            pal,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_gum_mc_distribution(
         app: &Cal5700App,
         dist: &cal5700_core::gum_mc::GumMcDistribution,
         spec_ppm: f64,
+        is_zero: bool,
+        fn_code: &str,
+        range_tok: &str,
+        base_unit: &str,
+        zero_ref_scale: Option<f64>,
         gum_nonce: u64,
         ui: &mut egui::Ui,
         pal: &Palette,
     ) {
-        let prec = if app.gum_hist_in_ppm { 3 } else { 7 };
-        let uc_dual_lbl = match dist.combined_std_uncert_ppm {
-            Some(uc_ppm) => format!("{} ({:.3} ppm)", dist.combined_std_uncert_si_text, uc_ppm),
-            None => dist.combined_std_uncert_si_text.clone(),
+        let in_ppm = app.gum_hist_in_ppm && !is_zero;
+        let axis_unit_si = 10.0_f64.powi(dist.x_axis_exponent).max(1e-24);
+        let (_zero_fs_si, spec_abs_si, _z_scale, _z_unit, z_dec) = if is_zero {
+            zero_point_si_meta(
+                fn_code,
+                range_tok,
+                base_unit,
+                spec_ppm,
+                zero_ref_scale,
+                dist.mean_value.abs() * axis_unit_si,
+            )
+        } else {
+            (1.0, 0.0, 1.0, String::new(), 3)
+        };
+
+        let (spec_lo_raw, spec_hi_raw, has_valid_spec) = if is_zero {
+            // Zero points ALWAYS have non-zero symmetric physical SI tolerance limits `±spec_abs_si`!
+            let spec_scaled = (spec_abs_si / axis_unit_si).max(1e-9);
+            (-spec_scaled, spec_scaled, true)
+        } else if spec_ppm > 0.0 && dist.uut_spec_limits.0 < dist.uut_spec_limits.1 {
+            (dist.uut_spec_limits.0, dist.uut_spec_limits.1, true)
+        } else {
+            (dist.uut_spec_limits.0, dist.uut_spec_limits.1, false)
+        };
+
+        let prec = if is_zero {
+            z_dec.clamp(2, 5)
+        } else if in_ppm {
+            3
+        } else {
+            7
+        };
+        let uc_dual_lbl = if is_zero {
+            // Strictly physical SI units on zero-amplitude points — NEVER relative ppm!
+            dist.combined_std_uncert_si_text.clone()
+        } else {
+            match dist.combined_std_uncert_ppm {
+                Some(uc_ppm) => format!("{} ({:.3} ppm)", dist.combined_std_uncert_si_text, uc_ppm),
+                None => dist.combined_std_uncert_si_text.clone(),
+            }
+        };
+        let spec_hdr_note = if is_zero {
+            format!(
+                "  •  ±UUT Spec = ±{:.*} {}",
+                prec,
+                spec_hi_raw.abs(),
+                dist.unit_label
+            )
+        } else {
+            String::new()
         };
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "μ = {:+.*} {u}  •  u_c = {uc_dual_lbl}  •  95% GUM: [{:+.*}, {:+.*}] {u}  •  99% GUM: [{:+.*}, {:+.*}] {u}  •  n = {} (ν_eff = {:.0})",
+                    "μ = {:+.*} {u}  •  u_c = {uc_dual_lbl}  •  95% GUM: [{:+.*}, {:+.*}] {u}  •  99% GUM: [{:+.*}, {:+.*}] {u}{spec_hdr_note}  •  n = {} (ν_eff = {:.0})",
                     prec,
                     dist.mean_value,
                     prec,
@@ -1738,10 +2540,10 @@ impl PlotsPanel {
             }
         });
 
-        // Shift plotted X coordinates by `x_origin` (`nominal_value` in SI Units, `0.0` in ppm)
+        // Shift plotted X coordinates by `x_origin` (`nominal_value` in SI Units, `0.0` on zero points or ppm)
         // so negative/large setpoints (e.g. -5.000005 V, ±1000 V) retain full sub-ppm f64 precision
         // inside egui's f32 vertex tessellator!
-        let x_origin = if app.gum_hist_in_ppm {
+        let x_origin = if in_ppm || is_zero {
             0.0
         } else {
             dist.nominal_value
@@ -1761,9 +2563,9 @@ impl PlotsPanel {
             .unwrap_or(dist.mean_value)
             .max(dist.interval_99.1)
             + dist.bin_width;
-        if app.show_spec_lines && spec_ppm > 0.0 {
-            x_lo_raw = x_lo_raw.min(dist.uut_spec_limits.0);
-            x_hi_raw = x_hi_raw.max(dist.uut_spec_limits.1);
+        if app.show_spec_lines && has_valid_spec {
+            x_lo_raw = x_lo_raw.min(spec_lo_raw);
+            x_hi_raw = x_hi_raw.max(spec_hi_raw);
         }
         let x_lo_rel = x_lo_raw - x_origin;
         let x_hi_rel = x_hi_raw - x_origin;
@@ -1777,13 +2579,31 @@ impl PlotsPanel {
             .fold(0.0_f64, f64::max)
             .max(1.0);
 
-        let x_lbl = if app.gum_hist_in_ppm {
+        let x_lbl = if is_zero {
+            format!("Measured Zero Offset ({})", dist.unit_label)
+        } else if in_ppm {
             "Deviation from Nominal (ppm)".to_string()
         } else {
             format!("Measured Value ({})", dist.unit_label)
         };
 
-        let bar_w = dist.bin_width.abs().max(x_span * 0.02) * 0.90;
+        // Non-overlapping (`0.86 * bin_width`), solid opaque (`alpha = 255`) vertical histogram bars
+        // with a crisp 1 px darker stroke (no transparency).
+        let bar_w = if dist.bin_width.abs() > 0.0 {
+            dist.bin_width.abs() * 0.86
+        } else {
+            (x_span * 0.02) * 0.86
+        };
+        let bar_fill = if pal.is_dark {
+            Color32::from_rgb(43, 128, 188)
+        } else {
+            Color32::from_rgb(33, 113, 181)
+        };
+        let bar_stroke_col = if pal.is_dark {
+            Color32::from_rgb(24, 88, 136)
+        } else {
+            Color32::from_rgb(20, 76, 126)
+        };
         let bars: Vec<Bar> = dist
             .bin_centers
             .iter()
@@ -1791,8 +2611,8 @@ impl PlotsPanel {
             .map(|(&cx, &cnt)| {
                 Bar::new(cx - x_origin, cnt)
                     .width(bar_w)
-                    .fill(pal.accent.gamma_multiply(0.42))
-                    .stroke(egui::Stroke::new(0.6_f32, pal.accent.gamma_multiply(0.75)))
+                    .fill(bar_fill)
+                    .stroke(egui::Stroke::new(1.0_f32, bar_stroke_col))
             })
             .collect();
         let shifted_curve: Vec<[f64; 2]> = dist
@@ -1801,7 +2621,20 @@ impl PlotsPanel {
             .map(|&[x, y]| [x - x_origin, y])
             .collect();
         let unit_for_fmt = dist.unit_label.clone();
-        let in_ppm_fmt = app.gum_hist_in_ppm;
+        let in_ppm_fmt = in_ppm;
+        let is_zero_fmt = is_zero;
+        let hover_prec = prec;
+
+        let spec_legend_lbl = if is_zero {
+            format!(
+                "±UUT Spec (±{:.*} {})",
+                prec,
+                spec_hi_raw.abs(),
+                dist.unit_label
+            )
+        } else {
+            "±UUT Spec".to_string()
+        };
 
         with_subtle_plot_grid(ui, pal, |ui| {
             let mut plot = interactive_plot("cal5700_gum_mc_plot", gum_nonce);
@@ -1812,6 +2645,7 @@ impl PlotsPanel {
                         .background_alpha(0.72),
                 );
             }
+            let unit_for_ticks = dist.unit_label.clone();
             let plot_resp = plot
                 .grid_spacing(16.0..=32.0)
                 .y_axis_min_width(48.0)
@@ -1819,7 +2653,20 @@ impl PlotsPanel {
                 .y_axis_label("Sample Count (per bin)")
                 .x_axis_formatter(move |mark, _range| {
                     let v = mark.value + x_origin;
-                    if in_ppm_fmt {
+                    if is_zero_fmt {
+                        let d = if mark.step_size.abs() < 1e-3 {
+                            4
+                        } else if mark.step_size.abs() < 0.1 {
+                            3
+                        } else {
+                            2
+                        };
+                        if v.abs() < mark.step_size.abs() * 1e-6 {
+                            format!("0 {unit_for_ticks}")
+                        } else {
+                            format!("{v:+.d$} {unit_for_ticks}")
+                        }
+                    } else if in_ppm_fmt {
                         format!("{v:+.2}")
                     } else if mark.step_size.abs() < 1e-4 {
                         format!("{v:+.6}")
@@ -1832,10 +2679,13 @@ impl PlotsPanel {
                 .label_formatter(move |name, val| {
                     let v = val.x + x_origin;
                     if name.is_empty() {
-                        format!("{v:+.7} {unit_for_fmt}\nSamples / bin: {:.2}", val.y)
+                        format!(
+                            "{v:+.hover_prec$} {unit_for_fmt}\nSamples / bin: {:.2}",
+                            val.y
+                        )
                     } else {
                         format!(
-                            "{name}\n{v:+.7} {unit_for_fmt}\nSamples / bin: {:.2}",
+                            "{name}\n{v:+.hover_prec$} {unit_for_fmt}\nSamples / bin: {:.2}",
                             val.y
                         )
                     }
@@ -1854,7 +2704,7 @@ impl PlotsPanel {
                         plot_ui.bar_chart(
                             BarChart::new(bars)
                                 .name(format!("Sample Count (n={})", dist.sample_count))
-                                .color(pal.accent),
+                                .color(bar_fill),
                         );
                     }
                     if !shifted_curve.is_empty() {
@@ -1907,16 +2757,16 @@ impl PlotsPanel {
                             .width(1.3_f32)
                             .color(pal.weak),
                     );
-                    if app.show_spec_lines && spec_ppm > 0.0 {
+                    if app.show_spec_lines && has_valid_spec {
                         plot_ui.vline(
-                            VLine::new(dist.uut_spec_limits.0 - x_origin)
-                                .name("±UUT Spec")
+                            VLine::new(spec_lo_raw - x_origin)
+                                .name(spec_legend_lbl)
                                 .style(LineStyle::Dashed { length: 8.0 })
                                 .width(1.5_f32)
                                 .color(pal.bad),
                         );
                         plot_ui.vline(
-                            VLine::new(dist.uut_spec_limits.1 - x_origin)
+                            VLine::new(spec_hi_raw - x_origin)
                                 .style(LineStyle::Dashed { length: 8.0 })
                                 .width(1.5_f32)
                                 .color(pal.bad),
@@ -1924,25 +2774,16 @@ impl PlotsPanel {
                     }
                 });
 
-            // Overlay sparse diagonal faint red hatched out-of-tolerance danger zones outside ±UUT Spec (#15)
-            if app.show_spec_lines
-                && spec_ppm > 0.0
-                && dist.uut_spec_limits.0 < dist.uut_spec_limits.1
-            {
+            // Overlay horizontal-gradient diagonal red hatched out-of-tolerance zones outside ±UUT Spec
+            if app.show_spec_lines && has_valid_spec && spec_lo_raw < spec_hi_raw {
                 let tf = &plot_resp.transform;
                 let frame_rect = *tf.frame();
                 let lo_px = tf
-                    .position_from_point(&egui_plot::PlotPoint::new(
-                        dist.uut_spec_limits.0 - x_origin,
-                        0.0,
-                    ))
+                    .position_from_point(&egui_plot::PlotPoint::new(spec_lo_raw - x_origin, 0.0))
                     .x
                     .clamp(frame_rect.left(), frame_rect.right());
                 let hi_px = tf
-                    .position_from_point(&egui_plot::PlotPoint::new(
-                        dist.uut_spec_limits.1 - x_origin,
-                        0.0,
-                    ))
+                    .position_from_point(&egui_plot::PlotPoint::new(spec_hi_raw - x_origin, 0.0))
                     .x
                     .clamp(frame_rect.left(), frame_rect.right());
 
@@ -1954,8 +2795,8 @@ impl PlotsPanel {
                     egui::pos2(hi_px, frame_rect.top()),
                     egui::pos2(frame_rect.right(), frame_rect.bottom()),
                 );
-                Self::draw_hatched_danger_rect(ui, left_zone);
-                Self::draw_hatched_danger_rect(ui, right_zone);
+                Self::draw_gradient_hatched_danger_zone(ui, left_zone, true);
+                Self::draw_gradient_hatched_danger_zone(ui, right_zone, false);
             }
         });
     }

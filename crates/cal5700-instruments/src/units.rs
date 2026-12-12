@@ -18,6 +18,11 @@ impl IsrState {
             raw: val,
         }
     }
+
+    /// Returns `true` when ISR bit 4 (`0x0010` = `RCOMP` active 2-wire compensation) is set.
+    pub const fn rcomp(&self) -> bool {
+        (self.raw & 0x0010) != 0
+    }
 }
 
 pub fn parse_out(out: &str) -> Result<(f64, String, f64), &'static str> {

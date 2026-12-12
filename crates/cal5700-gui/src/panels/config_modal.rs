@@ -263,6 +263,29 @@ impl ConfigModal {
                     ui.checkbox(&mut app.raw_scientific_readout, "Scientific Notation Readouts");
                 });
 
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let fs_btn_lbl = if app.fullscreen_mode {
+                        "Exit Full Screen Now (Esc)"
+                    } else {
+                        "Enter Full Screen Now (F11)"
+                    };
+                    if ui.button(RichText::new(fs_btn_lbl).strong()).clicked() {
+                        app.toggle_fullscreen(ctx);
+                    }
+                    ui.checkbox(
+                        &mut app.start_fullscreen,
+                        "Launch in Full Screen on Startup (x86 Windows Tablet Mode)",
+                    );
+                });
+                ui.label(
+                    RichText::new(
+                        "Tablet / Full Screen note: Press Esc (or F11) on a keyboard, or tap the 'Exit Full Screen (Esc)' button in the top bar at any time to drop out of Full Screen.",
+                    )
+                    .size(11.8)
+                    .color(pal.text_muted),
+                );
+
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);

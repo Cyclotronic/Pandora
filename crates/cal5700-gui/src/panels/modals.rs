@@ -1234,6 +1234,516 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
     }
 }
 
+/// Authentic Datron / Wavetek 4708 & 4808 lead setup variants drawn with the 2×3 front terminal block
+/// (`I+, I-, Guard` upper row; `Hi, Lo, ⏚` lower row; plus Option 70 Wideband 50 Ω Type-N).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum DatronDiagramSetup {
+    /// `RS1`: 4-Wire Kelvin DCV (`1 V..200 V`) & ACV (`1 V..20 V`, `R5..R6`, `S1=`).
+    Rs1Kelvin4W,
+    /// `RS1-2W`: Low-Voltage DCV/ACV (`<= 100 mV`, `R1..R4`) & 2-Wire Resistance (`10 Ω..100 MΩ`, `S0=`).
+    Rs1TwoWire,
+    /// `RS1-4W`: 4-Wire Cardinal Resistance (`0 Ω` & `10 Ω..100 MΩ`, `F4`, `S1=`).
+    Rs1Ohm4W,
+    /// `RS2`: High-Voltage `100 V..1000 V` DCV & ACV (`R7..R8`, `S0=`, Two-Step `O1=`; `I+` & `I-` OPEN!).
+    Rs2HighVoltage { use_5790a: bool },
+    /// `RS3`: Direct Current (`100 µA..1 A`, `F2`/`F3`, `S0=`: `I+ -> AMPS`, `Lo -> INPUT LO`) or Shunt / A40B / 4600.
+    Rs3Current { shunt_ohms: Option<f64> },
+}
+
+fn infer_datron_diagram_setup(
+    group: WiringGroup,
+    title: &str,
+    instructions: &str,
+) -> DatronDiagramSetup {
+    let t_up = title.to_ascii_uppercase();
+    let i_up = instructions.to_ascii_uppercase();
+    match group {
+        WiringGroup::DmmCurrentLeads {
+            external_shunt_ohms,
+        } => DatronDiagramSetup::Rs3Current {
+            shunt_ohms: external_shunt_ohms,
+        },
+        WiringGroup::Extended5790AAcv { .. } => {
+            DatronDiagramSetup::Rs2HighVoltage { use_5790a: true }
+        }
+        WiringGroup::DmmHighVoltage2WireLeads => DatronDiagramSetup::Rs2HighVoltage {
+            use_5790a: i_up.contains("5790A"),
+        },
+        WiringGroup::DmmResistance4WLeads => DatronDiagramSetup::Rs1Ohm4W,
+        WiringGroup::DmmHighResistance2WGuarded => DatronDiagramSetup::Rs1TwoWire,
+        _ => {
+            if t_up.contains("RS3") || t_up.contains("CURRENT") {
+                DatronDiagramSetup::Rs3Current {
+                    shunt_ohms: (i_up.contains("SHUNT")
+                        || i_up.contains("A40B")
+                        || i_up.contains("4600"))
+                    .then_some(0.1),
+                }
+            } else if t_up.contains("RS2")
+                || t_up.contains("HIGH VOLTAGE")
+                || t_up.contains("1000 V")
+                || i_up.contains("RS2")
+            {
+                DatronDiagramSetup::Rs2HighVoltage {
+                    use_5790a: i_up.contains("5790A"),
+                }
+            } else if (t_up.contains("4-WIRE") || t_up.contains("4W"))
+                && (t_up.contains("RES") || t_up.contains("OHM") || i_up.contains("F4"))
+            {
+                DatronDiagramSetup::Rs1Ohm4W
+            } else if t_up.contains("2-WIRE")
+                || t_up.contains("2W")
+                || t_up.contains("100 MV")
+                || (i_up.contains("S0=") && !i_up.contains("S1="))
+            {
+                DatronDiagramSetup::Rs1TwoWire
+            } else {
+                DatronDiagramSetup::Rs1Kelvin4W
+            }
+        }
+    }
+}
+
+pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagramSetup) {
+    let desired = egui::vec2(ui.available_width().max(760.0), 286.0);
+    let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let caption_font = FontId::monospace((12.0 * (rect.width() - 564.0) / 236.0).clamp(9.5, 11.8));
+
+    let bg = Color32::from_rgb(18, 20, 23);
+    let box_bg = Color32::from_rgb(26, 29, 35);
+    let box_border = Color32::from_rgb(46, 52, 64);
+
+    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0_f32, box_border),
+        StrokeKind::Inside,
+    );
+
+    let left_box = Rect::from_min_max(
+        Pos2::new(rect.left() + 12.0, rect.top() + 12.0),
+        Pos2::new(rect.left() + 282.0, rect.bottom() - 12.0),
+    );
+    let right_box = Rect::from_min_max(
+        Pos2::new(rect.right() - 286.0, rect.top() + 12.0),
+        Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
+    );
+
+    let use_5790a_right = matches!(
+        setup,
+        DatronDiagramSetup::Rs2HighVoltage { use_5790a: true }
+    );
+    let right_title = if use_5790a_right {
+        "FLUKE 5790A AC STANDARD"
+    } else {
+        "HP 3458A REFERENCE DMM"
+    };
+
+    for (b, title) in [
+        (left_box, "DATRON 4808 / 4708 OUTPUT"),
+        (right_box, right_title),
+    ] {
+        painter.rect_filled(b, CornerRadius::same(6), box_bg);
+        painter.rect_stroke(
+            b,
+            CornerRadius::same(6),
+            Stroke::new(1.2_f32, box_border),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            Pos2::new(b.center().x, b.top() + 17.0),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(13.0),
+            Color32::from_rgb(226, 232, 240),
+        );
+    }
+
+    // Authentic Datron 2×3 front terminal block:
+    // Upper row: I+ | I- | Guard
+    // Lower row: Hi | Lo | ⏚ (Chassis Earth)
+    let cx0 = left_box.left() + 56.0;
+    let cx1 = left_box.left() + 144.0;
+    let cx2 = left_box.left() + 232.0;
+    let y_upper = left_box.top() + 92.0;
+    let y_lower = left_box.top() + 162.0;
+
+    let d_ip = Pos2::new(cx0, y_upper);
+    let d_im = Pos2::new(cx1, y_upper);
+    let d_guard = Pos2::new(cx2, y_upper);
+    let d_hi = Pos2::new(cx0, y_lower);
+    let d_lo = Pos2::new(cx1, y_lower);
+    let d_earth = Pos2::new(cx2, y_lower);
+    let d_wb_n = Pos2::new(left_box.left() + 44.0, left_box.bottom() - 22.0);
+
+    // Subtle recessed bezel around the 2×3 terminal block
+    let blk_rect = Rect::from_min_max(
+        Pos2::new(left_box.left() + 20.0, y_upper - 24.0),
+        Pos2::new(left_box.right() - 16.0, y_lower + 32.0),
+    );
+    painter.rect_stroke(
+        blk_rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, Color32::from_rgb(56, 66, 82)),
+        StrokeKind::Inside,
+    );
+
+    let col_hi = Color32::from_rgb(239, 68, 68);
+    let col_lo = Color32::from_rgb(148, 163, 184);
+    let col_shi = Color32::from_rgb(245, 158, 11);
+    let col_slo = Color32::from_rgb(56, 189, 248);
+    let col_grd = Color32::from_rgb(16, 185, 129);
+    let col_aux = Color32::from_rgb(168, 85, 247);
+    let col_dim = Color32::from_rgb(71, 85, 105);
+
+    let gap_w = right_box.left() - left_box.right();
+    let ch1 = left_box.right() + gap_w * 0.22;
+    let ch2 = left_box.right() + gap_w * 0.38;
+    let ch3 = left_box.right() + gap_w * 0.54;
+    let ch4 = left_box.right() + gap_w * 0.70;
+    let ch5 = left_box.right() + gap_w * 0.84;
+
+    // Helper: route from an upper-row Datron post cleanly above `y_upper` into vertical channel `ch_x`
+    let route_upper = |from: Pos2, rise: f32, ch_x: f32, to: Pos2, col: Color32| {
+        let lane_y = y_upper - rise;
+        draw_schematic_lead(
+            &painter,
+            &[
+                from,
+                Pos2::new(from.x, lane_y),
+                Pos2::new(ch_x, lane_y),
+                Pos2::new(ch_x, to.y),
+                to,
+            ],
+            9.0,
+            col,
+        );
+    };
+    // Helper: route from a lower-row Datron post cleanly below `y_lower` into vertical channel `ch_x`
+    let route_lower = |from: Pos2, drop: f32, ch_x: f32, to: Pos2, col: Color32| {
+        let lane_y = y_lower + drop;
+        draw_schematic_lead(
+            &painter,
+            &[
+                from,
+                Pos2::new(from.x, lane_y),
+                Pos2::new(ch_x, lane_y),
+                Pos2::new(ch_x, to.y),
+                to,
+            ],
+            9.0,
+            col,
+        );
+    };
+
+    let mut act_ip = false;
+    let mut act_im = false;
+    let mut act_guard = false;
+    let mut act_hi = false;
+    let act_lo;
+    let mut act_earth = false;
+
+    let badge_txt: &str = match setup {
+        DatronDiagramSetup::Rs1Kelvin4W => {
+            act_hi = true;
+            act_lo = true;
+            act_ip = true;
+            act_im = true;
+            act_guard = true;
+            let (r_hi, r_lo, r_grd, r_shi, r_slo, _) = draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                false,
+            );
+            route_upper(d_ip, 38.0, ch1, r_shi, col_shi);
+            route_upper(d_im, 26.0, ch2, r_slo, col_slo);
+            draw_lead_channel(&painter, d_guard, r_grd, ch3, col_grd);
+            route_lower(d_hi, 34.0, ch4, r_hi, col_hi);
+            route_lower(d_lo, 46.0, ch5, r_lo, col_lo);
+            draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                false,
+            );
+            painter.text(
+                Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                Align2::CENTER_CENTER,
+                "S1= G1= • DCV 1..200V & ACV 1..20V",
+                caption_font,
+                col_grd,
+            );
+            "RS1 • 4-WIRE KELVIN (S1=)"
+        }
+        DatronDiagramSetup::Rs1TwoWire => {
+            act_hi = true;
+            act_lo = true;
+            let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                false,
+            );
+            route_lower(d_hi, 34.0, ch2, r_hi, col_hi);
+            route_lower(d_lo, 46.0, ch4, r_lo, col_lo);
+            draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                false,
+            );
+            painter.text(
+                Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                Align2::CENTER_CENTER,
+                "S0= LOCAL 2W • I+ & I- OPEN",
+                caption_font,
+                col_slo,
+            );
+            "RS1-2W • <=100mV & 2W OHM (S0=)"
+        }
+        DatronDiagramSetup::Rs1Ohm4W => {
+            act_hi = true;
+            act_lo = true;
+            act_ip = true;
+            act_im = true;
+            act_guard = true;
+            let (r_hi, r_lo, r_grd, r_shi, r_slo, _) = draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                false,
+            );
+            route_upper(d_ip, 38.0, ch1, r_shi, col_shi);
+            route_upper(d_im, 26.0, ch2, r_slo, col_slo);
+            draw_lead_channel(&painter, d_guard, r_grd, ch3, col_grd);
+            route_lower(d_hi, 34.0, ch4, r_hi, col_hi);
+            route_lower(d_lo, 46.0, ch5, r_lo, col_lo);
+            draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                false,
+            );
+            painter.text(
+                Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                Align2::CENTER_CENTER,
+                "F4 S1= • 0 Ω & 10 Ω..100 MΩ",
+                caption_font,
+                col_shi,
+            );
+            "RS1-4W • 4W CARDINAL OHMS (S1=)"
+        }
+        DatronDiagramSetup::Rs2HighVoltage { use_5790a } => {
+            act_hi = true;
+            act_lo = true;
+            if use_5790a {
+                act_earth = true;
+                let rx = right_box.left() + 26.0;
+                let p_inp1_hi = Pos2::new(rx, right_box.top() + 62.0);
+                let p_inp1_lo = Pos2::new(rx, right_box.top() + 96.0);
+                let p_inp2_hi = Pos2::new(rx, right_box.top() + 136.0);
+                let p_inp2_lo = Pos2::new(rx, right_box.top() + 170.0);
+                let p_grd = Pos2::new(right_box.left() + 168.0, right_box.top() + 196.0);
+
+                route_lower(d_hi, 34.0, ch2, p_inp2_hi, col_hi);
+                route_lower(d_lo, 46.0, ch3, p_inp2_lo, col_lo);
+                draw_lead_channel(&painter, d_earth, p_grd, ch5, col_grd);
+
+                draw_binding_post(&painter, p_inp1_hi, col_dim, "INPUT 1 HI (N)", false);
+                draw_binding_post(&painter, p_inp1_lo, col_dim, "INPUT 1 SHELL", false);
+                draw_binding_post(&painter, p_inp2_hi, col_hi, "INPUT 2 HI", false);
+                draw_binding_post(&painter, p_inp2_lo, col_lo, "INPUT 2 LO", false);
+                draw_binding_post(&painter, p_grd, col_grd, "GUARD", false);
+
+                let sw_rect = Rect::from_min_max(
+                    Pos2::new(right_box.left() + 10.0, right_box.bottom() - 32.0),
+                    Pos2::new(right_box.right() - 10.0, right_box.bottom() - 8.0),
+                );
+                painter.rect_filled(
+                    sw_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(68, 20, 24),
+                );
+                painter.text(
+                    sw_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "5790A INPUT 2 • EXT GUARD ON",
+                    FontId::monospace(11.5),
+                    Color32::from_rgb(254, 202, 202),
+                );
+            } else {
+                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+                route_lower(d_hi, 34.0, ch2, r_hi, col_hi);
+                route_lower(d_lo, 46.0, ch4, r_lo, col_lo);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+            }
+
+            // Explicit HV hazard callout: full lethal voltage present on I+, I-, Hi, Lo!
+            let warn_rect = Rect::from_center_size(
+                Pos2::new(rect.center().x, rect.top() + 56.0),
+                egui::vec2((gap_w - 16.0).max(150.0), 34.0),
+            );
+            painter.rect_filled(
+                warn_rect,
+                CornerRadius::same(5),
+                Color32::from_rgb(82, 18, 24),
+            );
+            painter.rect_stroke(
+                warn_rect,
+                CornerRadius::same(5),
+                Stroke::new(1.2_f32, col_hi),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                warn_rect.center(),
+                Align2::CENTER_CENTER,
+                "⚡ I+ & I- OPEN!\nLETHAL HV ON I+,I-,Hi,Lo",
+                FontId::monospace(10.2),
+                Color32::from_rgb(254, 226, 226),
+            );
+            painter.text(
+                Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                Align2::CENTER_CENTER,
+                "S0= • 3s D0 DELAY -> O1=",
+                caption_font,
+                col_hi,
+            );
+            "RS2 • HV 100..1000 V (S0=)"
+        }
+        DatronDiagramSetup::Rs3Current { shunt_ohms } => {
+            act_ip = true;
+            act_lo = true;
+            if let Some(ohms) = shunt_ohms {
+                let mid = rect.center();
+                let shunt_rect =
+                    Rect::from_center_size(mid + egui::vec2(0.0, 12.0), egui::vec2(118.0, 102.0));
+                let s_ip = Pos2::new(shunt_rect.left() + 10.0, shunt_rect.top() + 52.0);
+                let s_im = Pos2::new(shunt_rect.left() + 10.0, shunt_rect.top() + 84.0);
+                let s_vp = Pos2::new(shunt_rect.right() - 10.0, shunt_rect.top() + 52.0);
+                let s_vm = Pos2::new(shunt_rect.right() - 10.0, shunt_rect.top() + 84.0);
+                let ch_l1 = left_box.right() + (shunt_rect.left() - left_box.right()) * 0.42;
+                let ch_l2 = left_box.right() + (shunt_rect.left() - left_box.right()) * 0.72;
+                let ch_r1 = shunt_rect.right() + (right_box.left() - shunt_rect.right()) * 0.36;
+                let ch_r2 = shunt_rect.right() + (right_box.left() - shunt_rect.right()) * 0.68;
+
+                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+                route_upper(d_ip, 36.0, ch_l1, s_ip, col_aux);
+                route_lower(d_lo, 40.0, ch_l2, s_im, col_lo);
+                draw_lead_channel(&painter, s_vp, r_hi, ch_r1, col_hi);
+                draw_lead_channel(&painter, s_vm, r_lo, ch_r2, col_lo);
+
+                painter.rect_filled(
+                    shunt_rect,
+                    CornerRadius::same(6),
+                    Color32::from_rgb(30, 41, 59),
+                );
+                painter.rect_stroke(
+                    shunt_rect,
+                    CornerRadius::same(6),
+                    Stroke::new(1.2_f32, col_aux),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    Pos2::new(shunt_rect.center().x, shunt_rect.top() + 14.0),
+                    Align2::CENTER_CENTER,
+                    "A40B / 4600 SHUNT",
+                    FontId::monospace(10.8),
+                    col_aux,
+                );
+                painter.text(
+                    Pos2::new(shunt_rect.center().x, shunt_rect.top() + 28.0),
+                    Align2::CENTER_CENTER,
+                    format!("{ohms} Ω 4W"),
+                    FontId::monospace(11.0),
+                    Color32::from_rgb(226, 232, 240),
+                );
+                draw_binding_post(&painter, s_ip, col_aux, "I+", false);
+                draw_binding_post(&painter, s_im, col_lo, "I-", false);
+                draw_binding_post(&painter, s_vp, col_hi, "V+", true);
+                draw_binding_post(&painter, s_vm, col_lo, "V-", true);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+                "RS3 • SHUNT / A40B / 4600"
+            } else {
+                let (_, r_lo, _, _, _, r_amps) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
+                    false, false,
+                );
+                route_upper(d_ip, 36.0, ch2, r_amps, col_aux);
+                route_lower(d_lo, 42.0, ch4, r_lo, col_lo);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
+                    false, false,
+                );
+                painter.text(
+                    Pos2::new(rect.center().x, rect.bottom() - 20.0),
+                    Align2::CENTER_CENTER,
+                    "F2/F3 S0= • I+ -> AMPS • Lo -> LO",
+                    caption_font,
+                    col_aux,
+                );
+                "RS3 • DIRECT CURRENT (I+ / Lo)"
+            }
+        }
+    };
+
+    // Center top callout badge
+    let badge_rect = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.top() + 24.0),
+        egui::vec2(212.0, 23.0),
+    );
+    painter.rect_filled(
+        badge_rect,
+        CornerRadius::same(4),
+        Color32::from_rgb(24, 43, 66),
+    );
+    painter.text(
+        badge_rect.center(),
+        Align2::CENTER_CENTER,
+        badge_txt,
+        FontId::proportional(12.0),
+        Color32::from_rgb(125, 211, 252),
+    );
+
+    // Draw the 6 Datron 2×3 binding posts on top of wire start segments
+    let post_col_ip = if matches!(setup, DatronDiagramSetup::Rs3Current { .. }) && act_ip {
+        col_aux
+    } else if act_ip {
+        col_shi
+    } else {
+        col_dim
+    };
+    draw_binding_post_below(&painter, d_ip, post_col_ip, "I+");
+    draw_binding_post_below(&painter, d_im, if act_im { col_slo } else { col_dim }, "I-");
+    draw_binding_post_below(
+        &painter,
+        d_guard,
+        if act_guard { col_grd } else { col_dim },
+        "Guard",
+    );
+    draw_binding_post_below(&painter, d_hi, if act_hi { col_hi } else { col_dim }, "Hi");
+    draw_binding_post_below(&painter, d_lo, if act_lo { col_lo } else { col_dim }, "Lo");
+    draw_binding_post_below(
+        &painter,
+        d_earth,
+        if act_earth { col_grd } else { col_dim },
+        "⏚",
+    );
+
+    // Option 70 Wideband 50 Ω Type-N indicator + Datron terminal block legend
+    painter.circle_stroke(d_wb_n, 5.5, Stroke::new(1.2_f32, col_dim));
+    painter.circle_filled(d_wb_n, 2.0, col_dim);
+    painter.text(
+        Pos2::new(d_wb_n.x + 10.0, d_wb_n.y),
+        Align2::LEFT_CENTER,
+        "OPT 70 WB (50 Ω N)",
+        FontId::monospace(10.8),
+        Color32::from_rgb(120, 134, 155),
+    );
+}
+
 /// Structured Datron 4708 / 4808 help & model reference inside `Help & Wiring`.
 fn show_datron_lead_help(
     app: &mut Cal5700App,
@@ -1248,10 +1758,10 @@ fn show_datron_lead_help(
     ui.horizontal_wrapped(|ui| {
         for (idx, lbl) in [
             (0usize, "1. Selected Model (4708 vs 4808)"),
-            (1, "2. Lead Setups (RS1 / RS2 / RS3)"),
-            (2, "3. R2D2 IEEE-488 & HV Rules"),
-            (3, "4. Sec. 7 Verify & Sec. 8 Autocal"),
-            (4, "5. Options & Model 4600"),
+            (1, "2. 2×3 Wiring Diagrams (RS1 / RS2 / RS3)"),
+            (2, "3. R2D2 IEEE-488, BCD Digits & HV"),
+            (3, "4. Sec. 7 Calibration & Sec. 8 Adjustment"),
+            (4, "5. Options, Model 4600 & Self-Test"),
         ] {
             if ui.selectable_label(cur_tab == idx, lbl).clicked() {
                 app.wiring_guide_tab = idx;
@@ -1282,17 +1792,17 @@ fn show_datron_lead_help(
                     ui.add_space(4.0);
                     let lines: &[&str] = if is_4708 {
                         &[
-                            "• MANUAL SOURCES: Datron 4708 User's Handbook (Section 5 IEEE-488, Sections 6-8 Specifications, Verification & Routine Calibration) and Calibration & Servicing Handbook Parts 1-2.",
-                            "• FIRMWARE IDENTITY (V3=): Known 4708 firmware strings report part 890077 (queried safely via V3= without ever sending SCPI *IDN?). Verify agreement between selected model and physical chassis before Section 8 writes.",
-                            "• RANGE COVERAGE: DCV 100 uV..1000 V (Opt 10), ACV 1 mV..1000 V (Opt 20), DCI/ACI 100 uA..1 A and Cardinal Resistance 10 Ohm..100 MOhm (bundled together in physical Option 30 on the 4708).",
-                            "• SENSE RULES: Local 2W sense (S0=) is mandatory on R1..R4 (<= 100 mV) and all current ranges (F2/F3); Remote 4W sense (S1=) applies to 1 V..1000 V (R5..R8) and cardinal resistance (F4).",
+                            "• MANUAL SOURCES: Datron 4708 User's Handbook (Section 5 IEEE-488, Section 6 Specifications, Section 7 Calibration / Verification, Section 8 Routine Adjustment) and Calibration & Servicing Handbook Parts 1-2.",
+                            "• FIRMWARE IDENTITY (V3=): Known 4708 firmware strings report part 890077 (queried safely via V3= without ever sending SCPI *IDN?). Verify agreement between selected model and physical chassis before Section 8 NVM adjustment writes.",
+                            "• RANGE COVERAGE: DCV 100 µV..1000 V (Opt 10), ACV 1 mV..1000 V (Opt 20), DCI/ACI 100 µA..1 A and Cardinal Resistance 10 Ω..100 MΩ (bundled together in physical Option 30 on the 4708).",
+                            "• SENSE RULES (S0 vs S1): Local 2W sense (S0=) is required on R1..R4 (<= 100 mV), all current ranges (F2/F3), and ACV >= 100 V (R7..R8, plus 2W RS2 HV 100..1000 V with I+/I- open); Remote 4W sense (S1=) applies to F0 DCV 1 V..200 V (R5..R7), F1 ACV 1 V & 10 V (R5..R6), and F4 4W Resistance.",
                         ]
                     } else {
                         &[
-                            "• MANUAL SOURCES: Wavetek 4800A/4805/4808 User's Handbook PN 850267 (347-page Issue 4.3 scan with Sections 6.3, 7 & 8), 4808 Specifications Sheet, and 4808 Maintenance Handbook (Section 1.2 remote adjustment, Sections 1.3-1.5 pre-calibration).",
-                            "• FIRMWARE IDENTITY (V3=): Known 4808 firmware strings report 890088 or 890198 (queried via V3=, never *IDN?). V3= does not report fitted hardware options; verify installed option checkboxes in '2. Calibrate & Verify'.",
-                            "• LOW DCV RANGES & DIGITS: Includes R1 = 100 uV (4.5 digits, S0=), R2 = 1 mV (5.5 digits, S0=), R3 = 10 mV (6.5 digits, S0=), and R4..R8 = 100 mV..1000 V (7.5 digits). INL sweeps truncate programmed setpoints to exact range digits.",
-                            "• SPOT FREQUENCIES & STORES: Spot frequencies T1..T5 (recalled via V4..V8) apply to the 4808; X0..X8 read active calibration constants/stamp and X9 recalls calibration store selection (LATEST vs SHADOW).",
+                            "• MANUAL SOURCES: Wavetek 4800A/4805/4808 User's Handbook PN 850267 (347-page Issue 4.3 scan with Sections 6.3, 7 Calibration & 8 Routine Adjustment), 4808 Specifications Sheet, and 4808 Maintenance Handbook (Section 1.2 remote adjustment, Section 2.3 diagnostics).",
+                            "• FIRMWARE IDENTITY (V3=): Known 4808 firmware strings report 890088 or 890198 (queried via V3=, never *IDN?). V3= does not report fitted hardware options; verify installed option checkboxes in '2. Calibration Settings'.",
+                            "• BCD DIGIT LIMITS PER RANGE (M): F0 DCV allows 4.5d on 100 µV (R1), 5.5d on 1 mV (R2), 6.5d on 10 mV (R3), and 7.5d on 100 mV..1000 V (R4..R8, max 1020 V); F1 ACV, F2 DCI, and F3 ACI allow 6.5d; F4 Resistance uses cardinal A0/A1 only.",
+                            "• SENSE RULES (S0 vs S1): On F1 ACV, S1= Remote 4W applies to 1 V & 10 V (R5..R6, <= 20 V), while S0= Local 2W is used on >= 100 V (R7..R8) and <= 100 mV (R2..R4). X0..X8 read active NVM constants/stamp without modifying NVM.",
                         ]
                     };
                     for line in lines {
@@ -1301,6 +1811,67 @@ fn show_datron_lead_help(
                     }
                 }
                 1 => {
+                    let diag_id = egui::Id::new("datron_help_sub_diagram");
+                    let mut sub_idx = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<usize>(diag_id).unwrap_or(0));
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, lbl) in [
+                            (0usize, "1. RS1 4W DCV/ACV (S1=)"),
+                            (1, "2. RS1-2W Low-V & 2W Ω (S0=)"),
+                            (2, "3. RS1-4W Cardinal Ω (S1=)"),
+                            (3, "4. RS2 HV 100..1000V (3458A)"),
+                            (4, "5. RS2 HV / ACV (5790A)"),
+                            (5, "6. RS3 Direct I+ / Lo"),
+                            (6, "7. RS3 Shunt / A40B / 4600"),
+                        ] {
+                            if ui.selectable_value(&mut sub_idx, i, lbl).changed() {
+                                ui.ctx().data_mut(|d| d.insert_temp(diag_id, sub_idx));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let (chosen_setup, summary_note) = match sub_idx {
+                        1 => (
+                            DatronDiagramSetup::Rs1TwoWire,
+                            "RS1-2W (S0= Local 2-Wire): Connect Datron Hi -> 3458A INPUT HI and Datron Lo -> 3458A INPUT LO (leave I+ & I- open). Used for <= 100 mV DCV/ACV (R1..R4) and 2-Wire Resistance (10 Ω..100 MΩ).",
+                        ),
+                        2 => (
+                            DatronDiagramSetup::Rs1Ohm4W,
+                            "RS1-4W (F4, S1= Remote 4-Wire): Connect Datron Hi/Lo -> 3458A INPUT HI/LO, Datron I+/I- -> 3458A HI/LO SENSE, and Guard -> GUARD for 0 Ω and 10 Ω..100 MΩ cardinal resistance (true value recalled via V0=).",
+                        ),
+                        3 => (
+                            DatronDiagramSetup::Rs2HighVoltage { use_5790a: false },
+                            "RS2 High Voltage (100 V..1000 V DCV/ACV, R7..R8, S0=, Two-Step O1=): Connect HV-rated leads from Datron Hi -> 3458A INPUT HI and Lo -> INPUT LO. Leave Datron I+ & I- explicitly OPEN — full lethal voltage is present on I+, I-, Hi, and Lo!",
+                        ),
+                        4 => (
+                            DatronDiagramSetup::Rs2HighVoltage { use_5790a: true },
+                            "RS2 High-Voltage ACV -> Fluke 5790A (S0=, Two-Step O1=): Connect Datron Hi/Lo -> Fluke 5790A INPUT 2 HI/LO (or INPUT 1 up to 220 V), tie Datron ⏚ -> 5790A GUARD (EXT GUARD ON), and leave Datron I+ & I- OPEN.",
+                        ),
+                        5 => (
+                            DatronDiagramSetup::Rs3Current { shunt_ohms: None },
+                            "RS3 Direct Current (100 µA..1 A, F2/F3, S0=): Connect Datron upper-left I+ -> 3458A AMPS (1A) and Datron lower-middle Lo -> 3458A INPUT LO (leave Hi and I- open).",
+                        ),
+                        6 => (
+                            DatronDiagramSetup::Rs3Current {
+                                shunt_ohms: Some(app.shunt_ohms_val),
+                            },
+                            "RS3 External 4-Wire Shunt / Fluke A40B / Model 4600 (> 1 A or 5790A ACI): Route Datron I+ and Lo through the shunt I+/I- current posts and sense V+/V- across 3458A INPUT HI/LO (or 5790A SHUNT input).",
+                        ),
+                        _ => (
+                            DatronDiagramSetup::Rs1Kelvin4W,
+                            "RS1 4-Wire Kelvin (S1= G1=): Connect Datron Hi -> 3458A INPUT HI, Lo -> INPUT LO, I+ -> HI SENSE, I- -> LO SENSE, and Guard -> GUARD. Used on F0 DCV 1 V..200 V (R5..R7) and F1 ACV 1 V & 10 V (R5..R6, <= 20 V).",
+                        ),
+                    };
+                    draw_datron_wiring_diagram(ui, chosen_setup);
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(summary_note)
+                            .size(13.0)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                    ui.add_space(6.0);
                     for setup in [
                         DatronLeadSetup::Rs1KelvinSense,
                         DatronLeadSetup::Rs2HighVoltage,
@@ -1308,25 +1879,19 @@ fn show_datron_lead_help(
                     ] {
                         ui.label(
                             RichText::new(setup.operator_prompt())
-                                .size(13.4)
-                                .color(pal.text_primary),
+                                .size(12.6)
+                                .color(pal.text_secondary),
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(3.0);
                     }
-                    ui.label(
-                        RichText::new(
-                            "Note: Wiring SVG diagrams depict Fluke 57xx post geometry and are omitted on Datron safety gates; follow the written terminal steps above.",
-                        )
-                        .size(12.5)
-                        .color(pal.text_secondary),
-                    );
                 }
                 2 => {
                     for line in [
                         "• NEVER SEND SCPI (*IDN?, *RST, *CLS, *OPC?): Any unrecognized character sets STB bit 7 (0x80), sounds the warning tone, and causes the entire command string to be ignored.",
                         "• FIXED EXECUTION ORDER: Regardless of token order in a string, the instrument executes K -> L -> Q -> W -> I -> O0 -> G -> D -> F -> R -> M -> A -> S -> H -> T -> O1 -> C -> P -> U -> V -> X.",
-                        "• TWO-STEP HIGH VOLTAGE (> 110 V DC or > 75 V RMS AC): Program Function + Range + Value in standby first (e.g. O0=, F0=, R8=, M+1000.000=), wait the 3 s D0 safety delay, then send O1= separately with >= 15 s gateway timeout.",
-                        "• POST-RUN SAFE RESET: At run completion or local release, Pandora sends O0=, F0=, R5=, S0=, G0=, M+0.000000= and verifies standby via V2=.",
+                        "• BCD DIGIT LIMITS ON M±<val>: Excess fractional digits raise Error 5 / STB 0x80. F0 DCV: 4.5d (R1 100 µV), 5.5d (R2 1 mV), 6.5d (R3 10 mV), 7.5d (R4..R8 100 mV..1000 V); F1 ACV / F2 DCI / F3 ACI: 6.5d; F4 Ohms: cardinal A0/A1 only.",
+                        "• SENSE ON F1 ACV: S1= (Remote 4W) is valid on 1 V & 10 V (R5..R6, <= 20 V); S0= (Local 2W) is used on >= 100 V (R7..R8) and <= 100 mV (R2..R4).",
+                        "• TWO-STEP HIGH VOLTAGE (> 110 V DC or > 75 V RMS AC): Program Function + Range + Value in standby first (e.g. O0F0R8M+1000.000=), wait the 3 s D0 safety delay, then send O1= separately.",
                     ] {
                         ui.label(RichText::new(line).size(13.2).color(pal.text_primary));
                         ui.add_space(5.0);
@@ -1334,9 +1899,10 @@ fn show_datron_lead_help(
                 }
                 3 => {
                     for line in [
-                        "• SECTION 7 VERIFICATION: Read-only verification runs never execute automatic X0..X8 store dumps and never switch the 3458A function mid-run. Cardinal resistance true values are read directly via V0=.",
-                        "• SECTION 8 AUTOCALIBRATION: Requires the rear RUN / CALIBRATION ENABLE keyswitch in ENABLE, verified V3= model agreement, and explicit adjustment unlock. Captures X0..X8 SHA-256 backups in '5. Service & Backups' before W1= / C0..C5= / I<16 chars>=.",
-                        "• INTERVAL QUERIES: P0..P2 and U0..U5 report 24 h, 90 d, and 1 yr tolerances/limits; 4808 specs separate relative-to-standards performance from external standard uncertainty.",
+                        "• BIPM / GUM TERMINOLOGY: Calibration (Handbook Section 7, W0=) is read-only metrological verification against a traceable standard with zero NVM writes. Adjustment (Handbook Section 8, W1=) writes updated correction constants into non-volatile CAL RAM.",
+                        "• ROUTINE ADJUSTMENT (C1 / C2 / C3 PRESELECTORS + C0 EXECUTION): With the rear RUN / CALIBRATION ENABLE keyswitch in ENABLE and W1= active, C3 (±0 / Pre-adjust), C2 (STD master reference), and C1 (SET non-nominal M<measured>) act as preselectors followed by C0= (CAL trigger) to compute and commit the NVM constant.",
+                        "• MANDATORY 4W-BEFORE-2W RESISTANCE ADJUSTMENT (F4): 4-Wire Kelvin Resistance (S1=, 0 Ω & 10 Ω..100 MΩ R2..R9) MUST be adjusted before 2-Wire lead-compensation Resistance / Zero (S0=), because 2W compensation references the stored 4W cardinal constants.",
+                        "• INTERVAL QUERIES: P0..P2 and U0..U5 report 24 h, 90 d, and 1 yr tolerances/limits; cardinal resistance true values are recalled directly via V0=.",
                     ] {
                         ui.label(RichText::new(line).size(13.2).color(pal.text_primary));
                         ui.add_space(5.0);
@@ -1344,9 +1910,9 @@ fn show_datron_lead_help(
                 }
                 _ => {
                     for line in [
-                        "• 4808 OPTIONS: Opt 10 (DCV <= 200 V), Opt 20 (ACV <= 200 V), Opt 30 (extends installed V options to 1000 V), Opt 40 (DCI/ACI <= 2 A), Opt 50 (Cardinal Ohms 10 Ohm..100 MOhm), Opt 60 (Model 4600 10 A transconductance, depends on Opt 40), Opt 70 (10 Hz..30 MHz Wideband, depends on Opt 20).",
-                        "• 4708 OPTIONS: Opt 10 (DCV 100 uV..1000 V), Opt 20 (ACV 1 mV..1000 V), physical Opt 30 (DCI/ACI 100 uA..1 A + Resistance 10 Ohm..100 MOhm).",
-                        "• DATRON 4600 AMPLIFIER: Controlled by the host calibrator over IEEE-488 in slave mode; Section 5 of the 4600 Service Manual distinguishes solo vs slave calibration.",
+                        "• 4808 OPTIONS: Opt 10 (DCV <= 200 V), Opt 20 (ACV <= 200 V), Opt 30 (extends installed V options to 1000 V), Opt 40 (DCI/ACI <= 2 A), Opt 50 (Cardinal Ohms 10 Ω..100 MΩ), Opt 60 (Model 4600 10 A transconductance, depends on Opt 40), Opt 70 (10 Hz..30 MHz Wideband 50 Ω Type-N, depends on Opt 20).",
+                        "• 4708 OPTIONS: Opt 10 (DCV 100 µV..1000 V), Opt 20 (ACV 1 mV..1000 V), physical Opt 30 (DCI/ACI 100 µA..1 A + Resistance 10 Ω..100 MΩ).",
+                        "• STAGE 1 SELF-TEST INHIBITED IN REM (§2.3): Per Maintenance Handbook §2.3, the front-panel Stage 1 Watchdog / HV Trip / Cal-RAM Self-Test (TEST key -> SAFEtY -> Reset -> PASS) is hardware-inhibited while IEEE-488 REM is asserted. Use '8. Service & Backups -> Release to Local' (GTL) first.",
                     ] {
                         ui.label(RichText::new(line).size(13.2).color(pal.text_primary));
                         ui.add_space(5.0);
@@ -1956,7 +2522,7 @@ impl Modals {
                         });
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new(eff_title).strong().size(18.0));
+                    ui.label(RichText::new(&eff_title).strong().size(18.0));
 
                     ui.add_space(8.0);
 
@@ -1987,12 +2553,9 @@ impl Modals {
                         ui.add_space(10.0);
                     }
                     if is_datron {
-                        ui.label(
-                            RichText::new(
-                                "No wiring diagram for the Datron 4708 / 4808. Follow the written steps.",
-                            )
-                            .color(pal.text_secondary),
-                        );
+                        let d_setup =
+                            infer_datron_diagram_setup(eff_group, &eff_title, &eff_instructions);
+                        draw_datron_wiring_diagram(ui, d_setup);
                     } else if !(gate_ctx.calibrator == GateCalibrator::NotUsed
                         && matches!(eff_group, WiringGroup::OpenTerminals))
                     {
@@ -2251,6 +2814,114 @@ impl Modals {
                         )
                         .fill(pal.hv_danger)
                         .min_size(egui::vec2(230.0, 40.0));
+                        if ui.add(abort_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::AbortToStandby,
+                            });
+                            app.pending_gate = None;
+                        }
+                    });
+                }
+                OperatorGate::ConfirmHighVoltage {
+                    max_voltage_v,
+                    function,
+                } => {
+                    let gate_ctx = app.pending_gate_context;
+                    let is_datron = gate_ctx.calibrator == GateCalibrator::Datron;
+                    ui.horizontal(|ui| {
+                        draw_pill(
+                            ui,
+                            "⚡ HIGH VOLTAGE SAFETY INTERLOCK (> 100 V)",
+                            Color32::WHITE,
+                            pal.hv_danger,
+                        );
+                        draw_pill(
+                            ui,
+                            gate_ctx.standby_label(),
+                            Color32::WHITE,
+                            if gate_ctx.standby_confirmed {
+                                pal.good
+                            } else {
+                                pal.hv_danger
+                            },
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Authorize High-Voltage {function} Output (up to {max_voltage_v:.0} V)"
+                        ))
+                        .strong()
+                        .size(18.0),
+                    );
+                    ui.add_space(6.0);
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.2_f32, pal.hv_danger))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(if is_datron {
+                                    "• LETHAL HIGH VOLTAGE: Verify 1000 V-rated 2-wire leads on Datron Hi / Lo -> Standard INPUT HI / LO with Datron I+ & I- explicitly OPEN (full lethal potential appears on I+, I-, Hi, and Lo!)."
+                                } else {
+                                    "• LETHAL HIGH VOLTAGE: Verify 1000 V-rated leads on 57xx OUTPUT HI / LO -> Standard INPUT HI / LO (and unclip 3458A HI/LO SENSE before > 140 V RMS AC)."
+                                })
+                                .size(13.6)
+                                .color(pal.text_primary),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "• Choose 'PROCEED (Unlock > 100 V)' to authorize high-voltage test points for this run, 'Skip > 100 V Points' to continue at <= 100 V only, or 'ABORT' to return to Standby.",
+                                )
+                                .size(13.2)
+                                .color(pal.text_secondary),
+                            );
+                        });
+                    ui.add_space(14.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let proceed_btn = egui::Button::new(
+                            RichText::new("PROCEED (Unlock > 100 V)")
+                                .size(14.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.good)
+                        .min_size(egui::vec2(235.0, 40.0));
+                        if ui.add(proceed_btn).clicked() {
+                            app.config.allow_hv_above_100v = true;
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::Proceed,
+                            });
+                            app.pending_gate = None;
+                        }
+
+                        let skip_btn = egui::Button::new(
+                            RichText::new("Skip > 100 V Points")
+                                .size(14.0)
+                                .strong(),
+                        )
+                        .min_size(egui::vec2(190.0, 40.0));
+                        if ui.add(skip_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::SkipStep,
+                            });
+                            app.pending_gate = None;
+                        }
+
+                        let abort_btn = egui::Button::new(
+                            RichText::new("ABORT")
+                                .size(14.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.hv_danger)
+                        .min_size(egui::vec2(130.0, 40.0));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,

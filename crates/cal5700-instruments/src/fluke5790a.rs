@@ -114,7 +114,8 @@ pub const FLUKE_5790A_RANGES_V: [f64; 13] = [
     0.0022, 0.007, 0.022, 0.07, 0.22, 0.7, 2.2, 7.0, 22.0, 70.0, 220.0, 700.0, 1000.0,
 ];
 
-pub const FLUKE_5790A_RANGE_LABELS: &[(f64, &str)] = &[
+/// All 13 physical Fluke 5790A full-scale voltage ranges (`2.2 mV` through `1000 V`).
+pub const FLUKE_5790A_VOLTAGE_RANGES_V: &[(f64, &str)] = &[
     (0.0022, "2.2 mV"),
     (0.007, "7 mV"),
     (0.022, "22 mV"),
@@ -129,6 +130,20 @@ pub const FLUKE_5790A_RANGE_LABELS: &[(f64, &str)] = &[
     (700.0, "700 V"),
     (1000.0, "1000 V"),
 ];
+
+pub const FLUKE_5790A_RANGE_LABELS: &[(f64, &str)] = FLUKE_5790A_VOLTAGE_RANGES_V;
+
+/// Snaps `|volts|` upward to the smallest covering physical Fluke 5790A range in
+/// [`FLUKE_5790A_VOLTAGE_RANGES_V`] (`2.2 mV` .. `700 V`, or `1000.0` if `> 700.0`).
+pub fn covering_5790a_range(volts: f64) -> f64 {
+    let abs_v = volts.abs();
+    for &(r, _) in FLUKE_5790A_VOLTAGE_RANGES_V {
+        if abs_v <= r * (1.0 + 1e-9) {
+            return r;
+        }
+    }
+    1000.0
+}
 
 /// Formats a Fluke 5790A full-scale range voltage into clean metrology notation (`"2.2 mV"` .. `"1000 V"`).
 pub fn format_5790a_range_label(range_v: f64) -> String {
@@ -372,35 +387,41 @@ impl Fluke5790ADriver {
                     .to_string(),
             ));
         }
-        let max_allowed = match input {
-            Fluke5790AInput::Shunt => 0.7,
-            Fluke5790AInput::Wbnd => 7.0,
-            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => 1000.0,
+        let (max_allowed, max_input_ceiling) = match input {
+            Fluke5790AInput::Shunt => (0.70, 0.70 * (1.0 + 1e-9)),
+            Fluke5790AInput::Wbnd => (7.0, 7.0 * (1.0 + 1e-9)),
+            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (1000.0, 1050.0),
         };
-        if nominal_volts.abs() > max_allowed * 1.05 {
+        if nominal_volts.abs() > max_input_ceiling {
             return Err(Fluke5790AError::Parse(format!(
                 "Nominal voltage {nominal_volts} V exceeds Fluke 5790A {} input limit ({max_allowed} V)",
                 input.as_str()
             )));
         }
 
+        // Anti-overload protection: NEVER allow `range_override_v` to lock a 5790A range smaller
+        // than `nominal_volts.abs()`. If `ovr < nominal_volts.abs() * 0.99`, clamp upward to
+        // `covering_5790a_range(nominal_volts.abs())` so the thermal RMS sensor cannot be overloaded.
+        let min_safe_r = covering_5790a_range(nominal_volts.abs());
         let best_r = if let Some(ovr) = range_override_v.filter(|v| v.is_finite() && *v > 0.0) {
-            if ovr.abs() > max_allowed * 1.05 {
+            if ovr.abs() > max_input_ceiling {
                 return Err(Fluke5790AError::Parse(format!(
                     "Range override {ovr} V exceeds Fluke 5790A {} input limit ({max_allowed} V)",
                     input.as_str()
                 )));
             }
-            let snapped = covering_5790a_range_v(ovr.abs(), input);
-            if nominal_volts.abs() > snapped * 1.05 {
-                return Err(Fluke5790AError::Parse(format!(
-                    "Nominal input {nominal_volts} V exceeds overridden 5790A {} range",
-                    format_5790a_range_label(snapped)
-                )));
+            if ovr < nominal_volts.abs() * 0.99 {
+                min_safe_r
+            } else {
+                let snapped = covering_5790a_range(ovr);
+                if snapped < nominal_volts.abs() * 0.99 {
+                    min_safe_r
+                } else {
+                    snapped
+                }
             }
-            snapped
         } else {
-            covering_5790a_range_v(nominal_volts, input)
+            min_safe_r
         };
 
         let dfilt = if freq_hz == 0.0 {
@@ -413,6 +434,10 @@ impl Fluke5790ADriver {
             "MEDIUM"
         };
 
+        let prev_range_v = self.live_state.as_ref().map(|s| s.active_range_v);
+        let crossed_from_le_220v_into_hv =
+            best_r >= 700.0 * 0.98 && prev_range_v.map(|pr| pr <= 220.0 * 1.02).unwrap_or(true);
+
         let t = self.io_timeout.max(Duration::from_secs(4));
         self.link
             .write(&format!("INPUT {}; RANGE {best_r:.6} V", input.as_str()), t)?;
@@ -423,8 +448,15 @@ impl Fluke5790ADriver {
             ),
             t,
         )?;
+        // Honor Fluke 5790A Operators Manual p. 4-11 `EXTGUARD` range-transition rule:
+        // when `ext_guard` is `true` and the locked range transitions from `<= 220.0 V` up into
+        // `700.0 V` or `1000.0 V`, refresh `EXTGUARD OFF` followed by `EXTGUARD ON`!
         if ext_guard {
-            self.link.write("EXTGUARD OFF; EXTGUARD ON", t)?;
+            if crossed_from_le_220v_into_hv {
+                self.link.write("EXTGUARD OFF; EXTGUARD ON", t)?;
+            } else {
+                self.link.write("EXTGUARD ON", t)?;
+            }
         } else {
             self.link.write("EXTGUARD OFF", t)?;
         }
@@ -771,6 +803,108 @@ mod tests {
         assert!(
             msg.contains("600 µV") && msg.contains("status 5"),
             "error message should mention 600 µV floor and status 5: {msg}"
+        );
+    }
+
+    #[test]
+    fn non_overload_range_clamping_input_ceilings_and_extguard_hv_transition_refresh() {
+        use cal5700_transport::{BusDirection, BusMonitor};
+
+        assert_eq!(FLUKE_5790A_VOLTAGE_RANGES_V.len(), 13);
+        assert_eq!(covering_5790a_range(0.001), 0.0022);
+        assert_eq!(covering_5790a_range(0.0022), 0.0022);
+        assert_eq!(covering_5790a_range(0.005), 0.007);
+        assert_eq!(covering_5790a_range(0.7), 0.7);
+        assert_eq!(covering_5790a_range(10.0), 22.0);
+        assert_eq!(covering_5790a_range(700.0), 700.0);
+        assert_eq!(covering_5790a_range(700.1), 1000.0);
+        assert_eq!(covering_5790a_range(-1000.0), 1000.0);
+
+        let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let rx = monitor.subscribe();
+        let gate = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
+        let sess_5790 = SimSession::with_monitor(
+            "fluke5790a",
+            EndpointConfig::Simulated {
+                profile: "5790A".into(),
+                pad: 6,
+            },
+            gate,
+            bench.clone(),
+            6,
+            monitor,
+        );
+        let mut drv = Fluke5790ADriver::new(Box::new(sess_5790));
+        let _ = drv.identify().unwrap();
+
+        // 1. Input ceiling rejection: > 1050 V on INPUT1/2, > 7.0 V on WBND, > 0.70 V on SHUNT
+        assert!(drv
+            .configure_ac_measurement(Fluke5790AInput::Input2, 1051.0, 1000.0, false, false)
+            .is_err());
+        assert!(drv
+            .configure_ac_measurement(Fluke5790AInput::Wbnd, 7.01, 1000.0, false, false)
+            .is_err());
+        assert!(drv
+            .configure_ac_measurement(Fluke5790AInput::Shunt, 0.71, 1000.0, false, false)
+            .is_err());
+
+        // 2. CRITICAL ANTI-OVERLOAD ENFORCEMENT: under-sized `range_override` MUST clamp up to
+        //    `covering_5790a_range(expected_volts.abs())` and NEVER send a smaller `RANGE`!
+        while rx.try_recv().is_ok() {}
+        let clamped_ac = drv
+            .configure_measurement_with_range(
+                Fluke5790AInput::Input2,
+                100.0,
+                1000.0,
+                Some(2.2),
+                true,
+                false,
+            )
+            .expect("undersized AC range_override must clamp upward instead of overloading");
+        assert!((clamped_ac - 220.0).abs() < 1e-9);
+
+        let clamped_dc = drv
+            .configure_dc_measurement(Fluke5790AInput::Input2, -10.0, Some(0.22), true, false)
+            .expect("undersized DC range_override must clamp upward instead of overloading");
+        assert!((clamped_dc - 22.0).abs() < 1e-9);
+
+        let mut clamp_tx = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.direction == BusDirection::Tx {
+                clamp_tx.push(ev.payload);
+            }
+        }
+        assert!(
+            !clamp_tx.iter().any(|c| c.contains("RANGE 2.200000"))
+                && !clamp_tx.iter().any(|c| c.contains("RANGE 0.220000")),
+            "driver must never emit an overloading smaller RANGE command: {clamp_tx:?}"
+        );
+
+        // 3. Operators Manual p. 4-11 EXTGUARD range-transition refresh:
+        //    transitioning from <= 220 V (currently 22 V) up into 700 V with ext_guard = true
+        //    MUST send `EXTGUARD OFF; EXTGUARD ON` and keep hardware EXTGUARD active!
+        while rx.try_recv().is_ok() {}
+        let hv_r = drv
+            .configure_ac_measurement(Fluke5790AInput::Input2, 500.0, 1000.0, true, true)
+            .unwrap();
+        assert!((hv_r - 700.0).abs() < 1e-9);
+        assert!(
+            bench.lock().fluke5790a.extguard,
+            "Sim5790A extguard must remain ON after <=220V -> 700V transition refresh"
+        );
+
+        let mut hv_tx = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.direction == BusDirection::Tx {
+                hv_tx.push(ev.payload);
+            }
+        }
+        assert!(
+            hv_tx.contains(&"EXTGUARD OFF; EXTGUARD ON".to_string()),
+            "expected mandatory EXTGUARD OFF; EXTGUARD ON refresh on <=220V -> 700V transition: {hv_tx:?}"
         );
     }
 }

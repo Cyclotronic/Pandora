@@ -219,6 +219,93 @@ impl Default for EnvSensorConfig {
     }
 }
 
+/// Calibration campaign data-capture stage (`As-Found` pre-adjustment vs `As-Returned` post-adjustment).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureStageMode {
+    #[default]
+    AsFound,
+    AsReturned,
+}
+
+impl CaptureStageMode {
+    pub const ALL: [Self; 2] = [Self::AsFound, Self::AsReturned];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AsFound => "As-Found",
+            Self::AsReturned => "As-Returned",
+        }
+    }
+}
+
+/// Explicit per-point reference detector routing override in `3. Test Point Protocol`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PointDetectorChoice {
+    #[default]
+    Auto,
+    Hp3458ADcv,
+    Hp3458AAcv,
+    Hp3458AOhmf4W,
+    Hp3458AOhm2W,
+    Hp3458ADci,
+    Hp3458AAci,
+    Fluke5790A,
+}
+
+impl PointDetectorChoice {
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
+        Self::Hp3458ADcv,
+        Self::Hp3458AAcv,
+        Self::Hp3458AOhmf4W,
+        Self::Hp3458AOhm2W,
+        Self::Hp3458ADci,
+        Self::Hp3458AAci,
+        Self::Fluke5790A,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Bench Config)",
+            Self::Hp3458ADcv => "3458A DCV",
+            Self::Hp3458AAcv => "3458A ACV (SYNC)",
+            Self::Hp3458AOhmf4W => "3458A OHMF (4W)",
+            Self::Hp3458AOhm2W => "3458A OHM (2W)",
+            Self::Hp3458ADci => "3458A DCI",
+            Self::Hp3458AAci => "3458A ACI",
+            Self::Fluke5790A => "Fluke 5790A AC",
+        }
+    }
+
+    pub const fn short_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Hp3458ADcv => "3458a_dcv",
+            Self::Hp3458AAcv => "3458a_acv",
+            Self::Hp3458AOhmf4W => "3458a_ohmf",
+            Self::Hp3458AOhm2W => "3458a_ohm2w",
+            Self::Hp3458ADci => "3458a_dci",
+            Self::Hp3458AAci => "3458a_aci",
+            Self::Fluke5790A => "5790a",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "3458a_dcv" | "hp3458a_dcv" | "dcv" => Self::Hp3458ADcv,
+            "3458a_acv" | "hp3458a_acv" | "acv" => Self::Hp3458AAcv,
+            "3458a_ohmf" | "hp3458a_ohmf_4w" | "ohmf" | "4w" => Self::Hp3458AOhmf4W,
+            "3458a_ohm2w" | "hp3458a_ohm_2w" | "ohm2w" | "2w" => Self::Hp3458AOhm2W,
+            "3458a_dci" | "hp3458a_dci" | "dci" => Self::Hp3458ADci,
+            "3458a_aci" | "hp3458a_aci" | "aci" => Self::Hp3458AAci,
+            "5790a" | "fluke5790a" | "fluke_5790a" => Self::Fluke5790A,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// User-editable test point row for [`VerificationPointProfile::CustomTable`] and UI protocol previews.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EditableTestPoint {
@@ -240,11 +327,83 @@ pub struct EditableTestPoint {
     pub samples_override: Option<usize>,
     #[serde(default)]
     pub reject_override: Option<usize>,
+    #[serde(default)]
+    pub nplc_override: Option<f64>,
+    #[serde(default)]
+    pub soak_delay_secs: Option<f64>,
+    #[serde(default)]
+    pub detector_override: PointDetectorChoice,
+}
+
+/// Default thermal/relay/dielectric soak time (seconds) for a test point before sampling begins.
+pub fn default_soak_delay_secs_for_point(
+    family: CalibratorFamily,
+    function: &str,
+    range_token: &str,
+    value: f64,
+    freq_hz: f64,
+) -> f64 {
+    let fn_up = function.trim().to_ascii_uppercase();
+    if family.is_fluke() {
+        if let Some(adj) = crate::manual_specs::lookup_range_adjust_point(range_token) {
+            if fn_up.starts_with("OHM") || value.abs() > 100.0 {
+                return adj.settle_secs;
+            }
+        }
+    }
+    match fn_up.as_str() {
+        "OHM" | "OHMF" | "OHM2W" | "RES4W" | "RES2W" => {
+            let ohms = value.abs();
+            if ohms >= 50.0e6 {
+                20.0
+            } else if ohms >= 5.0e6 {
+                12.0
+            } else if ohms >= 500.0e3 {
+                8.0
+            } else {
+                5.0
+            }
+        }
+        "ACV" | "WB" => {
+            if value.abs() > 100.0 || range_token.eq_ignore_ascii_case("R8") {
+                20.0
+            } else if freq_hz > 0.0 && freq_hz < 40.0 {
+                12.0
+            } else if (freq_hz > 0.0 && freq_hz < 100.0) || value.abs() < 0.025 {
+                8.0
+            } else {
+                5.0
+            }
+        }
+        "DCI" | "ACI" => {
+            if value.abs() >= 1.5 {
+                15.0
+            } else if value.abs() >= 0.5
+                || (value.abs() > 0.0 && value.abs() <= 250.0e-6)
+                || (freq_hz > 0.0 && freq_hz < 45.0)
+            {
+                12.0
+            } else {
+                6.0
+            }
+        }
+        _ => {
+            if value.abs() >= 500.0 || range_token.eq_ignore_ascii_case("R8") {
+                20.0
+            } else if value.abs() > 100.0 {
+                15.0
+            } else if value.abs() < 0.25 {
+                6.0
+            } else {
+                5.0
+            }
+        }
+    }
 }
 
 /// Builds a full default list of [`EditableTestPoint`] rows from either the Fluke Service Manual
-/// verification tables or TiN's `10% / 50% / 100% / 110%` 3458A-aligned tables, including
-/// per-range `RANGELCK` Zero test points and 2-Wire Resistance (`OHM2W`).
+/// verification tables or the `10% / 50% / 100% / 110%` 3458A-aligned tables, including
+/// same-range grouped `RANGELCK` Zero test points, 2-Wire Resistance (`OHM2W`), and `1 kV` rows.
 pub fn default_editable_points_for_profile(
     profile: VerificationPointProfile,
 ) -> Vec<EditableTestPoint> {
@@ -260,16 +419,14 @@ pub fn default_editable_points_for_profile(
         dmm_range_override: p.meter_fixed_range,
         samples_override: None,
         reject_override: None,
+        nplc_override: None,
+        soak_delay_secs: None,
+        detector_override: PointDetectorChoice::Auto,
     };
     match profile {
         VerificationPointProfile::Dmm3458AAligned | VerificationPointProfile::CustomTable => {
             let mut out = Vec::new();
             for fn_code in ["DCV", "OHM", "OHM2W", "ACV", "DCI", "ACI"] {
-                out.extend(
-                    crate::manual_specs::zero_verify_points_for_function(fn_code)
-                        .into_iter()
-                        .map(map_aligned),
-                );
                 out.extend(
                     crate::manual_specs::dmm_3458a_aligned_verify_points_for_function(fn_code)
                         .into_iter()
@@ -280,12 +437,15 @@ pub fn default_editable_points_for_profile(
         }
         VerificationPointProfile::ServiceManual => {
             let mut out = Vec::new();
-            out.extend(
-                crate::manual_specs::zero_verify_points_for_function("DCV")
-                    .into_iter()
-                    .map(map_aligned),
-            );
+            let dcv_zeroes = crate::manual_specs::zero_verify_points_for_function("DCV");
+            let mut emitted_dcv_zero_ranges: Vec<&str> = Vec::new();
             for r in DCV_3_18 {
+                if !emitted_dcv_zero_ranges.contains(&r.range_token) {
+                    emitted_dcv_zero_ranges.push(r.range_token);
+                    if let Some(zp) = dcv_zeroes.iter().find(|z| z.range_token == r.range_token) {
+                        out.push(map_aligned(*zp));
+                    }
+                }
                 out.push(EditableTestPoint {
                     enabled: true,
                     function: "DCV".to_string(),
@@ -298,6 +458,9 @@ pub fn default_editable_points_for_profile(
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
+                    nplc_override: None,
+                    soak_delay_secs: None,
+                    detector_override: PointDetectorChoice::Auto,
                 });
             }
             out.extend(
@@ -318,6 +481,9 @@ pub fn default_editable_points_for_profile(
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
+                    nplc_override: None,
+                    soak_delay_secs: None,
+                    detector_override: PointDetectorChoice::Auto,
                 });
             }
             out.extend(
@@ -338,6 +504,9 @@ pub fn default_editable_points_for_profile(
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
+                    nplc_override: None,
+                    soak_delay_secs: None,
+                    detector_override: PointDetectorChoice::Auto,
                 });
             }
             for r in ACV_3_23 {
@@ -353,14 +522,20 @@ pub fn default_editable_points_for_profile(
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
+                    nplc_override: None,
+                    soak_delay_secs: None,
+                    detector_override: PointDetectorChoice::Auto,
                 });
             }
-            out.extend(
-                crate::manual_specs::zero_verify_points_for_function("DCI")
-                    .into_iter()
-                    .map(map_aligned),
-            );
+            let dci_zeroes = crate::manual_specs::zero_verify_points_for_function("DCI");
+            let mut emitted_dci_zero_ranges: Vec<&str> = Vec::new();
             for r in DCI_VERIFY {
+                if !emitted_dci_zero_ranges.contains(&r.range_token) {
+                    emitted_dci_zero_ranges.push(r.range_token);
+                    if let Some(zp) = dci_zeroes.iter().find(|z| z.range_token == r.range_token) {
+                        out.push(map_aligned(*zp));
+                    }
+                }
                 out.push(EditableTestPoint {
                     enabled: true,
                     function: "DCI".to_string(),
@@ -373,6 +548,9 @@ pub fn default_editable_points_for_profile(
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
+                    nplc_override: None,
+                    soak_delay_secs: None,
+                    detector_override: PointDetectorChoice::Auto,
                 });
             }
             for r in ACI_VERIFY {
@@ -388,6 +566,9 @@ pub fn default_editable_points_for_profile(
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
+                    nplc_override: None,
+                    soak_delay_secs: None,
+                    detector_override: PointDetectorChoice::Auto,
                 });
             }
             out
@@ -395,8 +576,9 @@ pub fn default_editable_points_for_profile(
     }
 }
 
-/// Backfills any missing standard function suites (such as `OHM2W`) into an existing custom point table
-/// (e.g. migrated from an older `.local.json` file) without modifying any existing user-edited rows.
+/// Backfills any missing standard function suites (such as `OHM2W`) and missing `1 kV` rows
+/// into an existing custom point table (e.g. migrated from an older `.local.json` file)
+/// without modifying any existing user-edited rows.
 pub fn backfill_missing_custom_point_functions(
     points: &mut Vec<EditableTestPoint>,
     profile: VerificationPointProfile,
@@ -404,7 +586,20 @@ pub fn backfill_missing_custom_point_functions(
     if points.is_empty() {
         return;
     }
-    let defaults = default_editable_points_for_profile(profile);
+    let initial_len = points.len();
+    let is_datron_table = points
+        .iter()
+        .any(|p| p.range_token.starts_with('R') && p.range_token.len() == 2);
+    let defaults = if is_datron_table {
+        default_editable_points_for_datron_profile(
+            cal5700_instruments::DatronModel::Datron4808,
+            crate::datron_specs::DatronSpecInterval::Days90,
+            profile,
+            true,
+        )
+    } else {
+        default_editable_points_for_profile(profile)
+    };
     for fn_code in ["DCV", "OHM", "OHM2W", "ACV", "DCI", "ACI"] {
         let has_fn = points
             .iter()
@@ -416,6 +611,32 @@ pub fn backfill_missing_custom_point_functions(
                     .filter(|p| p.function.trim().eq_ignore_ascii_case(fn_code))
                     .cloned(),
             );
+        }
+    }
+    // Backfill 1 kV DCV/ACV rows only when migrating a full saved factory table (`initial_len >= 40`),
+    // never modifying a small user-curated custom subset.
+    if initial_len >= 40 {
+        for fn_code in ["DCV", "ACV"] {
+            let has_fn = points
+                .iter()
+                .any(|p| p.function.trim().eq_ignore_ascii_case(fn_code));
+            let has_1kv = points
+                .iter()
+                .any(|p| p.function.trim().eq_ignore_ascii_case(fn_code) && p.value.abs() >= 950.0);
+            if has_fn && !has_1kv {
+                points.extend(
+                    defaults
+                        .iter()
+                        .filter(|p| {
+                            p.function.trim().eq_ignore_ascii_case(fn_code)
+                                && (p.range_token.eq_ignore_ascii_case("DC1100V")
+                                    || p.range_token.eq_ignore_ascii_case("AC1100V")
+                                    || p.range_token.eq_ignore_ascii_case("R8"))
+                                && p.value.abs() >= 950.0
+                        })
+                        .cloned(),
+                );
+            }
         }
     }
 }
@@ -695,6 +916,12 @@ pub struct RunConfiguration {
     pub datron_opt_60_current_10a: bool,
     #[serde(default)]
     pub datron_opt_70_wideband: bool,
+    /// Active verification data-capture stage (`As-Found` vs `As-Returned` post-adjustment merge).
+    #[serde(default)]
+    pub capture_stage: CaptureStageMode,
+    /// Optional global soak delay override (seconds) applied before sampling each test point unless overridden per-row.
+    #[serde(default)]
+    pub global_soak_delay_secs: Option<f64>,
 }
 
 impl Default for RunConfiguration {
@@ -756,6 +983,8 @@ impl Default for RunConfiguration {
             datron_opt_50_resistance: true,
             datron_opt_60_current_10a: false,
             datron_opt_70_wideband: false,
+            capture_stage: CaptureStageMode::AsFound,
+            global_soak_delay_secs: None,
         }
     }
 }
@@ -812,7 +1041,7 @@ pub fn export_editable_points_csv(
         }
     }
     let mut w = BufWriter::new(std::fs::File::create(&out_path)?);
-    writeln!(w, "enabled,function,label,nominal,freq_hz,range_lock_from,dmm_range,samples,reject_first,uut_spec_ppm,ref_uncert_ppm")?;
+    writeln!(w, "enabled,function,label,nominal,freq_hz,range_lock_from,dmm_range,samples,reject_first,uut_spec_ppm,ref_uncert_ppm,nplc,soak_secs,detector")?;
     for p in points {
         let enabled = if p.enabled { "true" } else { "false" };
         let function = &p.function;
@@ -842,10 +1071,19 @@ pub fn export_editable_points_csv(
             .custom_ref_uncert_ppm
             .map(|v| v.to_string())
             .unwrap_or_else(|| "default".to_string());
+        let nplc = p
+            .nplc_override
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
+        let soak_secs = p
+            .soak_delay_secs
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
+        let detector = p.detector_override.short_code();
 
         writeln!(
             w,
-            "{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             enabled,
             function,
             label,
@@ -856,7 +1094,10 @@ pub fn export_editable_points_csv(
             samples,
             reject,
             uut_spec,
-            ref_uncert
+            ref_uncert,
+            nplc,
+            soak_secs,
+            detector
         )?;
     }
     Ok(out_path)
@@ -876,7 +1117,7 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
         let cols: Vec<&str> = line.split(',').collect();
         if cols.len() < 11 {
             return Err(format!(
-                "Line {}: Expected 11 columns, got {}",
+                "Line {}: Expected at least 11 columns, got {}",
                 i + 1,
                 cols.len()
             ));
@@ -917,6 +1158,21 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
         let samples_override = parse_opt_usize(cols[7])?;
         let reject_override = parse_opt_usize(cols[8])?;
         let custom_ref_uncert_ppm = parse_opt_f64(cols[10])?;
+        let nplc_override = if cols.len() >= 12 {
+            parse_opt_f64(cols[11])?
+        } else {
+            None
+        };
+        let soak_delay_secs = if cols.len() >= 13 {
+            parse_opt_f64(cols[12])?
+        } else {
+            None
+        };
+        let detector_override = if cols.len() >= 14 {
+            PointDetectorChoice::from_code(cols[13])
+        } else {
+            PointDetectorChoice::Auto
+        };
 
         let inferred_unit = match function.trim().to_ascii_uppercase().as_str() {
             "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W" => "OHM",
@@ -935,13 +1191,16 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             dmm_range_override,
             samples_override,
             reject_override,
+            nplc_override,
+            soak_delay_secs,
+            detector_override,
         });
     }
     Ok(pts)
 }
 
 /// Interactive operator confirmation prompt emitted whenever physical leads must change,
-/// `3458A ACAL` is recommended, or `CAL_STORE` is about to commit new constants.
+/// `3458A ACAL` is recommended, high-voltage (`> 100 V`) is requested, or `CAL_STORE` is about to commit new constants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum OperatorGate {
     /// Physical test-lead reconfiguration required before energizing the next function group.
@@ -964,6 +1223,12 @@ pub enum OperatorGate {
     DiagnosticFaultHalt {
         substate: String,
         faults: Vec<(u16, String)>,
+    },
+    /// Interactive high-voltage safety interlock (`> 100 V`) allowing the operator to authorize
+    /// high-voltage points in-flight (`Proceed`) or skip them safely (`SkipStep`) without pre-checking a hidden flag.
+    ConfirmHighVoltage {
+        max_voltage_v: f64,
+        function: String,
     },
 }
 
@@ -1970,6 +2235,30 @@ pub fn export_linearity_records(
     Ok(())
 }
 
+/// Frequency axis spacing mode for `7. DUT AC Flatness` sweeps.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AcFlatnessFreqScale {
+    #[default]
+    LinearStep,
+    Logarithmic,
+}
+
+impl AcFlatnessFreqScale {
+    pub const ALL: [Self; 2] = [Self::LinearStep, Self::Logarithmic];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LinearStep => "Linear (Step Hz)",
+            Self::Logarithmic => "Logarithmic (Log10)",
+        }
+    }
+}
+
+fn default_freq_log_points() -> usize {
+    21
+}
+
 /// Two-parameter (`Amplitude × Frequency`) sweep configuration for `7. DUT AC Flatness`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcFlatnessSweepConfig {
@@ -1982,6 +2271,10 @@ pub struct AcFlatnessSweepConfig {
     pub freq_start_hz: f64,
     pub freq_stop_hz: f64,
     pub freq_step_hz: f64,
+    #[serde(default)]
+    pub freq_scale: AcFlatnessFreqScale,
+    #[serde(default = "default_freq_log_points")]
+    pub freq_log_points: usize,
     pub ref_freq_hz: f64,
     #[serde(default)]
     pub ref_meter: LinearityRefMeter,
@@ -2014,6 +2307,8 @@ impl Default for AcFlatnessSweepConfig {
             freq_start_hz: 100.0,
             freq_stop_hz: 10_000.0,
             freq_step_hz: 1_000.0,
+            freq_scale: AcFlatnessFreqScale::LinearStep,
+            freq_log_points: default_freq_log_points(),
             ref_freq_hz: 1_000.0,
             ref_meter: LinearityRefMeter::Fluke5790A,
             range_lock: false,
@@ -2058,6 +2353,28 @@ fn generate_linear_axis(start: f64, stop: f64, step: f64, max_steps: usize) -> V
     vals
 }
 
+fn generate_logarithmic_axis(start: f64, stop: f64, points: usize) -> Vec<f64> {
+    let f0 = start.max(1.0);
+    let f1 = stop.max(1.0);
+    if !f0.is_finite() || !f1.is_finite() {
+        return Vec::new();
+    }
+    let n = points.clamp(1, 500);
+    if n <= 1 || (f1 - f0).abs() <= 1e-9 {
+        return vec![f0];
+    }
+    let l0 = f0.log10();
+    let l1 = f1.log10();
+    (0..n)
+        .map(|i| {
+            let t = (i as f64) / ((n - 1) as f64);
+            let raw = 10f64.powf(l0 + t * (l1 - l0));
+            // Round neatly to 0.1 Hz resolution so instrument frequency commands stay crisp
+            (raw * 10.0).round() / 10.0
+        })
+        .collect()
+}
+
 impl AcFlatnessSweepConfig {
     pub fn generate_amplitudes(&self) -> Vec<f64> {
         generate_linear_axis(
@@ -2075,6 +2392,17 @@ impl AcFlatnessSweepConfig {
             self.freq_step_hz,
             250,
         )
+    }
+
+    pub fn planned_frequencies_hz(&self) -> Vec<f64> {
+        match self.freq_scale {
+            AcFlatnessFreqScale::LinearStep => self.generate_frequencies_hz(),
+            AcFlatnessFreqScale::Logarithmic => generate_logarithmic_axis(
+                self.freq_start_hz.max(10.0),
+                self.freq_stop_hz.max(10.0),
+                self.freq_log_points,
+            ),
+        }
     }
 }
 
@@ -2715,15 +3043,19 @@ pub fn model_display_str(model: CalibratorModel) -> &'static str {
     }
 }
 
-pub fn default_editable_points_for_datron(
+/// Builds the complete editable test point table for a Datron 4708 / 4808 calibrator and selected
+/// [`VerificationPointProfile`] (`ServiceManual` Section 7 Cardinal vs `Dmm3458AAligned` `0/10%/50%/100%/190%`).
+pub fn default_editable_points_for_datron_profile(
     model: cal5700_instruments::DatronModel,
     interval: crate::datron_specs::DatronSpecInterval,
+    profile: VerificationPointProfile,
     allow_extended_5790a: bool,
 ) -> Vec<EditableTestPoint> {
     let opts = model.default_options();
-    let table = crate::datron_specs::generate_datron_verification_table(
+    let table = crate::datron_specs::generate_datron_verification_table_for_profile(
         model,
         interval,
+        profile,
         &opts,
         cal5700_instruments::datron4708::DatronResistanceRangeBase::R2ToR9,
         allow_extended_5790a,
@@ -2732,18 +3064,998 @@ pub fn default_editable_points_for_datron(
         .into_iter()
         .map(|p| EditableTestPoint {
             enabled: true,
-            function: function_code_str(p.cal_function).to_string(),
+            function: p.suite_code,
             range_token: format!("R{}", p.range_code),
             value: p.nominal_value,
             unit: p.unit.to_string(),
             freq_hz: p.frequency_hz.unwrap_or(0.0),
             range_lock_from: None,
             custom_ref_uncert_ppm: None,
-            dmm_range_override: None,
+            dmm_range_override: p.dmm_range_override,
             samples_override: None,
             reject_override: None,
+            nplc_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Auto,
         })
         .collect()
+}
+
+pub fn default_editable_points_for_datron(
+    model: cal5700_instruments::DatronModel,
+    interval: crate::datron_specs::DatronSpecInterval,
+    allow_extended_5790a: bool,
+) -> Vec<EditableTestPoint> {
+    default_editable_points_for_datron_profile(
+        model,
+        interval,
+        VerificationPointProfile::ServiceManual,
+        allow_extended_5790a,
+    )
+}
+
+/// Generates granular Fluke 5790A ACV verification points spanning all 13 Fluke 5790A voltage ranges
+/// (`2.2 mV`, `7 mV`, `22 mV`, `70 mV`, `220 mV`, `700 mV`, `2.2 V`, `7 V`, `22 V`, `70 V`,
+/// `220 V`, `700 V`, `1000 V`) and wide-band frequencies (`10 Hz .. 1 MHz`).
+pub fn fluke_5790a_granular_acv_points(
+    is_datron: bool,
+    family: CalibratorFamily,
+) -> Vec<EditableTestPoint> {
+    // (nominal_v, meter_5790a_range_v, fluke_tok, datron_tok, freqs_hz)
+    let specs: &[(f64, f64, &str, &str, &[f64])] = &[
+        (
+            0.002,
+            0.0022,
+            "AC2_2MV",
+            "R2",
+            &[
+                20.0,
+                40.0,
+                1_000.0,
+                20_000.0,
+                50_000.0,
+                100_000.0,
+                500_000.0,
+                1_000_000.0,
+            ],
+        ),
+        (
+            0.006,
+            0.007,
+            "AC22MV",
+            "R3",
+            &[20.0, 40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+        ),
+        (
+            0.019,
+            0.022,
+            "AC22MV",
+            "R3",
+            &[
+                10.0,
+                20.0,
+                40.0,
+                1_000.0,
+                20_000.0,
+                50_000.0,
+                100_000.0,
+                500_000.0,
+                1_000_000.0,
+            ],
+        ),
+        (
+            0.060,
+            0.070,
+            "AC220MV",
+            "R4",
+            &[20.0, 40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+        ),
+        (
+            0.190,
+            0.220,
+            "AC220MV",
+            "R4",
+            &[
+                10.0,
+                20.0,
+                40.0,
+                1_000.0,
+                20_000.0,
+                50_000.0,
+                100_000.0,
+                300_000.0,
+                500_000.0,
+                1_000_000.0,
+            ],
+        ),
+        (
+            0.600,
+            0.700,
+            "AC2_2V",
+            "R5",
+            &[20.0, 40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+        ),
+        (
+            1.900,
+            2.2,
+            "AC2_2V",
+            "R5",
+            &[
+                10.0,
+                20.0,
+                40.0,
+                1_000.0,
+                20_000.0,
+                50_000.0,
+                100_000.0,
+                300_000.0,
+                500_000.0,
+                1_000_000.0,
+            ],
+        ),
+        (
+            6.000,
+            7.0,
+            "AC22V",
+            "R6",
+            &[20.0, 40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+        ),
+        (
+            19.00,
+            22.0,
+            "AC22V",
+            "R6",
+            &[
+                10.0,
+                20.0,
+                40.0,
+                1_000.0,
+                20_000.0,
+                50_000.0,
+                100_000.0,
+                300_000.0,
+                500_000.0,
+                1_000_000.0,
+            ],
+        ),
+        (
+            60.00,
+            70.0,
+            "AC220V",
+            "R7",
+            &[20.0, 40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+        ),
+        (
+            190.0,
+            220.0,
+            "AC220V",
+            "R7",
+            &[10.0, 20.0, 40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+        ),
+        (
+            600.0,
+            700.0,
+            "AC1100V",
+            "R8",
+            &[40.0, 100.0, 1_000.0, 10_000.0, 20_000.0, 50_000.0],
+        ),
+        (
+            1000.0,
+            1000.0,
+            "AC1100V",
+            "R8",
+            &[40.0, 100.0, 1_000.0, 10_000.0, 20_000.0, 30_000.0],
+        ),
+    ];
+
+    let mut out = Vec::new();
+    for &(volts, r5790, f_tok, d_tok, freqs) in specs {
+        if is_datron && family == CalibratorFamily::Datron4708 && volts < 0.005 && d_tok == "R2" {
+            // Datron 4708 ACV R2 (1 mV) supports up to 1.99999 mV, clamp 2 mV -> 1.9 mV on Datron
+        }
+        let adj_volts = if is_datron && d_tok == "R2" && volts > 0.0019 {
+            0.0019
+        } else {
+            volts
+        };
+        let tok = if is_datron { d_tok } else { f_tok };
+        for &f_hz in freqs {
+            if is_datron && d_tok == "R3" && f_hz > 50_000.0 {
+                continue;
+            }
+            if is_datron && d_tok == "R4" && f_hz > 100_000.0 {
+                continue;
+            }
+            if is_datron && d_tok == "R5" && adj_volts > 1.0 && f_hz > 100_000.0 {
+                continue;
+            }
+            if is_datron && d_tok == "R6" && adj_volts > 10.0 && f_hz > 100_000.0 {
+                continue;
+            }
+            if is_datron && d_tok == "R8" && f_hz > 20_000.0 {
+                continue;
+            }
+            out.push(EditableTestPoint {
+                enabled: true,
+                function: "ACV".to_string(),
+                range_token: tok.to_string(),
+                value: adj_volts,
+                unit: "V".to_string(),
+                freq_hz: f_hz,
+                range_lock_from: None,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: Some(r5790),
+                samples_override: None,
+                reject_override: None,
+                nplc_override: None,
+                soak_delay_secs: None,
+                detector_override: PointDetectorChoice::Fluke5790A,
+            });
+        }
+    }
+    out
+}
+
+/// Generates granular Fluke 5790A + A40B Shunt ACI verification points across `100 µA .. 2 A`.
+pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint> {
+    let specs: &[(f64, &str, &str, &[f64])] = &[
+        (
+            100.0e-6,
+            "AC220UA",
+            "R1",
+            &[20.0, 40.0, 1_000.0, 5_000.0, 10_000.0],
+        ),
+        (
+            1.0e-3,
+            "AC2_2MA",
+            "R2",
+            &[20.0, 40.0, 1_000.0, 5_000.0, 10_000.0],
+        ),
+        (
+            10.0e-3,
+            "AC22MA",
+            "R3",
+            &[20.0, 40.0, 1_000.0, 5_000.0, 10_000.0],
+        ),
+        (
+            100.0e-3,
+            "AC220MA",
+            "R4",
+            &[20.0, 40.0, 1_000.0, 5_000.0, 10_000.0],
+        ),
+        (1.0, "AC2_2A", "R5", &[40.0, 1_000.0, 5_000.0, 10_000.0]),
+        (2.0, "AC2_2A", "R5", &[40.0, 1_000.0, 5_000.0]),
+    ];
+    let mut out = Vec::new();
+    for &(amps, f_tok, d_tok, freqs) in specs {
+        let val = if !is_datron && amps < 0.5 {
+            amps * 2.0
+        } else if is_datron && amps > 1.9 {
+            1.9
+        } else {
+            amps
+        };
+        let tok = if is_datron { d_tok } else { f_tok };
+        for &f_hz in freqs {
+            if is_datron && val > 1.0 && f_hz > 1_000.0 {
+                continue;
+            }
+            out.push(EditableTestPoint {
+                enabled: true,
+                function: "ACI".to_string(),
+                range_token: tok.to_string(),
+                value: val,
+                unit: "A".to_string(),
+                freq_hz: f_hz,
+                range_lock_from: None,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: None,
+                samples_override: None,
+                reject_override: None,
+                nplc_override: None,
+                soak_delay_secs: None,
+                detector_override: PointDetectorChoice::Fluke5790A,
+            });
+        }
+    }
+    out
+}
+
+/// Builds a complete editable protocol combining the calibrator's DCV/OHM/OHM2W/DCI base points
+/// with granular Fluke 5790A ACV (all 13 ranges `2.2 mV..1000 V`) and ACI wide-band test points.
+pub fn default_editable_points_for_5790a_ac(
+    is_datron: bool,
+    family: CalibratorFamily,
+) -> Vec<EditableTestPoint> {
+    let base = if is_datron {
+        let dm = if family == CalibratorFamily::Datron4708 {
+            cal5700_instruments::DatronModel::Datron4708
+        } else {
+            cal5700_instruments::DatronModel::Datron4808
+        };
+        default_editable_points_for_datron_profile(
+            dm,
+            crate::datron_specs::DatronSpecInterval::Days90,
+            VerificationPointProfile::Dmm3458AAligned,
+            true,
+        )
+    } else {
+        default_editable_points_for_profile(VerificationPointProfile::Dmm3458AAligned)
+    };
+    let mut out: Vec<EditableTestPoint> = base
+        .into_iter()
+        .filter(|p| {
+            !p.function.eq_ignore_ascii_case("ACV") && !p.function.eq_ignore_ascii_case("ACI")
+        })
+        .collect();
+    out.extend(fluke_5790a_granular_acv_points(is_datron, family));
+    out.extend(fluke_5790a_granular_aci_points(is_datron));
+    out
+}
+
+/// Merges a newly completed [`RangePointResult`] into `existing` according to `stage`:
+/// - [`CaptureStageMode::AsFound`]: appends normally as an As-Found row.
+/// - [`CaptureStageMode::AsReturned`]: pairs onto the matching As-Found row (`post_stats`,
+///   `post_grade`, `pct_of_spec_post`), or promotes `incoming` with `post_stats` populated when
+///   run standalone without a prior As-Found pass.
+pub fn merge_point_result_for_stage(
+    existing: &mut Vec<RangePointResult>,
+    mut incoming: RangePointResult,
+    stage: CaptureStageMode,
+) {
+    if stage == CaptureStageMode::AsFound {
+        existing.push(incoming);
+        return;
+    }
+
+    let post_stats = incoming
+        .post_stats
+        .clone()
+        .unwrap_or_else(|| incoming.pre_stats.clone());
+    let post_grade = incoming.post_grade.unwrap_or(incoming.pre_grade);
+    let pct_post = incoming
+        .pct_of_spec_post
+        .unwrap_or(incoming.pct_of_spec_pre);
+    let inc_target = incoming.nominal_setpoint.unwrap_or(incoming.nominal);
+    let tol = (inc_target.abs() * 1e-6).max(1e-12);
+
+    // Prefer matching an As-Found row whose `post_stats` is still empty; otherwise update the matching row.
+    let match_idx = existing
+        .iter()
+        .position(|r| {
+            r.post_stats.is_none()
+                && r.function
+                    .trim()
+                    .eq_ignore_ascii_case(incoming.function.trim())
+                && r.range_token
+                    .trim()
+                    .eq_ignore_ascii_case(incoming.range_token.trim())
+                && (r.nominal_setpoint.unwrap_or(r.nominal) - inc_target).abs() <= tol
+                && (r.freq_hz - incoming.freq_hz).abs() <= 1e-3
+        })
+        .or_else(|| {
+            existing.iter().position(|r| {
+                r.function
+                    .trim()
+                    .eq_ignore_ascii_case(incoming.function.trim())
+                    && r.range_token
+                        .trim()
+                        .eq_ignore_ascii_case(incoming.range_token.trim())
+                    && (r.nominal_setpoint.unwrap_or(r.nominal) - inc_target).abs() <= tol
+                    && (r.freq_hz - incoming.freq_hz).abs() <= 1e-3
+            })
+        });
+
+    if let Some(idx) = match_idx {
+        let row = &mut existing[idx];
+        row.completed_at = incoming.completed_at;
+        row.post_stats = Some(post_stats);
+        row.post_grade = Some(post_grade);
+        row.pct_of_spec_post = Some(pct_post);
+        if incoming.tur.is_some() {
+            row.tur = incoming.tur;
+        }
+    } else {
+        incoming.post_stats = Some(post_stats);
+        incoming.post_grade = Some(post_grade);
+        incoming.pct_of_spec_post = Some(pct_post);
+        existing.push(incoming);
+    }
+}
+
+/// Read-only dry-run step describing the exact SCPI/GPIB command sequence, required standard,
+/// wiring setup, settling/timeout budget, and NVM write effect of an adjustment campaign.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SimulatedAdjustmentStep {
+    pub step_number: usize,
+    pub group: String,
+    pub title: String,
+    pub standard: String,
+    pub wiring: String,
+    pub soak_secs: f64,
+    pub timeout_secs: u64,
+    pub calibrator_commands: Vec<String>,
+    pub meter_commands: Vec<String>,
+    pub nvm_write_effect: String,
+}
+
+/// Generates a deterministic, zero-bus-I/O dry-run command & protocol preview for `5. Adjustments`
+/// without requiring the expert adjustment unlock password.
+pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjustmentStep> {
+    let mut steps = Vec::new();
+    let mut next_no = 1usize;
+    let io_to = config.io_timeout_secs.clamp(5, 120);
+
+    if config.operation_mode == OperationMode::ArtifactAdjustment3458A {
+        let a = &config.artifact_3458a;
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "3458A Pre-Check".to_string(),
+            title: "Verify NVRAM Backup & Run Pre-Adjustment ACAL DCV".to_string(),
+            standard: "Internal Reference".to_string(),
+            wiring: "Disconnect external sources; front/rear terminals open".to_string(),
+            soak_secs: 5.0,
+            timeout_secs: 180,
+            calibrator_commands: vec!["(Calibrator not driven in 3458A Artifact Mode)".to_string()],
+            meter_commands: vec![
+                "END ALWAYS; OFORMAT ASCII; INBUF ON".to_string(),
+                "TEMP?; CALNUM?".to_string(),
+                "ACAL DCV".to_string(),
+                "ERR?".to_string(),
+            ],
+            nvm_write_effect: "Volatile ACAL RAM only (U180 DCV constants)".to_string(),
+        });
+        next_no += 1;
+
+        if a.cal_zero_front {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "3458A Front Zero".to_string(),
+                title: "Front-Terminal 4-Wire Low-Thermal Short (CAL 0)".to_string(),
+                standard: "Low-Thermal Copper Shorting Plug".to_string(),
+                wiring: "4-wire copper short across FRONT HI, LO, SENSE HI, SENSE LO".to_string(),
+                soak_secs: 30.0,
+                timeout_secs: 240,
+                calibrator_commands: Vec::new(),
+                meter_commands: vec!["CAL 0".to_string(), "ERR?; CAL? 72; CAL? 73".to_string()],
+                nvm_write_effect: "WRITES 3458A CAL RAM (front zero offsets)".to_string(),
+            });
+            next_no += 1;
+        }
+        if a.cal_zero_rear {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "3458A Rear Zero".to_string(),
+                title: "Rear-Terminal 4-Wire Low-Thermal Short (CAL 0)".to_string(),
+                standard: "Low-Thermal Copper Shorting Plug".to_string(),
+                wiring: "Set Front/Rear switch to REAR; 4-wire short across REAR terminals"
+                    .to_string(),
+                soak_secs: 30.0,
+                timeout_secs: 240,
+                calibrator_commands: Vec::new(),
+                meter_commands: vec!["CAL 0".to_string(), "ERR?".to_string()],
+                nvm_write_effect: "WRITES 3458A CAL RAM (rear zero offsets)".to_string(),
+            });
+            next_no += 1;
+        }
+        if a.cal_10v_enabled {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "3458A 10 V DC".to_string(),
+                title: format!("10 V DC Artifact Gain Adjustment ({:+.7} V)", a.exact_10v),
+                standard: "Fluke 732B / 732C 10 V DC Reference".to_string(),
+                wiring: "Low-thermal PTFE twisted pair to 3458A HI / LO (Guard to Guard)"
+                    .to_string(),
+                soak_secs: 60.0,
+                timeout_secs: 240,
+                calibrator_commands: Vec::new(),
+                meter_commands: vec![
+                    format!("CAL {:.7},<SECURITY_CODE>", a.exact_10v),
+                    "ERR?; CAL? 72; CAL? 1; CAL? 2".to_string(),
+                ],
+                nvm_write_effect: "WRITES 3458A CAL RAM (10 V DC reference gain & CALNUM +1)"
+                    .to_string(),
+            });
+            next_no += 1;
+        }
+        if a.cal_10k_enabled {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "3458A 10 kΩ".to_string(),
+                title: format!(
+                    "10 kΩ Artifact Resistance Adjustment ({:.4} Ω)",
+                    a.exact_10k_ohm
+                ),
+                standard: "Fluke 742A-10k / SR104 10 kΩ Standard".to_string(),
+                wiring: "4-Wire Kelvin shielded leads to HI, LO, SENSE HI, SENSE LO".to_string(),
+                soak_secs: 60.0,
+                timeout_secs: 240,
+                calibrator_commands: Vec::new(),
+                meter_commands: vec![
+                    format!("CAL {:.5},<SECURITY_CODE>", a.exact_10k_ohm),
+                    "ERR?; CAL? 73; CAL? 3".to_string(),
+                ],
+                nvm_write_effect: "WRITES 3458A CAL RAM (10 kΩ reference & CALNUM +1)".to_string(),
+            });
+            next_no += 1;
+        }
+        if !a.calstr_stamp.trim().is_empty() || a.run_acal_all_after {
+            let mut m_cmds = Vec::new();
+            if !a.calstr_stamp.trim().is_empty() {
+                m_cmds.push("CALSTR '<STAMP>',<SECURITY_CODE>".to_string());
+            }
+            if a.run_acal_all_after {
+                m_cmds.push("ACAL ALL".to_string());
+            }
+            m_cmds.push("CALNUM?; TEMP?; ERR?".to_string());
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "3458A Finalize".to_string(),
+                title: "Record CALSTR Audit Stamp & Post-Adjustment ACAL ALL (~12 min)".to_string(),
+                standard: "Internal ACAL Transfer".to_string(),
+                wiring: "Disconnect external standards before ACAL ALL".to_string(),
+                soak_secs: 10.0,
+                timeout_secs: 900,
+                calibrator_commands: Vec::new(),
+                meter_commands: m_cmds,
+                nvm_write_effect: "WRITES CALSTR string + updates all ACAL constants".to_string(),
+            });
+        }
+        return steps;
+    }
+
+    if config.calibrator_family.is_datron() {
+        let model_lbl = config.calibrator_family.short_label();
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "Datron Enable".to_string(),
+            title: format!("{model_lbl} Standby & Rear Calibration Key Enable"),
+            standard: "Rear Panel CAL Key Switch".to_string(),
+            wiring: "Turn rear Calibration Enable key switch to ENABLE before W1=".to_string(),
+            soak_secs: 2.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec![
+                "O0=".to_string(),
+                "V2=".to_string(),
+                "W1=".to_string(),
+                "I=".to_string(),
+            ],
+            meter_commands: vec!["END ALWAYS; OFORMAT ASCII; TARM HOLD".to_string()],
+            nvm_write_effect: "Unlocks NVM calibration mode (no constants altered yet)".to_string(),
+        });
+        next_no += 1;
+
+        let enabled = |code: &str| {
+            config
+                .enabled_functions
+                .iter()
+                .any(|f| f.trim().eq_ignore_ascii_case(code))
+        };
+
+        if enabled("DCV") {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "DCV Zero".to_string(),
+                title: "DCV Range Zero Adjustment (10 mV .. 100 V / 1000 V)".to_string(),
+                standard: "HP 3458A (100 mV DCV, NPLC 100)".to_string(),
+                wiring: "Lead Setup RS1 (4-wire Kelvin Hi/Lo + Sense) -> RS2 for R8 (1000 V)"
+                    .to_string(),
+                soak_secs: 10.0,
+                timeout_secs: 60,
+                calibrator_commands: vec![
+                    "O0=; F0R3S0G0=; M0.000000=; O1=".to_string(),
+                    "C1=".to_string(),
+                    "M<measured_zero_V>=; C0=".to_string(),
+                    "(Repeat for R4, R5 S1=, R6 S1=, R7 S1=, and R8 S0= if HV unlocked)"
+                        .to_string(),
+                ],
+                meter_commands: vec!["DCV 0.1; NPLC 100; AZERO ON; TARM SGL,1".to_string()],
+                nvm_write_effect: "WRITES Datron NVM DCV Zero constants on each C0=".to_string(),
+            });
+            next_no += 1;
+
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "DCV Gain".to_string(),
+                title: "DCV +FS (C2) & -FS (C3) Full-Scale Gain Adjustment".to_string(),
+                standard: "HP 3458A DCV + Fluke 752A Divider (on 1000 V)".to_string(),
+                wiring: "Lead Setup RS1 (100 µV .. 100 V) / RS2 (1000 V 2-wire S0=)".to_string(),
+                soak_secs: 15.0,
+                timeout_secs: 60,
+                calibrator_commands: vec![
+                    "F0R6S1=; M+10.000000=; O1=".to_string(),
+                    "C2=; M<measured_+FS_V>=; C0=".to_string(),
+                    "M-10.000000=; O1=".to_string(),
+                    "C3=; M<measured_-FS_V>=; C0=".to_string(),
+                ],
+                meter_commands: vec!["DCV 10; NPLC 100; AZERO ON; TARM SGL,1".to_string()],
+                nvm_write_effect: "WRITES Datron NVM +FS (C2) and -FS (C3) gain constants on C0="
+                    .to_string(),
+            });
+            next_no += 1;
+        }
+
+        if enabled("OHM") || enabled("OHM2W") {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "OHM 4W -> 2W".to_string(),
+                title: "Cardinal Resistance True-Value Store (4W All Ranges BEFORE 2W R2..R7)"
+                    .to_string(),
+                standard: "HP 3458A OHMF (OCOMP ON <= 100 kΩ, OCOMP OFF >= 1 MΩ)".to_string(),
+                wiring: "Lead Setup RS1-4W (Hi/Lo/Sense/Guard), then RS1-2W (Hi/Lo only)"
+                    .to_string(),
+                soak_secs: 15.0,
+                timeout_secs: 90,
+                calibrator_commands: vec![
+                    "O0=; F4R2S1G0=; M1=; O1=  (4-Wire 10 Ω .. R9 100 MΩ S0=)".to_string(),
+                    "M<measured_true_ohms>=; C0=  (Stores true cardinal value in NVM)".to_string(),
+                    "O0=; F4R2S0G0=; M1=; O1=  (2-Wire lead comp 10 Ω .. 1 MΩ AFTER 4W!)"
+                        .to_string(),
+                    "M<measured_2w_ohms>=; C0=".to_string(),
+                ],
+                meter_commands: vec![
+                    "OHMF <decade>; OCOMP ON; DELAY 0.2; NPLC 100; TARM SGL,1  (<= 100 kΩ)"
+                        .to_string(),
+                    "OHMF <decade>; OCOMP OFF; DELAY -1; NPLC 100; TARM SGL,1  (>= 1 MΩ)"
+                        .to_string(),
+                ],
+                nvm_write_effect: "WRITES Datron NVM stored resistance displays on each C0="
+                    .to_string(),
+            });
+            next_no += 1;
+        }
+
+        if enabled("ACV") {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "ACV Routine".to_string(),
+                title: "AC Voltage Midband & High-Frequency Flatness Adjustment (F1)".to_string(),
+                standard: if config.use_5790a_for_acv {
+                    "Fluke 5790A AC Measurement Standard".to_string()
+                } else {
+                    "HP 3458A SETACV SYNC".to_string()
+                },
+                wiring: "Lead Setup RS1 (S1= on R5..R6 only; S0= on R2..R4 & R7..R8)".to_string(),
+                soak_secs: 15.0,
+                timeout_secs: 90,
+                calibrator_commands: vec![
+                    "O0=; F1R6S1=; M10.000000=; H1.0000e+3=; O1=".to_string(),
+                    "C2=; M<measured_rms_V>=; C0=".to_string(),
+                ],
+                meter_commands: if config.use_5790a_for_acv {
+                    vec!["INPUT1; RANGE 22; TMODE HIRES; TRIG?; VAL?".to_string()]
+                } else {
+                    vec!["SETACV SYNC; ACV 10; LFILTER ON; NPLC 100; TARM SGL,1".to_string()]
+                },
+                nvm_write_effect: "WRITES Datron NVM Opt 20 ACV constants on C0=".to_string(),
+            });
+            next_no += 1;
+        }
+
+        if enabled("DCI") || enabled("ACI") {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "DCI / ACI".to_string(),
+                title: "Option 40 Current Zero & Full-Scale Adjustment (F2 / F3)".to_string(),
+                standard: "HP 3458A DCI/ACI (<= 1 A) or External Shunt + DMM".to_string(),
+                wiring: "Lead Setup RS3 (I+ / I- dedicated current binding posts)".to_string(),
+                soak_secs: 15.0,
+                timeout_secs: 90,
+                calibrator_commands: vec![
+                    "O0=; V2=  (Verify standby turnaround before F2=/F3=)".to_string(),
+                    "F2R1S0=; M0.000000=; O1=; C1=; M<zero_A>=; C0=".to_string(),
+                    "M+100.0000=; O1=; C2=; M<+FS_A>=; C0=".to_string(),
+                    "M-100.0000=; O1=; C3=; M<-FS_A>=; C0=".to_string(),
+                ],
+                meter_commands: vec!["DCI 1E-4; NPLC 100; TARM SGL,1".to_string()],
+                nvm_write_effect: "WRITES Datron NVM Opt 40 current constants on C0=".to_string(),
+            });
+            next_no += 1;
+        }
+
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "Datron Lock".to_string(),
+            title: "Return to Standby & Re-Lock Calibration Memory (W0=)".to_string(),
+            standard: "Rear Panel CAL Key Switch".to_string(),
+            wiring: "Turn rear Calibration Enable key switch back to NORMAL after W0=".to_string(),
+            soak_secs: 1.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec!["O0=".to_string(), "W0=".to_string(), "V2=".to_string()],
+            meter_commands: vec!["TARM AUTO".to_string()],
+            nvm_write_effect: "Disables NVM write access (W0=)".to_string(),
+        });
+        return steps;
+    }
+
+    // Fluke 5700A / 5720A / 5730A ArtifactAdjustment or RangeAdjustment
+    let is_5730a = config.calibrator_family == CalibratorFamily::Fluke5730A;
+    let security_note = if is_5730a {
+        "Send CAL_SECURE OFF, <passcode> (5730A electronic security)"
+    } else {
+        "Verify rear panel CAL switch = ENABLE via ISR? / CAL_CONF?"
+    };
+    steps.push(SimulatedAdjustmentStep {
+        step_number: next_no,
+        group: "Pre-Backup".to_string(),
+        title: format!("Capture Verified Pre-Adjustment Constant Vault Backup & {security_note}"),
+        standard: "Internal EEPROM Vault".to_string(),
+        wiring: "Calibrator in STBY; all outputs de-energized".to_string(),
+        soak_secs: 2.0,
+        timeout_secs: io_to,
+        calibrator_commands: if is_5730a {
+            vec![
+                "STBY; *WAI".to_string(),
+                "GETCCO? ACTIVE / PREVIOUS (full SHA-256 JSON backup)".to_string(),
+                "CAL_SECURE OFF, <PASSCODE>; *WAI".to_string(),
+            ]
+        } else {
+            vec![
+                "STBY; *WAI".to_string(),
+                "GETCCO? ACTIVE / PREVIOUS (full SHA-256 JSON backup)".to_string(),
+                "ISR?; FAULT?".to_string(),
+            ]
+        },
+        meter_commands: vec!["END ALWAYS; OFORMAT ASCII; TARM HOLD".to_string()],
+        nvm_write_effect: "Read-only backup written to local disk before any adjustment"
+            .to_string(),
+    });
+    next_no += 1;
+
+    if config.operation_mode == OperationMode::ArtifactAdjustment57xx {
+        let artifacts = [
+            (
+                "Internal Zero",
+                "Execute Internal Zero Calibration (CAL_ZERO ~250 s)",
+                "Internal Short",
+                "Disconnect or leave leads undisturbed in STBY",
+                250.0,
+                360u64,
+                vec!["STBY; *WAI".to_string(), "CAL_ZERO; *OPC?".to_string()],
+                "Updates internal zero offsets in volatile CAL RAM",
+            ),
+            (
+                "10 V DC Artifact",
+                "10 V DC Reference Standard Calibration (+10 V)",
+                "Fluke 732B / 732C 10 V DC Standard",
+                "Connect 732B +10 V low-thermal leads to 57xx OUTPUT HI/LO & SENSE HI/LO",
+                60.0,
+                420,
+                vec![
+                    format!("CALIBRATE {:.7}V; *OPC?", config.artifact_10v_pos),
+                    "FAULT?; CAL_SHIFT? DC11V".to_string(),
+                ],
+                "Updates volatile CAL RAM 6.5 V / 13 V reference & DCV ratios",
+            ),
+            (
+                "10 kΩ Artifact",
+                "10 kΩ Resistance Standard Calibration",
+                "Fluke 742A-10k 10 kΩ Standard",
+                "Connect 742A-10k 4-Wire Kelvin leads to OUTPUT HI/LO & SENSE HI/LO (EXTGUARD OFF)",
+                60.0,
+                600,
+                vec![
+                    format!("CALIBRATE {:.5}OHM; *OPC?", config.artifact_10k_ohm),
+                    "FAULT?; CAL_SHIFT? OHM10K".to_string(),
+                ],
+                "Updates volatile CAL RAM 10 kΩ reference & resistance ladder",
+            ),
+            (
+                "1 Ω Artifact",
+                "1 Ω Resistance Standard Calibration",
+                "Fluke 742A-1 1 Ω Standard",
+                "Connect 742A-1 4-Wire Kelvin leads to OUTPUT HI/LO & SENSE HI/LO",
+                60.0,
+                420,
+                vec![
+                    format!("CALIBRATE {:.7}OHM; *OPC?", config.artifact_1_ohm),
+                    "FAULT?; CAL_SHIFT? OHM1".to_string(),
+                ],
+                "Updates volatile CAL RAM 1 Ω / low-ohms & high-current shunts",
+            ),
+        ];
+        for (grp, ttl, std_lbl, wir, soak, tout, cmds, eff) in artifacts {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: grp.to_string(),
+                title: ttl.to_string(),
+                standard: std_lbl.to_string(),
+                wiring: wir.to_string(),
+                soak_secs: soak,
+                timeout_secs: tout,
+                calibrator_commands: cmds,
+                meter_commands: Vec::new(),
+                nvm_write_effect: eff.to_string(),
+            });
+            next_no += 1;
+        }
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "Review & Store".to_string(),
+            title: "Inspect CAL_RPT? CHECK Shift Table & Operator Gate before CAL_STORE"
+                .to_string(),
+            standard: "Operator Confirmation Gate".to_string(),
+            wiring: "Disconnect external standards; return rear CAL switch to NORMAL after store"
+                .to_string(),
+            soak_secs: 2.0,
+            timeout_secs: 60,
+            calibrator_commands: vec![
+                "CAL_RPT? CHECK".to_string(),
+                if config.perform_adjustment {
+                    "CAL_STORE; *WAI  (Only after explicit ConfirmCalStore operator gate!)"
+                        .to_string()
+                } else {
+                    "(Skipped: 'Store Constants' is unchecked -> Read-Only Check Mode)".to_string()
+                },
+            ],
+            meter_commands: Vec::new(),
+            nvm_write_effect: if config.perform_adjustment {
+                "WRITES EEPROM ACTIVE constants, copies old ACTIVE -> PREVIOUS, resets TW1..TW60 = 1.0"
+                    .to_string()
+            } else {
+                "READ-ONLY: No EEPROM write performed".to_string()
+            },
+        });
+        return steps;
+    }
+
+    // RangeAdjustment (`CAL_RNG <token>, <measured>`) across enabled functions
+    for pt in crate::manual_specs::RANGE_ADJUST_POINTS {
+        let fn_enabled = config
+            .enabled_functions
+            .iter()
+            .any(|f| f.trim().eq_ignore_ascii_case(pt.function));
+        if !fn_enabled {
+            continue;
+        }
+        let hv_skip = pt.requires_hv_unlock && !config.allow_hv_above_100v;
+        let use_5790a = (pt.function == "ACV" && config.use_5790a_for_acv)
+            || (pt.function == "ACI" && config.use_5790a_for_aci);
+        let std_name = if use_5790a {
+            "Fluke 5790A AC Standard"
+        } else {
+            "HP 3458A Reference DMM"
+        };
+        let wiring = match pt.function {
+            "OHM" if pt.requires_ext_sense => "4-Wire Kelvin OUTPUT HI/LO + SENSE HI/LO",
+            "OHM" => "2-Wire Shielded OUTPUT HI/LO (EXTSENSE OFF on 100 MΩ)",
+            "DCI" | "ACI" => "Current Post (AUX / OUTPUT HI) -> 3458A I / External Shunt",
+            _ if pt.requires_hv_unlock => "HV Low-Loss Shielded Leads (> 100 V safety gate)",
+            _ => "Low-Thermal Shielded Leads OUTPUT HI/LO",
+        };
+        let mut cal_cmds = vec![if pt.freq_hz > 0.0 {
+            format!("OUT {}{}, {}HZ; *WAI", pt.cal_value, pt.unit, pt.freq_hz)
+        } else {
+            format!("OUT {}{}; *WAI", pt.cal_value, pt.unit)
+        }];
+        if pt.function == "OHM" {
+            cal_cmds.push(format!(
+                "RCOMP OFF; EXTSENSE {}; *WAI",
+                if pt.requires_ext_sense { "ON" } else { "OFF" }
+            ));
+        }
+        cal_cmds.push("OPER; *WAI".to_string());
+        if config.perform_adjustment && !hv_skip {
+            cal_cmds.push(format!(
+                "CAL_RNG {}, <measured_true_{}>; *WAI",
+                pt.range_token, pt.unit
+            ));
+        }
+        let meter_cmd = if use_5790a {
+            format!(
+                "RANGE <covering_{}V>; TRIG?; VAL?",
+                pt.cal_value.abs().max(0.0022)
+            )
+        } else {
+            match pt.function {
+                "DCV" => format!(
+                    "DCV {}; NPLC {}; TARM SGL,1",
+                    pt.cal_value.abs(),
+                    config.nplc
+                ),
+                "ACV" => format!(
+                    "SETACV SYNC; ACV {}; NPLC {}; TARM SGL,1",
+                    pt.cal_value.abs(),
+                    config.nplc
+                ),
+                "OHM" if pt.cal_value <= 100.0e3 => format!(
+                    "OHMF {}; OCOMP ON; DELAY {:.2}; NPLC {}; TARM SGL,1",
+                    pt.cal_value, config.meter_ocomp_delay_secs, config.nplc
+                ),
+                "OHM" => format!(
+                    "OHMF {}; OCOMP OFF; DELAY -1; NPLC {}; TARM SGL,1",
+                    pt.cal_value, config.nplc
+                ),
+                "DCI" => format!(
+                    "DCI {}; NPLC {}; TARM SGL,1",
+                    pt.cal_value.abs(),
+                    config.nplc
+                ),
+                _ => format!(
+                    "ACI {}; NPLC {}; TARM SGL,1",
+                    pt.cal_value.abs(),
+                    config.nplc
+                ),
+            }
+        };
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: format!("{} ({})", pt.function, pt.range_token),
+            title: if hv_skip {
+                format!(
+                    "{} {} {} (Prompt ConfirmHighVoltage gate unless HV unlocked)",
+                    pt.range_token, pt.cal_value, pt.unit
+                )
+            } else {
+                format!("Adjust {} @ {} {}", pt.range_token, pt.cal_value, pt.unit)
+            },
+            standard: std_name.to_string(),
+            wiring: wiring.to_string(),
+            soak_secs: config.global_soak_delay_secs.unwrap_or(pt.settle_secs),
+            timeout_secs: io_to.max(45),
+            calibrator_commands: cal_cmds,
+            meter_commands: vec![meter_cmd],
+            nvm_write_effect: if config.perform_adjustment {
+                format!(
+                    "Updates range tweak constant ({}) in EEPROM",
+                    pt.range_token
+                )
+            } else {
+                "READ-ONLY (As-Found check only; no CAL_RNG sent)".to_string()
+            },
+        });
+        next_no += 1;
+    }
+    steps
+}
+
+/// Formats a plain-text report of [`SimulatedAdjustmentStep`]s for clipboard copy or audit export.
+pub fn format_simulated_adjustment_plan_text(
+    config: &RunConfiguration,
+    steps: &[SimulatedAdjustmentStep],
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(4096);
+    let _ = writeln!(
+        out,
+        "Pandora Adjustment Protocol Dry-Run ({} — {:?})",
+        config.calibrator_family.label(),
+        config.operation_mode
+    );
+    let _ = writeln!(
+        out,
+        "Total Planned Steps: {} | Perform NVM Store: {}",
+        steps.len(),
+        config.perform_adjustment
+    );
+    let _ = writeln!(
+        out,
+        "------------------------------------------------------------------------"
+    );
+    for s in steps {
+        let _ = writeln!(
+            out,
+            "[#{:02}] [{}] {} (Soak {:.1}s / Timeout {}s)",
+            s.step_number, s.group, s.title, s.soak_secs, s.timeout_secs
+        );
+        let _ = writeln!(out, "  Standard & Wiring : {} | {}", s.standard, s.wiring);
+        if !s.calibrator_commands.is_empty() {
+            let _ = writeln!(
+                out,
+                "  Calibrator Cmds   : {}",
+                s.calibrator_commands.join("  ->  ")
+            );
+        }
+        if !s.meter_commands.is_empty() {
+            let _ = writeln!(
+                out,
+                "  Meter Cmds        : {}",
+                s.meter_commands.join("  ->  ")
+            );
+        }
+        let _ = writeln!(out, "  NVM Write Effect  : {}", s.nvm_write_effect);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2751,29 +4063,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_export_import_csv() {
+    fn test_export_import_csv_14_and_legacy_11_columns() {
         let pts = vec![EditableTestPoint {
             enabled: true,
-            function: "DCV".to_string(),
-            range_token: "10V".to_string(),
+            function: "ACV".to_string(),
+            range_token: "AC22V".to_string(),
             value: 10.0,
             unit: "V".to_string(),
-            freq_hz: 0.0,
+            freq_hz: 1000.0,
             range_lock_from: None,
             custom_ref_uncert_ppm: None,
-            dmm_range_override: None,
+            dmm_range_override: Some(22.0),
             samples_override: Some(20),
-            reject_override: None,
+            reject_override: Some(2),
+            nplc_override: Some(50.0),
+            soak_delay_secs: Some(8.5),
+            detector_override: PointDetectorChoice::Fluke5790A,
         }];
 
-        let path = std::env::temp_dir().join("cal5700_test_editable_points.csv");
+        let path = std::env::temp_dir().join("cal5700_test_editable_points_v066.csv");
         let out_path = export_editable_points_csv(&pts, &path).unwrap();
         let imported = import_editable_points_csv(&out_path).unwrap();
 
         assert_eq!(imported.len(), 1);
         assert_eq!(imported[0].samples_override, Some(20));
-        assert_eq!(imported[0].dmm_range_override, None);
+        assert_eq!(imported[0].dmm_range_override, Some(22.0));
+        assert_eq!(imported[0].nplc_override, Some(50.0));
+        assert_eq!(imported[0].soak_delay_secs, Some(8.5));
+        assert_eq!(
+            imported[0].detector_override,
+            PointDetectorChoice::Fluke5790A
+        );
         let _ = std::fs::remove_file(out_path);
+
+        // Verify backward compatibility with legacy 11-column CSV files
+        let legacy_path = std::env::temp_dir().join("cal5700_test_legacy_11col.csv");
+        std::fs::write(
+            &legacy_path,
+            "enabled,function,label,nominal,freq_hz,range_lock_from,dmm_range,samples,reject_first,uut_spec_ppm,ref_uncert_ppm\ntrue,DCV,DC11V,10,0,default,default,12,default,default,default\n",
+        )
+        .unwrap();
+        let leg = import_editable_points_csv(&legacy_path).unwrap();
+        assert_eq!(leg.len(), 1);
+        assert_eq!(leg[0].samples_override, Some(12));
+        assert_eq!(leg[0].nplc_override, None);
+        assert_eq!(leg[0].soak_delay_secs, None);
+        assert_eq!(leg[0].detector_override, PointDetectorChoice::Auto);
+        let _ = std::fs::remove_file(legacy_path);
     }
 
     #[test]
@@ -2860,6 +4196,30 @@ mod tests {
             "±0.1500 %"
         );
 
+        // Merge As-Found + As-Returned pairing
+        let mut results = Vec::new();
+        merge_point_result_for_stage(&mut results, zero_pt.clone(), CaptureStageMode::AsFound);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].post_stats.is_none());
+
+        let mut returned_pt = zero_pt.clone();
+        returned_pt.pre_stats = SampleBurstStats::compute_with_discard_and_scale(
+            0.0,
+            Some(0.22),
+            vec![0.05e-6, 0.04e-6, 0.06e-6, 0.05e-6],
+            0,
+            Some(1.0),
+        );
+        returned_pt.pct_of_spec_pre = 1.4;
+        merge_point_result_for_stage(&mut results, returned_pt, CaptureStageMode::AsReturned);
+        assert_eq!(
+            results.len(),
+            1,
+            "As-Returned must pair onto matching As-Found row"
+        );
+        assert!(results[0].post_stats.is_some());
+        assert!((results[0].pct_of_spec_post.unwrap() - 1.4).abs() < 1e-6);
+
         // Save & Load dataset round-trip (#21)
         let ds_path = std::env::temp_dir().join("pandora_test_dataset_roundtrip.json");
         let tags = InstrumentUserTags {
@@ -2884,7 +4244,7 @@ mod tests {
     }
 
     #[test]
-    fn test_backfill_missing_custom_point_functions() {
+    fn test_backfill_missing_custom_point_functions_and_profiles() {
         let mut partial = vec![EditableTestPoint {
             enabled: true,
             function: "DCV".to_string(),
@@ -2897,6 +4257,9 @@ mod tests {
             dmm_range_override: None,
             samples_override: Some(12),
             reject_override: None,
+            nplc_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Auto,
         }];
         backfill_missing_custom_point_functions(
             &mut partial,
@@ -2905,21 +4268,85 @@ mod tests {
         assert_eq!(partial[0].samples_override, Some(12));
         assert!(partial.iter().any(|p| p.function == "OHM2W"));
         assert!(partial.iter().any(|p| p.function == "ACV"));
+        assert!(
+            partial.iter().filter(|p| p.function == "DCV").count() == 1,
+            "Small custom subset must preserve user's exact DCV row count"
+        );
+        // Full factory tables INCLUDE 1 kV DCV & ACV out of the box
+        let full_sm = default_editable_points_for_profile(VerificationPointProfile::ServiceManual);
+        assert!(full_sm
+            .iter()
+            .any(|p| p.function == "DCV" && p.value.abs() >= 1000.0));
+        assert!(full_sm
+            .iter()
+            .any(|p| p.function == "ACV" && p.value.abs() >= 1000.0));
+
+        // Datron profiles must expose distinct point counts & OHM2W + 1 kV
+        let datron_sm = default_editable_points_for_datron_profile(
+            cal5700_instruments::DatronModel::Datron4808,
+            crate::datron_specs::DatronSpecInterval::Days90,
+            VerificationPointProfile::ServiceManual,
+            false,
+        );
+        let datron_al = default_editable_points_for_datron_profile(
+            cal5700_instruments::DatronModel::Datron4808,
+            crate::datron_specs::DatronSpecInterval::Days90,
+            VerificationPointProfile::Dmm3458AAligned,
+            true,
+        );
+        assert!(datron_al.len() > datron_sm.len());
+        assert!(datron_sm.iter().any(|p| p.function == "OHM2W"));
+        assert!(datron_sm
+            .iter()
+            .any(|p| p.function == "DCV" && p.value == 1000.0));
+
+        // Granular 5790A table covers all 13 5790A voltage ranges (2.2 mV .. 1000 V)
+        let gran = default_editable_points_for_5790a_ac(false, CalibratorFamily::Fluke5720A);
+        for r_v in [
+            0.0022, 0.007, 0.022, 0.070, 0.220, 0.700, 2.2, 7.0, 22.0, 70.0, 220.0, 700.0, 1000.0,
+        ] {
+            assert!(
+                gran.iter().any(|p| {
+                    p.function == "ACV"
+                        && p.dmm_range_override
+                            .map(|ov| (ov - r_v).abs() < 1e-6)
+                            .unwrap_or(false)
+                }),
+                "Missing granular 5790A ACV range {r_v} V"
+            );
+        }
+
+        // Simulated adjustment dry-run works without unlock password across Fluke, Datron, and 3458A
+        let mut cfg = RunConfiguration {
+            operation_mode: OperationMode::ArtifactAdjustment57xx,
+            ..Default::default()
+        };
+        assert!(!simulate_adjustment_plan(&cfg).is_empty());
+        cfg.calibrator_family = CalibratorFamily::Datron4808;
+        assert!(!simulate_adjustment_plan(&cfg).is_empty());
+        cfg.operation_mode = OperationMode::ArtifactAdjustment3458A;
+        assert!(!simulate_adjustment_plan(&cfg).is_empty());
     }
 
     #[test]
     fn test_ac_flatness_grid_and_relative_metrics() {
-        let cfg = AcFlatnessSweepConfig {
+        let mut cfg = AcFlatnessSweepConfig {
             amp_start: 1.0,
             amp_stop: 3.0,
             amp_step: 1.0,
-            freq_start_hz: 1000.0,
-            freq_stop_hz: 3000.0,
+            freq_start_hz: 100.0,
+            freq_stop_hz: 10_000.0,
             freq_step_hz: 1000.0,
             ref_freq_hz: 1000.0,
             ..Default::default()
         };
         assert_eq!(cfg.generate_amplitudes(), vec![1.0, 2.0, 3.0]);
-        assert_eq!(cfg.generate_frequencies_hz(), vec![1000.0, 2000.0, 3000.0]);
+        cfg.freq_scale = AcFlatnessFreqScale::Logarithmic;
+        cfg.freq_log_points = 5;
+        let log_f = cfg.planned_frequencies_hz();
+        assert_eq!(log_f.len(), 5);
+        assert!((log_f[0] - 100.0).abs() < 0.2);
+        assert!((log_f[2] - 1000.0).abs() < 0.2);
+        assert!((log_f[4] - 10_000.0).abs() < 0.2);
     }
 }

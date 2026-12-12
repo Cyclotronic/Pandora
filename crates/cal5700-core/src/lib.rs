@@ -424,6 +424,28 @@ pub struct SampleBurstStats {
 }
 
 impl SampleBurstStats {
+    /// Sample standard deviation ($1\sigma$) in physical SI units (`V`, `Ω`, or `A`).
+    pub fn stdev_si(&self) -> f64 {
+        let denom = if self.nominal.abs() > 1e-15 {
+            Some(self.nominal.abs())
+        } else {
+            self.zero_ref_scale
+                .filter(|v| v.is_finite() && v.abs() > 1e-15)
+                .map(f64::abs)
+        };
+        if let Some(d) = denom {
+            if self.stdev_ppm.is_finite() && self.stdev_ppm > 0.0 {
+                return (self.stdev_ppm * 1e-6) * d;
+            }
+        }
+        if self.readings.len() < 2 {
+            return 0.0;
+        }
+        let m = self.readings.iter().sum::<f64>() / (self.readings.len() as f64);
+        let ssd: f64 = self.readings.iter().map(|&v| (v - m) * (v - m)).sum();
+        (ssd / ((self.readings.len() - 1) as f64)).sqrt()
+    }
+
     /// True count of kept samples used to compute `mean`, `median`, `stdev_ppm`, and GUM uncertainty
     /// (falls back to `readings.len()` when loading legacy JSON records without `total_kept_count`).
     pub fn effective_kept_count(&self) -> usize {

@@ -66,7 +66,7 @@ impl HeaderPanel {
             v.widgets.open.fg_stroke = v.widgets.hovered.fg_stroke;
         }
 
-        ui.horizontal_wrapped(|ui| {
+        let bar_resp = ui.horizontal_wrapped(|ui| {
             // Dedicated clickable application + version badge (opens About & Check for Updates)
             let brand_lbl = format!("{} {}", app.flavor.header_brand(), APP_VERSION_TAG);
             let brand_btn = egui::Button::new(
@@ -251,6 +251,16 @@ impl HeaderPanel {
                         };
                         app.style_dirty = true;
                         app.persist_local_state();
+                        ui.close_menu();
+                    }
+                    let fs_menu_lbl = if app.fullscreen_mode {
+                        "Exit Full Screen (Esc / F11)"
+                    } else {
+                        "Enter Full Screen — Tablet Mode (F11)"
+                    };
+                    if ui.button(fs_menu_lbl).clicked() {
+                        let ctx = ui.ctx().clone();
+                        app.toggle_fullscreen(&ctx);
                         ui.close_menu();
                     }
                     if app.flavor.is_calibrator_suite() {
@@ -442,10 +452,11 @@ impl HeaderPanel {
 
             // Decide single-row vs two-row top bar BEFORE drawing any dynamic status pill so
             // Idle <-> Running <-> Paused <-> Settling transitions NEVER wrap/unwrap the top bar!
+            let fs_extra_w = if app.fullscreen_mode { 154.0 } else { 48.0 };
             let right_cluster_w = if app.flavor == AppFlavor::Study3458a {
-                680.0
+                680.0 + fs_extra_w
             } else {
-                540.0
+                540.0 + fs_extra_w
             };
             let avail_after_menus = ui.available_size_before_wrap().x;
             let wrap_right_cluster = avail_after_menus < right_cluster_w;
@@ -538,6 +549,61 @@ impl HeaderPanel {
                 ui.spacing().interact_size.y,
             );
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if app.fullscreen_mode {
+                    let exit_fs_btn = egui::Button::new(
+                        RichText::new("Exit Full Screen (Esc)")
+                            .size(12.2)
+                            .strong()
+                            .color(if pal.is_dark {
+                                Color32::from_rgb(254, 243, 199)
+                            } else {
+                                Color32::from_rgb(120, 53, 15)
+                            }),
+                    )
+                    .fill(if pal.is_dark {
+                        Color32::from_rgb(78, 38, 10)
+                    } else {
+                        Color32::from_rgb(254, 243, 199)
+                    })
+                    .stroke(Stroke::new(
+                        1.2_f32,
+                        if pal.is_dark {
+                            Color32::from_rgb(251, 191, 36)
+                        } else {
+                            Color32::from_rgb(217, 119, 6)
+                        },
+                    ))
+                    .min_size(egui::vec2(142.0, 24.0));
+                    if ui
+                        .add(exit_fs_btn)
+                        .on_hover_text(
+                            "Tap or click to exit Full Screen mode (or press Esc / F11 on a keyboard)",
+                        )
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        app.set_fullscreen(&ctx, false);
+                    }
+                } else {
+                    let enter_fs_btn = egui::Button::new(
+                        RichText::new("Full")
+                            .size(12.0)
+                            .color(top_fg),
+                    )
+                    .fill(inactive_tab_bg)
+                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
+                    if ui
+                        .add(enter_fs_btn)
+                        .on_hover_text(
+                            "Enter Full Screen for Windows Tablet / Bench Display (F11 — press Esc or tap 'Exit Full Screen (Esc)' to exit)",
+                        )
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        app.set_fullscreen(&ctx, true);
+                    }
+                }
+
                 let zoom_btn = egui::Button::new(
                     RichText::new(format!("{:.0}%", app.ui_zoom * 100.0))
                         .size(12.2)
@@ -836,6 +902,132 @@ impl HeaderPanel {
                 }
             });
         });
+
+        Self::show_header_toast_overlay(app, ui, pal, bar_resp.response.rect);
+    }
+
+    fn show_header_toast_overlay(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        bar_rect: egui::Rect,
+    ) {
+        let now = std::time::Instant::now();
+        let Some((level, full_msg)) = app.header_toast.as_mut().and_then(|toast| {
+            if toast.dismissed {
+                return None;
+            }
+            if toast.level == cal5700_core::LogLevel::Success {
+                let elapsed = now.saturating_duration_since(toast.created_at);
+                let ttl = std::time::Duration::from_secs(8);
+                if elapsed >= ttl {
+                    toast.dismissed = true;
+                    return None;
+                }
+                let rem = (ttl - elapsed).max(std::time::Duration::from_millis(250));
+                ui.ctx().request_repaint_after(rem);
+            }
+            Some((toast.level, toast.message.clone()))
+        }) else {
+            return;
+        };
+
+        let (bg, border, fg, icon) = match level {
+            cal5700_core::LogLevel::Success => {
+                if pal.is_dark {
+                    (
+                        Color32::from_rgb(10, 48, 34),
+                        Color32::from_rgb(34, 197, 94),
+                        Color32::from_rgb(209, 250, 229),
+                        "✓",
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(220, 252, 231),
+                        Color32::from_rgb(22, 163, 74),
+                        Color32::from_rgb(6, 78, 59),
+                        "✓",
+                    )
+                }
+            }
+            cal5700_core::LogLevel::Warn => {
+                if pal.is_dark {
+                    (
+                        Color32::from_rgb(78, 38, 8),
+                        Color32::from_rgb(245, 158, 11),
+                        Color32::from_rgb(254, 243, 199),
+                        "⚠",
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(254, 243, 199),
+                        Color32::from_rgb(217, 119, 6),
+                        Color32::from_rgb(120, 53, 15),
+                        "⚠",
+                    )
+                }
+            }
+            _ => {
+                if pal.is_dark {
+                    (
+                        Color32::from_rgb(88, 16, 24),
+                        Color32::from_rgb(248, 113, 113),
+                        Color32::from_rgb(254, 226, 226),
+                        "⛔",
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(254, 226, 226),
+                        Color32::from_rgb(220, 38, 38),
+                        Color32::from_rgb(127, 29, 29),
+                        "⛔",
+                    )
+                }
+            }
+        };
+
+        let max_chars = (((bar_rect.width() * 0.40) / 7.2) as usize).clamp(26, 70);
+        let display_msg = Self::truncate_bar_text(&full_msg, max_chars);
+        let y_offset = (bar_rect.center().y - 12.5).max(2.0);
+        let mut dismiss_clicked = false;
+
+        egui::Area::new(egui::Id::new("top_header_toast_banner"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, y_offset))
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1.25_f32, border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new(icon).size(12.2).strong().color(fg));
+                            ui.label(RichText::new(&display_msg).size(12.0).strong().color(fg))
+                                .on_hover_text(&full_msg);
+                            let close_btn =
+                                egui::Button::new(RichText::new("×").size(13.5).strong().color(fg))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(egui::vec2(18.0, 18.0));
+                            if ui
+                                .add(close_btn)
+                                .on_hover_text("Dismiss notification")
+                                .clicked()
+                            {
+                                dismiss_clicked = true;
+                            }
+                        });
+                    });
+            });
+
+        if dismiss_clicked {
+            if let Some(ref mut toast) = app.header_toast {
+                toast.dismissed = true;
+            }
+        }
     }
 
     fn truncate_bar_text(s: &str, max_chars: usize) -> String {

@@ -115,18 +115,23 @@ impl ServiceFunctionsPanel {
         self.status_banner = Some((ok, msg, link_p));
     }
 
-    /// Ingests an `EngineEvent::SelfTestCompleted` event and appends any faults to the viewer.
+    /// Ingests an `EngineEvent::SelfTestCompleted` event and appends any faults/findings to the viewer.
     pub fn on_self_test_completed(&mut self, status_code: i32, faults: Vec<(u16, String)>) {
         let ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
         for (code, expl) in &faults {
             self.fault_queue_log.push((ts.clone(), *code, expl.clone()));
         }
-        let ok = status_code == 0 && faults.is_empty();
-        let msg = if ok {
-            "Full Self-Diagnostics (*TST? + DIAG) PASSED (code 0, 0 faults queued).".to_string()
+        let ok = status_code == 0 && faults.iter().all(|(code, _)| *code == 0);
+        let msg = if status_code == 0 && faults.is_empty() {
+            "Self-Diagnostics PASSED (code 0, 0 faults queued).".to_string()
+        } else if ok {
+            format!(
+                "Remote Standby & Option Diagnostics PASSED (code 0, {} finding(s) recorded).",
+                faults.len()
+            )
         } else {
             format!(
-                "Full Self-Diagnostics (*TST? + DIAG) reported status {status_code} ({} fault(s) drained).",
+                "Self-Diagnostics reported status {status_code} ({} fault/finding entry(s)).",
                 faults.len()
             )
         };
@@ -212,6 +217,136 @@ impl ServiceFunctionsPanel {
         }
         if dismiss_banner {
             self.status_banner = None;
+        }
+
+        // Dedicated Datron 4708 / 4808 Diagnostics & Self-Test Card when `!is_fluke`
+        if !config.calibrator_family.is_fluke() {
+            card_frame(pal).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Datron 4708 / 4808 Diagnostics & Self-Test")
+                            .size(16.5)
+                            .strong(),
+                    );
+                    draw_pill(
+                        ui,
+                        config.calibrator_family.short_label(),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
+                    if let Some((code, ref items)) = self.last_self_test {
+                        let ok = code == 0 && items.iter().all(|(c, _)| *c == 0);
+                        draw_pill(
+                            ui,
+                            &format!(
+                                "Last Remote Check: {} (status {code})",
+                                if ok { "PASS" } else { "FAULT" }
+                            ),
+                            Color32::WHITE,
+                            if ok { pal.good } else { pal.hv_danger },
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Maintenance Handbook §2.3 Note: Datron Stage 1 Watchdog / High-Voltage Trip / Cal-RAM Self-Test (front-panel TEST key -> SAFEtY -> Reset -> PASS) is hardware-inhibited while IEEE-488 REM is asserted. Run Remote Standby & Option Diagnostics over GPIB below, or release to Local first to execute front-panel TEST.",
+                    )
+                    .size(12.2)
+                    .color(pal.text_secondary),
+                );
+                ui.add_space(8.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    let diag_btn = egui::Button::new(
+                        RichText::new("Run Remote Standby & Option Diagnostics")
+                            .size(13.8)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.good)
+                    .min_size(egui::vec2(290.0, 38.0));
+                    if ui
+                        .add_enabled(!is_busy, diag_btn)
+                        .on_hover_text(
+                            "Commands O0= Standby, queries V3= firmware identity, V2= status word, STB error bits, and X0..X8 option/RAM store readability without modifying NVM",
+                        )
+                        .clicked()
+                    {
+                        let _ = channels.cmd_tx.send(EngineCommand::RunSelfTest {
+                            config: config.clone(),
+                        });
+                    }
+
+                    let local_btn = egui::Button::new(
+                        RichText::new("Release to Local for Front-Panel TEST (Sec. 2.3)")
+                            .size(13.4)
+                            .strong(),
+                    )
+                    .min_size(egui::vec2(310.0, 38.0));
+                    if ui
+                        .add_enabled(!is_busy, local_btn)
+                        .on_hover_text(
+                            "Places the Datron in O0= Standby and sends IEEE-488 GTL (Go-To-Local) so REM is cleared and the front-panel TEST key (SAFEtY -> Reset -> PASS) is unlocked",
+                        )
+                        .clicked()
+                    {
+                        let _ = channels.cmd_tx.send(EngineCommand::DisconnectBench {
+                            config: config.clone(),
+                        });
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Configured Options:").size(12.2).strong());
+                    for opt in config.effective_datron_options() {
+                        draw_pill(ui, opt.label(), pal.text_primary, pal.card_alt_bg);
+                    }
+                    if let Some(cs) = calibrator_state {
+                        draw_pill(
+                            ui,
+                            &format!("FW: {}", cs.firmware),
+                            pal.accent_fg(),
+                            pal.accent_soft_bg,
+                        );
+                    }
+                });
+
+                if let Some((status_code, ref findings)) = self.last_self_test {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Diagnostic & Option/RAM Findings (Status Code: {status_code})"
+                        ))
+                        .size(13.2)
+                        .strong(),
+                    );
+                    if findings.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "O0= Standby verified, V3=/V2= status word clean, STB syntax/error bits clear (0x00), and Cal-RAM readback nominal.",
+                            )
+                            .size(12.2)
+                            .color(pal.good),
+                        );
+                    } else {
+                        for (code, msg) in findings {
+                            let col = if *code == 0 { pal.good } else { pal.hv_danger };
+                            ui.label(
+                                RichText::new(format!("• [#{code}] {msg}"))
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(col),
+                            );
+                        }
+                    }
+                }
+            });
+            return;
         }
 
         // 1. Service Action Controls & KPI Strip
@@ -1489,15 +1624,28 @@ impl LinearitySweepPanel {
                     channels.set_paused(!campaign_paused);
                 }
 
+                let is_sweep_running = is_busy || self.running || campaign_paused;
                 let stby_btn = egui::Button::new(
-                    RichText::new("Stop & Standby (STBY)")
+                    RichText::new("Stop & Standby")
                         .size(14.0)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(if is_sweep_running {
+                            Color32::WHITE
+                        } else {
+                            pal.text_muted
+                        }),
                 )
-                .fill(pal.hv_danger)
-                .min_size(egui::vec2(176.0, 40.0));
-                if ui.add(stby_btn).clicked() {
+                .fill(if is_sweep_running {
+                    pal.hv_danger
+                } else {
+                    pal.card_alt_bg
+                })
+                .min_size(egui::vec2(160.0, 40.0));
+                if ui
+                    .add_enabled(is_sweep_running, stby_btn)
+                    .on_hover_text("Aborts the active linearity sweep and places the calibrator in Standby")
+                    .clicked()
+                {
                     self.running = false;
                     channels.trigger_emergency_standby();
                 }

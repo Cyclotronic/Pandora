@@ -6,7 +6,8 @@
 
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{
-    export_ac_flatness_records, model_display_str, protocol::Meter5790AInputChoice,
+    export_ac_flatness_records, model_display_str,
+    protocol::{AcFlatnessFreqScale, Meter5790AInputChoice},
     recompute_ac_flatness_relative_metrics, write_ac_flatness_pdf_report, AcFlatnessPointRecord,
     AcFlatnessSweepConfig, EngineChannels, EngineCommand, LinearityPreAcal, LinearityRefMeter,
     RangePointResult, RunConfiguration,
@@ -19,7 +20,62 @@ use cal5700_instruments::{
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Points};
+use egui_plot::{GridInput, GridMark, HLine, Legend, Line, LineStyle, MarkerShape, Points};
+
+fn format_freq_axis_hz(f_hz: f64) -> String {
+    if f_hz >= 1.0e6 {
+        let m = f_hz / 1.0e6;
+        if (m - m.round()).abs() < 1e-3 {
+            format!("{:.0} MHz", m.round())
+        } else {
+            format!("{m:.2} MHz")
+        }
+    } else if f_hz >= 1.0e3 {
+        let k = f_hz / 1.0e3;
+        if (k - k.round()).abs() < 1e-3 {
+            format!("{:.0} kHz", k.round())
+        } else {
+            format!("{k:.2} kHz")
+        }
+    } else if (f_hz - f_hz.round()).abs() < 1e-2 {
+        format!("{:.0} Hz", f_hz.round())
+    } else {
+        format!("{f_hz:.1} Hz")
+    }
+}
+
+fn log10_freq_grid_spacer(input: GridInput) -> Vec<GridMark> {
+    let (lo, hi) = input.bounds;
+    let d_start = lo.floor() as i32 - 1;
+    let d_end = hi.ceil() as i32 + 1;
+    let mut marks = Vec::new();
+    if (d_end - d_start) > 24 {
+        return marks;
+    }
+    for dec in d_start..=d_end {
+        let base = 10.0_f64.powi(dec);
+        for mult in 1..=9 {
+            let f_hz = base * (mult as f64);
+            if f_hz < 1.0 {
+                continue;
+            }
+            let x = f_hz.log10();
+            if x < lo - 0.02 || x > hi + 0.02 {
+                continue;
+            }
+            let step_size = match mult {
+                1 => 1.0,
+                2 | 5 => 0.5,
+                _ => 0.15,
+            };
+            marks.push(GridMark {
+                value: x,
+                step_size,
+            });
+        }
+    }
+    marks
+}
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -205,7 +261,7 @@ impl AcFlatnessPanel {
                     .strong(),
             );
             let amps = self.sweep.generate_amplitudes();
-            let freqs = self.sweep.generate_frequencies_hz();
+            let freqs = self.sweep.planned_frequencies_hz();
             draw_pill(
                 ui,
                 &format!(
@@ -408,7 +464,15 @@ impl AcFlatnessPanel {
                 );
 
                 ui.separator();
-                ui.label(RichText::new("Frequency:").strong());
+                ui.label(RichText::new("Frequency Scale:").strong());
+                for sc in AcFlatnessFreqScale::ALL {
+                    if ui
+                        .selectable_value(&mut self.sweep.freq_scale, sc, sc.label())
+                        .changed()
+                    {
+                        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                    }
+                }
                 ui.label("Start C:");
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.freq_start_hz)
@@ -425,14 +489,24 @@ impl AcFlatnessPanel {
                         .max_decimals(1)
                         .suffix(" Hz"),
                 );
-                ui.label("Step Y:");
-                ui.add(
-                    egui::DragValue::new(&mut self.sweep.freq_step_hz)
-                        .speed(25.0)
-                        .range(1.0..=1_000_000.0)
-                        .max_decimals(1)
-                        .suffix(" Hz"),
-                );
+                if self.sweep.freq_scale == AcFlatnessFreqScale::Logarithmic {
+                    ui.label("Log Points:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sweep.freq_log_points)
+                            .speed(1.0)
+                            .range(2..=200)
+                            .suffix(" pts"),
+                    );
+                } else {
+                    ui.label("Step Y:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sweep.freq_step_hz)
+                            .speed(25.0)
+                            .range(1.0..=1_000_000.0)
+                            .max_decimals(1)
+                            .suffix(" Hz"),
+                    );
+                }
                 ui.label("Ref Freq:");
                 if ui
                     .add(
@@ -541,19 +615,28 @@ impl AcFlatnessPanel {
                     channels.set_paused(!campaign_paused);
                 }
 
+                let is_sweep_running = is_busy || self.running || campaign_paused;
                 let stby_btn = egui::Button::new(
-                    RichText::new(if is_datron {
-                        "Stop & Standby (O0=)"
-                    } else {
-                        "Stop & Standby (STBY)"
-                    })
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::WHITE),
+                    RichText::new("Stop & Standby")
+                        .size(14.0)
+                        .strong()
+                        .color(if is_sweep_running {
+                            Color32::WHITE
+                        } else {
+                            pal.text_muted
+                        }),
                 )
-                .fill(pal.hv_danger)
-                .min_size(egui::vec2(172.0, 40.0));
-                if ui.add(stby_btn).clicked() {
+                .fill(if is_sweep_running {
+                    pal.hv_danger
+                } else {
+                    pal.card_alt_bg
+                })
+                .min_size(egui::vec2(160.0, 40.0));
+                if ui
+                    .add_enabled(is_sweep_running, stby_btn)
+                    .on_hover_text("Aborts the active AC flatness sweep and places the calibrator in Standby")
+                    .clicked()
+                {
                     self.running = false;
                     channels.trigger_emergency_standby();
                 }
@@ -759,6 +842,14 @@ impl AcFlatnessPanel {
                 .fold(0.0_f64, f64::max);
             let use_pct = self.force_pct_units || max_abs_ppm > 500.0;
 
+            let is_log_x = self.sweep.freq_scale == AcFlatnessFreqScale::Logarithmic;
+            let x_coord = |f_hz: f64| -> f64 {
+                if is_log_x {
+                    f_hz.max(1.0).log10()
+                } else {
+                    f_hz
+                }
+            };
             let mut f_lo = self
                 .sweep
                 .freq_start_hz
@@ -770,11 +861,18 @@ impl AcFlatnessPanel {
                 .max(self.sweep.freq_stop_hz)
                 .max(f_lo + 10.0);
             for r in &self.records {
-                f_lo = f_lo.min(r.programmed_freq_hz);
-                f_hi = f_hi.max(r.programmed_freq_hz);
+                f_lo = f_lo.min(r.programmed_freq_hz.max(1.0));
+                f_hi = f_hi.max(r.programmed_freq_hz.max(1.0));
             }
-            let f_pad = ((f_hi - f_lo).abs() * 0.05).max(10.0);
-            let x_bounds = ((f_lo - f_pad).max(0.0), f_hi + f_pad);
+            let x_bounds = if is_log_x {
+                let lx_lo = f_lo.log10();
+                let lx_hi = f_hi.log10().max(lx_lo + 0.1);
+                let lx_pad = ((lx_hi - lx_lo).abs() * 0.06).max(0.05);
+                (lx_lo - lx_pad, lx_hi + lx_pad)
+            } else {
+                let f_pad = ((f_hi - f_lo).abs() * 0.05).max(10.0);
+                ((f_lo - f_pad).max(0.0), f_hi + f_pad)
+            };
 
             let trace_palette = [
                 Color32::from_rgb(56, 189, 248),
@@ -856,83 +954,127 @@ impl AcFlatnessPanel {
             let nonce = self.reset_bounds_nonce
                 ^ ((self.plot_mode as u64) << 16)
                 ^ ((use_pct as u64) << 20)
-                ^ ((self.show_error_bars as u64) << 21);
+                ^ ((self.show_error_bars as u64) << 21)
+                ^ ((is_log_x as u64) << 22);
 
             let plot_h = (ui.available_height() - 4.0).max(145.0);
             let records_for_hover = self.records.clone();
             let mode_for_hover = self.plot_mode;
 
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                let x_axis_title = if is_log_x {
+                    "Programmed Frequency (Log10 Scale: Hz / kHz / MHz)"
+                } else {
+                    "Programmed Frequency (Hz)"
+                };
                 let mut plot = crate::theme::interactive_plot("ac_flatness_xy_plot", nonce)
                     .height(plot_h)
                     .grid_spacing(14.0..=30.0)
                     .y_grid_spacer(crate::panels::plots::spec_aware_y_grid_spacer(None))
                     .y_axis_formatter(crate::panels::plots::spec_aware_y_axis_formatter(None))
                     .y_axis_min_width(54.0)
-                    .x_axis_label("Programmed Frequency (Hz)")
-                    .y_axis_label(y_lbl)
-                    .label_formatter(move |name, pt| {
-                        let nearest = records_for_hover.iter().min_by(|a, b| {
-                            let ay = match mode_for_hover {
-                                0 => a.programmed_amplitude,
-                                1 => {
-                                    if use_pct {
-                                        a.error_pct
-                                    } else {
-                                        a.error_ppm
-                                    }
-                                }
-                                2 => a.flatness_vs_ref_ppm.unwrap_or(0.0),
-                                _ => a.error_db * 1_000.0,
-                            };
-                            let by = match mode_for_hover {
-                                0 => b.programmed_amplitude,
-                                1 => {
-                                    if use_pct {
-                                        b.error_pct
-                                    } else {
-                                        b.error_ppm
-                                    }
-                                }
-                                2 => b.flatness_vs_ref_ppm.unwrap_or(0.0),
-                                _ => b.error_db * 1_000.0,
-                            };
-                            let da = ((a.programmed_freq_hz - pt.x) / pt.x.abs().max(1.0)).powi(2)
-                                + ((ay - pt.y) / pt.y.abs().max(1e-3)).powi(2);
-                            let db = ((b.programmed_freq_hz - pt.x) / pt.x.abs().max(1.0)).powi(2)
-                                + ((by - pt.y) / pt.y.abs().max(1e-3)).powi(2);
-                            da.total_cmp(&db)
+                    .x_axis_label(x_axis_title)
+                    .y_axis_label(y_lbl);
+                if is_log_x {
+                    plot = plot
+                        .x_grid_spacer(log10_freq_grid_spacer)
+                        .x_axis_formatter(|mark, _range| {
+                            if mark.step_size < 0.4 {
+                                return String::new();
+                            }
+                            let f_hz = 10.0_f64.powf(mark.value);
+                            format_freq_axis_hz(f_hz)
                         });
-                        if let Some(r) = nearest {
-                            let dev_str = RangePointResult::format_rel_ppm_or_pct(
-                                r.error_ppm,
-                                true,
-                                false,
-                            );
-                            let flat_str = r
-                                .flatness_vs_ref_ppm
-                                .map(|fl| RangePointResult::format_rel_ppm_or_pct(fl, true, false))
-                                .unwrap_or_else(|| "—".to_string());
-                            format!(
-                                "{}{:.6} {} @ {:.1} Hz\nMeas: {:.8} {}\nDev: {} ({:+.3} mdB)\nΔFlatness vs Ref: {}",
-                                if name.is_empty() {
-                                    String::new()
+                } else {
+                    plot = plot.x_axis_formatter(|mark, _range| {
+                        format_freq_axis_hz(mark.value.max(0.0))
+                    });
+                }
+                plot = plot.label_formatter(move |name, pt| {
+                    let cursor_freq_hz = if is_log_x {
+                        10.0_f64.powf(pt.x)
+                    } else {
+                        pt.x
+                    };
+                    let nearest = records_for_hover.iter().min_by(|a, b| {
+                        let ay = match mode_for_hover {
+                            0 => a.programmed_amplitude,
+                            1 => {
+                                if use_pct {
+                                    a.error_pct
                                 } else {
-                                    format!("{name}\n")
-                                },
-                                r.programmed_amplitude,
-                                r.unit,
-                                r.programmed_freq_hz,
-                                r.measured_mean,
-                                r.unit,
-                                dev_str,
-                                r.error_db * 1_000.0,
-                                flat_str
+                                    a.error_ppm
+                                }
+                            }
+                            2 => a.flatness_vs_ref_ppm.unwrap_or(0.0),
+                            _ => a.error_db * 1_000.0,
+                        };
+                        let by = match mode_for_hover {
+                            0 => b.programmed_amplitude,
+                            1 => {
+                                if use_pct {
+                                    b.error_pct
+                                } else {
+                                    b.error_ppm
+                                }
+                            }
+                            2 => b.flatness_vs_ref_ppm.unwrap_or(0.0),
+                            _ => b.error_db * 1_000.0,
+                        };
+                        let (ax, bx, x_norm) = if is_log_x {
+                            (
+                                a.programmed_freq_hz.max(1.0).log10(),
+                                b.programmed_freq_hz.max(1.0).log10(),
+                                0.25,
                             )
                         } else {
-                            format!("f = {:.1} Hz, y = {:+.4}", pt.x, pt.y)
-                        }
+                            (
+                                a.programmed_freq_hz,
+                                b.programmed_freq_hz,
+                                pt.x.abs().max(1.0),
+                            )
+                        };
+                        let da = ((ax - pt.x) / x_norm).powi(2)
+                            + ((ay - pt.y) / pt.y.abs().max(1e-3)).powi(2);
+                        let db = ((bx - pt.x) / x_norm).powi(2)
+                            + ((by - pt.y) / pt.y.abs().max(1e-3)).powi(2);
+                        da.total_cmp(&db)
                     });
+                    if let Some(r) = nearest {
+                        let dev_str = RangePointResult::format_rel_ppm_or_pct(
+                            r.error_ppm,
+                            true,
+                            false,
+                        );
+                        let flat_str = r
+                            .flatness_vs_ref_ppm
+                            .map(|fl| RangePointResult::format_rel_ppm_or_pct(fl, true, false))
+                            .unwrap_or_else(|| "—".to_string());
+                        format!(
+                            "{}{:.6} {} @ {} (cursor: {})\nMeas: {:.8} {}\nDev: {} ({:+.3} mdB)\nΔFlatness vs Ref: {}",
+                            if name.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{name}\n")
+                            },
+                            r.programmed_amplitude,
+                            r.unit,
+                            format_freq_axis_hz(r.programmed_freq_hz),
+                            format_freq_axis_hz(cursor_freq_hz),
+                            r.measured_mean,
+                            r.unit,
+                            dev_str,
+                            r.error_db * 1_000.0,
+                            flat_str
+                        )
+                    } else {
+                        format!(
+                            "f = {}, y = {:+.4}",
+                            format_freq_axis_hz(cursor_freq_hz),
+                            pt.y
+                        )
+                    }
+                });
                 if self.plot_mode != 0 {
                     plot = plot.legend(
                         Legend::default()
@@ -966,15 +1108,20 @@ impl AcFlatnessPanel {
                             let rad = (5.0 + (r.error_ppm.abs().log10().max(0.0) as f32) * 1.4)
                                 .clamp(5.0, 9.5);
                             plot_ui.points(
-                                Points::new(vec![[r.programmed_freq_hz, r.programmed_amplitude]])
-                                    .color(col)
-                                    .radius(rad)
-                                    .shape(MarkerShape::Circle),
+                                Points::new(vec![[
+                                    x_coord(r.programmed_freq_hz),
+                                    r.programmed_amplitude,
+                                ]])
+                                .color(col)
+                                .radius(rad)
+                                .shape(MarkerShape::Circle),
                             );
                         }
                     } else {
                         let b = plot_ui.plot_bounds();
-                        let span_x = (b.max()[0] - b.min()[0]).abs().max(10.0);
+                        let span_x = (b.max()[0] - b.min()[0])
+                            .abs()
+                            .max(if is_log_x { 0.05 } else { 10.0 });
                         let cap_dx =
                             (span_x / (plot_ui.response().rect.width().max(120.0) as f64)) * 3.0;
 
@@ -1005,12 +1152,12 @@ impl AcFlatnessPanel {
 
                             let series: Vec<[f64; 2]> = grp
                                 .iter()
-                                .map(|r| [r.programmed_freq_hz, y_val_of(r)])
+                                .map(|r| [x_coord(r.programmed_freq_hz), y_val_of(r)])
                                 .collect();
 
                             if self.show_error_bars {
                                 for r in &grp {
-                                    let xv = r.programmed_freq_hz;
+                                    let xv = x_coord(r.programmed_freq_hz);
                                     let yv = y_val_of(r);
                                     let sig = if self.plot_mode == 1 && use_pct {
                                         r.stdev_ppm / 10_000.0

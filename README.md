@@ -239,6 +239,7 @@ All three binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accep
 | Option | Behavior |
 | :--- | :--- |
 | `--sim` | Start connected to the built-in `Sim5720A` + `Sim3458A` virtual bench |
+| `--fullscreen` | Launch desktop GUI in Full Screen mode for x86 Windows tablets / bench monitors (tap `Exit Full Screen (Esc)` in the top bar or press `Esc` / `F11` to drop out of Full Screen) |
 | `--fresh-session` | Move prior session logs into `archive_<UTC>/` and start a clean Day-0 session |
 | `--web [ADDR:PORT]` | Bind address and port for the embedded HTTP/1.1 + JSON web console (default `127.0.0.1:6380`) |
 | `--headless` | Run without a desktop window or OpenGL context and serve the web interface until stopped |

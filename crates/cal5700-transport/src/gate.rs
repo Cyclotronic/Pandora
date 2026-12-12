@@ -101,6 +101,7 @@ fn check_single_subcommand(
                 "*WAI",
                 "*TST?",
                 "ISR?",
+                "RCOMP?",
                 "ISCR0?",
                 "ISCR1?",
                 "OUT?",
@@ -188,13 +189,14 @@ fn check_single_subcommand(
             allow_hv_above_100v,
         } => {
             let allowed_verbs = [
-                "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS", "PRESET",
-                "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ",
-                "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
-                "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI",
-                "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT",
-                "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
+                "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "RCOMP", "CUR_POST", "RANGELCK",
+                "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS",
+                "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO",
+                "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE",
+                "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF",
+                "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT",
+                "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE",
+                "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -206,6 +208,7 @@ fn check_single_subcommand(
                 "*WAI",
                 "*TST?",
                 "ISR?",
+                "RCOMP?",
                 "ISCR0?",
                 "ISCR1?",
                 "OUT?",
@@ -301,13 +304,14 @@ fn check_single_subcommand(
             allow_hv_above_100v,
         } => {
             let allowed_verbs = [
-                "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "CUR_POST", "RANGELCK", "LIMIT",
-                "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS", "PRESET",
-                "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ",
-                "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE", "MEM", "INBUF",
-                "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF", "DCI", "ACI",
-                "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT", "DFILT",
-                "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE", "*OPC",
+                "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "RCOMP", "CUR_POST", "RANGELCK",
+                "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS",
+                "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO",
+                "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE",
+                "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF",
+                "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT",
+                "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE",
+                "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -319,6 +323,7 @@ fn check_single_subcommand(
                 "*WAI",
                 "*TST?",
                 "ISR?",
+                "RCOMP?",
                 "ISCR0?",
                 "ISCR1?",
                 "OUT?",
@@ -464,6 +469,7 @@ fn check_single_subcommand(
                 "OUT",
                 "EXTSENSE",
                 "EXTGUARD",
+                "RCOMP",
                 "CUR_POST",
                 "RANGELCK",
                 "LIMIT",
@@ -551,6 +557,7 @@ fn check_single_subcommand(
                 "*WAI",
                 "*TST?",
                 "ISR?",
+                "RCOMP?",
                 "ISCR0?",
                 "ISCR1?",
                 "OUT?",
@@ -1949,5 +1956,36 @@ mod tests {
             assert!(check_gate(hpl, ver_low).is_ok(), "`{hpl}` should pass");
         }
         assert!(check_gate("FORMAT ALL=", cal_hv).is_err());
+
+        // 6. RCOMP / RCOMP? and Datron fixed/scientific M tokens pass WriteGate
+        assert!(check_gate("RCOMP?", ro).is_ok());
+        assert!(check_gate("RCOMP OFF", ro).is_err());
+        for m in [
+            ver_low,
+            WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v: false,
+            },
+            cal_low,
+        ] {
+            assert!(check_gate("RCOMP?", m).is_ok());
+            assert!(check_gate("RCOMP OFF; *WAI", m).is_ok());
+            assert!(check_gate("RCOMP ON; *WAI", m).is_ok());
+        }
+        for dat_m in [
+            "M+6.788=",
+            "M-9.165=",
+            "M+10.0=",
+            "M+0.0=",
+            "M-0.0=",
+            "M+1.0E-04=",
+            "M-1.9E-04=",
+            "M+6.788E+00=",
+            "O0F0R6M+6.788=",
+        ] {
+            assert!(
+                check_gate(dat_m, ver_low).is_ok(),
+                "expected `{dat_m}` to pass VerificationOutput gate"
+            );
+        }
     }
 }

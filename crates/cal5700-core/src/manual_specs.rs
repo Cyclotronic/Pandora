@@ -110,6 +110,18 @@ impl VerificationPointProfile {
             Self::CustomTable => "Custom Points",
         }
     }
+
+    pub const fn label_for_family(self, is_datron: bool) -> &'static str {
+        if is_datron {
+            match self {
+                Self::ServiceManual => "Datron Section 7 Cardinal",
+                Self::Dmm3458AAligned => "3458A & 1.9x Overrange (10%/50%/100%/190%)",
+                Self::CustomTable => "Custom Editable Table",
+            }
+        } else {
+            self.label()
+        }
+    }
 }
 
 /// Closed-loop per-range adjustment point (`CAL_RNG <range_token>, <cal_value><unit>`)
@@ -969,7 +981,9 @@ pub static OHM_3_16: &[ManualVerificationRow] = &[
     ),
 ];
 
-/// Service Manual Rev. 2 Table 3-18: "DC Voltage Test Record for 5720A" (10 points, page 3-54).
+/// Service Manual Rev. 2 Table 3-18: "DC Voltage Test Record for 5720A" (10 points, page 3-54),
+/// grouped by calibrator range (`+` and `-` polarities tested consecutively on the same range
+/// before advancing to the next range).
 ///
 /// Above 10 V, the manual's null-detector method divides the output down to 10 V via a Fluke 752A
 /// (`divider = 10.0` at 100 V, `100.0` at 1000 V), so `spec_90d_ppm` refers to `(limit_uv * divider) / |nominal|`.
@@ -991,11 +1005,43 @@ pub static DCV_3_18: &[ManualVerificationRow] = &[
         manual_errata_note: None,
     },
     ManualVerificationRow {
+        nominal: -0.1,
+        freq_hz: 0.0,
+        range_token: "DC220MV",
+        range_lock_from: None,
+        spec_90d_ppm: 12.0,
+        spec_1y_ppm: None,
+        divider: 1.0,
+        ref_spec_ppm: None,
+        printed_tur: None,
+        guard_band: None,
+        test_limit_ppm: Some(12.0),
+        v14_rom_90d_ppm: None,
+        manual_note: None,
+        manual_errata_note: None,
+    },
+    ManualVerificationRow {
         nominal: 1.0,
         freq_hz: 0.0,
         range_token: "DC2_2V",
         range_lock_from: None,
         spec_90d_ppm: 4.8, // 4.8 uV / 1.0 V
+        spec_1y_ppm: None,
+        divider: 1.0,
+        ref_spec_ppm: None,
+        printed_tur: None,
+        guard_band: None,
+        test_limit_ppm: Some(4.8),
+        v14_rom_90d_ppm: None,
+        manual_note: None,
+        manual_errata_note: None,
+    },
+    ManualVerificationRow {
+        nominal: -1.0,
+        freq_hz: 0.0,
+        range_token: "DC2_2V",
+        range_lock_from: None,
+        spec_90d_ppm: 4.8,
         spec_1y_ppm: None,
         divider: 1.0,
         ref_spec_ppm: None,
@@ -1037,6 +1083,24 @@ pub static DCV_3_18: &[ManualVerificationRow] = &[
         v14_rom_90d_ppm: None,
         manual_note: None,
         manual_errata_note: None,
+    },
+    ManualVerificationRow {
+        nominal: -10.0,
+        freq_hz: 0.0,
+        range_token: "DC11V",
+        range_lock_from: None,
+        spec_90d_ppm: 0.6, // Printed +/-6.0 uV (copy error from 1 V on DC11V)
+        spec_1y_ppm: Some(4.3),
+        divider: 1.0,
+        ref_spec_ppm: None,
+        printed_tur: None,
+        guard_band: None,
+        test_limit_ppm: Some(0.6),
+        v14_rom_90d_ppm: Some(3.3),
+        manual_note: None,
+        manual_errata_note: Some(
+            "SUSPECT: printed +/-6.0 uV (0.6 ppm), repeating the 1 V-on-11 V row; +10 V on DC11V is +/-33 uV (3.3 ppm), and V1.4 UNCERT? at -10 V (90d) confirms 3.30 ppm = 33 uV",
+        ),
     },
     ManualVerificationRow {
         nominal: 10.0,
@@ -1085,56 +1149,6 @@ pub static DCV_3_18: &[ManualVerificationRow] = &[
         v14_rom_90d_ppm: None,
         manual_note: Some("752A 100:1 divider (65 uV at null detector = 6500 uV at output)"),
         manual_errata_note: None,
-    },
-    ManualVerificationRow {
-        nominal: -0.1,
-        freq_hz: 0.0,
-        range_token: "DC220MV",
-        range_lock_from: None,
-        spec_90d_ppm: 12.0,
-        spec_1y_ppm: None,
-        divider: 1.0,
-        ref_spec_ppm: None,
-        printed_tur: None,
-        guard_band: None,
-        test_limit_ppm: Some(12.0),
-        v14_rom_90d_ppm: None,
-        manual_note: None,
-        manual_errata_note: None,
-    },
-    ManualVerificationRow {
-        nominal: -1.0,
-        freq_hz: 0.0,
-        range_token: "DC2_2V",
-        range_lock_from: None,
-        spec_90d_ppm: 4.8,
-        spec_1y_ppm: None,
-        divider: 1.0,
-        ref_spec_ppm: None,
-        printed_tur: None,
-        guard_band: None,
-        test_limit_ppm: Some(4.8),
-        v14_rom_90d_ppm: None,
-        manual_note: None,
-        manual_errata_note: None,
-    },
-    ManualVerificationRow {
-        nominal: -10.0,
-        freq_hz: 0.0,
-        range_token: "DC11V",
-        range_lock_from: None,
-        spec_90d_ppm: 0.6, // Printed +/-6.0 uV (copy error from 1 V on DC11V)
-        spec_1y_ppm: Some(4.3),
-        divider: 1.0,
-        ref_spec_ppm: None,
-        printed_tur: None,
-        guard_band: None,
-        test_limit_ppm: Some(0.6),
-        v14_rom_90d_ppm: Some(3.3),
-        manual_note: None,
-        manual_errata_note: Some(
-            "SUSPECT: printed +/-6.0 uV (0.6 ppm), repeating the 1 V-on-11 V row; +10 V on DC11V is +/-33 uV (3.3 ppm), and V1.4 UNCERT? at -10 V (90d) confirms 3.30 ppm = 33 uV",
-        ),
     },
 ];
 
@@ -3198,14 +3212,15 @@ const fn aligned_pt(
     }
 }
 
-/// Generates TiN's `10% / 50% / 100% / 110%` HP 3458A-range-aligned verification protocol
-/// across `DCV`, `ACV`, `OHM`, `DCI`, and `ACI`, with strictly ascending magnitude on all current
-/// and high-voltage sequences.
+/// Generates the `10% / 50% / 100% / 110%` HP 3458A-range-aligned verification protocol
+/// across `DCV`, `OHM`, `ACV`, `DCI`, and `ACI`, with per-range `0` zeroes grouped immediately
+/// before each range's `+ / -` polarities and ascending magnitude across ranges.
 pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
-    let mut pts = Vec::with_capacity(140);
+    let mut pts = Vec::with_capacity(175);
 
-    // 1. DCV: ±0.019V, ±0.05V, ±0.1V, ±0.11V, ±0.19V, ±0.5V, ±1V, ±1.1V, ±1.9V,
-    //         ±5V, ±10V, ±11V, ±19V, ±50V, ±100V, ±110V, ±190V, ±500V, ±1000V
+    // 1. DCV: Every range groups `0 V (locked)` + `+ / -` test points before advancing to the next range.
+    let dcv_zeroes = zero_verify_points_for_function("DCV");
+    let mut emitted_dcv_zero_ranges: Vec<&'static str> = Vec::new();
     for &(val, tok, s90, s1y, settle, note) in &[
         (0.019, "DC220MV", 28.5, 30.5, 10.0, "19% 3458A 100mV"),
         (-0.019, "DC220MV", 28.5, 30.5, 10.0, "-19% 3458A 100mV"),
@@ -3246,12 +3261,19 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
         (1000.0, "DC1100V", 6.5, 8.0, 25.0, "100% 3458A 1000V"),
         (-1000.0, "DC1100V", 6.5, 8.0, 25.0, "-100% 3458A 1000V"),
     ] {
+        if !emitted_dcv_zero_ranges.contains(&tok) {
+            emitted_dcv_zero_ranges.push(tok);
+            if let Some(zp) = dcv_zeroes.iter().find(|z| z.range_token == tok) {
+                pts.push(*zp);
+            }
+        }
         pts.push(aligned_pt(
             "DCV", tok, val, "V", 0.0, s90, s1y, settle, note,
         ));
     }
 
-    // 2. OHM: All 17 57xx synthesized standards (10% / 19% / 100% of 3458A ranges)
+    // 2. OHM: 0 Ω 4-Wire Short + All 17 57xx synthesized standards (`OHM1..OHM100M`)
+    pts.extend(zero_verify_points_for_function("OHM"));
     for r in OHM_3_16 {
         let s90 = r.effective_spec_90d_ppm();
         let settle = lookup_range_adjust_point(r.range_token)
@@ -3270,7 +3292,7 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
         ));
     }
 
-    // 3. ACV: 3458A 10mV..700V range-aligned points
+    // 3. ACV: 3458A 10mV..700V range-aligned points + 1000V AC1100V points (for 5790A)
     for &(val, freq, tok, s90, settle, note) in &[
         (0.002, 1_000.0, "AC2_2MV", 2590.0, 10.0, "20% 3458A 10mV"),
         (0.010, 1_000.0, "AC22MV", 540.0, 10.0, "100% 3458A 10mV"),
@@ -3392,7 +3414,34 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
             "100% 3458A 100V @ 50kHz",
         ),
         (190.0, 1_000.0, "AC220V", 64.0, 20.0, "86% 5720A 220V"),
-        (350.0, 1_000.0, "AC1100V", 95.0, 20.0, "50% 3458A 700V ACV"),
+        // AC1100V: 500 V, 700 V, and 1000 V (5790A) across 40 Hz..50 kHz
+        (500.0, 40.0, "AC1100V", 90.0, 20.0, "500V AC1100V @ 40Hz"),
+        (500.0, 100.0, "AC1100V", 88.0, 20.0, "500V AC1100V @ 100Hz"),
+        (500.0, 1_000.0, "AC1100V", 88.0, 20.0, "500V AC1100V @ 1kHz"),
+        (
+            500.0,
+            10_000.0,
+            "AC1100V",
+            120.0,
+            20.0,
+            "500V AC1100V @ 10kHz",
+        ),
+        (
+            500.0,
+            20_000.0,
+            "AC1100V",
+            145.0,
+            20.0,
+            "500V AC1100V @ 20kHz",
+        ),
+        (
+            500.0,
+            50_000.0,
+            "AC1100V",
+            420.0,
+            20.0,
+            "500V AC1100V @ 50kHz (5790A)",
+        ),
         (
             700.0,
             40.0,
@@ -3400,6 +3449,14 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
             85.0,
             20.0,
             "100% 3458A 700V ACV @ 40Hz",
+        ),
+        (
+            700.0,
+            100.0,
+            "AC1100V",
+            82.0,
+            20.0,
+            "100% 3458A 700V ACV @ 100Hz",
         ),
         (
             700.0,
@@ -3411,11 +3468,67 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
         ),
         (
             700.0,
+            10_000.0,
+            "AC1100V",
+            115.0,
+            20.0,
+            "100% 3458A 700V ACV @ 10kHz",
+        ),
+        (
+            700.0,
             20_000.0,
             "AC1100V",
             140.0,
             20.0,
             "100% 3458A 700V ACV @ 20kHz",
+        ),
+        (
+            700.0,
+            50_000.0,
+            "AC1100V",
+            450.0,
+            20.0,
+            "700V AC1100V @ 50kHz (5790A)",
+        ),
+        (
+            1000.0,
+            40.0,
+            "AC1100V",
+            84.0,
+            20.0,
+            "1000V AC1100V @ 40Hz (5790A)",
+        ),
+        (
+            1000.0,
+            100.0,
+            "AC1100V",
+            79.0,
+            20.0,
+            "1000V AC1100V @ 100Hz (5790A)",
+        ),
+        (
+            1000.0,
+            1_000.0,
+            "AC1100V",
+            79.0,
+            20.0,
+            "1000V AC1100V @ 1kHz (5790A)",
+        ),
+        (
+            1000.0,
+            10_000.0,
+            "AC1100V",
+            115.0,
+            20.0,
+            "1000V AC1100V @ 10kHz (5790A)",
+        ),
+        (
+            1000.0,
+            20_000.0,
+            "AC1100V",
+            131.0,
+            20.0,
+            "1000V AC1100V @ 20kHz (5790A)",
         ),
     ] {
         pts.push(aligned_pt(
@@ -3431,7 +3544,9 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
         ));
     }
 
-    // 4. DCI: Strictly ascending |nominal| from 100 µA -> 1.0 A (-> 2.0 A shunt)
+    // 4. DCI: Ascending range order from 220 µA -> 2.2 A, grouping `0 A (locked)` + `+ / -` per range.
+    let dci_zeroes = zero_verify_points_for_function("DCI");
+    let mut emitted_dci_zero_ranges: Vec<&'static str> = Vec::new();
     for &(val, tok, s90, settle, note) in &[
         (100e-6, "DC220UA", 95.0, 15.0, "100% 3458A 100µA"),
         (-100e-6, "DC220UA", 95.0, 15.0, "-100% 3458A 100µA"),
@@ -3462,6 +3577,12 @@ pub fn dmm_3458a_aligned_verify_points() -> Vec<AlignedVerifyPoint> {
         (2.0, "DC2_2A", 118.0, 15.0, "2A external shunt"),
         (-2.0, "DC2_2A", 118.0, 15.0, "-2A external shunt"),
     ] {
+        if !emitted_dci_zero_ranges.contains(&tok) {
+            emitted_dci_zero_ranges.push(tok);
+            if let Some(zp) = dci_zeroes.iter().find(|z| z.range_token == tok) {
+                pts.push(*zp);
+            }
+        }
         pts.push(aligned_pt(
             "DCI",
             tok,
@@ -3829,20 +3950,21 @@ pub fn zero_verify_points_for_function(function: &str) -> Vec<AlignedVerifyPoint
 pub fn dmm_3458a_aligned_verify_points_for_function(function: &str) -> Vec<AlignedVerifyPoint> {
     let f = function.trim();
     if f.eq_ignore_ascii_case("OHM2W") {
-        return dmm_3458a_aligned_verify_points()
-            .into_iter()
-            .filter(|p| p.function.eq_ignore_ascii_case("OHM"))
-            .map(|mut p| {
-                p.function = "OHM2W";
-                if p.nominal.abs() > 1e-12 {
+        let mut out = zero_verify_points_for_function("OHM2W");
+        out.extend(
+            dmm_3458a_aligned_verify_points()
+                .into_iter()
+                .filter(|p| p.function.eq_ignore_ascii_case("OHM") && p.nominal.abs() > 1e-12)
+                .map(|mut p| {
+                    p.function = "OHM2W";
                     let add_ppm = (0.050 / p.nominal.abs()) * 1e6;
                     p.spec_90d_ppm += add_ppm;
                     p.spec_1y_ppm += add_ppm;
-                }
-                p.note = "3458A 2-Wire OHM (EXTSENSE OFF)";
-                p
-            })
-            .collect();
+                    p.note = "3458A 2-Wire OHM (EXTSENSE OFF)";
+                    p
+                }),
+        );
+        return out;
     }
     dmm_3458a_aligned_verify_points()
         .into_iter()
@@ -3894,24 +4016,47 @@ mod tests {
         assert_eq!(DCI_3_20.len(), 10);
         assert_eq!(ACV_3_23.len(), 67);
 
-        // DCV 752A divider ratios and range lock
-        let dcv_1v_locked = &DCV_3_18[2];
-        assert_eq!(dcv_1v_locked.range_token, "DC11V");
-        assert_eq!(dcv_1v_locked.range_lock_from, Some(10.0));
+        // DCV 752A divider ratios, range lock, and same-range polarity grouping
+        let dcv_1v_locked = DCV_3_18
+            .iter()
+            .find(|r| r.range_token == "DC11V" && r.range_lock_from == Some(10.0))
+            .expect("1V locked on DC11V");
         assert!((dcv_1v_locked.spec_90d_ppm - 6.0).abs() < 1e-9);
 
-        let dcv_100v = &DCV_3_18[5];
+        let dcv_100v = DCV_3_18
+            .iter()
+            .find(|r| r.range_token == "DC220V" && (r.nominal - 100.0).abs() < 1e-9)
+            .expect("100V on DC220V");
         assert_eq!(dcv_100v.divider, 10.0);
         assert!((dcv_100v.spec_90d_ppm - 4.5).abs() < 1e-9); // 45 uV * 10 / 100 V
 
-        let dcv_1000v = &DCV_3_18[6];
+        let dcv_1000v = DCV_3_18
+            .iter()
+            .find(|r| r.range_token == "DC1100V" && (r.nominal - 1000.0).abs() < 1e-9)
+            .expect("1000V on DC1100V");
         assert_eq!(dcv_1000v.divider, 100.0);
         assert!((dcv_1000v.spec_90d_ppm - 6.5).abs() < 1e-9); // 65 uV * 100 / 1000 V
 
-        let dcv_neg10 = &DCV_3_18[9];
+        let dcv_neg10 = DCV_3_18
+            .iter()
+            .find(|r| (r.nominal + 10.0).abs() < 1e-9)
+            .expect("-10V on DC11V");
         assert!(dcv_neg10.manual_errata_note.is_some());
         assert!((dcv_neg10.spec_90d_ppm - 0.6).abs() < 1e-9);
         assert!((dcv_neg10.effective_spec_90d_ppm() - 3.3).abs() < 1e-9);
+
+        // Verify same-range grouping on DCV_3_18: once a range_token finishes, it never reappears later!
+        let mut seen_dcv_ranges: Vec<&str> = Vec::new();
+        for r in DCV_3_18 {
+            if seen_dcv_ranges.last().copied() != Some(r.range_token) {
+                assert!(
+                    !seen_dcv_ranges.contains(&r.range_token),
+                    "DCV_3_18 split range {} across non-contiguous positions",
+                    r.range_token
+                );
+                seen_dcv_ranges.push(r.range_token);
+            }
+        }
 
         // Replicate manual_tables.self_check(): every row in OHM_3_16 and ACV_3_23 whose
         // printed TUR or GB*spec arithmetic disagrees MUST match manual_errata_note.is_some()!
@@ -4071,14 +4216,38 @@ mod tests {
         for fn_code in ["DCI", "ACI"] {
             let aligned = dmm_3458a_aligned_verify_points_for_function(fn_code);
             assert!(!aligned.is_empty());
-            assert!((aligned[0].nominal.abs() - 100e-6).abs() < 1e-12);
-            for pair in aligned.windows(2) {
+            let non_zero: Vec<f64> = aligned
+                .iter()
+                .filter(|p| p.nominal.abs() > 1e-15)
+                .map(|p| p.nominal.abs())
+                .collect();
+            assert!((non_zero[0] - 100e-6).abs() < 1e-12);
+            for pair in non_zero.windows(2) {
                 assert!(
-                    pair[0].nominal.abs() <= pair[1].nominal.abs() + 1e-15,
-                    "Aligned {fn_code} violated ascending magnitude: {} -> {}",
-                    pair[0].nominal,
-                    pair[1].nominal
+                    pair[0] <= pair[1] + 1e-15,
+                    "Aligned {fn_code} violated ascending non-zero magnitude: {} -> {}",
+                    pair[0],
+                    pair[1]
                 );
+            }
+            // Verify contiguous range grouping (including per-range 0 A zero at the start of each DCI range)
+            let mut seen_ranges: Vec<&str> = Vec::new();
+            for p in &aligned {
+                if seen_ranges.last().copied() != Some(p.range_token) {
+                    assert!(
+                        !seen_ranges.contains(&p.range_token),
+                        "Aligned {fn_code} split range {} across non-contiguous positions",
+                        p.range_token
+                    );
+                    if fn_code == "DCI" {
+                        assert!(
+                            p.nominal.abs() <= 1e-15,
+                            "Aligned DCI range {} must start with its 0 A zero point",
+                            p.range_token
+                        );
+                    }
+                    seen_ranges.push(p.range_token);
+                }
             }
         }
     }

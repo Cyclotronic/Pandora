@@ -716,6 +716,7 @@ impl Fluke5700Driver {
         let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
         let _ = self.sess_mut()?.write("*CLS", t);
         let _ = self.sess_mut()?.write("RANGELCK OFF; *WAI", t);
+        let _ = self.sess_mut()?.write("RCOMP OFF; *WAI", t);
         let _ = self.sess_mut()?.write("EXTSENSE OFF; *WAI", t);
         let _ = self.sess_mut()?.write("EXTGUARD OFF; *WAI", t);
         let _ = self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t);
@@ -856,8 +857,10 @@ impl Fluke5700Driver {
 
     /// Places the calibrator in verified `STBY; *WAI` and issues IEEE-488 `GTL` so the front panel unlocks.
     pub fn disconnect_local(&mut self) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
         let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+        let _ = self.sess_mut()?.write("RCOMP OFF; *WAI", t);
         self.armed_by_session = false;
         self.sess_mut()?.go_local()?;
         if let Some(st) = &mut self.live_state {
@@ -1131,9 +1134,12 @@ impl Fluke5700Driver {
 
         self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
 
-        // Always clear `EXTSENSE OFF` BEFORE changing function/range so stepping from a 4W range
-        // into `100 MOhm` or `DC220MV` never triggers Fault 835 (`Can't Use Ext Sense On Selected Range`),
+        // Always clear `RCOMP OFF` and `EXTSENSE OFF` BEFORE changing function/range so stepping
+        // from a `<= 19 kOhm` 2W-compensated range into `>= 100 kOhm` never triggers Fault 836
+        // (`Can't Use 2 Wire Comp On Selected Range`), and stepping from a 4W range into `100 MOhm`
+        // or `DC220MV` never triggers Fault 835 (`Can't Use Ext Sense On Selected Range`),
         // then assert `EXTSENSE ON` AFTER `OUT` once the target range is active (`#4673`).
+        self.sess_mut()?.write("RCOMP OFF; *WAI", t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let out_cmd = format_out(value, unit, freq_hz);
@@ -1960,6 +1966,7 @@ impl Fluke5700Driver {
         let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
         self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
+        self.sess_mut()?.write("RCOMP OFF; *WAI", t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
         let _ = self.sess_mut()?.write("EXTGUARD OFF; *WAI", t);
         self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t)?;
@@ -2324,6 +2331,7 @@ impl Fluke5700Driver {
         self.unlock_5730a_if_needed()?;
 
         self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
+        self.sess_mut()?.write("RCOMP OFF; *WAI", t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let cal_cmd = format!("CAL_RNG {range_token}, {cal_value}{unit}; *WAI");
@@ -3420,5 +3428,94 @@ mod tests {
         );
         assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
         assert!(!bench.lock().calibrator.operate);
+    }
+
+    #[test]
+    fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
+        use cal5700_transport::{BusDirection, BusMonitor, SimBench, SimSession};
+
+        let bench = std::sync::Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let rx = monitor.subscribe();
+        let ep = EndpointConfig::Simulated {
+            profile: "5720A".to_string(),
+            pad: 9,
+        };
+        let gate = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let t = Duration::from_secs(2);
+
+        // 1. Verify Sim5720A enforces V1.4 RCOMP hardware rule:
+        //    `RCOMP ON` sets ISR bit 4 (0x0010) on <= 19 kOhm, and raw `OUT 100 KOHM` while
+        //    `RCOMP ON` raises Fault 836 ("Can't Use 2 Wire Comp On Selected Range")!
+        let mut raw_cal = SimSession::with_monitor(
+            "fluke5720a",
+            ep.clone(),
+            gate,
+            bench.clone(),
+            9,
+            monitor.clone(),
+        );
+        raw_cal.write("OUT 10 KOHM; RCOMP ON", t).unwrap();
+        assert_eq!(raw_cal.query("FAULT?", t).unwrap(), "0");
+        assert_eq!(raw_cal.query("RCOMP?", t).unwrap(), "ON");
+        let isr_on: u16 = raw_cal.query("ISR?", t).unwrap().parse().unwrap();
+        assert_ne!(isr_on & 0x0010, 0, "ISR bit 4 (RCOMP) must be set");
+
+        raw_cal.write("OUT 100 KOHM", t).unwrap();
+        assert_eq!(raw_cal.query("FAULT?", t).unwrap(), "836");
+        assert_eq!(raw_cal.query("RANGE?", t).unwrap(), "OHM10K");
+
+        // Also sending `RCOMP ON` while already on 100 kOhm raises Fault 836
+        raw_cal.write("RCOMP OFF; OUT 100 KOHM", t).unwrap();
+        assert_eq!(raw_cal.query("FAULT?", t).unwrap(), "0");
+        raw_cal.write("RCOMP ON", t).unwrap();
+        assert_eq!(raw_cal.query("FAULT?", t).unwrap(), "836");
+
+        // 2. Re-arm 10 kOhm with `RCOMP ON`, then step to 100 kOhm via Fluke5700Driver:
+        //    driver MUST send `RCOMP OFF; *WAI` before `EXTSENSE OFF; *WAI` and `OUT`, avoiding Fault 836!
+        raw_cal.write("OUT 10 KOHM; RCOMP ON", t).unwrap();
+        assert_eq!(raw_cal.query("FAULT?", t).unwrap(), "0");
+        while rx.try_recv().is_ok() {}
+
+        let mut drv = Fluke5700Driver::new(Box::new(raw_cal));
+        let st = drv
+            .program_and_verify_output(CalFunction::Resistance2W, 100e3, 0.0, false, false, false)
+            .expect("step from 10 kOhm RCOMP ON to 100 kOhm 2W without Fault 836");
+        assert_eq!(st.active_range, "OHM100K");
+        assert!(!bench.lock().calibrator.rcomp);
+
+        let mut tx_cmds = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.direction == BusDirection::Tx {
+                tx_cmds.push(ev.payload);
+            }
+        }
+        let rcomp_idx = tx_cmds
+            .iter()
+            .position(|c| c.starts_with("RCOMP OFF"))
+            .expect("expected RCOMP OFF; *WAI");
+        let es_idx = tx_cmds
+            .iter()
+            .position(|c| c.starts_with("EXTSENSE OFF"))
+            .expect("expected EXTSENSE OFF; *WAI");
+        let out_idx = tx_cmds
+            .iter()
+            .position(|c| c.starts_with("OUT "))
+            .expect("expected OUT command");
+        assert!(
+            rcomp_idx < es_idx && es_idx < out_idx,
+            "RCOMP OFF must precede EXTSENSE OFF and OUT: {tx_cmds:?}"
+        );
+
+        // 3. Safe-idle restore & disconnect_local also clear RCOMP OFF
+        bench.lock().calibrator.rcomp = true;
+        drv.restore_safe_idle_state().unwrap();
+        assert!(!bench.lock().calibrator.rcomp);
+
+        bench.lock().calibrator.rcomp = true;
+        drv.disconnect_local().unwrap();
+        assert!(!bench.lock().calibrator.rcomp);
     }
 }

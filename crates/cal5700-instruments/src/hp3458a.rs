@@ -1151,35 +1151,36 @@ impl Hp3458ADriver {
                 "ACI"
             }
             CalFunction::Resistance2W | CalFunction::Resistance4W => {
-                if abs_r >= 1e7 || matches!(func, CalFunction::Resistance2W) {
-                    self.session.write(&format!("OHM {abs_r}"), t)?;
-                    self.session.write("TARM HOLD", t)?;
+                // HP 3458A Users Guide (`03458-90014`, Chapter 3 p. 62 & Appendix A p. 285):
+                // Offset compensation (`OCOMP ON`) is supported on both 2-wire (`OHM`) and
+                // 4-wire (`OHMF`) resistance, strictly on the `10 Ω` through `100 kΩ` ranges.
+                let snapped_ohm_rng = covering_3458a_range(func, abs_r);
+                let use_ocomp = matches!(self.ocomp_mode, MeterOcompMode::On)
+                    && snapped_ohm_rng <= 100.0e3 * 1.05;
+                let hpl_fn = if abs_r >= 1e7 || matches!(func, CalFunction::Resistance2W) {
+                    "OHM"
+                } else {
+                    "OHMF"
+                };
 
+                if !use_ocomp {
                     self.session.write("OCOMP OFF", t)?;
                     if self.ocomp_active_now {
                         self.session.write("DELAY -1", t)?;
                         self.ocomp_active_now = false;
                     }
-                    "OHM"
-                } else {
-                    self.session.write(&format!("OHMF {abs_r}"), t)?;
-                    self.session.write("TARM HOLD", t)?;
-
-                    let use_ocomp = matches!(self.ocomp_mode, MeterOcompMode::On) && abs_r <= 1.2e6;
-                    if use_ocomp {
-                        self.session.write("OCOMP ON", t)?;
-                        let d = self.ocomp_delay_secs.clamp(0.0, 10.0);
-                        self.session.write(&format!("DELAY {d:.3}"), t)?;
-                        self.ocomp_active_now = true;
-                    } else {
-                        self.session.write("OCOMP OFF", t)?;
-                        if self.ocomp_active_now {
-                            self.session.write("DELAY -1", t)?;
-                            self.ocomp_active_now = false;
-                        }
-                    }
-                    "OHMF"
                 }
+
+                self.session.write(&format!("{hpl_fn} {abs_r}"), t)?;
+                self.session.write("TARM HOLD", t)?;
+
+                if use_ocomp {
+                    self.session.write("OCOMP ON", t)?;
+                    let d = self.ocomp_delay_secs.clamp(0.0, 10.0);
+                    self.session.write(&format!("DELAY {d:.3}"), t)?;
+                    self.ocomp_active_now = true;
+                }
+                hpl_fn
             }
         };
 
@@ -2080,5 +2081,93 @@ mod tests {
             ),
             Err(MeterError::InputLimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn ocomp_ceiling_enforced_at_100kohm_on_both_2w_and_4w_ohms_against_sim3458a() {
+        use cal5700_transport::{BusDirection, BusMonitor, SimBench, SimSession};
+
+        let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let rx = monitor.subscribe();
+        let gate = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let t = Duration::from_secs(2);
+
+        // 1. Verify Sim3458A rejects raw `OCOMP ON` on `1 MOhm` (`> 105 kOhm`) with HPL error 106
+        let mut raw_dmm = SimSession::new(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".to_string(),
+                pad: 22,
+            },
+            gate,
+            bench.clone(),
+            22,
+        );
+        raw_dmm.write("OHMF 1000000; OCOMP ON", t).unwrap();
+        let err = raw_dmm.query("ERRSTR?", t).unwrap();
+        assert!(
+            err.starts_with("106,"),
+            "expected Sim3458A HPL parameter error 106 on 1 MOhm OCOMP ON, got {err}"
+        );
+        assert_eq!(raw_dmm.query("OCOMP?", t).unwrap(), "0");
+
+        // 2. Verify Hp3458ADriver enables OCOMP ON on <= 100 kOhm for BOTH 2W (OHM) and 4W (OHMF),
+        //    and forces OCOMP OFF + DELAY -1 on 190 kOhm (1 MOhm range), 1 MOhm, and 10 MOhm!
+        let sess = SimSession::with_monitor(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".to_string(),
+                pad: 22,
+            },
+            gate,
+            bench.clone(),
+            22,
+            monitor,
+        );
+        let mut dmm = Hp3458ADriver::new(Box::new(sess));
+        dmm.set_ocomp_policy(MeterOcompMode::On, 0.2);
+
+        for func in [CalFunction::Resistance2W, CalFunction::Resistance4W] {
+            for &low_r in &[10.0, 10_000.0, 100_000.0] {
+                while rx.try_recv().is_ok() {}
+                dmm.configure_measurement_with_freq(func, low_r, None)
+                    .unwrap_or_else(|e| panic!("{func:?} at {low_r} Ohm failed: {e}"));
+                assert!(
+                    dmm.live_state().ocomp_on,
+                    "{func:?} at {low_r} Ohm (<= 100 kOhm) must enable OCOMP ON"
+                );
+                assert!(bench.lock().meter.ocomp);
+            }
+
+            for &high_r in &[190_000.0, 1_000_000.0, 10_000_000.0] {
+                while rx.try_recv().is_ok() {}
+                dmm.configure_measurement_with_freq(func, high_r, None)
+                    .unwrap_or_else(|e| panic!("{func:?} at {high_r} Ohm failed: {e}"));
+                assert!(
+                    !dmm.live_state().ocomp_on,
+                    "{func:?} at {high_r} Ohm (> 100 kOhm range) must force OCOMP OFF"
+                );
+                assert!(!bench.lock().meter.ocomp);
+                let mut tx = Vec::new();
+                while let Ok(ev) = rx.try_recv() {
+                    if ev.direction == BusDirection::Tx {
+                        tx.push(ev.payload);
+                    }
+                }
+                assert!(
+                    tx.iter().any(|c| c == "OCOMP OFF") && !tx.iter().any(|c| c == "OCOMP ON"),
+                    "expected OCOMP OFF (never OCOMP ON) at {high_r} Ohm: {tx:?}"
+                );
+                if (high_r - 190_000.0).abs() < 1.0 {
+                    assert!(
+                        tx.iter().any(|c| c == "DELAY -1"),
+                        "transitioning from 100 kOhm OCOMP ON to 190 kOhm (1 MOhm range) must restore DELAY -1: {tx:?}"
+                    );
+                }
+            }
+        }
     }
 }

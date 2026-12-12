@@ -314,6 +314,15 @@ pub enum GpibScannerReturnTarget {
     MetersAndSchedule,
 }
 
+/// Top-center header toast banner (`Success` auto-expires after 8 s; `Warn` / `Error` persist until dismissed or next run).
+#[derive(Debug, Clone)]
+pub struct HeaderToast {
+    pub message: String,
+    pub level: LogLevel,
+    pub created_at: std::time::Instant,
+    pub dismissed: bool,
+}
+
 pub struct Cal5700App {
     pub flavor: AppFlavor,
     pub channels: EngineChannels,
@@ -321,6 +330,9 @@ pub struct Cal5700App {
     // Visual Appearance & Dedicated Left-Rail Sub-Views
     pub theme_mode: ThemeMode,
     pub display_theme: DisplayTheme,
+    pub fullscreen_mode: bool,
+    pub start_fullscreen: bool,
+    pub fullscreen_sync_frames_skip: u8,
     pub ui_zoom: f32,
     pub raw_scientific_readout: bool,
     pub style_dirty: bool,
@@ -396,6 +408,10 @@ pub struct Cal5700App {
     pub dataset_file_modal_is_save: bool,
     pub dataset_file_path_text: String,
     pub selected_result_idx: Option<usize>,
+    pub selected_result_indices: std::collections::BTreeSet<usize>,
+    pub result_selection_anchor: Option<usize>,
+    pub simulated_adjustment_steps: Vec<cal5700_core::protocol::SimulatedAdjustmentStep>,
+    pub header_toast: Option<HeaderToast>,
     pub results_func_filter: String,
     pub results_grade_filter: usize,
     pub results_stage_as_returned: bool,
@@ -577,6 +593,40 @@ impl eframe::App for Cal5700App {
 impl Cal5700App {
     pub fn new(channels: EngineChannels, start_in_sim: bool) -> Self {
         Self::new_for_flavor(AppFlavor::Cal57xx, channels, start_in_sim)
+    }
+
+    pub fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.fullscreen_mode = enabled;
+        self.fullscreen_sync_frames_skip = 3;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+    }
+
+    pub fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let next = !self.fullscreen_mode;
+        self.set_fullscreen(ctx, next);
+    }
+
+    pub fn set_capture_stage(&mut self, stage: cal5700_core::protocol::CaptureStageMode) {
+        self.config.capture_stage = stage;
+        self.results_stage_as_returned =
+            stage == cal5700_core::protocol::CaptureStageMode::AsReturned;
+    }
+
+    pub fn sync_capture_stage_from_view(&mut self, as_returned: bool) {
+        self.results_stage_as_returned = as_returned;
+        self.config.capture_stage = if as_returned {
+            cal5700_core::protocol::CaptureStageMode::AsReturned
+        } else {
+            cal5700_core::protocol::CaptureStageMode::AsFound
+        };
+    }
+
+    pub fn clear_fault_toast_on_new_run(&mut self) {
+        if let Some(ref mut toast) = self.header_toast {
+            if matches!(toast.level, LogLevel::Warn | LogLevel::Error) {
+                toast.dismissed = true;
+            }
+        }
     }
 
     /// Opens the self-contained Integrated In-App Help & Wiring Manual directly inside the native GUI
@@ -833,6 +883,9 @@ impl Cal5700App {
             channels,
             theme_mode: ThemeMode::Dark,
             display_theme: DisplayTheme::ClassicTealVfd,
+            fullscreen_mode: false,
+            start_fullscreen: false,
+            fullscreen_sync_frames_skip: 0,
             ui_zoom: 1.0,
             raw_scientific_readout: false,
             style_dirty: true,
@@ -903,6 +956,10 @@ impl Cal5700App {
             dataset_file_modal_is_save: false,
             dataset_file_path_text: String::new(),
             selected_result_idx: None,
+            selected_result_indices: std::collections::BTreeSet::new(),
+            result_selection_anchor: None,
+            simulated_adjustment_steps: Vec::new(),
+            header_toast: None,
             results_func_filter: "ALL".to_string(),
             results_grade_filter: 0,
             results_stage_as_returned: false,
@@ -1316,6 +1373,7 @@ impl Cal5700App {
         LastSessionSnapshot {
             dark_theme: self.theme_mode == ThemeMode::Dark,
             display_theme: self.display_theme,
+            start_fullscreen: self.start_fullscreen,
             ui_zoom: self.ui_zoom,
             raw_scientific_readout: self.raw_scientific_readout,
             calibrator: self.cal_ep_form.clone(),
@@ -1367,6 +1425,8 @@ impl Cal5700App {
             datron_opt_50_resistance: self.config.datron_opt_50_resistance,
             datron_opt_60_current_10a: self.config.datron_opt_60_current_10a,
             datron_opt_70_wideband: self.config.datron_opt_70_wideband,
+            capture_stage: self.config.capture_stage,
+            global_soak_delay_secs: self.config.global_soak_delay_secs,
         }
     }
 
@@ -1397,6 +1457,7 @@ impl Cal5700App {
         if let Some(ref snap) = store.last_session {
             self.theme_mode = snap.theme_mode();
             self.display_theme = snap.display_theme;
+            self.start_fullscreen = snap.start_fullscreen;
             self.ui_zoom = snap.ui_zoom.clamp(0.75, 2.25);
             self.raw_scientific_readout = snap.raw_scientific_readout;
             self.style_dirty = true;
@@ -1527,6 +1588,11 @@ impl Cal5700App {
             self.config.datron_opt_50_resistance = snap.datron_opt_50_resistance;
             self.config.datron_opt_60_current_10a = snap.datron_opt_60_current_10a;
             self.config.datron_opt_70_wideband = snap.datron_opt_70_wideband;
+            self.config.capture_stage = snap.capture_stage;
+            self.results_stage_as_returned =
+                snap.capture_stage == cal5700_core::protocol::CaptureStageMode::AsReturned;
+            self.config.global_soak_delay_secs =
+                snap.global_soak_delay_secs.map(|v| v.clamp(0.0, 600.0));
             self.sync_config_from_forms();
         }
         self.profiles_store = store;
@@ -2333,6 +2399,8 @@ impl Cal5700App {
         self.suncal_reports.clear();
         self.suncal_running_point = None;
         self.selected_result_idx = None;
+        self.selected_result_indices.clear();
+        self.result_selection_anchor = None;
         self.live_pre_samples.clear();
         self.live_post_samples.clear();
         self.active_point_label.clear();
@@ -2379,6 +2447,8 @@ impl Cal5700App {
             self.completed_results = dataset.results;
             self.suncal_reports.clear();
             self.suncal_running_point = None;
+            self.selected_result_indices.clear();
+            self.result_selection_anchor = None;
         } else {
             self.completed_results.extend(dataset.results);
         }
@@ -2388,6 +2458,9 @@ impl Cal5700App {
         self.run_index_base = self.completed_results.len();
         if !self.completed_results.is_empty() && (!append || self.selected_result_idx.is_none()) {
             self.selected_result_idx = Some(0);
+            self.selected_result_indices.clear();
+            self.selected_result_indices.insert(0);
+            self.result_selection_anchor = Some(0);
         }
         self.confirm_clear_results_armed = false;
         self.shared_web
@@ -2525,6 +2598,14 @@ impl Cal5700App {
     }
 
     pub fn push_log(&mut self, level: LogLevel, msg: String) {
+        if matches!(level, LogLevel::Success | LogLevel::Warn | LogLevel::Error) {
+            self.header_toast = Some(HeaderToast {
+                message: msg.clone(),
+                level,
+                created_at: std::time::Instant::now(),
+                dismissed: false,
+            });
+        }
         if self.activity_log.len() >= 1000 {
             self.activity_log.pop_back();
         }
@@ -2712,11 +2793,7 @@ impl Cal5700App {
                     uut_out * (1.0 + (pre_p + settle_tail + drift + jitter[k]) * 1e-6)
                 })
                 .collect();
-            let post_uut_out = if *fn_c == "OHM" {
-                uut_out * (1.0 + pre_p * 1e-6)
-            } else {
-                *uut_out
-            };
+            let post_uut_out = *uut_out;
             let post_r: Vec<f64> = (0..10)
                 .map(|k| {
                     let settle_tail = if k < 2 { (2 - k) as f64 * 0.30 } else { 0.0 };
@@ -2773,6 +2850,9 @@ impl Cal5700App {
             });
         }
         self.selected_result_idx = Some(2);
+        self.selected_result_indices.clear();
+        self.selected_result_indices.insert(2);
+        self.result_selection_anchor = Some(2);
 
         self.vault_diff = Some(VaultComparison {
             left_label: "Active EEPROM (SN 0000100)".into(),
@@ -4453,12 +4533,33 @@ impl Cal5700App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
 
+        if self.fullscreen_sync_frames_skip > 0 {
+            self.fullscreen_sync_frames_skip -= 1;
+        } else if let Some(os_fs) = ctx.input(|i| i.viewport().fullscreen) {
+            self.fullscreen_mode = os_fs;
+        }
+
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.toggle_fullscreen(ctx);
+        }
+
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.channels.trigger_emergency_standby();
-            self.push_log(
-                LogLevel::Warn,
-                "Operator pressed Esc -> Emergency STANDBY (STBY) triggered".to_string(),
-            );
+            let energized_or_running = self.phase_status.3
+                || self.service_op_progress.is_some()
+                || self.calibrator_state.as_ref().is_some_and(|c| c.operate);
+            if self.fullscreen_mode && !energized_or_running {
+                self.set_fullscreen(ctx, false);
+                self.push_log(LogLevel::Info, "Exited Full Screen mode (Esc)".to_string());
+            } else {
+                self.channels.trigger_emergency_standby();
+                if self.fullscreen_mode {
+                    self.set_fullscreen(ctx, false);
+                }
+                self.push_log(
+                    LogLevel::Warn,
+                    "Operator pressed Esc -> Emergency STANDBY (STBY) triggered".to_string(),
+                );
+            }
         }
 
         self.cal72_pointer_over_plot = false;
@@ -4793,21 +4894,18 @@ impl Cal5700App {
                                 .id_salt("service_and_backups_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    if self.flavor == AppFlavor::Cal57xx {
-                                        self.service_linearity_ws.service.show(
-                                            ui,
-                                            &pal,
-                                            &self.config,
-                                            &self.channels,
-                                            self.calibrator_state.as_ref(),
-                                            &self.completed_results,
-                                            self.phase_status.3
-                                                || self.service_op_progress.is_some(),
-                                        );
-                                        ui.add_space(14.0);
-                                        ui.separator();
-                                        ui.add_space(10.0);
-                                    }
+                                    self.service_linearity_ws.service.show(
+                                        ui,
+                                        &pal,
+                                        &self.config,
+                                        &self.channels,
+                                        self.calibrator_state.as_ref(),
+                                        &self.completed_results,
+                                        self.phase_status.3 || self.service_op_progress.is_some(),
+                                    );
+                                    ui.add_space(14.0);
+                                    ui.separator();
+                                    ui.add_space(10.0);
                                     VaultPanel::show(self, ui, &pal);
                                 });
                         }
@@ -4964,6 +5062,14 @@ impl Cal5700App {
                 level,
                 message,
             } => {
+                if matches!(level, LogLevel::Success | LogLevel::Warn | LogLevel::Error) {
+                    self.header_toast = Some(HeaderToast {
+                        message: message.clone(),
+                        level,
+                        created_at: std::time::Instant::now(),
+                        dismissed: false,
+                    });
+                }
                 if self.activity_log.len() >= 1000 {
                     self.activity_log.pop_back();
                 }
@@ -5012,6 +5118,7 @@ impl Cal5700App {
             } => {
                 if running && !self.phase_status.3 {
                     self.aborted_banner = None;
+                    self.clear_fault_toast_on_new_run();
                 }
                 self.phase_status = (phase, step_title, progress_0_to_1, running);
                 if !running {
@@ -5065,7 +5172,28 @@ impl Cal5700App {
                 }
             }
             EngineEvent::PointCompleted(res) => {
-                self.completed_results.push(res);
+                cal5700_core::protocol::merge_point_result_for_stage(
+                    &mut self.completed_results,
+                    res,
+                    self.config.capture_stage,
+                );
+                for (idx, r) in self.completed_results.iter_mut().enumerate() {
+                    r.index = idx;
+                }
+                self.results_stage_as_returned = self.config.capture_stage
+                    == cal5700_core::protocol::CaptureStageMode::AsReturned;
+                let max_len = self.completed_results.len();
+                self.selected_result_indices.retain(|&i| i < max_len);
+                if let Some(last_idx) = max_len.checked_sub(1) {
+                    if self.selected_result_idx.is_none() {
+                        self.selected_result_indices.insert(last_idx);
+                        self.result_selection_anchor = Some(last_idx);
+                    }
+                }
+                self.shared_web
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .completed_results = self.completed_results.clone();
             }
             EngineEvent::ManualQueryReply { reply, .. } => {
                 self.console_last_reply = Some(reply);
@@ -5144,6 +5272,12 @@ impl Cal5700App {
             } => {
                 self.campaign_paused = false;
                 self.service_op_progress = None;
+                self.header_toast = Some(HeaderToast {
+                    message: format!("ABORTED: {reason}"),
+                    level: LogLevel::Warn,
+                    created_at: std::time::Instant::now(),
+                    dismissed: false,
+                });
                 self.aborted_banner = Some((reason.clone(), auto_bundle_path));
                 self.phase_status.0 = None;
                 self.phase_status.1 = format!("ABORTED due to {reason}");
@@ -6121,11 +6255,21 @@ mod tests {
             corpus.display()
         );
 
-        // 1. Real Fluke 5720A `CAL_RPT? CHECK` and `CAL_RPT? CAL` reports
-        let rpt_check_path =
-            corpus.join("captures/fluke57xx/Fluke5720A_7800202_cal_rpt_check_20261211_060611Z.txt");
-        let rpt_cal_path =
-            corpus.join("captures/fluke57xx/Fluke5720A_7800202_cal_rpt_cal_20261211_061118Z.txt");
+        // 1. Real Fluke 5720A `CAL_RPT? CHECK` and `CAL_RPT? CAL` reports (located by suffix, no serials in source)
+        let fluke_cap_dir = corpus.join("captures/fluke57xx");
+        let find_capture = |needle: &str| -> PathBuf {
+            std::fs::read_dir(&fluke_cap_dir)
+                .expect("read captures/fluke57xx")
+                .filter_map(|e| e.ok().map(|d| d.path()))
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|s| s.contains(needle))
+                })
+                .unwrap_or_else(|| panic!("Missing capture matching `{needle}` in corpus"))
+        };
+        let rpt_check_path = find_capture("_cal_rpt_check_20261211_060611Z.txt");
+        let rpt_cal_path = find_capture("_cal_rpt_cal_20261211_061118Z.txt");
         let raw_check = std::fs::read_to_string(&rpt_check_path).expect("read CAL_RPT? CHECK");
         let raw_cal = std::fs::read_to_string(&rpt_cal_path).expect("read CAL_RPT? CAL");
 
@@ -6430,6 +6574,119 @@ mod tests {
                 );
             }
         }
+
+        // 8. Replay the three 2026-12-12 Datron 4808 hardware debug captures:
+        //    (a) `Pandora-Datron_debug_20261212_013045Z.log`: 100 V ACV (`F1 R7`) forced back to `R6`
+        //        when `S1=` was sent (`V2=R6F1O1G0S1`) -> verify `S0=` keeps `R7` on `SimDatronState` and `Datron4708Driver`!
+        //    (b) `Pandora-Datron_debug_20261212_014234Z.log`: DCV Linearity on `R6` (`10 V`) stuck at `+10 V`
+        //        when `M6.7880000e+00=` overflowed the 7.5-digit `19,999,999` BCD count register ->
+        //        verify `format_datron_m_for_range` formats fixed-point `M6.788000=` (`<= 19,999,999` counts) and updates `V0=`!
+        //    (c) `Pandora-Datron_debug_20261212_022203Z.log`: `F2=` DCI sent on unit without Option 40 / during
+        //        `O0=` relay turnaround -> verify `Datron4708Driver` awaits `standby()` and diagnoses `Option 40` `Error 3`!
+        let log_acv_r7 = std::fs::read_to_string(
+            corpus.join("captures/datron/Pandora-Datron_debug_20261212_013045Z.log"),
+        )
+        .expect("read 013045Z Datron ACV R7 debug log");
+        assert!(
+            log_acv_r7.contains("V2=R6F1O1G0S1") && log_acv_r7.contains("expected R7, got R6"),
+            "013045Z log must document the R7+S1 -> R6 hardware coercion"
+        );
+        let log_lin_bcd = std::fs::read_to_string(
+            corpus.join("captures/datron/Pandora-Datron_debug_20261212_014234Z.log"),
+        )
+        .expect("read 014234Z Datron DCV linearity debug log");
+        assert!(
+            log_lin_bcd.contains("M6.7880000e+00="),
+            "014234Z log must document 8-digit scientific M token overflow on 10V R6"
+        );
+        let m_fixed = cal5700_instruments::datron4708::format_datron_m_for_range(
+            cal5700_instruments::datron4708::DatronFunction::DcVolts,
+            6,
+            6.788,
+        );
+        assert_eq!(
+            m_fixed, "+6.788",
+            "10 V R6 fixed-point mantissa trims trailing zeros without scientific e+00"
+        );
+        let m_sub_lsb = cal5700_instruments::datron4708::format_datron_m_for_range(
+            cal5700_instruments::datron4708::DatronFunction::DcVolts,
+            6,
+            6.7881239,
+        );
+        assert_eq!(
+            m_sub_lsb, "+6.788124",
+            "10 V R6 has 1 µV LSB (6 decimals) -> 6,788,124 BCD counts <= 19,999,999"
+        );
+
+        let log_f2_opt40 = std::fs::read_to_string(
+            corpus.join("captures/datron/Pandora-Datron_debug_20261212_022203Z.log"),
+        )
+        .expect("read 022203Z Datron F2 DCI debug log");
+        assert!(
+            log_f2_opt40.contains("expected DcCurrent, got DcVolts"),
+            "022203Z log must document F2 DCI rejection when Option 40 is absent"
+        );
+
+        let hub = cal5700_transport::TransportHub::new();
+        {
+            let mut sb = hub.sim_bench.lock();
+            sb.datron.is_4808 = true;
+            sb.datron.opt_current_installed = false;
+        }
+        let ep_dat = cal5700_transport::EndpointConfig::Simulated {
+            profile: "datron4808".into(),
+            pad: 16,
+        };
+        let mut sess = hub
+            .open_session_with_timeout(
+                "Datron4808",
+                ep_dat,
+                cal5700_transport::WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: true,
+                },
+                std::time::Duration::from_secs(5),
+            )
+            .expect("open simulated Datron 4808");
+        let mut drv = cal5700_instruments::datron4708::Datron4708Driver::new(&mut *sess);
+        let _ = drv.identify().expect("identify Datron 4808");
+
+        // Verify 100 V ACV (`R7`) programs cleanly with `S0=` and stays on `R7`!
+        let acv_100 = drv
+            .program_and_verify_output(&cal5700_instruments::datron4708::DatronOutputRequest::acv(
+                7, 100.0, 1000.0, false, true,
+            ))
+            .expect("100 V ACV R7 with S0= must stay on R7");
+        assert_eq!(acv_100.status.range_code, 7);
+        assert!(!acv_100.status.remote_sense);
+
+        // Verify DCV Linearity step `6.788 V` on `R6` updates `V0=` to `6.788 V`, never sticking at `10 V`!
+        let _ = drv
+            .program_and_verify_output(&cal5700_instruments::datron4708::DatronOutputRequest::dcv(
+                6, 10.0, true, true,
+            ))
+            .expect("10 V R6 step");
+        let lin_6788 = drv
+            .program_and_verify_output(&cal5700_instruments::datron4708::DatronOutputRequest::dcv(
+                6, 6.788, true, true,
+            ))
+            .expect("6.788 V R6 linearity step");
+        assert!(
+            (lin_6788.readback_value - 6.788).abs() < 1e-5,
+            "V0= readback must update to 6.788 V, got {}",
+            lin_6788.readback_value
+        );
+
+        // Verify missing Option 40 produces an explicit Option 40 diagnostic on `F2=` DCI!
+        let dci_err = drv
+            .program_and_verify_output(&cal5700_instruments::datron4708::DatronOutputRequest::dci(
+                1, 100.0e-6, true,
+            ))
+            .expect_err("F2 DCI without Option 40 must fail with clear diagnostic");
+        let err_txt = dci_err.to_string();
+        assert!(
+            err_txt.contains("Option 40"),
+            "Expected Option 40 diagnostic in error, got: {err_txt}"
+        );
     }
 
     #[test]
@@ -6629,5 +6886,161 @@ mod tests {
             "Clicking on non-button text columns in ResultsPanel must select that test row (got {:?})",
             app.selected_result_idx
         );
+    }
+
+    #[test]
+    fn fullscreen_toggle_escape_exit_and_persistence_work() {
+        let (ch, _rx, _tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, true);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+
+        assert!(!app.fullscreen_mode);
+        assert!(!app.start_fullscreen);
+
+        // 1. F11 enters Full Screen:
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F11,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
+        );
+        assert!(app.fullscreen_mode);
+
+        // 2. Escape while idle exits Full Screen cleanly:
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
+        );
+        assert!(!app.fullscreen_mode);
+
+        // 3. `start_fullscreen` persists across snapshot round-trip:
+        app.start_fullscreen = true;
+        let snap = app.build_snapshot_for_store();
+        assert!(snap.start_fullscreen);
+        let mut store = UserProfilesStore::with_factory_defaults_for_flavor(AppFlavor::Cal57xx);
+        store.last_session = Some(snap);
+        let json = serde_json::to_string(&store).unwrap();
+        let reloaded: UserProfilesStore = serde_json::from_str(&json).unwrap();
+        let (ch2, _, _) = EngineChannels::dummy();
+        let mut app2 = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch2, true);
+        app2.apply_loaded_store(reloaded, true, false);
+        assert!(app2.start_fullscreen);
+    }
+
+    #[test]
+    fn v066_multi_row_copy_toast_hv_gate_and_dry_run_converge() {
+        for flavor in [AppFlavor::Cal57xx, AppFlavor::Datron4708] {
+            let (ch, _rx, tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(flavor, ch, true);
+            app.seed_demo_data();
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+
+            // 1. CaptureStageMode syncs bidirectionally between Calibration Settings & Results
+            app.set_capture_stage(cal5700_core::protocol::CaptureStageMode::AsReturned);
+            assert!(app.results_stage_as_returned);
+            app.sync_capture_stage_from_view(false);
+            assert_eq!(
+                app.config.capture_stage,
+                cal5700_core::protocol::CaptureStageMode::AsFound
+            );
+
+            // 2. Top-center toast popup renders with 0.0 px height shift on central panel
+            app.active_workspace = WorkspaceTab::GraphAndResults;
+            for _ in 0..4 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx),
+                );
+            }
+            let baseline_rect = app.last_central_panel_rect.expect("baseline central rect");
+            let _ = tx.send(EngineEvent::Log {
+                timestamp: Utc::now(),
+                level: LogLevel::Warn,
+                message: "Header toast popup stability test".to_string(),
+            });
+            for _ in 0..4 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx),
+                );
+            }
+            assert!(app.header_toast.is_some(), "Warn log must surface toast");
+            let toast_rect = app.last_central_panel_rect.expect("toast central rect");
+            assert!(
+                (toast_rect.min.y - baseline_rect.min.y).abs() < 0.05
+                    && (toast_rect.max.y - baseline_rect.max.y).abs() < 0.05,
+                "Header toast must never shift central panel rect: {baseline_rect:?} -> {toast_rect:?}"
+            );
+
+            // 3. Simulate Adjustment dry-run renders cleanly in 5. Adjustments while locked
+            assert!(!app.config.adjustments_unlocked);
+            app.simulated_adjustment_steps =
+                cal5700_core::protocol::simulate_adjustment_plan(&app.config);
+            assert!(!app.simulated_adjustment_steps.is_empty());
+            app.active_workspace = WorkspaceTab::Adjustments;
+            for _ in 0..4 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx),
+                );
+            }
+
+            // 4. ConfirmHighVoltage modal renders without drift
+            let _ = tx.send(EngineEvent::GatePending {
+                gate_id: 99,
+                gate: OperatorGate::ConfirmHighVoltage {
+                    max_voltage_v: 1000.0,
+                    function: "DCV".to_string(),
+                },
+                context: cal5700_core::protocol::GateContext {
+                    calibrator: if flavor == AppFlavor::Datron4708 {
+                        cal5700_core::protocol::GateCalibrator::Datron
+                    } else {
+                        cal5700_core::protocol::GateCalibrator::Fluke57xx
+                    },
+                    standby_confirmed: true,
+                    simulated: true,
+                },
+            });
+            for _ in 0..4 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx),
+                );
+            }
+            assert!(app.pending_gate.is_some());
+        }
     }
 }

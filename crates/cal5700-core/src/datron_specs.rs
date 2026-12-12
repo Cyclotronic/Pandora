@@ -140,6 +140,15 @@ pub struct DatronVerificationPoint {
     pub requires_external_standard: bool,
     pub output_request: DatronOutputRequest,
     pub spec: DatronSpecTolerance,
+    /// Suite function code (`"DCV"`, `"OHM"`, `"OHM2W"`, `"ACV"`, `"DCI"`, `"ACI"`, `"WB"`).
+    #[serde(default)]
+    pub suite_code: String,
+    /// Explicit HP 3458A / 5790A range override (e.g. `0.1` for DCV zeroes, next 3458A range up for `1.9x` overrange points).
+    #[serde(default)]
+    pub dmm_range_override: Option<f64>,
+    /// Full-scale reference denominator in SI units for zero-point grading (`Some(fs)` when `nominal_value == 0.0`).
+    #[serde(default)]
+    pub zero_ref_scale: Option<f64>,
 }
 
 /// Single step in the Section 8 range-by-range autocalibration schedule.
@@ -241,6 +250,31 @@ pub fn lookup_datron_spec(
         floor_si,
         total_abs_si,
         total_ppm,
+    })
+}
+
+/// Evaluates the manufacturer zero-offset specification tolerance at `0` on a Datron range
+/// whose full-scale value is `range_fs_si` (`V`, `A`, or `Ω`).
+pub fn lookup_datron_zero_spec(
+    model: DatronModel,
+    interval: DatronSpecInterval,
+    cal_fn: CalFunction,
+    range_fs_si: f64,
+) -> Option<DatronSpecTolerance> {
+    if matches!(
+        cal_fn,
+        CalFunction::Resistance4W | CalFunction::Resistance2W
+    ) {
+        return lookup_datron_spec(model, interval, cal_fn, 0.0, None);
+    }
+    let fs_spec = lookup_datron_spec(model, interval, cal_fn, range_fs_si.abs().max(1e-9), None)?;
+    Some(DatronSpecTolerance {
+        model,
+        interval,
+        gain_ppm: 0.0,
+        floor_si: fs_spec.floor_si,
+        total_abs_si: fs_spec.floor_si,
+        total_ppm: None,
     })
 }
 
@@ -553,64 +587,104 @@ fn wideband_opt70_spec(model: DatronModel, mag_v: f64, freq_hz: f64) -> Option<T
     ))
 }
 
-/// Generates the full ordered Section 7 Verification point table (`RS1`, `RS2`, `RS3`),
-/// including DCV `100 µV..1000 V`, 4W/2W Cardinal Resistance `10 Ω..100 MΩ`,
-/// ACV `1 mV..1000 V` across frequency spots, and strictly ascending current `100 µA -> 1 A` (`-> 10 A`).
-pub fn generate_datron_verification_table(
+/// Generates the full ordered Datron verification point table for `profile` (`ServiceManual` Section 7 Cardinal
+/// vs `Dmm3458AAligned` `0 / 10% / 50% / 100% / 190%` overrange protocol), including per-range `0` zeroes on all
+/// 8 DCV ranges and all 5 DCI ranges, same-range `+ / -` grouping, `OHM` (4W) + `OHM2W` (2W) across all 8 cardinal
+/// resistance ranges, and `1000 V` (`R8`) DCV & ACV.
+#[allow(clippy::type_complexity)]
+pub fn generate_datron_verification_table_for_profile(
     model: DatronModel,
     interval: DatronSpecInterval,
+    profile: crate::manual_specs::VerificationPointProfile,
     options: &[DatronOption],
     res_base: DatronResistanceRangeBase,
-    include_hv_above_100v: bool,
+    allow_extended_5790a: bool,
 ) -> Vec<DatronVerificationPoint> {
+    use crate::manual_specs::VerificationPointProfile;
+
+    let is_aligned = !matches!(profile, VerificationPointProfile::ServiceManual);
     let has_dcv = options.is_empty() || options.contains(&DatronOption::Opt10Dcv);
     let has_acv = options.is_empty() || options.contains(&DatronOption::Opt20Acv);
-    let has_hv = (options.is_empty() || options.contains(&DatronOption::Opt30Hv1000V))
-        && include_hv_above_100v;
+    let has_hv = options.is_empty() || options.contains(&DatronOption::Opt30Hv1000V);
     let has_curr = options.is_empty() || options.contains(&DatronOption::Opt40Current);
     let has_res = options.is_empty() || options.contains(&DatronOption::Opt50Resistance);
     let has_10a =
         model == DatronModel::Datron4808 && options.contains(&DatronOption::Opt60Current10A);
 
-    let mut pts = Vec::with_capacity(64);
+    let mut pts = Vec::with_capacity(if is_aligned { 220 } else { 96 });
 
     // ------------------------------------------------------------------------
-    // Group 1 (`RS1` + `RS2`): DC Voltage (`100 mV .. 1000 V` direct 3458A ranges)
-    // Note: 100 mV (`R4`) is the lowest native DCV range on HP 3458A and standard 4808 bench runs.
+    // Group 1 (`RS1` + `RS2`): DC Voltage (`R1=100 µV .. R8=1000 V`)
+    // Every range groups `0 V` (DMM 0.1 V) + `+ / -` polarities on that same range!
     // ------------------------------------------------------------------------
     if has_dcv {
-        let dcv_ranges: &[(u8, &str, f64, bool)] = &[
-            (1, "100 µV", 100.0e-6, false),
-            (2, "1 mV", 1.0e-3, false),
-            (3, "10 mV", 10.0e-3, false),
-            (4, "100 mV", 100.0e-3, false),
-            (5, "1 V", 1.0, true),
-            (6, "10 V", 10.0, true),
-            (7, "100 V", 100.0, true),
+        let dcv_ranges: &[(u8, &str, f64, bool, f64, f64)] = &[
+            // (range_code, label, fs_v, rem_sense, base_dmm_range, overrange_190_dmm_range)
+            (1, "100 µV", 100.0e-6, false, 0.1, 0.1),
+            (2, "1 mV", 1.0e-3, false, 0.1, 0.1),
+            (3, "10 mV", 10.0e-3, false, 0.1, 0.1),
+            (4, "100 mV", 100.0e-3, false, 0.1, 1.0),
+            (5, "1 V", 1.0, true, 1.0, 10.0),
+            (6, "10 V", 10.0, true, 10.0, 100.0),
+            (7, "100 V", 100.0, true, 100.0, 1000.0),
             // RS2 High Voltage (`1000 V` `R8`): 3458A SENSE HI/LO are rated <= 200 V pk and
             // unplugged in Lead Setup RS2, so Datron MUST use `S0=` 2-wire Local Sense.
-            (8, "1000 V", 1000.0, false),
+            (8, "1000 V", 1000.0, false, 1000.0, 1000.0),
         ];
-        for &(r, label, fs, rem_sense) in dcv_ranges {
+        for &(r, label, fs, base_rem_sense, base_dmm, ov_dmm) in dcv_ranges {
             if r == 8 && !has_hv {
                 continue;
             }
-            let lead = if r == 8 {
-                DatronLeadSetup::Rs2HighVoltage
+            let points_on_range: Vec<(f64, Option<f64>)> = if !is_aligned {
+                vec![
+                    (0.0, Some(0.1)),
+                    (fs, Some(base_dmm)),
+                    (-fs, Some(base_dmm)),
+                ]
+            } else if r == 8 {
+                vec![
+                    (0.0, Some(0.1)),
+                    (100.0, Some(1000.0)),
+                    (-100.0, Some(1000.0)),
+                    (500.0, Some(1000.0)),
+                    (-500.0, Some(1000.0)),
+                    (1000.0, Some(1000.0)),
+                    (-1000.0, Some(1000.0)),
+                ]
             } else {
-                DatronLeadSetup::Rs1KelvinSense
+                vec![
+                    (0.0, Some(0.1)),
+                    (0.1 * fs, Some(base_dmm)),
+                    (-0.1 * fs, Some(base_dmm)),
+                    (0.5 * fs, Some(base_dmm)),
+                    (-0.5 * fs, Some(base_dmm)),
+                    (fs, Some(base_dmm)),
+                    (-fs, Some(base_dmm)),
+                    (1.9 * fs, Some(ov_dmm)),
+                    (-1.9 * fs, Some(ov_dmm)),
+                ]
             };
-            let polarities: &[f64] = if r == 6 { &[0.0, fs, -fs] } else { &[fs, -fs] };
-            for &val in polarities {
-                if let Some(spec) =
+
+            for (val, dmm_ov) in points_on_range {
+                let is_hv_pt = r == 8 || val.abs() > 100.0;
+                let lead = if is_hv_pt {
+                    DatronLeadSetup::Rs2HighVoltage
+                } else {
+                    DatronLeadSetup::Rs1KelvinSense
+                };
+                let rem_sense = base_rem_sense && !is_hv_pt;
+                let spec_opt = if val.abs() <= 1e-15 {
+                    lookup_datron_zero_spec(model, interval, CalFunction::DcVolts, fs)
+                } else {
                     lookup_datron_spec(model, interval, CalFunction::DcVolts, val, None)
-                {
-                    let sign_tag = if val == 0.0 {
-                        "ZERO"
+                };
+                if let Some(spec) = spec_opt {
+                    let sign_tag = if val.abs() <= 1e-15 {
+                        "ZERO".to_string()
                     } else if val > 0.0 {
-                        "POS"
+                        format!("POS_{val}")
                     } else {
-                        "NEG"
+                        format!("NEG_{}", val.abs())
                     };
                     pts.push(DatronVerificationPoint {
                         point_id: format!("DCV_R{r}_{sign_tag}"),
@@ -624,10 +698,13 @@ pub fn generate_datron_verification_table(
                         unit: "V",
                         frequency_hz: None,
                         remote_sense: rem_sense,
-                        requires_hv_unlock: r == 8 || val.abs() > 100.0,
+                        requires_hv_unlock: is_hv_pt,
                         requires_external_standard: false,
                         output_request: DatronOutputRequest::dcv(r, val, rem_sense, true),
                         spec,
+                        suite_code: "DCV".to_string(),
+                        dmm_range_override: dmm_ov,
+                        zero_ref_scale: (val.abs() <= 1e-15).then_some(fs),
                     });
                 }
             }
@@ -635,10 +712,9 @@ pub fn generate_datron_verification_table(
     }
 
     // ------------------------------------------------------------------------
-    // Group 2 (`RS1`): Cardinal Resistance (`10 Ω .. 100 MΩ`)
+    // Group 2A (`RS1`): 4-Wire Cardinal Resistance (`OHM`: `0 Ω` + `10 Ω .. 100 MΩ`)
     // ------------------------------------------------------------------------
     if has_res {
-        // Short-circuit 0 Ω check on 10 Ω range (`A0`)
         let r_10 = res_base.range_code_for_decade_index(0).unwrap_or(2);
         if let Some(spec0) =
             lookup_datron_spec(model, interval, CalFunction::Resistance4W, 0.0, None)
@@ -659,13 +735,14 @@ pub fn generate_datron_verification_table(
                 requires_external_standard: false,
                 output_request: DatronOutputRequest::resistance_cardinal(r_10, true, true, true),
                 spec: spec0,
+                suite_code: "OHM".to_string(),
+                dmm_range_override: Some(10.0),
+                zero_ref_scale: Some(10.0),
             });
         }
 
         for (idx, &(nom_ohm, label)) in DATRON_OHM_DECADES.iter().enumerate() {
             let r_code = res_base.range_code_for_decade_index(idx).unwrap();
-            // Use 4-wire remote sense (`S1`) across 10 Ω..10 MΩ, and 2W (`S0`) on 100 MΩ if desired,
-            // though Datron supports `S1` on all `F4` ranges; `10 Ω..10 MΩ` use `Resistance4W`.
             let rem_sense = idx < 7;
             let cal_fn = if rem_sense {
                 CalFunction::Resistance4W
@@ -691,148 +768,501 @@ pub fn generate_datron_verification_table(
                         r_code, false, rem_sense, true,
                     ),
                     spec,
+                    suite_code: "OHM".to_string(),
+                    dmm_range_override: Some(nom_ohm.max(10.0)),
+                    zero_ref_scale: None,
+                });
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Group 2B (`RS1`): 2-Wire Cardinal Resistance (`OHM2W`: `0 Ω` + `10 Ω .. 100 MΩ`)
+        // --------------------------------------------------------------------
+        if let Some(spec0_2w) =
+            lookup_datron_spec(model, interval, CalFunction::Resistance2W, 0.0, None)
+        {
+            pts.push(DatronVerificationPoint {
+                point_id: "OHM2W_ZERO_2W".to_string(),
+                model,
+                lead_setup: DatronLeadSetup::Rs1KelvinSense,
+                datron_function: DatronFunction::Resistance,
+                cal_function: CalFunction::Resistance2W,
+                range_code: r_10,
+                range_label: format!("0 Ω 2W Short (R{r_10})"),
+                nominal_value: 0.0,
+                unit: "OHM",
+                frequency_hz: None,
+                remote_sense: false,
+                requires_hv_unlock: false,
+                requires_external_standard: false,
+                output_request: DatronOutputRequest::resistance_cardinal(r_10, true, false, true),
+                spec: spec0_2w,
+                suite_code: "OHM2W".to_string(),
+                dmm_range_override: Some(10.0),
+                zero_ref_scale: Some(10.0),
+            });
+        }
+
+        for (idx, &(nom_ohm, label)) in DATRON_OHM_DECADES.iter().enumerate() {
+            let r_code = res_base.range_code_for_decade_index(idx).unwrap();
+            if let Some(spec_2w) =
+                lookup_datron_spec(model, interval, CalFunction::Resistance2W, nom_ohm, None)
+            {
+                pts.push(DatronVerificationPoint {
+                    point_id: format!("OHM2W_R{r_code}_{}", label.replace(' ', "")),
+                    model,
+                    lead_setup: DatronLeadSetup::Rs1KelvinSense,
+                    datron_function: DatronFunction::Resistance,
+                    cal_function: CalFunction::Resistance2W,
+                    range_code: r_code,
+                    range_label: format!("{label} 2W (R{r_code})"),
+                    nominal_value: nom_ohm,
+                    unit: "OHM",
+                    frequency_hz: None,
+                    remote_sense: false,
+                    requires_hv_unlock: false,
+                    requires_external_standard: false,
+                    output_request: DatronOutputRequest::resistance_cardinal(
+                        r_code, false, false, true,
+                    ),
+                    spec: spec_2w,
+                    suite_code: "OHM2W".to_string(),
+                    dmm_range_override: Some(nom_ohm.max(10.0)),
+                    zero_ref_scale: None,
                 });
             }
         }
     }
 
     // ------------------------------------------------------------------------
-    // Group 3 (`RS1` + `RS2`): AC Voltage (`10 mV .. 1000 V` across frequency spots)
+    // Group 3 (`RS1` + `RS2`): AC Voltage (`1 mV / 10 mV .. 1000 V` across frequency spots)
+    // Note: Datron ACV `R7` (100 V) and `R8` (1000 V) ALWAYS use `S0=` (`remote_sense = false`)!
     // ------------------------------------------------------------------------
     if has_acv {
-        let acv_matrix: &[(u8, &str, f64, &[f64])] = &[
-            (3, "10 mV", 10.0e-3, &[40.0, 1_000.0, 50_000.0]),
-            (4, "100 mV", 100.0e-3, &[40.0, 1_000.0, 100_000.0]),
-            (
-                5,
-                "1 V",
-                1.0,
-                &[40.0, 1_000.0, 20_000.0, 100_000.0, 1_000_000.0],
-            ),
-            (
-                6,
-                "10 V",
-                10.0,
-                &[
-                    40.0,
-                    1_000.0,
-                    20_000.0,
-                    50_000.0,
-                    100_000.0,
-                    300_000.0,
-                    1_000_000.0,
-                ],
-            ),
-            (7, "100 V", 100.0, &[40.0, 1_000.0, 20_000.0, 100_000.0]),
-            (8, "1000 V", 700.0, &[40.0, 1_000.0]),
-            (8, "1000 V", 1000.0, &[1_000.0]),
-        ];
-
-        for &(r, label, volts, freqs) in acv_matrix {
-            if r == 8 && !has_hv {
-                continue;
+        if !is_aligned {
+            let acv_matrix: &[(u8, &str, f64, Option<f64>, &[f64])] = &[
+                (3, "10 mV", 10.0e-3, Some(0.01), &[40.0, 1_000.0, 50_000.0]),
+                (
+                    4,
+                    "100 mV",
+                    100.0e-3,
+                    Some(0.1),
+                    &[40.0, 1_000.0, 100_000.0],
+                ),
+                (
+                    5,
+                    "1 V",
+                    1.0,
+                    Some(1.0),
+                    &[40.0, 1_000.0, 20_000.0, 100_000.0, 1_000_000.0],
+                ),
+                (
+                    6,
+                    "10 V",
+                    10.0,
+                    Some(10.0),
+                    &[
+                        40.0,
+                        1_000.0,
+                        20_000.0,
+                        50_000.0,
+                        100_000.0,
+                        300_000.0,
+                        1_000_000.0,
+                    ],
+                ),
+                (
+                    7,
+                    "100 V",
+                    100.0,
+                    Some(100.0),
+                    &[40.0, 1_000.0, 20_000.0, 100_000.0],
+                ),
+                (8, "1000 V", 700.0, Some(1000.0), &[40.0, 1_000.0]),
+                (8, "1000 V", 1000.0, Some(1000.0), &[1_000.0]),
+            ];
+            for &(r, label, volts, dmm_ov, freqs) in acv_matrix {
+                if r == 8 && !has_hv {
+                    continue;
+                }
+                let lead = if r == 8 || volts > 140.0 {
+                    DatronLeadSetup::Rs2HighVoltage
+                } else {
+                    DatronLeadSetup::Rs1KelvinSense
+                };
+                // Only R5 (1 V) and R6 (10 V) use remote sense (`S1=`); R7 (100 V) and R8 (1000 V) MUST use `S0=`!
+                let rem_sense = matches!(r, 5 | 6) && lead != DatronLeadSetup::Rs2HighVoltage;
+                for &f_hz in freqs {
+                    if let Some(spec) =
+                        lookup_datron_spec(model, interval, CalFunction::AcVolts, volts, Some(f_hz))
+                    {
+                        let f_hz_u64 = f_hz as u64;
+                        pts.push(DatronVerificationPoint {
+                            point_id: format!("ACV_R{r}_{volts}V_{f_hz_u64}HZ"),
+                            model,
+                            lead_setup: lead,
+                            datron_function: DatronFunction::AcVolts,
+                            cal_function: CalFunction::AcVolts,
+                            range_code: r,
+                            range_label: label.to_string(),
+                            nominal_value: volts,
+                            unit: "V",
+                            frequency_hz: Some(f_hz),
+                            remote_sense: rem_sense,
+                            requires_hv_unlock: r == 8 || volts > 100.0,
+                            requires_external_standard: volts > 700.0,
+                            output_request: DatronOutputRequest::acv(
+                                r, volts, f_hz, rem_sense, true,
+                            ),
+                            spec,
+                            suite_code: "ACV".to_string(),
+                            dmm_range_override: dmm_ov,
+                            zero_ref_scale: None,
+                        });
+                    }
+                }
             }
-            let lead = if r == 8 || volts > 100.0 {
-                DatronLeadSetup::Rs2HighVoltage
-            } else {
-                DatronLeadSetup::Rs1KelvinSense
-            };
-            let rem_sense = r >= 5 && lead != DatronLeadSetup::Rs2HighVoltage;
-            for &f_hz in freqs {
-                if let Some(spec) =
-                    lookup_datron_spec(model, interval, CalFunction::AcVolts, volts, Some(f_hz))
-                {
-                    let f_hz_u64 = f_hz as u64;
-                    pts.push(DatronVerificationPoint {
-                        point_id: format!("ACV_R{r}_{volts}V_{f_hz_u64}HZ"),
-                        model,
-                        lead_setup: lead,
-                        datron_function: DatronFunction::AcVolts,
-                        cal_function: CalFunction::AcVolts,
-                        range_code: r,
-                        range_label: label.to_string(),
-                        nominal_value: volts,
-                        unit: "V",
-                        frequency_hz: Some(f_hz),
-                        remote_sense: rem_sense,
-                        requires_hv_unlock: r == 8 || volts > 100.0,
-                        requires_external_standard: volts > 700.0,
-                        output_request: DatronOutputRequest::acv(r, volts, f_hz, rem_sense, true),
-                        spec,
-                    });
+        } else {
+            let mut aligned_acv: Vec<(u8, &str, f64, Option<f64>, &[f64])> = Vec::new();
+            if allow_extended_5790a {
+                aligned_acv.push((2, "1 mV", 1.0e-3, Some(0.01), &[40.0, 1_000.0, 20_000.0]));
+                aligned_acv.push((2, "1 mV", 1.9e-3, Some(0.01), &[40.0, 1_000.0, 20_000.0]));
+                aligned_acv.push((3, "10 mV", 1.0e-3, Some(0.01), &[1_000.0]));
+            }
+            aligned_acv.extend_from_slice(&[
+                (3, "10 mV", 5.0e-3, Some(0.01), &[1_000.0]),
+                (
+                    3,
+                    "10 mV",
+                    10.0e-3,
+                    Some(0.01),
+                    &[40.0, 1_000.0, 20_000.0, 50_000.0],
+                ),
+                (3, "10 mV", 19.0e-3, Some(0.1), &[40.0, 1_000.0, 20_000.0]),
+                (4, "100 mV", 10.0e-3, Some(0.1), &[1_000.0]),
+                (4, "100 mV", 50.0e-3, Some(0.1), &[1_000.0]),
+                (
+                    4,
+                    "100 mV",
+                    100.0e-3,
+                    Some(0.1),
+                    &[40.0, 1_000.0, 20_000.0, 100_000.0],
+                ),
+                (
+                    4,
+                    "100 mV",
+                    190.0e-3,
+                    Some(1.0),
+                    &[40.0, 1_000.0, 20_000.0, 100_000.0],
+                ),
+                (5, "1 V", 0.1, Some(1.0), &[1_000.0]),
+                (5, "1 V", 0.5, Some(1.0), &[1_000.0]),
+                (
+                    5,
+                    "1 V",
+                    1.0,
+                    Some(1.0),
+                    &[40.0, 1_000.0, 20_000.0, 100_000.0, 1_000_000.0],
+                ),
+                (
+                    5,
+                    "1 V",
+                    1.9,
+                    Some(10.0),
+                    &[40.0, 1_000.0, 20_000.0, 100_000.0],
+                ),
+                (6, "10 V", 1.0, Some(10.0), &[1_000.0]),
+                (6, "10 V", 5.0, Some(10.0), &[1_000.0]),
+                (
+                    6,
+                    "10 V",
+                    10.0,
+                    Some(10.0),
+                    &[
+                        40.0,
+                        1_000.0,
+                        20_000.0,
+                        50_000.0,
+                        100_000.0,
+                        300_000.0,
+                        1_000_000.0,
+                    ],
+                ),
+                (
+                    6,
+                    "10 V",
+                    19.0,
+                    Some(100.0),
+                    &[40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+                ),
+                (7, "100 V", 10.0, Some(100.0), &[1_000.0]),
+                (7, "100 V", 50.0, Some(100.0), &[1_000.0]),
+                (
+                    7,
+                    "100 V",
+                    100.0,
+                    Some(100.0),
+                    &[40.0, 1_000.0, 20_000.0, 50_000.0, 100_000.0],
+                ),
+                (
+                    7,
+                    "100 V",
+                    190.0,
+                    Some(1000.0),
+                    &[40.0, 1_000.0, 20_000.0, 50_000.0],
+                ),
+                (
+                    8,
+                    "1000 V",
+                    500.0,
+                    Some(1000.0),
+                    &[40.0, 100.0, 1_000.0, 10_000.0, 20_000.0],
+                ),
+                (
+                    8,
+                    "1000 V",
+                    700.0,
+                    Some(1000.0),
+                    &[40.0, 100.0, 1_000.0, 10_000.0, 20_000.0],
+                ),
+                (
+                    8,
+                    "1000 V",
+                    1000.0,
+                    Some(1000.0),
+                    &[40.0, 100.0, 1_000.0, 10_000.0, 20_000.0],
+                ),
+            ]);
+
+            for (r, label, volts, dmm_ov, freqs) in aligned_acv {
+                if r == 8 && !has_hv {
+                    continue;
+                }
+                let lead = if r == 8 || volts > 140.0 {
+                    DatronLeadSetup::Rs2HighVoltage
+                } else {
+                    DatronLeadSetup::Rs1KelvinSense
+                };
+                // R7 (100 V) and R8 (1000 V) MUST use `S0=` (`remote_sense = false`)!
+                let rem_sense = matches!(r, 5 | 6) && lead != DatronLeadSetup::Rs2HighVoltage;
+                for &f_hz in freqs {
+                    if let Some(spec) =
+                        lookup_datron_spec(model, interval, CalFunction::AcVolts, volts, Some(f_hz))
+                    {
+                        let f_hz_u64 = f_hz as u64;
+                        pts.push(DatronVerificationPoint {
+                            point_id: format!("ACV_R{r}_{volts}V_{f_hz_u64}HZ"),
+                            model,
+                            lead_setup: lead,
+                            datron_function: DatronFunction::AcVolts,
+                            cal_function: CalFunction::AcVolts,
+                            range_code: r,
+                            range_label: label.to_string(),
+                            nominal_value: volts,
+                            unit: "V",
+                            frequency_hz: Some(f_hz),
+                            remote_sense: rem_sense,
+                            requires_hv_unlock: r == 8 || volts > 100.0,
+                            requires_external_standard: volts > 700.0 || volts < 5.0e-3,
+                            output_request: DatronOutputRequest::acv(
+                                r, volts, f_hz, rem_sense, true,
+                            ),
+                            spec,
+                            suite_code: "ACV".to_string(),
+                            dmm_range_override: dmm_ov,
+                            zero_ref_scale: None,
+                        });
+                    }
                 }
             }
         }
     }
 
     // ------------------------------------------------------------------------
-    // Group 4 (`RS3`): DC Current & AC Current in STRICT ASCENDING CURRENT ORDER
-    // (`100 µA -> 1 mA -> 10 mA -> 100 mA -> 1 A` [-> `10 A` Opt 60])
+    // Group 4 (`RS3`): DC Current & AC Current in STRICT ASCENDING RANGE ORDER
+    // (`100 µA -> 1 mA -> 10 mA -> 100 mA -> 1 A` [-> `10 A` Opt 60]),
+    // grouping per-range `0 A` zero + `+ / -` polarities on each DCI range!
     // ------------------------------------------------------------------------
     if has_curr {
-        let mut curr_ranges: Vec<(u8, &str, f64)> = vec![
-            (1, "100 µA", 100.0e-6),
-            (2, "1 mA", 1.0e-3),
-            (3, "10 mA", 10.0e-3),
-            (4, "100 mA", 100.0e-3),
-            (5, "1 A", 1.0),
+        let mut curr_ranges: Vec<(u8, &str, f64, f64, f64)> = vec![
+            (1, "100 µA", 100.0e-6, 100.0e-6, 1.0e-3),
+            (2, "1 mA", 1.0e-3, 1.0e-3, 10.0e-3),
+            (3, "10 mA", 10.0e-3, 10.0e-3, 100.0e-3),
+            (4, "100 mA", 100.0e-3, 100.0e-3, 1.0),
+            (5, "1 A", 1.0, 1.0, 1.0),
         ];
         if has_10a {
-            curr_ranges.push((6, "10 A", 10.0));
+            curr_ranges.push((6, "10 A", 10.0, 1.0, 1.0));
         }
 
-        // DCI ascending: 100 µA -> 1 A (-> 10 A)
-        for &(r, label, amps) in &curr_ranges {
-            if let Some(spec) =
-                lookup_datron_spec(model, interval, CalFunction::DcCurrent, amps, None)
-            {
-                pts.push(DatronVerificationPoint {
-                    point_id: format!("DCI_R{r}_POS"),
-                    model,
-                    lead_setup: DatronLeadSetup::Rs3CurrentTerminals,
-                    datron_function: DatronFunction::DcCurrent,
-                    cal_function: CalFunction::DcCurrent,
-                    range_code: r,
-                    range_label: label.to_string(),
-                    nominal_value: amps,
-                    unit: "A",
-                    frequency_hz: None,
-                    remote_sense: false,
-                    requires_hv_unlock: false,
-                    requires_external_standard: amps > 1.05,
-                    output_request: DatronOutputRequest::dci(r, amps, true),
-                    spec,
-                });
+        // DCI ascending range order with per-range `0 A` (DMM 100 nA) + `+ / -` grouping
+        for &(r, label, fs_a, base_dmm, ov_dmm) in &curr_ranges {
+            let dci_pts: Vec<(f64, Option<f64>)> = if !is_aligned {
+                vec![
+                    (0.0, Some(1.0e-7)),
+                    (fs_a, Some(base_dmm)),
+                    (-fs_a, Some(base_dmm)),
+                ]
+            } else if r == 5 {
+                vec![
+                    (0.0, Some(1.0e-7)),
+                    (0.1, Some(1.0)),
+                    (-0.1, Some(1.0)),
+                    (0.5, Some(1.0)),
+                    (-0.5, Some(1.0)),
+                    (1.0, Some(1.0)),
+                    (-1.0, Some(1.0)),
+                    (1.9, None),
+                    (-1.9, None),
+                ]
+            } else if r == 6 {
+                vec![
+                    (0.0, Some(1.0e-7)),
+                    (1.0, Some(1.0)),
+                    (-1.0, Some(1.0)),
+                    (5.0, None),
+                    (-5.0, None),
+                    (10.0, None),
+                    (-10.0, None),
+                ]
+            } else {
+                vec![
+                    (0.0, Some(1.0e-7)),
+                    (0.1 * fs_a, Some(base_dmm)),
+                    (-0.1 * fs_a, Some(base_dmm)),
+                    (0.5 * fs_a, Some(base_dmm)),
+                    (-0.5 * fs_a, Some(base_dmm)),
+                    (fs_a, Some(base_dmm)),
+                    (-fs_a, Some(base_dmm)),
+                    (1.9 * fs_a, Some(ov_dmm)),
+                    (-1.9 * fs_a, Some(ov_dmm)),
+                ]
+            };
+
+            for (amps, dmm_ov) in dci_pts {
+                let spec_opt = if amps.abs() <= 1e-15 {
+                    lookup_datron_zero_spec(model, interval, CalFunction::DcCurrent, fs_a)
+                } else {
+                    lookup_datron_spec(model, interval, CalFunction::DcCurrent, amps, None)
+                };
+                if let Some(spec) = spec_opt {
+                    let sign_tag = if amps.abs() <= 1e-15 {
+                        "ZERO".to_string()
+                    } else if amps > 0.0 {
+                        format!("POS_{amps}")
+                    } else {
+                        format!("NEG_{}", amps.abs())
+                    };
+                    pts.push(DatronVerificationPoint {
+                        point_id: format!("DCI_R{r}_{sign_tag}"),
+                        model,
+                        lead_setup: DatronLeadSetup::Rs3CurrentTerminals,
+                        datron_function: DatronFunction::DcCurrent,
+                        cal_function: CalFunction::DcCurrent,
+                        range_code: r,
+                        range_label: label.to_string(),
+                        nominal_value: amps,
+                        unit: "A",
+                        frequency_hz: None,
+                        remote_sense: false,
+                        requires_hv_unlock: false,
+                        requires_external_standard: amps.abs() > 1.05,
+                        output_request: DatronOutputRequest::dci(r, amps, true),
+                        spec,
+                        suite_code: "DCI".to_string(),
+                        dmm_range_override: dmm_ov,
+                        zero_ref_scale: (amps.abs() <= 1e-15).then_some(fs_a),
+                    });
+                }
             }
         }
 
-        // ACI ascending: 100 µA -> 1 A (-> 10 A) at 1 kHz
-        for &(r, label, amps) in &curr_ranges {
-            let f_hz = 1_000.0;
-            if let Some(spec) =
-                lookup_datron_spec(model, interval, CalFunction::AcCurrent, amps, Some(f_hz))
-            {
-                pts.push(DatronVerificationPoint {
-                    point_id: format!("ACI_R{r}_1KHZ"),
-                    model,
-                    lead_setup: DatronLeadSetup::Rs3CurrentTerminals,
-                    datron_function: DatronFunction::AcCurrent,
-                    cal_function: CalFunction::AcCurrent,
-                    range_code: r,
-                    range_label: label.to_string(),
-                    nominal_value: amps,
-                    unit: "A",
-                    frequency_hz: Some(f_hz),
-                    remote_sense: false,
-                    requires_hv_unlock: false,
-                    requires_external_standard: amps > 1.05,
-                    output_request: DatronOutputRequest::aci(r, amps, f_hz, true),
-                    spec,
-                });
+        // ACI ascending range order (`100 µA -> 1 A` [-> `10 A`])
+        for &(r, label, fs_a, base_dmm, ov_dmm) in &curr_ranges {
+            let aci_spots: Vec<(f64, Option<f64>, &[f64])> = if !is_aligned {
+                vec![(fs_a, Some(base_dmm), &[1_000.0])]
+            } else if r == 5 {
+                vec![
+                    (0.1, Some(1.0), &[1_000.0]),
+                    (0.5, Some(1.0), &[1_000.0]),
+                    (1.0, Some(1.0), &[40.0, 1_000.0, 5_000.0]),
+                    (1.9, None, &[40.0, 1_000.0]),
+                ]
+            } else if r == 6 {
+                vec![
+                    (1.0, Some(1.0), &[1_000.0]),
+                    (5.0, None, &[1_000.0]),
+                    (10.0, None, &[40.0, 1_000.0]),
+                ]
+            } else {
+                vec![
+                    (0.1 * fs_a, Some(base_dmm), &[1_000.0]),
+                    (0.5 * fs_a, Some(base_dmm), &[1_000.0]),
+                    (fs_a, Some(base_dmm), &[40.0, 1_000.0, 5_000.0]),
+                    (1.9 * fs_a, Some(ov_dmm), &[40.0, 1_000.0, 5_000.0]),
+                ]
+            };
+
+            for (amps, dmm_ov, freqs) in aci_spots {
+                for &f_hz in freqs {
+                    if let Some(spec) = lookup_datron_spec(
+                        model,
+                        interval,
+                        CalFunction::AcCurrent,
+                        amps,
+                        Some(f_hz),
+                    ) {
+                        let f_hz_u64 = f_hz as u64;
+                        pts.push(DatronVerificationPoint {
+                            point_id: format!("ACI_R{r}_{amps}A_{f_hz_u64}HZ"),
+                            model,
+                            lead_setup: DatronLeadSetup::Rs3CurrentTerminals,
+                            datron_function: DatronFunction::AcCurrent,
+                            cal_function: CalFunction::AcCurrent,
+                            range_code: r,
+                            range_label: label.to_string(),
+                            nominal_value: amps,
+                            unit: "A",
+                            frequency_hz: Some(f_hz),
+                            remote_sense: false,
+                            requires_hv_unlock: false,
+                            requires_external_standard: amps.abs() > 1.05,
+                            output_request: DatronOutputRequest::aci(r, amps, f_hz, true),
+                            spec,
+                            suite_code: "ACI".to_string(),
+                            dmm_range_override: dmm_ov,
+                            zero_ref_scale: None,
+                        });
+                    }
+                }
             }
         }
     }
 
+    pts
+}
+
+/// Generates the full ordered Section 7 Verification point table (`RS1`, `RS2`, `RS3`),
+/// including DCV `100 µV..1000 V`, 4W/2W Cardinal Resistance `10 Ω..100 MΩ`,
+/// ACV `10 mV..1000 V` across frequency spots, and ascending current `100 µA -> 1 A` (`-> 10 A`).
+pub fn generate_datron_verification_table(
+    model: DatronModel,
+    interval: DatronSpecInterval,
+    options: &[DatronOption],
+    res_base: DatronResistanceRangeBase,
+    include_hv_above_100v: bool,
+) -> Vec<DatronVerificationPoint> {
+    let mut pts = generate_datron_verification_table_for_profile(
+        model,
+        interval,
+        crate::manual_specs::VerificationPointProfile::ServiceManual,
+        options,
+        res_base,
+        include_hv_above_100v,
+    );
+    if !include_hv_above_100v {
+        pts.retain(|p| !p.requires_hv_unlock);
+    }
     pts
 }
 
@@ -1030,7 +1460,7 @@ pub fn generate_datron_autocal_table(
                     negative_polarity: false,
                     true_standard_value: Some(volts),
                     frequency_hz: Some(1_000.0),
-                    remote_sense: r >= 5 && lead != DatronLeadSetup::Rs2HighVoltage,
+                    remote_sense: matches!(r, 5 | 6) && lead != DatronLeadSetup::Rs2HighVoltage,
                 },
             );
         }
@@ -1254,15 +1684,86 @@ mod tests {
             );
         }
 
-        // Verify strictly ascending DCI (`100 µA -> 1 A`) and ACI (`100 µA -> 1 A`) order
-        let dci_amps: Vec<f64> = ver
+        // Verify ascending DCI range order (`R1=100 µA .. R5=1 A`) with per-range `0, +FS, -FS` grouping
+        let dci_pts: Vec<&DatronVerificationPoint> = ver
             .iter()
             .filter(|p| p.cal_function == CalFunction::DcCurrent)
-            .map(|p| p.nominal_value)
             .collect();
-        assert_eq!(dci_amps, vec![100.0e-6, 1.0e-3, 10.0e-3, 100.0e-3, 1.0]);
-        for w in dci_amps.windows(2) {
-            assert!(w[0] < w[1], "DCI must be strictly ascending: {dci_amps:?}");
+        assert_eq!(dci_pts.len(), 15);
+        for (idx, &(rc, fs)) in [
+            (1u8, 100.0e-6),
+            (2, 1.0e-3),
+            (3, 10.0e-3),
+            (4, 100.0e-3),
+            (5, 1.0),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let grp = &dci_pts[idx * 3..idx * 3 + 3];
+            assert!(grp.iter().all(|p| p.range_code == rc));
+            assert!((grp[0].nominal_value).abs() < 1e-15);
+            assert_eq!(grp[0].dmm_range_override, Some(1.0e-7));
+            assert!((grp[1].nominal_value - fs).abs() < 1e-12);
+            assert!((grp[2].nominal_value + fs).abs() < 1e-12);
+        }
+
+        // Verify all 8 DCV ranges (`R1..R8`) include per-range `0 V` zero with `dmm_range_override = Some(0.1)`
+        for rc in 1u8..=8 {
+            let z = ver
+                .iter()
+                .find(|p| {
+                    p.cal_function == CalFunction::DcVolts
+                        && p.range_code == rc
+                        && p.nominal_value.abs() < 1e-15
+                })
+                .unwrap_or_else(|| panic!("Missing 0 V zero on Datron DCV R{rc}"));
+            assert_eq!(z.dmm_range_override, Some(0.1));
+        }
+
+        // Verify ACV R7 (100 V) and R8 (1000 V) ALWAYS enforce S0= local sense (`remote_sense == false`)
+        for pt in ver.iter().filter(|p| {
+            p.cal_function == CalFunction::AcVolts && (p.range_code == 7 || p.range_code == 8)
+        }) {
+            assert!(
+                !pt.remote_sense && !pt.output_request.remote_sense,
+                "Datron ACV R{} point {} must enforce S0= local sense",
+                pt.range_code,
+                pt.point_id
+            );
+        }
+
+        // Verify OHM and OHM2W each have 0 Ω + 8 cardinal decades = 9 points
+        assert_eq!(ver.iter().filter(|p| p.suite_code == "OHM").count(), 9);
+        assert_eq!(ver.iter().filter(|p| p.suite_code == "OHM2W").count(), 9);
+
+        // Verify Dmm3458AAligned 1.9x overrange DMM range selection
+        let aligned = generate_datron_verification_table_for_profile(
+            DatronModel::Datron4808,
+            DatronSpecInterval::Year1,
+            crate::manual_specs::VerificationPointProfile::Dmm3458AAligned,
+            &opts,
+            DatronResistanceRangeBase::R2ToR9,
+            true,
+        );
+        for &(rc, val, expected_dmm) in &[
+            (1u8, 190.0e-6, 0.1),
+            (2, 1.9e-3, 0.1),
+            (3, 19.0e-3, 0.1),
+            (4, 190.0e-3, 1.0),
+            (5, 1.9, 10.0),
+            (6, 19.0, 100.0),
+            (7, 190.0, 1000.0),
+        ] {
+            let p = aligned
+                .iter()
+                .find(|p| {
+                    p.suite_code == "DCV"
+                        && p.range_code == rc
+                        && (p.nominal_value - val).abs() < 1e-12
+                })
+                .unwrap_or_else(|| panic!("Missing Datron aligned 1.9x DCV R{rc} ({val} V)"));
+            assert_eq!(p.dmm_range_override, Some(expected_dmm));
         }
 
         let aci_amps: Vec<f64> = ver

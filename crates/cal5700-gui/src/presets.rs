@@ -7,9 +7,9 @@ use crate::theme::{DisplayTheme, ThemeMode};
 use crate::AppFlavor;
 use cal5700_core::manual_specs::{CalInterval, Meter3458ARefTier};
 use cal5700_core::{
-    protocol::Meter5790AInputChoice, Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig,
-    CalibratorFamily, EnvSensorConfig, ExtendedStandardsConfig, InstrumentUserTags, OperationMode,
-    WebSecurityConfig,
+    protocol::{CaptureStageMode, Meter5790AInputChoice},
+    Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig, CalibratorFamily, EnvSensorConfig,
+    ExtendedStandardsConfig, InstrumentUserTags, OperationMode, WebSecurityConfig,
 };
 use cal5700_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,8 @@ pub struct LastSessionSnapshot {
     pub dark_theme: bool,
     #[serde(default)]
     pub display_theme: DisplayTheme,
+    #[serde(default)]
+    pub start_fullscreen: bool,
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f32,
     #[serde(default)]
@@ -186,6 +188,10 @@ pub struct LastSessionSnapshot {
     pub datron_opt_60_current_10a: bool,
     #[serde(default)]
     pub datron_opt_70_wideband: bool,
+    #[serde(default)]
+    pub capture_stage: CaptureStageMode,
+    #[serde(default)]
+    pub global_soak_delay_secs: Option<f64>,
 }
 
 fn default_datron_installed_opt() -> bool {

@@ -471,6 +471,9 @@ fn print_help(flavor: AppFlavor) {
     println!("  {} [OPTIONS]", flavor.bin_name());
     println!();
     println!("OPTIONS:");
+    println!(
+        "  --fullscreen               Launch desktop window in Full Screen mode (tap 'Exit Full Screen' or press Esc / F11 to exit)"
+    );
     println!("  --sim                      Start with simulated instruments");
     println!(
         "  --fresh-session            Archive prior session logs and start a clean Day-0 session"
@@ -591,6 +594,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
         .try_init();
 
     let mut is_smoke = false;
+    let mut cli_fullscreen = false;
     let mut is_mcp = false;
     let mut mcp_attach_url: Option<String> = None;
     let mut cli_mcp_pin: Option<String> = None;
@@ -630,6 +634,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 return Ok(());
             }
             "--smoke" => is_smoke = true,
+            "--fullscreen" => cli_fullscreen = true,
             "--mcp" => is_mcp = true,
             "--attach" => {
                 is_mcp = true;
@@ -878,12 +883,21 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
         cal5700_core::spawn_engine()
     };
 
+    let saved_start_fullscreen = screenshot_dir.is_none()
+        && store_path.exists()
+        && presets::UserProfilesStore::load_for_flavor(&store_path, flavor)
+            .last_session
+            .as_ref()
+            .is_some_and(|s| s.start_fullscreen);
+    let initial_fullscreen = screenshot_dir.is_none() && (cli_fullscreen || saved_start_fullscreen);
+
     let win_title = flavor.window_title();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(win_title)
             .with_inner_size(capture_size)
-            .with_min_inner_size([1240.0, 760.0]),
+            .with_min_inner_size([960.0, 600.0])
+            .with_fullscreen(initial_fullscreen),
         // A capture run must neither read nor overwrite the user's saved window state.
         persistence_path: screenshot_dir.as_ref().map(|d| d.join("capture-state.ron")),
         persist_window: screenshot_dir.is_none(),
@@ -910,6 +924,10 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 });
             } else {
                 app.enable_local_persistence(store_path, start_in_sim, !cli_fresh_session);
+                if initial_fullscreen {
+                    app.fullscreen_mode = true;
+                    app.fullscreen_sync_frames_skip = 3;
+                }
                 if cli_fresh_session {
                     app.execute_start_fresh_session(false);
                 }

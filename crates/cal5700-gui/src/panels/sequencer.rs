@@ -16,7 +16,10 @@ use cal5700_core::{
     default_editable_points_for_profile,
     manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile},
     protocol::{
-        CalibratorFamily, CurrentPostChoice, EditableTestPoint, Meter5790AInputChoice, SampleStage,
+        default_editable_points_for_5790a_ac, default_editable_points_for_datron_profile,
+        default_soak_delay_secs_for_point, simulate_adjustment_plan, CalibratorFamily,
+        CaptureStageMode, CurrentPostChoice, EditableTestPoint, Meter5790AInputChoice,
+        PointDetectorChoice, SampleStage, SimulatedAdjustmentStep,
     },
     CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate,
 };
@@ -300,6 +303,57 @@ impl SequencerPanel {
         }
     }
 
+    /// Segmented `Capture Stage: [ As-Found ] [ As-Returned ]` selector synced across
+    /// `2. Calibration Settings`, `3. Test Point Protocol`, and `4. Results & Plots`.
+    fn show_capture_stage_switch(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Capture Stage:")
+                    .size(13.2)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            for stage in CaptureStageMode::ALL {
+                let active = app.config.capture_stage == stage;
+                let active_col = match stage {
+                    CaptureStageMode::AsFound => pal.pass,
+                    CaptureStageMode::AsReturned => pal.good,
+                };
+                let (fg, bg, stroke) = if active {
+                    (
+                        Color32::WHITE,
+                        active_col,
+                        Stroke::new(1.4_f32, active_col),
+                    )
+                } else {
+                    (
+                        pal.text_secondary,
+                        pal.card_alt_bg,
+                        Stroke::new(1.0_f32, pal.border),
+                    )
+                };
+                let btn = egui::Button::new(RichText::new(stage.label()).size(12.8).strong().color(fg))
+                    .fill(bg)
+                    .stroke(stroke)
+                    .min_size(egui::vec2(106.0, 28.0));
+                if ui
+                    .add(btn)
+                    .on_hover_text(match stage {
+                        CaptureStageMode::AsFound => {
+                            "Record captured calibration points as As-Found (initial verification prior to any adjustment)"
+                        }
+                        CaptureStageMode::AsReturned => {
+                            "Record captured calibration points as As-Returned (post-adjustment verification merged onto matching points)"
+                        }
+                    })
+                    .clicked()
+                {
+                    app.set_capture_stage(stage);
+                }
+            }
+        });
+    }
+
     /// Shared 40 px Run Control Bar used across `2. Calibration Settings`, `3. Test Point Protocol`, and `5. Adjustments`.
     /// Preserves existing `completed_results` on re-run (`#28`) and renders full-height `40 px` Pause/Resume (`#13`, `#14`).
     fn show_run_control_card(
@@ -314,9 +368,34 @@ impl SequencerPanel {
             ui.set_width(ui.available_width());
             let is_running = app.phase_status.3;
 
+            if !for_adjustments && compact_protocol_bar {
+                ui.horizontal_wrapped(|ui| {
+                    Self::show_capture_stage_switch(app, ui, pal);
+                    ui.separator();
+                    let hv_col = if app.config.allow_hv_above_100v {
+                        pal.hv_danger
+                    } else {
+                        pal.text_secondary
+                    };
+                    ui.checkbox(
+                        &mut app.config.allow_hv_above_100v,
+                        RichText::new("Unlock High Voltage (> 100 V / 1 kV)")
+                            .strong()
+                            .color(hv_col),
+                    )
+                    .on_hover_text(
+                        "Synced with 2. Calibration Settings: enables > 100 V / 1 kV DCV & ACV calibration points without skipping or gating.",
+                    );
+                });
+                ui.add_space(6.0);
+            }
+
             ui.horizontal_wrapped(|ui| {
                 let start_lbl = if compact_protocol_bar {
-                    "Start Calibration"
+                    match app.config.capture_stage {
+                        CaptureStageMode::AsFound => "Start Calibration (As-Found)",
+                        CaptureStageMode::AsReturned => "Start Calibration (As-Returned)",
+                    }
                 } else {
                     match (app.config.operation_mode, is_datron) {
                         (OperationMode::BasicCalibration, _) => "Start Basic Calibration",
@@ -370,6 +449,7 @@ impl SequencerPanel {
                             "Select at least one procedure phase before starting.".to_string(),
                         );
                     } else {
+                        app.clear_fault_toast_on_new_run();
                         app.aborted_banner = None;
                         app.campaign_paused = false;
                         app.channels.set_paused(false);
@@ -644,18 +724,27 @@ impl SequencerPanel {
         }
     }
 
-    /// Snaps a positive Y-axis half-span (ppm) upward to a clean `1 - 1.5 - 2 - 3 - 5 - 7.5 - 10`
+    /// Snaps a positive Y-axis half-span upward to a clean `1 - 1.5 - 2 - 3 - 5 - 7.5 - 10`
     /// decade step so live streaming plots never jitter or oscillate between frames.
     pub(crate) fn quantize_live_y_half_span(raw_half: f64) -> f64 {
-        let v = if raw_half.is_finite() {
-            raw_half.abs().max(0.5)
+        Self::quantize_live_y_half_span_min(raw_half, 0.5)
+    }
+
+    pub(crate) fn quantize_live_y_half_span_min(raw_half: f64, min_half: f64) -> f64 {
+        let floor_v = if min_half.is_finite() && min_half > 0.0 {
+            min_half
         } else {
-            1.0
+            1e-6
+        };
+        let v = if raw_half.is_finite() {
+            raw_half.abs().max(floor_v)
+        } else {
+            1.0_f64.max(floor_v)
         };
         let exp10 = 10.0_f64.powf(v.log10().floor());
         for m in [1.0, 1.5, 2.0, 3.0, 5.0, 7.5, 10.0] {
             let cand = m * exp10;
-            if cand >= v - 1e-9 {
+            if cand >= v - 1e-12 {
                 return cand;
             }
         }
@@ -670,6 +759,115 @@ impl SequencerPanel {
         ui.add_space(10.0);
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
+
+            let first_sample = app
+                .live_pre_samples
+                .first()
+                .or_else(|| app.live_post_samples.first());
+            let label_trim = app.active_point_label.trim();
+            let settling_zero_hint = first_sample.is_none()
+                && (label_trim.starts_with("0 ")
+                    || label_trim.starts_with("0.0 ")
+                    || label_trim.starts_with("+0 ")
+                    || label_trim.starts_with("-0 "));
+
+            let zero_meta_opt = if let Some(s0) = first_sample {
+                if s0.nominal.abs() <= 1e-15 {
+                    let max_mag = app
+                        .live_pre_samples
+                        .iter()
+                        .chain(app.live_post_samples.iter())
+                        .map(|s| s.raw_reading.abs())
+                        .fold(0.0_f64, f64::max);
+                    Some(crate::panels::plots::zero_point_si_meta(
+                        &s0.function,
+                        &s0.point_label,
+                        "",
+                        s0.spec_ppm,
+                        None,
+                        max_mag,
+                    ))
+                } else {
+                    None
+                }
+            } else if settling_zero_hint {
+                let fn_guess = if label_trim.contains('Ω') || label_trim.to_ascii_uppercase().contains("OHM") {
+                    "OHM"
+                } else if label_trim.contains(" A") || label_trim.contains("µA") || label_trim.contains("mA") {
+                    "DCI"
+                } else {
+                    "DCV"
+                };
+                Some(crate::panels::plots::zero_point_si_meta(
+                    fn_guess,
+                    label_trim,
+                    "",
+                    0.0,
+                    None,
+                    0.0,
+                ))
+            } else {
+                None
+            };
+
+            let is_zero = zero_meta_opt.is_some();
+            let (_zero_fs_si, spec_abs_si, z_scale, z_unit, z_dec) = zero_meta_opt
+                .unwrap_or((1.0, 3.5e-6, 1.0, "µV".to_string(), 3));
+
+            let cfg_expected = app
+                .config
+                .readings_per_point
+                .saturating_add(app.config.discard_first_readings)
+                .max(4);
+            let mut target_n = cfg_expected;
+            let mut spec_ppm = 0.0_f64;
+            let mut max_abs_y = 0.0_f64;
+            let mut kept_sum_y = 0.0_f64;
+            let mut kept_cnt = 0usize;
+            for s in app
+                .live_pre_samples
+                .iter()
+                .chain(app.live_post_samples.iter())
+            {
+                target_n = target_n.max(s.target_samples).max(s.sample_index + 1);
+                if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
+                    spec_ppm = spec_ppm.max(s.spec_ppm);
+                }
+                let y_val = if is_zero {
+                    s.raw_reading / z_scale
+                } else {
+                    s.error_ppm
+                };
+                if y_val.is_finite() {
+                    max_abs_y = max_abs_y.max(y_val.abs());
+                    if s.stage != SampleStage::Settling {
+                        kept_sum_y += y_val;
+                        kept_cnt += 1;
+                    }
+                }
+            }
+
+            let spec_y = if is_zero {
+                (spec_abs_si / z_scale).max(1e-9)
+            } else {
+                spec_ppm
+            };
+            let live_stat_str = if kept_cnt > 0 {
+                let mean_y = kept_sum_y / (kept_cnt as f64);
+                if is_zero {
+                    format!(
+                        "Zero Offset in {z_unit} • Mean: {mean_y:+.z_dec$} {z_unit} • ±Spec: ±{spec_y:.z_dec$} {z_unit}"
+                    )
+                } else if spec_y > 0.0 {
+                    format!("Deviation in ppm • Mean: {mean_y:+.2} ppm • ±Spec: ±{spec_y:.2} ppm")
+                } else {
+                    format!("Deviation in ppm • Mean: {mean_y:+.2} ppm")
+                }
+            } else if is_zero {
+                format!("Zero Offset in {z_unit} • ±Spec: ±{spec_y:.z_dec$} {z_unit}")
+            } else {
+                "Deviation in ppm".to_string()
+            };
 
             // Strictly single-line header so wrapping never shifts the plot vertically during a run.
             ui.allocate_ui_with_layout(
@@ -688,7 +886,7 @@ impl SequencerPanel {
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!(
-                                "Live Sample Readings — {pt_title} (Deviation in ppm)"
+                                "Live Sample Readings — {pt_title} ({live_stat_str})"
                             ))
                             .size(13.5)
                             .strong()
@@ -714,59 +912,50 @@ impl SequencerPanel {
                 },
             );
 
-            let cfg_expected = app
-                .config
-                .readings_per_point
-                .saturating_add(app.config.discard_first_readings)
-                .max(4);
-            let mut target_n = cfg_expected;
-            let mut spec_ppm = 0.0_f64;
-            let mut max_abs_ppm = 0.0_f64;
-            for s in app
-                .live_pre_samples
-                .iter()
-                .chain(app.live_post_samples.iter())
-            {
-                target_n = target_n.max(s.target_samples).max(s.sample_index + 1);
-                if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
-                    spec_ppm = spec_ppm.max(s.spec_ppm);
-                }
-                if s.error_ppm.is_finite() {
-                    max_abs_ppm = max_abs_ppm.max(s.error_ppm.abs());
-                }
-            }
-
-            let base_half = if spec_ppm > 0.0 {
-                (spec_ppm * 1.30).max(0.5)
+            let needed_half = if is_zero {
+                let base_half = (spec_y * 1.30).max(1e-6);
+                Self::quantize_live_y_half_span_min(base_half.max(max_abs_y * 1.20), 1e-6)
             } else {
-                1.0
+                let base_half = if spec_y > 0.0 {
+                    (spec_y * 1.30).max(0.5)
+                } else {
+                    1.0
+                };
+                Self::quantize_live_y_half_span(base_half.max(max_abs_y * 1.20))
             };
-            let needed_half = Self::quantize_live_y_half_span(base_half.max(max_abs_ppm * 1.20));
 
             // Ratchet Y half-span per active point so Y never shrinks or bounces mid-burst.
             let ratchet_id = egui::Id::new("seq_inline_live_y_ratchet");
+            let ratchet_key = format!("{}|{}", app.active_point_label, is_zero);
             let y_half = ui.ctx().data_mut(|d| {
                 let prev = d.get_temp::<(String, usize, f64)>(ratchet_id);
                 let cur_count = app.live_pre_samples.len() + app.live_post_samples.len();
                 let next_half = match prev {
                     Some((ref prev_lbl, prev_cnt, prev_h))
-                        if prev_lbl == &app.active_point_label && cur_count >= prev_cnt =>
+                        if prev_lbl == &ratchet_key && cur_count >= prev_cnt =>
                     {
                         prev_h.max(needed_half)
                     }
                     _ => needed_half,
                 };
-                d.insert_temp(
-                    ratchet_id,
-                    (app.active_point_label.clone(), cur_count, next_half),
-                );
+                d.insert_temp(ratchet_id, (ratchet_key, cur_count, next_half));
                 next_half
             });
 
             let x_max = (target_n as f64) + 0.5;
-            let spec_tick = (spec_ppm > 0.0).then_some(spec_ppm);
+            let spec_tick = (spec_y > 0.0).then_some(spec_y);
+            let y_axis_unit = if is_zero {
+                z_unit.clone()
+            } else {
+                "ppm".to_string()
+            };
+            let hover_unit = y_axis_unit.clone();
+            let hover_spec = spec_y;
+            let hover_dec = if is_zero { z_dec } else { 2 };
 
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                let base_fmt = crate::panels::plots::spec_aware_y_axis_formatter(spec_tick);
+                let tick_unit = z_unit.clone();
                 Plot::new("seq_inline_live_plot")
                     .height(145.0)
                     .legend(Legend::default())
@@ -776,9 +965,37 @@ impl SequencerPanel {
                     .allow_drag(false)
                     .allow_boxed_zoom(false)
                     .show_grid([false, false])
-                    .y_axis_min_width(48.0)
+                    .y_axis_min_width(if is_zero { 66.0 } else { 48.0 })
+                    .y_axis_label(y_axis_unit)
                     .y_grid_spacer(crate::panels::plots::spec_aware_y_grid_spacer(spec_tick))
-                    .y_axis_formatter(crate::panels::plots::spec_aware_y_axis_formatter(spec_tick))
+                    .y_axis_formatter(move |mark, range| {
+                        let s = base_fmt(mark, range);
+                        if is_zero {
+                            format!("{s} {tick_unit}")
+                        } else {
+                            s
+                        }
+                    })
+                    .label_formatter(move |name, pt| {
+                        let idx = pt.x.round().max(1.0) as usize;
+                        let val = pt.y;
+                        let prefix = if name.is_empty() {
+                            format!("Sample #{idx}")
+                        } else {
+                            format!("{name} • Sample #{idx}")
+                        };
+                        if is_zero {
+                            format!(
+                                "{prefix}\nZero Reading: {val:+.hover_dec$} {hover_unit} (±Spec: ±{hover_spec:.hover_dec$} {hover_unit})"
+                            )
+                        } else if hover_spec > 0.0 {
+                            format!(
+                                "{prefix}\nDeviation: {val:+.2} ppm (±Spec: ±{hover_spec:.2} ppm)"
+                            )
+                        } else {
+                            format!("{prefix}\nDeviation: {val:+.2} ppm")
+                        }
+                    })
                     .show(ui, |plot_ui| {
                         plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(
                             [0.5, -y_half],
@@ -790,18 +1007,26 @@ impl SequencerPanel {
                                 .style(LineStyle::Dotted { spacing: 4.0 })
                                 .color(pal.border_strong),
                         );
-                        if spec_ppm > 0.0 {
+                        if spec_y > 0.0 {
+                            let (pos_lbl, neg_lbl) = if is_zero {
+                                (
+                                    format!("+UUT Spec (+{spec_y:.z_dec$} {z_unit})"),
+                                    format!("-UUT Spec (-{spec_y:.z_dec$} {z_unit})"),
+                                )
+                            } else {
+                                ("+UUT Spec".to_string(), "-UUT Spec".to_string())
+                            };
                             plot_ui.hline(
-                                HLine::new(spec_ppm)
+                                HLine::new(spec_y)
                                     .style(LineStyle::Dashed { length: 6.0 })
                                     .color(pal.bad)
-                                    .name("+UUT Spec"),
+                                    .name(pos_lbl),
                             );
                             plot_ui.hline(
-                                HLine::new(-spec_ppm)
+                                HLine::new(-spec_y)
                                     .style(LineStyle::Dashed { length: 6.0 })
                                     .color(pal.bad)
-                                    .name("-UUT Spec"),
+                                    .name(neg_lbl),
                             );
                         }
                         if !app.live_pre_samples.is_empty() {
@@ -809,13 +1034,27 @@ impl SequencerPanel {
                                 .live_pre_samples
                                 .iter()
                                 .filter(|s| s.stage == SampleStage::Settling)
-                                .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
+                                .map(|s| {
+                                    let y = if is_zero {
+                                        s.raw_reading / z_scale
+                                    } else {
+                                        s.error_ppm
+                                    };
+                                    [(s.sample_index + 1) as f64, y]
+                                })
                                 .collect();
                             let pre_pts: Vec<[f64; 2]> = app
                                 .live_pre_samples
                                 .iter()
                                 .filter(|s| s.stage != SampleStage::Settling)
-                                .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
+                                .map(|s| {
+                                    let y = if is_zero {
+                                        s.raw_reading / z_scale
+                                    } else {
+                                        s.error_ppm
+                                    };
+                                    [(s.sample_index + 1) as f64, y]
+                                })
                                 .collect();
                             if !rej_pts.is_empty() {
                                 plot_ui.line(
@@ -829,9 +1068,14 @@ impl SequencerPanel {
                                 );
                             }
                             if !pre_pts.is_empty() {
+                                let pre_name = if is_zero {
+                                    format!("As-Found ({z_unit})")
+                                } else {
+                                    "As-Found (ppm)".to_string()
+                                };
                                 plot_ui.line(
                                     Line::new(pre_pts.clone())
-                                        .name("As-Found (ppm)")
+                                        .name(pre_name)
                                         .color(pal.pass),
                                 );
                                 plot_ui
@@ -842,11 +1086,23 @@ impl SequencerPanel {
                             let post_pts: Vec<[f64; 2]> = app
                                 .live_post_samples
                                 .iter()
-                                .map(|s| [(s.sample_index + 1) as f64, s.error_ppm])
+                                .map(|s| {
+                                    let y = if is_zero {
+                                        s.raw_reading / z_scale
+                                    } else {
+                                        s.error_ppm
+                                    };
+                                    [(s.sample_index + 1) as f64, y]
+                                })
                                 .collect();
+                            let post_name = if is_zero {
+                                format!("As-Returned ({z_unit})")
+                            } else {
+                                "As-Returned (ppm)".to_string()
+                            };
                             plot_ui.line(
                                 Line::new(post_pts.clone())
-                                    .name("As-Left (ppm)")
+                                    .name(post_name)
                                     .color(pal.good),
                             );
                             plot_ui.points(Points::new(post_pts).radius(4.0_f32).color(pal.good));
@@ -915,6 +1171,19 @@ impl SequencerPanel {
                             .size(12.5)
                             .color(pal.text_secondary),
                     );
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        Self::show_capture_stage_switch(app, ui, pal);
+                        ui.label(
+                            RichText::new(
+                                "Explicitly selects whether captured calibration points record into As-Found or merge into As-Returned.",
+                            )
+                            .size(12.2)
+                            .color(pal.text_muted),
+                        );
+                    });
                 });
 
                 ui.add_space(10.0);
@@ -1142,6 +1411,30 @@ impl SequencerPanel {
                         if c_aci.changed() && app.config.use_5790a_for_aci {
                             app.fn_aci = true;
                             app.meter_5790a_enabled = true;
+                        }
+                        if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "↳ 5790A AC Standard active: granular wide-band ACV/ACI frequency points can be customized in '3. Test Point Protocol'.",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.accent_fg()),
+                                );
+                                if ui
+                                    .small_button("Load 5790A Granular ACV/ACI -> Custom")
+                                    .clicked()
+                                {
+                                    app.config.custom_points = default_editable_points_for_5790a_ac(
+                                        is_datron,
+                                        app.config.calibrator_family,
+                                    );
+                                    app.config.point_profile =
+                                        VerificationPointProfile::CustomTable;
+                                    app.active_workspace = WorkspaceTab::TestPointProtocol;
+                                }
+                            });
                         }
 
                         ui.add_space(6.0);
@@ -1413,6 +1706,32 @@ impl SequencerPanel {
                                         .size(12.0)
                                         .color(pal.text_muted),
                                     );
+                                });
+                                ui.end_row();
+
+                                ui.label("Soak / Settling Delay:");
+                                ui.horizontal_wrapped(|ui| {
+                                    let mut ovr_soak = app.config.global_soak_delay_secs.is_some();
+                                    if ui.checkbox(&mut ovr_soak, "Override Soak Delay").changed() {
+                                        app.config.global_soak_delay_secs =
+                                            if ovr_soak { Some(5.0) } else { None };
+                                    }
+                                    if let Some(ref mut soak_s) = app.config.global_soak_delay_secs
+                                    {
+                                        ui.add(
+                                            egui::DragValue::new(soak_s)
+                                                .speed(0.5)
+                                                .range(0.0..=600.0)
+                                                .fixed_decimals(1)
+                                                .suffix(" s"),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Default per-range (4–25 s)")
+                                                .size(12.0)
+                                                .color(pal.text_muted),
+                                        );
+                                    }
                                 });
                                 ui.end_row();
 
@@ -1714,6 +2033,37 @@ impl SequencerPanel {
         }
         let is_datron =
             app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
+        let d_model = match app.config.calibrator_family {
+            CalibratorFamily::Datron4708 => {
+                cal5700_instruments::datron4708::DatronModel::Datron4708
+            }
+            _ => cal5700_instruments::datron4708::DatronModel::Datron4808,
+        };
+        let d_intv = match app.config.ref_spec_interval {
+            CalInterval::Hours24 => cal5700_core::datron_specs::DatronSpecInterval::Hours24,
+            CalInterval::Days90 => cal5700_core::datron_specs::DatronSpecInterval::Days90,
+            CalInterval::Year1 | CalInterval::Years2 => {
+                cal5700_core::datron_specs::DatronSpecInterval::Year1
+            }
+        };
+        let allow_ext_5790a = app.config.operation_mode == OperationMode::ExtendedCalibration
+            || app.config.use_5790a_for_acv
+            || app.config.use_5790a_for_aci;
+
+        let builtin_preview = if app.config.point_profile != VerificationPointProfile::CustomTable {
+            Some(if is_datron {
+                default_editable_points_for_datron_profile(
+                    d_model,
+                    d_intv,
+                    app.config.point_profile,
+                    allow_ext_5790a,
+                )
+            } else {
+                default_editable_points_for_profile(app.config.point_profile)
+            })
+        } else {
+            None
+        };
 
         egui::ScrollArea::vertical()
             .id_salt("test_point_protocol_scroll")
@@ -1721,17 +2071,27 @@ impl SequencerPanel {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Test Point Protocol").size(28.0).strong());
-                    let en_cnt = app.config.custom_points.iter().filter(|p| p.enabled).count();
+                    let (en_cnt, tot_cnt) = if let Some(ref pv) = builtin_preview {
+                        (pv.iter().filter(|p| p.enabled).count(), pv.len())
+                    } else {
+                        (
+                            app.config.custom_points.iter().filter(|p| p.enabled).count(),
+                            app.config.custom_points.len(),
+                        )
+                    };
                     draw_pill(
                         ui,
-                        &format!("{en_cnt} / {} enabled", app.config.custom_points.len()),
+                        &format!(
+                            "{en_cnt} / {tot_cnt} pts • {}",
+                            app.config.point_profile.label_for_family(is_datron)
+                        ),
                         pal.accent_fg(),
                         pal.accent_soft_bg,
                     );
                 });
                 ui.label(
                     RichText::new(
-                        "Select a factory test point profile or customize individual setpoints, frequencies, reference uncertainties, and sample counts.",
+                        "Select a factory test point profile or customize individual setpoints, detectors, NPLC integration, soak delays, and sample counts.",
                     )
                     .color(pal.text_secondary),
                 );
@@ -1744,20 +2104,6 @@ impl SequencerPanel {
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
-                    let d_model = match app.config.calibrator_family {
-                        CalibratorFamily::Datron4708 => {
-                            cal5700_instruments::datron4708::DatronModel::Datron4708
-                        }
-                        _ => cal5700_instruments::datron4708::DatronModel::Datron4808,
-                    };
-                    let d_intv = match app.config.ref_spec_interval {
-                        CalInterval::Hours24 => cal5700_core::datron_specs::DatronSpecInterval::Hours24,
-                        CalInterval::Days90 => cal5700_core::datron_specs::DatronSpecInterval::Days90,
-                        CalInterval::Year1 | CalInterval::Years2 => {
-                            cal5700_core::datron_specs::DatronSpecInterval::Year1
-                        }
-                    };
-
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Protocol Profile:").size(14.5).strong());
                         let prev_prof = app.config.point_profile;
@@ -1765,24 +2111,35 @@ impl SequencerPanel {
                             ui.selectable_value(
                                 &mut app.config.point_profile,
                                 prof,
-                                prof.label(),
+                                prof.label_for_family(is_datron),
                             );
                         }
-                        if app.config.point_profile == VerificationPointProfile::CustomTable
-                            && app.config.custom_points.is_empty()
-                        {
-                            if is_datron {
+                        if app.config.point_profile != prev_prof {
+                            if app.config.point_profile != VerificationPointProfile::CustomTable
+                                && is_datron
+                            {
+                                // Keep custom_points synced to the newly chosen Datron profile when switching built-in profiles
                                 app.config.custom_points =
-                                    cal5700_core::protocol::default_editable_points_for_datron(
+                                    default_editable_points_for_datron_profile(
                                         d_model,
                                         d_intv,
-                                        app.config.operation_mode
-                                            == OperationMode::ExtendedCalibration
-                                            || app.config.use_5790a_for_acv,
+                                        app.config.point_profile,
+                                        allow_ext_5790a,
                                     );
-                            } else {
-                                app.config.custom_points =
-                                    default_editable_points_for_profile(prev_prof);
+                            } else if app.config.point_profile
+                                == VerificationPointProfile::CustomTable
+                                && app.config.custom_points.is_empty()
+                            {
+                                app.config.custom_points = if is_datron {
+                                    default_editable_points_for_datron_profile(
+                                        d_model,
+                                        d_intv,
+                                        prev_prof,
+                                        allow_ext_5790a,
+                                    )
+                                } else {
+                                    default_editable_points_for_profile(prev_prof)
+                                };
                             }
                         }
                     });
@@ -1792,17 +2149,16 @@ impl SequencerPanel {
                         if ui
                             .button(RichText::new("Reset Defaults").strong())
                             .on_hover_text(
-                                "Reset Custom Editable Table to the complete default factory test point table (including OHM 2W)",
+                                "Reset Custom Editable Table to the complete default factory test point table (including OHM 2W & 1 kV)",
                             )
                             .clicked()
                         {
                             app.config.custom_points = if is_datron {
-                                cal5700_core::protocol::default_editable_points_for_datron(
+                                default_editable_points_for_datron_profile(
                                     d_model,
                                     d_intv,
-                                    app.config.operation_mode
-                                        == OperationMode::ExtendedCalibration
-                                        || app.config.use_5790a_for_acv,
+                                    VerificationPointProfile::ServiceManual,
+                                    allow_ext_5790a,
                                 )
                             } else {
                                 default_editable_points_for_profile(
@@ -1812,14 +2168,29 @@ impl SequencerPanel {
                             app.config.point_profile = VerificationPointProfile::CustomTable;
                         }
                         if is_datron {
-                            if ui.button("Load Datron 4708/4808 -> Custom").clicked() {
+                            if ui.button("Load Datron Sec. 7 Cardinal -> Custom").clicked() {
                                 app.config.custom_points =
-                                    cal5700_core::protocol::default_editable_points_for_datron(
+                                    default_editable_points_for_datron_profile(
                                         d_model,
                                         d_intv,
-                                        app.config.operation_mode
-                                            == OperationMode::ExtendedCalibration
-                                            || app.config.use_5790a_for_acv,
+                                        VerificationPointProfile::ServiceManual,
+                                        allow_ext_5790a,
+                                    );
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            }
+                            if ui
+                                .button("Load Datron 3458A & 1.9x -> Custom")
+                                .on_hover_text(
+                                    "Populate Custom Editable Table with Datron 10% / 50% / 100% / 1.9x overrange points",
+                                )
+                                .clicked()
+                            {
+                                app.config.custom_points =
+                                    default_editable_points_for_datron_profile(
+                                        d_model,
+                                        d_intv,
+                                        VerificationPointProfile::Dmm3458AAligned,
+                                        allow_ext_5790a,
                                     );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
@@ -1836,6 +2207,22 @@ impl SequencerPanel {
                                 );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
+                        }
+                        if ui
+                            .button(
+                                RichText::new("Load 5790A Granular ACV/ACI -> Custom")
+                                    .color(pal.accent_fg()),
+                            )
+                            .on_hover_text(
+                                "Populate Custom Editable Table with granular Fluke 5790A ACV & ACI frequency flatness points across all ranges",
+                            )
+                            .clicked()
+                        {
+                            app.config.custom_points = default_editable_points_for_5790a_ac(
+                                is_datron,
+                                app.config.calibrator_family,
+                            );
+                            app.config.point_profile = VerificationPointProfile::CustomTable;
                         }
                         if app.config.point_profile == VerificationPointProfile::CustomTable {
                             if ui.button("+ Add Point").clicked() {
@@ -1855,6 +2242,9 @@ impl SequencerPanel {
                                     samples_override: None,
                                     reject_override: None,
                                     range_lock_from: None,
+                                    nplc_override: None,
+                                    soak_delay_secs: None,
+                                    detector_override: PointDetectorChoice::Auto,
                                 });
                             }
                             if ui.button("Enable All").clicked() {
@@ -1870,7 +2260,45 @@ impl SequencerPanel {
                                 }
                             }
                         }
+
+                        ui.separator();
+                        let hv_col = if app.config.allow_hv_above_100v {
+                            pal.hv_danger
+                        } else {
+                            pal.text_secondary
+                        };
+                        ui.checkbox(
+                            &mut app.config.allow_hv_above_100v,
+                            RichText::new("Unlock High Voltage (> 100 V / 1 kV)")
+                                .strong()
+                                .color(hv_col),
+                        )
+                        .on_hover_text(
+                            "Synced with '2. Calibration Settings': unlocks > 100 V / 1 kV DCV & ACV test points.",
+                        );
                     });
+
+                    if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
+                        ui.add_space(4.0);
+                        Frame::NONE
+                            .fill(pal.accent_soft_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.accent))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    draw_pill(ui, "5790A AC STANDARD", Color32::WHITE, pal.accent);
+                                    ui.label(
+                                        RichText::new(
+                                            "Fluke 5790A measurement is enabled in 2. Calibration Settings. Click 'Load 5790A Granular ACV/ACI -> Custom' above for dense multi-frequency ACV/ACI points, or set per-row Detector to 'Fluke 5790A'.",
+                                        )
+                                        .size(12.2)
+                                        .color(pal.text_primary),
+                                    );
+                                });
+                            });
+                    }
                     ui.add_space(6.0);
 
                     if app.config.point_profile == VerificationPointProfile::CustomTable {
@@ -1945,6 +2373,10 @@ impl SequencerPanel {
                         ui.add_space(6.0);
                         let mut remove_idx: Option<usize> = None;
                         let n_rows = app.config.custom_points.len();
+                        let cal_family = app.config.calibrator_family;
+                        let global_nplc = app.config.nplc;
+                        let global_reads = app.config.readings_per_point;
+                        let global_reject = app.config.discard_first_readings;
                         let table_h =
                             (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
                         TableBuilder::new(ui)
@@ -1952,16 +2384,19 @@ impl SequencerPanel {
                             .striped(true)
                             .resizable(true)
                             .max_scroll_height(table_h)
-                            .column(Column::initial(42.0))
-                            .column(Column::initial(76.0))
+                            .column(Column::initial(38.0))
+                            .column(Column::initial(70.0))
+                            .column(Column::initial(92.0))
+                            .column(Column::initial(108.0))
+                            .column(Column::initial(48.0))
+                            .column(Column::initial(88.0))
+                            .column(Column::initial(124.0))
+                            .column(Column::initial(92.0))
                             .column(Column::initial(96.0))
-                            .column(Column::initial(120.0))
-                            .column(Column::initial(64.0))
-                            .column(Column::initial(104.0))
-                            .column(Column::initial(126.0))
-                            .column(Column::initial(80.0))
-                            .column(Column::initial(80.0))
-                            .column(Column::initial(80.0))
+                            .column(Column::initial(108.0))
+                            .column(Column::initial(76.0))
+                            .column(Column::initial(72.0))
+                            .column(Column::initial(68.0))
                             .column(Column::remainder())
                             .header(22.0, |mut h| {
                                 for col_lbl in [
@@ -1971,6 +2406,9 @@ impl SequencerPanel {
                                     "Value",
                                     "Unit",
                                     "Freq (Hz)",
+                                    "Detector",
+                                    "NPLC",
+                                    "Soak (s)",
                                     "Ref Unc (ppm)",
                                     "DMM Range",
                                     "Samples",
@@ -1992,7 +2430,7 @@ impl SequencerPanel {
                                     row.col(|ui| {
                                         egui::ComboBox::from_id_salt(("cust_pt_fn", i))
                                             .selected_text(&pt.function)
-                                            .width(72.0)
+                                            .width(66.0)
                                             .show_ui(ui, |ui| {
                                                 for f in
                                                     ["DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI"]
@@ -2044,7 +2482,7 @@ impl SequencerPanel {
                                             custom_range_choices_for(&pt.function, is_datron);
                                         egui::ComboBox::from_id_salt(("cust_pt_rng", i))
                                             .selected_text(&human_rng)
-                                            .width(92.0)
+                                            .width(88.0)
                                             .show_ui(ui, |ui| {
                                                 for &(tok, lbl) in choices {
                                                     ui.selectable_value(
@@ -2087,6 +2525,82 @@ impl SequencerPanel {
                                         );
                                     });
                                     row.col(|ui| {
+                                        egui::ComboBox::from_id_salt(("cust_pt_det", i))
+                                            .selected_text(pt.detector_override.label())
+                                            .width(118.0)
+                                            .show_ui(ui, |ui| {
+                                                for det in PointDetectorChoice::ALL {
+                                                    ui.selectable_value(
+                                                        &mut pt.detector_override,
+                                                        det,
+                                                        det.label(),
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(format!(
+                                                "Detector: {} ({})",
+                                                pt.detector_override.label(),
+                                                pt.detector_override.short_code()
+                                            ));
+                                    });
+                                    row.col(|ui| {
+                                        let mut has_nplc = pt.nplc_override.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_nplc, "").changed() {
+                                                pt.nplc_override = if has_nplc {
+                                                    Some(global_nplc)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut nplc_v) = pt.nplc_override {
+                                                ui.add(
+                                                    egui::DragValue::new(nplc_v)
+                                                        .speed(0.5)
+                                                        .range(0.001..=1000.0)
+                                                        .max_decimals(3),
+                                                );
+                                            } else {
+                                                ui.weak(
+                                                    cal5700_instruments::units::format_trimmed_value(
+                                                        global_nplc, 3,
+                                                    ),
+                                                );
+                                            }
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        let def_soak = default_soak_delay_secs_for_point(
+                                            cal_family,
+                                            &pt.function,
+                                            &pt.range_token,
+                                            pt.value,
+                                            pt.freq_hz,
+                                        );
+                                        let mut has_soak = pt.soak_delay_secs.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_soak, "").changed() {
+                                                pt.soak_delay_secs = if has_soak {
+                                                    Some(def_soak)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut soak_v) = pt.soak_delay_secs {
+                                                ui.add(
+                                                    egui::DragValue::new(soak_v)
+                                                        .speed(0.5)
+                                                        .range(0.0..=600.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" s"),
+                                                );
+                                            } else {
+                                                ui.weak(format!("{def_soak:.1} s"));
+                                            }
+                                        });
+                                    });
+                                    row.col(|ui| {
                                         let mut has_u = pt.custom_ref_uncert_ppm.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_u, "").changed() {
@@ -2122,11 +2636,8 @@ impl SequencerPanel {
                                         let mut has_s = pt.samples_override.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_s, "").changed() {
-                                                pt.samples_override = if has_s {
-                                                    Some(app.config.readings_per_point)
-                                                } else {
-                                                    None
-                                                };
+                                                pt.samples_override =
+                                                    if has_s { Some(global_reads) } else { None };
                                             }
                                             if let Some(ref mut s) = pt.samples_override {
                                                 ui.add(egui::DragValue::new(s));
@@ -2139,11 +2650,8 @@ impl SequencerPanel {
                                         let mut has_r = pt.reject_override.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_r, "").changed() {
-                                                pt.reject_override = if has_r {
-                                                    Some(app.config.discard_first_readings)
-                                                } else {
-                                                    None
-                                                };
+                                                pt.reject_override =
+                                                    if has_r { Some(global_reject) } else { None };
                                             }
                                             if let Some(ref mut r) = pt.reject_override {
                                                 ui.add(egui::DragValue::new(r));
@@ -2166,38 +2674,93 @@ impl SequencerPanel {
                         }
                     } else {
                         let preview = if is_datron {
-                            cal5700_core::protocol::default_editable_points_for_datron(
+                            default_editable_points_for_datron_profile(
                                 d_model,
                                 d_intv,
-                                app.config.operation_mode == OperationMode::ExtendedCalibration
-                                    || app.config.use_5790a_for_acv,
+                                app.config.point_profile,
+                                allow_ext_5790a,
                             )
                         } else {
                             default_editable_points_for_profile(app.config.point_profile)
                         };
+                        let hv_cnt = preview
+                            .iter()
+                            .filter(|p| p.unit.eq_ignore_ascii_case("V") && p.value.abs() > 100.0)
+                            .count();
+                        let ohm2w_cnt = preview
+                            .iter()
+                            .filter(|p| p.function.eq_ignore_ascii_case("OHM2W"))
+                            .count();
+
+                        ui.horizontal_wrapped(|ui| {
+                            draw_pill(ui, "BUILT-IN PROFILE PREVIEW", Color32::WHITE, pal.pass);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} — {} points ({} HV > 100 V, {} OHM 2W)",
+                                    app.config.point_profile.label_for_family(is_datron),
+                                    preview.len(),
+                                    hv_cnt,
+                                    ohm2w_cnt
+                                ))
+                                .size(13.0)
+                                .strong()
+                                .color(pal.text_primary),
+                            );
+                            if ui
+                                .button(
+                                    RichText::new("Customize in Editable Table")
+                                        .strong()
+                                        .color(pal.accent_fg()),
+                                )
+                                .on_hover_text(
+                                    "Copy all points from this built-in profile into the Custom Editable Table for per-row editing",
+                                )
+                                .clicked()
+                            {
+                                app.config.custom_points = preview.clone();
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            }
+                        });
+                        ui.add_space(6.0);
+
+                        let cal_family = app.config.calibrator_family;
+                        let global_nplc = app.config.nplc;
+                        let global_soak = app.config.global_soak_delay_secs;
                         let table_h =
                             (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
                         TableBuilder::new(ui)
-                            .id_salt("proto_preview_tbl")
+                            .id_salt(("proto_preview_tbl", app.config.point_profile as u8, is_datron))
                             .striped(true)
                             .resizable(true)
                             .max_scroll_height(table_h)
                             .column(Column::initial(42.0))
-                            .column(Column::initial(76.0))
-                            .column(Column::initial(104.0))
-                            .column(Column::initial(130.0))
-                            .column(Column::initial(70.0))
+                            .column(Column::initial(72.0))
+                            .column(Column::initial(110.0))
+                            .column(Column::initial(126.0))
+                            .column(Column::initial(56.0))
+                            .column(Column::initial(94.0))
+                            .column(Column::initial(120.0))
+                            .column(Column::initial(78.0))
                             .column(Column::remainder())
                             .header(22.0, |mut h| {
-                                for col_lbl in ["#", "Func", "Range", "Nominal", "Unit", "Freq (Hz)"]
-                                {
+                                for col_lbl in [
+                                    "#",
+                                    "Func",
+                                    "Range",
+                                    "Nominal",
+                                    "Unit",
+                                    "Freq (Hz)",
+                                    "Detector",
+                                    "NPLC",
+                                    "Soak (s)",
+                                ] {
                                     h.col(|ui| {
                                         ui.label(RichText::new(col_lbl).strong());
                                     });
                                 }
                             })
                             .body(|body| {
-                                body.rows(21.0, preview.len(), |mut row| {
+                                body.rows(22.0, preview.len(), |mut row| {
                                     let i = row.index();
                                     let pt = &preview[i];
                                     row.col(|ui| {
@@ -2231,11 +2794,20 @@ impl SequencerPanel {
                                         ui.monospace(rng_lbl);
                                     });
                                     row.col(|ui| {
-                                        ui.monospace(
+                                        let nom_txt =
                                             cal5700_instruments::units::format_trimmed_value(
                                                 pt.value, 8,
-                                            ),
-                                        );
+                                            );
+                                        let is_hv = pt.unit.eq_ignore_ascii_case("V")
+                                            && pt.value.abs() > 100.0;
+                                        if is_hv {
+                                            ui.horizontal(|ui| {
+                                                ui.monospace(&nom_txt);
+                                                draw_pill(ui, "HV", Color32::WHITE, pal.hv_danger);
+                                            });
+                                        } else {
+                                            ui.monospace(nom_txt);
+                                        }
                                     });
                                     row.col(|ui| {
                                         ui.monospace(
@@ -2245,7 +2817,36 @@ impl SequencerPanel {
                                         );
                                     });
                                     row.col(|ui| {
-                                        ui.monospace(format!("{:.1}", pt.freq_hz));
+                                        ui.monospace(if pt.freq_hz > 0.0 {
+                                            format!("{:.1}", pt.freq_hz)
+                                        } else {
+                                            "—".to_string()
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(pt.detector_override.label());
+                                    });
+                                    row.col(|ui| {
+                                        let nplc = pt.nplc_override.unwrap_or(global_nplc);
+                                        ui.monospace(
+                                            cal5700_instruments::units::format_trimmed_value(
+                                                nplc, 3,
+                                            ),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let soak = pt.soak_delay_secs.or(global_soak).unwrap_or_else(
+                                            || {
+                                                default_soak_delay_secs_for_point(
+                                                    cal_family,
+                                                    &pt.function,
+                                                    &pt.range_token,
+                                                    pt.value,
+                                                    pt.freq_hz,
+                                                )
+                                            },
+                                        );
+                                        ui.monospace(format!("{soak:.1} s"));
                                     });
                                 });
                             });
@@ -2401,6 +3002,11 @@ impl SequencerPanel {
                             if Self::show_mode_card(&mut cols[idx], pal, selected, mode, is_datron)
                             {
                                 app.apply_operation_mode(mode);
+                                if !app.simulated_adjustment_steps.is_empty() {
+                                    app.sync_config_from_forms();
+                                    app.simulated_adjustment_steps =
+                                        simulate_adjustment_plan(&app.config);
+                                }
                             }
                         }
                     });
@@ -2619,7 +3225,591 @@ impl SequencerPanel {
                     });
                 });
 
-                Self::show_inline_live_sample_strip(app, ui, pal);
+                ui.add_space(14.0);
+                Self::show_simulated_adjustment_preview_card(app, ui, pal, is_datron);
             });
+    }
+
+    /// Password-free Dry-Run Adjustment Command & Protocol Preview card in `5. Adjustments`.
+    fn show_simulated_adjustment_preview_card(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        is_datron: bool,
+    ) {
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                draw_pill(ui, "DRY-RUN PREVIEW", Color32::WHITE, pal.accent);
+                ui.label(
+                    RichText::new("Simulate Adjustment (Dry-Run Command & Protocol Preview)")
+                        .size(16.5)
+                        .strong(),
+                );
+                if !app.simulated_adjustment_steps.is_empty() {
+                    draw_pill(
+                        ui,
+                        &format!("{} steps", app.simulated_adjustment_steps.len()),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Inspect the exact GPIB / R2D2 / HPL command sequence, certified artifact hookups, soak/timeout budgets, and NVM write effects before unlocking or touching hardware non-volatile memory.",
+                )
+                .size(12.3)
+                .color(pal.text_secondary),
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                let gen_btn = egui::Button::new(
+                    RichText::new("Generate / Refresh Dry-Run Protocol")
+                        .size(13.2)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent)
+                .min_size(egui::vec2(246.0, 32.0));
+                if ui.add(gen_btn).clicked() {
+                    app.sync_config_from_forms();
+                    app.simulated_adjustment_steps = simulate_adjustment_plan(&app.config);
+                    app.push_log(
+                        LogLevel::Info,
+                        format!(
+                            "Generated dry-run adjustment protocol preview ({} steps) for {}.",
+                            app.simulated_adjustment_steps.len(),
+                            Self::mode_title_for(app.config.operation_mode, is_datron)
+                        ),
+                    );
+                }
+
+                let has_steps = !app.simulated_adjustment_steps.is_empty();
+                if ui
+                    .add_enabled(
+                        has_steps,
+                        egui::Button::new(RichText::new("Copy Protocol Listing").strong())
+                            .min_size(egui::vec2(165.0, 32.0)),
+                    )
+                    .clicked()
+                {
+                    let listing = Self::format_dry_run_listing_text(
+                        &app.config,
+                        &app.simulated_adjustment_steps,
+                        is_datron,
+                    );
+                    ui.ctx().copy_text(listing);
+                    app.push_log(
+                        LogLevel::Success,
+                        format!(
+                            "Copied simulated adjustment protocol ({} steps) to clipboard.",
+                            app.simulated_adjustment_steps.len()
+                        ),
+                    );
+                }
+
+                if ui
+                    .add_enabled(
+                        has_steps,
+                        egui::Button::new(RichText::new("Export Dry-Run (.txt)").strong())
+                            .min_size(egui::vec2(165.0, 32.0)),
+                    )
+                    .clicked()
+                {
+                    let out_dir = cal5700_transport::resolve_app_path(std::path::Path::new(
+                        app.output_dir_text.trim(),
+                    ));
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                    let fam_slug = if is_datron { "datron" } else { "57xx" };
+                    let out_path = out_dir.join(format!("adjustment_dry_run_{fam_slug}_{stamp}.txt"));
+                    let listing = Self::format_dry_run_listing_text(
+                        &app.config,
+                        &app.simulated_adjustment_steps,
+                        is_datron,
+                    );
+                    match std::fs::write(&out_path, listing) {
+                        Ok(()) => {
+                            app.push_log(
+                                LogLevel::Success,
+                                format!("Exported dry-run adjustment protocol -> {}", out_path.display()),
+                            );
+                        }
+                        Err(e) => {
+                            app.push_log(
+                                LogLevel::Error,
+                                format!("Failed to export dry-run adjustment protocol: {e}"),
+                            );
+                        }
+                    }
+                }
+            });
+
+            if app.simulated_adjustment_steps.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Click 'Generate / Refresh Dry-Run Protocol' above to build the step-by-step adjustment command table for the selected procedure (zero bus traffic, password-free).",
+                    )
+                    .size(12.2)
+                    .color(pal.text_muted),
+                );
+                return;
+            }
+
+            ui.add_space(8.0);
+            let rows_extracted: Vec<[String; 8]> = app
+                .simulated_adjustment_steps
+                .iter()
+                .enumerate()
+                .map(|(idx, st)| Self::extract_sim_step_columns(idx, st))
+                .collect();
+
+            TableBuilder::new(ui)
+                .id_salt("adj_dry_run_preview_tbl")
+                .striped(true)
+                .resizable(true)
+                .max_scroll_height(420.0)
+                .column(Column::initial(40.0))
+                .column(Column::initial(104.0))
+                .column(Column::initial(176.0))
+                .column(Column::initial(176.0))
+                .column(Column::initial(104.0))
+                .column(Column::initial(220.0))
+                .column(Column::initial(205.0))
+                .column(Column::remainder().at_least(150.0))
+                .header(24.0, |mut h| {
+                    for col_lbl in [
+                        "#",
+                        "Group",
+                        "Step & Target",
+                        "Standard & Wiring",
+                        "Soak/Timeout",
+                        "Calibrator Commands",
+                        "Reference Meter Commands",
+                        "NVM Write Effect",
+                    ] {
+                        h.col(|ui| {
+                            ui.label(RichText::new(col_lbl).strong());
+                        });
+                    }
+                })
+                .body(|mut body| {
+                    for cols in &rows_extracted {
+                        let line_cnt = cols[5]
+                            .lines()
+                            .count()
+                            .max(cols[6].lines().count())
+                            .max(cols[2].lines().count())
+                            .max(1);
+                        let row_h = (22.0 + ((line_cnt.saturating_sub(1)) as f32) * 15.0).min(110.0);
+                        body.row(row_h, |mut row| {
+                            row.col(|ui| {
+                                ui.monospace(&cols[0]);
+                            });
+                            row.col(|ui| {
+                                ui.label(RichText::new(&cols[1]).strong().color(pal.accent_fg()));
+                            });
+                            row.col(|ui| {
+                                ui.label(RichText::new(&cols[2]).color(pal.text_primary));
+                            });
+                            row.col(|ui| {
+                                ui.label(RichText::new(&cols[3]).size(12.2).color(pal.text_secondary));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(&cols[4]);
+                            });
+                            row.col(|ui| {
+                                ui.monospace(&cols[5]);
+                            });
+                            row.col(|ui| {
+                                ui.monospace(&cols[6]);
+                            });
+                            row.col(|ui| {
+                                let is_write = cols[7].to_ascii_uppercase().contains("WRITE")
+                                    || cols[7].to_ascii_uppercase().contains("STORE")
+                                    || cols[7].to_ascii_uppercase().contains("EEPROM")
+                                    || cols[7].to_ascii_uppercase().contains("NVM")
+                                    || cols[7].to_ascii_uppercase().contains("C0")
+                                    || cols[7].to_ascii_uppercase().contains("CAL ");
+                                ui.label(RichText::new(&cols[7]).size(12.2).color(if is_write {
+                                    pal.weak
+                                } else {
+                                    pal.text_secondary
+                                }));
+                            });
+                        });
+                    }
+                });
+        });
+    }
+
+    fn extract_sim_step_columns(idx: usize, step: &SimulatedAdjustmentStep) -> [String; 8] {
+        let val = serde_json::to_value(step).unwrap_or(serde_json::Value::Null);
+        let Some(map) = val.as_object() else {
+            return [
+                (idx + 1).to_string(),
+                String::new(),
+                format!("{step:?}"),
+                "—".to_string(),
+                "—".to_string(),
+                "—".to_string(),
+                "—".to_string(),
+                "—".to_string(),
+            ];
+        };
+
+        let stringify_val = |v: &serde_json::Value, sep: &str| -> String {
+            match v {
+                serde_json::Value::Null => String::new(),
+                serde_json::Value::String(s) => s.trim().to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::Bool(b) => {
+                    if *b {
+                        "Yes".to_string()
+                    } else {
+                        "No".to_string()
+                    }
+                }
+                serde_json::Value::Array(arr) => arr
+                    .iter()
+                    .filter_map(|item| match item {
+                        serde_json::Value::String(s) if !s.trim().is_empty() => {
+                            Some(s.trim().to_string())
+                        }
+                        serde_json::Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(sep),
+                other => other.to_string(),
+            }
+        };
+
+        let pick = |keys: &[&str], sep: &str| -> String {
+            for &k in keys {
+                if let Some(v) = map.get(k) {
+                    let s = stringify_val(v, sep);
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+            String::new()
+        };
+
+        let num_str = {
+            let explicit = pick(&["step_number", "step_num", "step_no", "number"], " ");
+            if explicit.parse::<usize>().map(|n| n >= 1).unwrap_or(false) {
+                explicit
+            } else {
+                (idx + 1).to_string()
+            }
+        };
+
+        let group = {
+            let g = pick(
+                &[
+                    "group",
+                    "phase",
+                    "section",
+                    "category",
+                    "function_group",
+                    "stage",
+                    "subsystem",
+                    "function",
+                ],
+                " ",
+            );
+            if g.is_empty() {
+                "Adjustment".to_string()
+            } else {
+                g
+            }
+        };
+
+        let step_and_target = {
+            let combined = pick(&["step_and_target", "step_target"], " ");
+            if !combined.is_empty() {
+                combined
+            } else {
+                let s_lbl = pick(
+                    &[
+                        "step_title",
+                        "title",
+                        "step_label",
+                        "step_name",
+                        "step",
+                        "label",
+                        "name",
+                        "description",
+                    ],
+                    " ",
+                );
+                let tgt = pick(
+                    &[
+                        "target",
+                        "target_label",
+                        "target_value",
+                        "setpoint",
+                        "nominal_label",
+                        "nominal",
+                        "artifact_target",
+                    ],
+                    " ",
+                );
+                if !s_lbl.is_empty() && !tgt.is_empty() && !s_lbl.contains(&tgt) {
+                    format!("{s_lbl} — {tgt}")
+                } else if !s_lbl.is_empty() {
+                    s_lbl
+                } else if !tgt.is_empty() {
+                    tgt
+                } else {
+                    format!("Step #{}", idx + 1)
+                }
+            }
+        };
+
+        let std_and_wiring = {
+            let combined = pick(&["standard_and_wiring", "standard_wiring"], " ");
+            if !combined.is_empty() {
+                combined
+            } else {
+                let std_s = pick(
+                    &[
+                        "standard",
+                        "reference_standard",
+                        "artifact",
+                        "ref_standard",
+                        "detector",
+                    ],
+                    " ",
+                );
+                let wir_s = pick(
+                    &[
+                        "wiring",
+                        "wiring_setup",
+                        "lead_setup",
+                        "terminals",
+                        "connection",
+                        "connections",
+                        "harness",
+                    ],
+                    " ",
+                );
+                if !std_s.is_empty() && !wir_s.is_empty() && !std_s.contains(&wir_s) {
+                    format!("{std_s} • {wir_s}")
+                } else if !std_s.is_empty() {
+                    std_s
+                } else if !wir_s.is_empty() {
+                    wir_s
+                } else {
+                    "—".to_string()
+                }
+            }
+        };
+
+        let soak_timeout = {
+            let combined = pick(
+                &[
+                    "soak_timeout",
+                    "soak_and_timeout",
+                    "timing",
+                    "soak_timeout_label",
+                    "timing_summary",
+                ],
+                " ",
+            );
+            if !combined.is_empty() {
+                combined
+            } else {
+                let soak_raw = pick(
+                    &[
+                        "soak_secs",
+                        "soak_delay_secs",
+                        "settling_secs",
+                        "soak_s",
+                        "soak",
+                    ],
+                    " ",
+                );
+                let tout_raw = pick(
+                    &["timeout_secs", "io_timeout_secs", "timeout_s", "timeout"],
+                    " ",
+                );
+                let soak_fmt = if soak_raw.is_empty() {
+                    String::new()
+                } else if soak_raw.ends_with('s') {
+                    format!("{soak_raw} soak")
+                } else if let Ok(v) = soak_raw.parse::<f64>() {
+                    format!("{v:.1}s soak")
+                } else {
+                    soak_raw
+                };
+                let tout_fmt = if tout_raw.is_empty() {
+                    String::new()
+                } else if tout_raw.ends_with('s') {
+                    format!("{tout_raw} T/O")
+                } else if let Ok(v) = tout_raw.parse::<f64>() {
+                    format!("{v:.0}s T/O")
+                } else {
+                    tout_raw
+                };
+                match (soak_fmt.is_empty(), tout_fmt.is_empty()) {
+                    (false, false) => format!("{soak_fmt} / {tout_fmt}"),
+                    (false, true) => soak_fmt,
+                    (true, false) => tout_fmt,
+                    (true, true) => "—".to_string(),
+                }
+            }
+        };
+
+        let cal_cmds = {
+            let c = pick(
+                &[
+                    "calibrator_commands",
+                    "calibrator_cmds",
+                    "cal_commands",
+                    "cal_cmds",
+                    "uut_commands",
+                    "uut_cmds",
+                    "source_commands",
+                ],
+                "\n",
+            );
+            if c.is_empty() {
+                "—".to_string()
+            } else {
+                c
+            }
+        };
+
+        let meter_cmds = {
+            let m = pick(
+                &[
+                    "reference_meter_commands",
+                    "ref_meter_commands",
+                    "meter_commands",
+                    "meter_cmds",
+                    "ref_commands",
+                    "ref_cmds",
+                    "dmm_commands",
+                    "dmm_cmds",
+                    "standard_commands",
+                ],
+                "\n",
+            );
+            if m.is_empty() {
+                "—".to_string()
+            } else {
+                m
+            }
+        };
+
+        let nvm_effect = {
+            let e = pick(
+                &[
+                    "nvm_write_effect",
+                    "nvm_effect",
+                    "write_effect",
+                    "nvm_action",
+                    "memory_effect",
+                    "nvm_note",
+                    "store_effect",
+                    "effect",
+                    "notes",
+                ],
+                " ",
+            );
+            if !e.is_empty() {
+                e
+            } else if let Some(b) = map
+                .get("writes_nvm")
+                .or_else(|| map.get("stores_nvm"))
+                .and_then(|v| v.as_bool())
+            {
+                if b {
+                    "Writes NVM".to_string()
+                } else {
+                    "Volatile / Read-only".to_string()
+                }
+            } else {
+                "—".to_string()
+            }
+        };
+
+        [
+            num_str,
+            group,
+            step_and_target,
+            std_and_wiring,
+            soak_timeout,
+            cal_cmds,
+            meter_cmds,
+            nvm_effect,
+        ]
+    }
+
+    fn format_dry_run_listing_text(
+        cfg: &cal5700_core::RunConfiguration,
+        steps: &[SimulatedAdjustmentStep],
+        is_datron: bool,
+    ) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(4096);
+        let _ = writeln!(
+            out,
+            "================================================================================"
+        );
+        let _ = writeln!(
+            out,
+            "PANDORA SIMULATED ADJUSTMENT DRY-RUN PROTOCOL (ZERO HARDWARE NVM WRITES)"
+        );
+        let _ = writeln!(
+            out,
+            "================================================================================"
+        );
+        let _ = writeln!(
+            out,
+            "Generated        : {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z")
+        );
+        let _ = writeln!(out, "Calibrator Family: {:?}", cfg.calibrator_family);
+        let _ = writeln!(
+            out,
+            "Procedure Mode   : {}",
+            Self::mode_title_for(cfg.operation_mode, is_datron)
+        );
+        let _ = writeln!(
+            out,
+            "Artifacts        : +10V={:.7} V, -10V={:.7} V, 10kOhm={:.4} Ohm, 1Ohm={:.6} Ohm",
+            cfg.artifact_10v_pos, cfg.artifact_10v_neg, cfg.artifact_10k_ohm, cfg.artifact_1_ohm
+        );
+        let _ = writeln!(out, "Total Steps      : {}", steps.len());
+        let _ = writeln!(
+            out,
+            "--------------------------------------------------------------------------------"
+        );
+        for (idx, st) in steps.iter().enumerate() {
+            let cols = Self::extract_sim_step_columns(idx, st);
+            let _ = writeln!(out, "[Step {}] {} — {}", cols[0], cols[1], cols[2]);
+            let _ = writeln!(out, "  Standard & Wiring : {}", cols[3]);
+            let _ = writeln!(out, "  Soak / Timeout    : {}", cols[4]);
+            let _ = writeln!(
+                out,
+                "  Calibrator Cmds   : {}",
+                cols[5].replace('\n', " ; ")
+            );
+            let _ = writeln!(
+                out,
+                "  Ref Meter Cmds    : {}",
+                cols[6].replace('\n', " ; ")
+            );
+            let _ = writeln!(out, "  NVM Write Effect  : {}", cols[7]);
+            let _ = writeln!(out);
+        }
+        out
     }
 }

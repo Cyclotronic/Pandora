@@ -565,12 +565,12 @@
       <tr>
         <td><code>Datron / Wavetek 4708</code></td>
         <td>4708 User's Handbook Sec. 5–8; Calibration &amp; Servicing Handbook Parts 1–2</td>
-        <td>Native R2D2 IEEE-488 (<code>V3=</code> part <code>890077</code>; never send <code>*IDN?</code>). Opt 10 DCV to <code>1000 V</code>, Opt 20 ACV to <code>1000 V</code>, physical Opt 30 = DCI/ACI + Cardinal Ohms.</td>
+        <td>Native R2D2 IEEE-488 (<code>V3=</code> part <code>890077</code>; never send <code>*IDN?</code>). Opt 10 DCV to <code>1000 V</code>, Opt 20 ACV to <code>1000 V</code>, physical Opt 30 = DCI/ACI + Cardinal Ohms. On <code>F1</code> ACV, <code>S1=</code> 4W sense applies to <code>1 V</code> &amp; <code>10 V</code> (<code>R5..R6</code>), with <code>S0=</code> 2W sense on <code>&gt;= 100 V</code> (<code>R7..R8</code>, leaving <code>I+</code>/<code>I-</code> open). Routine Adjustment (Sec. 8, <code>W1=</code>) arms <code>C1</code>/<code>C2</code>/<code>C3</code> preselectors before <code>C0=</code> execution, with mandatory 4W-before-2W Resistance adjustment.</td>
       </tr>
       <tr>
         <td><code>Datron / Wavetek 4808</code></td>
-        <td>Wavetek User's Handbook PN 850267 (Issue 4.3, Sec. 5, 6.3, 7, 8); 4808 Maintenance Handbook Sec. 1.2–1.5</td>
-        <td><code>V3=</code> parts <code>890088</code> / <code>890198</code>. Includes low DCV <code>R1=100 µV</code> (4.5d), <code>R2=1 mV</code> (5.5d), <code>R3=10 mV</code> (6.5d) with <code>S0=</code> local sense. Confirm installed Opt 20/30/40/50/60 (Model 4600 10 A)/70 (Wideband) checkboxes.</td>
+        <td>Wavetek User's Handbook PN 850267 (Issue 4.3, Sec. 5, 6.3, 7 Calibration, 8 Adjustment); 4808 Maintenance Handbook Sec. 1.2–1.5, 2.3</td>
+        <td><code>V3=</code> parts <code>890088</code> / <code>890198</code>. Enforce BCD digit limits on <code>M</code> per range (<code>F0</code> DCV: <code>4.5d</code> on <code>R1=100 µV</code>, <code>5.5d</code> on <code>R2=1 mV</code>, <code>6.5d</code> on <code>R3=10 mV</code>, <code>7.5d</code> on <code>R4..R8</code>; <code>6.5d</code> on ACV/DCI/ACI). Routine Adjustment uses <code>C1</code>/<code>C2</code>/<code>C3</code> + <code>C0=</code> (4W-before-2W on <code>F4</code> Ohms). Stage 1 front-panel <code>TEST</code> (§2.3) requires releasing <code>REM</code> to Local (<code>GTL</code>).</td>
       </tr>
     </tbody>
   </table>
