@@ -351,30 +351,74 @@ impl VaultPanel {
                 return;
             };
 
-            let rows: Vec<usize> = diff
-                .rows
+            let is_filtered = app.vault_changed_only || app.vault_cat_filter != 0;
+
+            let rows: Vec<usize> = if is_filtered {
+                diff.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        if app.vault_changed_only && !r.changed {
+                            return false;
+                        }
+                        match app.vault_cat_filter {
+                            1 => r.category == ConstantCategory::RangeTweakTw,
+                            2 => r.category == ConstantCategory::ExternalArtifactRef,
+                            3 => r.category == ConstantCategory::Mainframe,
+                            4 => r.category == ConstantCategory::Wideband,
+                            5 => r.category == ConstantCategory::Boost5725A,
+                            _ => true,
+                        }
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            } else {
+                (0..diff.rows.len()).collect()
+            };
+
+            let ids: Vec<u64> = rows
                 .iter()
-                .enumerate()
-                .filter(|(_, r)| {
-                    if app.vault_changed_only && !r.changed {
-                        return false;
-                    }
-                    match app.vault_cat_filter {
-                        1 => r.category == ConstantCategory::RangeTweakTw,
-                        2 => r.category == ConstantCategory::ExternalArtifactRef,
-                        3 => r.category == ConstantCategory::Mainframe,
-                        4 => r.category == ConstantCategory::Wideband,
-                        5 => r.category == ConstantCategory::Boost5725A,
-                        _ => true,
-                    }
+                .map(|&idx| {
+                    let r = &diff.rows[idx];
+                    egui::Id::new((&diff.left_label, &diff.right_label, r.id, idx, &r.name)).value()
                 })
-                .map(|(i, _)| i)
                 .collect();
 
-            TableBuilder::new(ui)
+            const HEADERS: &[&str] = &[
+                "ROM ID",
+                "Constant",
+                "Category",
+                "Left Value",
+                "Right Value",
+                "Absolute Δ",
+                "Relative Shift (ppm)",
+            ];
+
+            let mut grid = crate::grid::Grid::new(ui, "vault_diff", HEADERS, ids, |r, c| {
+                if let Some(&orig_idx) = rows.get(r) {
+                    if let Some(row_data) = diff.rows.get(orig_idx) {
+                        Self::format_diff_row_cell(row_data,c)
+                    } else {
+                        crate::grid::Cell::empty("")
+                    }
+                } else {
+                    crate::grid::Cell::empty("")
+                }
+            });
+
+            grid.toolbar(ui);
+
+            let mut table = TableBuilder::new(ui)
+
                 .striped(true)
                 .resizable(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+
+            if let Some(target) = grid.scroll_target() {
+                table = table.scroll_to_row(target, None);
+            }
+
+            let out = table
                 .column(Column::initial(58.0))
                 .column(Column::initial(100.0))
                 .column(Column::initial(175.0))
@@ -383,51 +427,59 @@ impl VaultPanel {
                 .column(Column::initial(135.0))
                 .column(Column::remainder())
                 .header(26.0, |mut h| {
-                    for title in [
-                        "ROM ID",
-                        "Constant",
-                        "Category",
-                        "Left Value",
-                        "Right Value",
-                        "Absolute Δ",
-                        "Relative Shift (ppm)",
-                    ] {
-                        h.col(|ui| {
-                            ui.label(RichText::new(title).strong().color(pal.text_secondary));
+                    for (c, title) in HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*title).strong().color(pal.text_secondary));
                         });
+                        grid.header(&resp, c);
                     }
                 })
                 .body(|body| {
                     body.rows(24.0, rows.len(), |mut row| {
-                        let r = &diff.rows[rows[row.index()]];
-                        row.col(|ui| {
+                        let r_idx = row.index();
+                        row.set_selected(grid.selected_row(r_idx));
+                        let r = &diff.rows[rows[r_idx]];
+
+                        let resp0 = grid.column(&mut row, false, |ui| {
                             ui.monospace(r.id.map_or_else(|| "—".into(), |id| format!("#{id}")));
                         });
-                        row.col(|ui| {
+                        grid.cell(&resp0, r_idx, 0);
+
+                        let resp1 = grid.column(&mut row, false, |ui| {
                             ui.label(RichText::new(&r.name).monospace().strong());
                         });
-                        row.col(|ui| {
+                        grid.cell(&resp1, r_idx, 1);
+
+                        let resp2 = grid.column(&mut row, false, |ui| {
                             ui.label(human_category_name(r.category));
                         });
-                        row.col(|ui| {
+                        grid.cell(&resp2, r_idx, 2);
+
+                        let resp3 = grid.column(&mut row, false, |ui| {
                             ui.monospace(
                                 r.left_value
                                     .map_or_else(|| "—".into(), |v| format!("{v:+.7e}")),
                             );
                         });
-                        row.col(|ui| {
+                        grid.cell(&resp3, r_idx, 3);
+
+                        let resp4 = grid.column(&mut row, false, |ui| {
                             ui.monospace(
                                 r.right_value
                                     .map_or_else(|| "—".into(), |v| format!("{v:+.7e}")),
                             );
                         });
-                        row.col(|ui| {
+                        grid.cell(&resp4, r_idx, 4);
+
+                        let resp5 = grid.column(&mut row, false, |ui| {
                             ui.monospace(
                                 r.abs_delta
                                     .map_or_else(|| "—".into(), |v| format!("{v:+.4e}")),
                             );
                         });
-                        row.col(|ui| {
+                        grid.cell(&resp5, r_idx, 5);
+
+                        let resp6 = grid.column(&mut row, false, |ui| {
                             if let Some(ppm) = r.ppm_delta {
                                 draw_pill(
                                     ui,
@@ -443,8 +495,74 @@ impl VaultPanel {
                                 ui.label(RichText::new("—").color(pal.text_muted));
                             }
                         });
+                        grid.cell(&resp6, r_idx, 6);
                     });
                 });
+
+            let _ = grid.finish(ui, out.inner_rect);
         });
+    }
+
+    fn format_diff_row_cell(
+        row: &cal5700_core::protocol::ConstantDiffRow,
+        col: usize,
+    ) -> crate::grid::Cell {
+        let (id, name, cat, left, right, abs, ppm) = (
+            row.id,
+            &row.name,
+            row.category,
+            row.left_value,
+            row.right_value,
+            row.abs_delta,
+            row.ppm_delta,
+        );
+        match col {
+            0 => id.map_or_else(
+                || crate::grid::Cell::empty("—"),
+                |v| crate::grid::Cell::number(format!("#{v}"), v as f64, ""),
+            ),
+            1 => crate::grid::Cell::text(name),
+            2 => crate::grid::Cell::text(human_category_name(cat)),
+            3 => left.map_or_else(
+                || crate::grid::Cell::empty("—"),
+                |v| crate::grid::Cell::number(format!("{v:+.7e}"), v, ""),
+            ),
+            4 => right.map_or_else(
+                || crate::grid::Cell::empty("—"),
+                |v| crate::grid::Cell::number(format!("{v:+.7e}"), v, ""),
+            ),
+            5 => abs.map_or_else(
+                || crate::grid::Cell::empty("—"),
+                |v| crate::grid::Cell::number(format!("{v:+.4e}"), v, ""),
+            ),
+            6 => ppm.map_or_else(
+                || crate::grid::Cell::empty("—"),
+                |v| crate::grid::Cell::number(format!("{v:+.2} ppm"), v, "ppm"),
+            ),
+            _ => crate::grid::Cell::empty(""),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_diff_row_cell() {
+        let row = cal5700_core::protocol::ConstantDiffRow {
+            id: Some(42),
+            name: "TW_10V".into(),
+            category: ConstantCategory::RangeTweakTw,
+            left_value: Some(10.0000001),
+            right_value: Some(10.0000005),
+            abs_delta: Some(0.0000004),
+            ppm_delta: Some(0.04),
+            changed: true,
+        };
+        let cell = |i| VaultPanel::format_diff_row_cell(&row, i);
+        assert_eq!(cell(0).display, "#42");
+        assert_eq!(cell(1).display, "TW_10V");
+        assert_eq!(cell(6).display, "+0.04 ppm");
     }
 }

@@ -288,24 +288,120 @@ fn grade_str(g: SpecGrade) -> &'static str {
     }
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        s.chars().take(max_chars).collect()
+const REGULAR: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+const BOLD: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
+
+fn mono_face() -> &'static owned_ttf_parser::Face<'static> {
+    static FACE: std::sync::OnceLock<owned_ttf_parser::Face<'static>> = std::sync::OnceLock::new();
+    FACE.get_or_init(|| {
+        owned_ttf_parser::Face::parse(DEJAVU_SANS_MONO_TTF, 0).expect("bundled mono font")
+    })
+}
+
+fn bold_face() -> &'static owned_ttf_parser::Face<'static> {
+    static FACE: std::sync::OnceLock<owned_ttf_parser::Face<'static>> = std::sync::OnceLock::new();
+    FACE.get_or_init(|| owned_ttf_parser::Face::parse(BOLD, 0).expect("bundled bold font"))
+}
+
+fn face_advance_mm_per_pt(face: &owned_ttf_parser::Face<'_>, text: &str) -> f32 {
+    text.chars()
+        .filter_map(|ch| face.glyph_index(ch).and_then(|g| face.glyph_hor_advance(g)))
+        .map(f32::from)
+        .sum::<f32>()
+        / f32::from(face.units_per_em())
+        * 25.4
+        / 72.
+}
+
+// printpdf silently skips unmapped glyphs. Keep unsupported input recoverable.
+fn pdf_text(text: &str) -> String {
+    static COVERAGE: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    let covered = COVERAGE.get_or_init(|| {
+        let regular = owned_ttf_parser::Face::parse(REGULAR, 0).unwrap();
+        let bold = bold_face();
+        (0..=0xffff)
+            .map(|i| {
+                char::from_u32(i).is_some_and(|ch| {
+                    [&regular, bold, mono_face()]
+                        .iter()
+                        .all(|face| face.glyph_index(ch).is_some())
+                })
+            })
+            .collect()
+    });
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let c = match c {
+            'Ω' => 'Ω',
+            'μ' => 'µ',
+            _ => c,
+        };
+        if covered.get(c as usize) == Some(&true) {
+            out.push(c)
+        } else {
+            out.extend(c.escape_unicode())
+        }
+    }
+    out
+}
+
+/// Column widths are relative weights. Position every run independently with a clean
+/// inter-column gutter so one wide value cannot push adjacent columns or the tolerance gauge.
+#[allow(clippy::too_many_arguments)]
+fn table_line_aligned(
+    layer: &PdfLayerReference,
+    font: &IndirectFontRef,
+    y: f32,
+    pt: f32,
+    width: f32,
+    weights: &[u16],
+    left_align: &[bool],
+    cells: &[&str],
+) {
+    assert_eq!(weights.len(), cells.len());
+    let face = mono_face();
+    let scale = width / f32::from(weights.iter().sum::<u16>());
+    let gutter_mm = 1.55_f32;
+    let mut x = 11.5;
+    for (col, (&weight, cell)) in weights.iter().zip(cells).enumerate() {
+        let span = f32::from(weight) * scale;
+        let usable = (span - gutter_mm).max(0.8);
+        let text = pdf_text(cell);
+        let advance = face_advance_mm_per_pt(face, &text);
+        let size = pt.min(usable / advance.max(0.001));
+        let is_left = left_align.get(col).copied().unwrap_or(col < 2);
+        let offset = if is_left {
+            0.
+        } else {
+            (usable - advance * size).max(0.)
+        };
+        if !text.is_empty() {
+            layer.use_text(text, size, Mm(x + offset), Mm(y), font);
+        }
+        x += span;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_pdf_text(
+fn table_line(
+    layer: &PdfLayerReference,
+    font: &IndirectFontRef,
+    y: f32,
+    pt: f32,
+    width: f32,
+    weights: &[u16],
+    cells: &[&str],
+) {
+    table_line_aligned(layer, font, y, pt, width, weights, &[], cells);
+}
+
+fn draw_pdf_text_within(
     layer: &PdfLayerReference,
     text: &str,
     size_pt: f32,
     x_mm: f32,
     y_mm: f32,
+    max_right_mm: f32,
     font: &IndirectFontRef,
-    font_sym: &IndirectFontRef,
-    is_mono: bool,
 ) {
     let mut norm = text.replace('\u{03BC}', "µ");
     if norm == "OHM" || norm == "Ohm" {
@@ -322,27 +418,24 @@ fn draw_pdf_text(
             .replace(" OHM", " Ω");
     }
 
-    // Embedded DejaVuSansMono carries exact-width Unicode glyphs for Ω, µ, and ±,
-    // keeping every monospaced column aligned without Symbol font-switching drift.
-    if is_mono || !norm.contains('Ω') {
-        layer.use_text(norm, size_pt, Mm(x_mm), Mm(y_mm), font);
-        return;
-    }
+    let text = pdf_text(&norm);
+    // Measure conservative upper-bound width across Bold & Mono faces so bold headings and
+    // monospaced axis labels stay strictly inside `max_right_mm`.
+    let width = face_advance_mm_per_pt(bold_face(), &text)
+        .max(face_advance_mm_per_pt(mono_face(), &text) * 0.92);
+    let size = size_pt.min((max_right_mm - x_mm).max(1.) / width.max(0.001));
+    layer.use_text(text, size, Mm(x_mm), Mm(y_mm), font);
+}
 
-    let char_w_mm = size_pt * 0.352778 * (if is_mono { 0.60 } else { 0.52 });
-    let omega_w_mm = size_pt * 0.352778 * 0.62;
-    let mut cur_x_mm = x_mm;
-    let mut parts = norm.split('Ω').peekable();
-    while let Some(seg) = parts.next() {
-        if !seg.is_empty() {
-            layer.use_text(seg, size_pt, Mm(cur_x_mm), Mm(y_mm), font);
-            cur_x_mm += (seg.chars().count() as f32) * char_w_mm;
-        }
-        if parts.peek().is_some() {
-            layer.use_text("W", size_pt, Mm(cur_x_mm), Mm(y_mm), font_sym);
-            cur_x_mm += omega_w_mm;
-        }
-    }
+fn draw_pdf_text(
+    layer: &PdfLayerReference,
+    text: &str,
+    size_pt: f32,
+    x_mm: f32,
+    y_mm: f32,
+    font: &IndirectFontRef,
+) {
+    draw_pdf_text_within(layer, text, size_pt, x_mm, y_mm, 285.5, font);
 }
 
 fn draw_filled_rect(layer: &PdfLayerReference, x0: f32, y0: f32, w: f32, h: f32, color: Color) {
@@ -682,15 +775,12 @@ pub fn generate_stage_pdf_report(
     let banner_title = stage.banner_title_for(config.calibrator_family.is_datron());
     let (doc, page1, layer1) = PdfDocument::new(banner_title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
-        .add_builtin_font(BuiltinFont::Helvetica)
+        .add_external_font(std::io::Cursor::new(REGULAR))
         .map_err(|e| ReportError::Pdf(e.to_string()))?;
     let font_bold = doc
-        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .add_external_font(std::io::Cursor::new(BOLD))
         .map_err(|e| ReportError::Pdf(e.to_string()))?;
     let font_mono = load_embedded_mono_font(&doc).map_err(|e| ReportError::Pdf(e.to_string()))?;
-    let font_sym = doc
-        .add_builtin_font(BuiltinFont::Symbol)
-        .map_err(|e| ReportError::Pdf(e.to_string()))?;
 
     let mut cnt_good = 0usize;
     let mut cnt_pass = 0usize;
@@ -808,8 +898,6 @@ pub fn generate_stage_pdf_report(
             10.0,
             7.5,
             &font,
-            &font_sym,
-            false,
         );
     };
 
@@ -831,16 +919,7 @@ pub fn generate_stage_pdf_report(
         // Dark Navy Banner
         draw_filled_rect(&l, 10.0, 188.0, 277.0, 14.0, rgb(0.08, 0.12, 0.18));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text(
-            &l,
-            banner_title,
-            11.8,
-            14.0,
-            193.5,
-            &font_bold,
-            &font_sym,
-            false,
-        );
+        draw_pdf_text_within(&l, banner_title, 11.8, 14.0, 193.5, 229.0, &font_bold);
 
         let badge_col = match overall_text {
             "OVERALL: PASS" => rgb(0.13, 0.72, 0.36),
@@ -849,16 +928,7 @@ pub fn generate_stage_pdf_report(
         };
         draw_filled_rect(&l, 232.0, 190.5, 51.0, 9.0, badge_col);
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text(
-            &l,
-            overall_text,
-            8.2,
-            234.5,
-            193.8,
-            &font_bold,
-            &font_sym,
-            false,
-        );
+        draw_pdf_text(&l, overall_text, 8.2, 234.5, 193.8, &font_bold);
 
         // Metadata Box
         draw_filled_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.95, 0.96, 0.98));
@@ -884,8 +954,6 @@ pub fn generate_stage_pdf_report(
             13.0,
             181.5,
             &font_bold,
-            &font_sym,
-            false,
         );
         let kept_cfg = config
             .readings_per_point
@@ -908,8 +976,6 @@ pub fn generate_stage_pdf_report(
             13.0,
             176.8,
             &font,
-            &font_sym,
-            false,
         );
         let tested_in_stage = expected_stage_count.saturating_sub(v_skip);
         draw_pdf_text(
@@ -922,29 +988,38 @@ pub fn generate_stage_pdf_report(
             13.0,
             172.2,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         // Table Header Bar
         draw_filled_rect(&l, 10.0, 162.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        let header_line = format!(
-            "{:<3} {:<11} {:<13} {:<9} {:>15} {:>15} {:>11} {:>11} {:>11} {:>11} {:>7} {:>6}",
-            "#",
-            "Function",
-            "Test Point",
-            "Cal Range",
-            "UUT Output",
-            "Std Reading",
-            "Rel.Dev",
-            "DMM Unc",
-            "UUT Spec",
-            "Total Unc",
-            "%Spec",
-            "TUR",
+        let columns = [4, 11, 14, 10, 16, 16, 12, 12, 12, 12, 8, 7];
+        const STAGE_LEFT: &[bool] = &[
+            true, true, true, true, false, false, false, false, false, false, false, false,
+        ];
+        table_line_aligned(
+            &l,
+            &font_mono,
+            164.,
+            5.65,
+            162.,
+            &columns,
+            STAGE_LEFT,
+            &[
+                "#",
+                "Function",
+                "Test Point",
+                "Cal Range",
+                "UUT Output",
+                "Std Reading",
+                "Rel.Dev",
+                "DMM Unc",
+                "UUT Spec",
+                "Total Unc",
+                "%Spec",
+                "TUR",
+            ],
         );
-        l.use_text(header_line, 5.65, Mm(11.2), Mm(164.0), &font_mono);
         l.use_text("Tolerance", 6.6, Mm(179.0), Mm(164.0), &font_bold);
         l.use_text("Status", 6.6, Mm(207.2), Mm(164.0), &font_bold);
         l.use_text("Flags / Notes", 6.6, Mm(223.0), Mm(164.0), &font_bold);
@@ -982,15 +1057,13 @@ pub fn generate_stage_pdf_report(
                     other => other,
                 };
                 let (pt_nom_line, _) = r.chart_tick_two_lines(false);
-                let test_pt = truncate_chars(&pt_nom_line, 13);
-                let cal_rng = truncate_chars(&r.human_cal_range(false), 9);
+                let cal_rng = r.human_cal_range(false);
                 let (uut_raw, std_raw) = if r.skipped_reason.is_some() {
                     ("—".to_string(), "—".to_string())
                 } else {
                     r.format_uut_and_standard(stats, false)
                 };
-                let uut_str = truncate_chars(&uut_raw, 15);
-                let std_str = truncate_chars(&std_raw, 15);
+
                 let (rel_dev, dmm_unc, uut_spec, tot_unc, pct, tur) = if r.skipped_reason.is_some()
                 {
                     (
@@ -1025,33 +1098,31 @@ pub fn generate_stage_pdf_report(
                 if let Some(ref sr) = r.skipped_reason {
                     flags.push_str(sr);
                 }
-                let flags = truncate_chars(&flags, 44);
+                let flags: String = flags.chars().take(44).collect();
 
-                let line_txt = format!(
-                    "{:<3} {:<11} {:<13} {:<9} {:>15} {:>15} {:>11} {:>11} {:>11} {:>11} {:>7} {:>6}",
-                    r.index + 1,
-                    fn_short,
-                    test_pt,
-                    cal_rng,
-                    uut_str,
-                    std_str,
-                    rel_dev,
-                    dmm_unc,
-                    uut_spec,
-                    tot_unc,
-                    pct,
-                    tur,
-                );
                 l.set_fill_color(rgb(0.08, 0.10, 0.14));
-                draw_pdf_text(
+                table_line_aligned(
                     &l,
-                    &line_txt,
-                    5.65,
-                    11.2,
-                    row_y + 0.4,
                     &font_mono,
-                    &font_sym,
-                    true,
+                    row_y + 0.4,
+                    5.65,
+                    162.,
+                    &columns,
+                    STAGE_LEFT,
+                    &[
+                        &(r.index + 1).to_string(),
+                        fn_short,
+                        &pt_nom_line,
+                        &cal_rng,
+                        &uut_raw,
+                        &std_raw,
+                        &rel_dev,
+                        &dmm_unc,
+                        &uut_spec,
+                        &tot_unc,
+                        &pct,
+                        &tur,
+                    ],
                 );
 
                 // Per-row Tolerance Gauge (-Spec .. 0 .. +Spec + DMM Unc whisker)
@@ -1111,16 +1182,7 @@ pub fn generate_stage_pdf_report(
 
                 if !flags.is_empty() {
                     l.set_fill_color(rgb(0.82, 0.25, 0.10));
-                    draw_pdf_text(
-                        &l,
-                        &flags,
-                        6.3,
-                        223.0,
-                        row_y + 0.5,
-                        &font_bold,
-                        &font_sym,
-                        false,
-                    );
+                    draw_pdf_text(&l, &flags, 6.3, 223.0, row_y + 0.5, &font_bold);
                 }
             }
         }
@@ -1155,8 +1217,6 @@ pub fn generate_stage_pdf_report(
             14.0,
             193.8,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         let x_left = 29.0f32;
@@ -1288,9 +1348,9 @@ pub fn generate_stage_pdf_report(
                 let x1 = (cx - w1 * 0.5).clamp(11.0, (286.0 - w1).max(11.0));
                 let x2 = (cx - w2 * 0.5).clamp(11.0, (286.0 - w2).max(11.0));
                 l.set_fill_color(rgb(0.16, 0.20, 0.26));
-                draw_pdf_text(&l, &line1, tick_pt, x1, y1, &font_mono, &font_sym, true);
+                draw_pdf_text(&l, &line1, tick_pt, x1, y1, &font_mono);
                 l.set_fill_color(rgb(0.32, 0.36, 0.44));
-                draw_pdf_text(&l, &line2, tick_pt, x2, y2, &font_mono, &font_sym, true);
+                draw_pdf_text(&l, &line2, tick_pt, x2, y2, &font_mono);
             }
         }
 
@@ -1319,8 +1379,6 @@ pub fn generate_stage_pdf_report(
             14.0,
             196.0,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         for (p_idx, &(r, stats, g, _, _)) in chunk.iter().enumerate() {
@@ -1356,8 +1414,6 @@ pub fn generate_stage_pdf_report(
                 bx + 2.2,
                 by + bh - 4.8,
                 &font_bold,
-                &font_sym,
-                false,
             );
             let is_skipped_pt = r.skipped_reason.is_some();
             let badge_c = if is_skipped_pt {
@@ -1515,8 +1571,6 @@ pub fn generate_stage_pdf_report(
                 bx + 2.5,
                 by + 2.5,
                 &font_mono,
-                &font_sym,
-                true,
             );
         }
 
@@ -1550,7 +1604,7 @@ pub fn write_calcheck_pdf_report(
     let generated_ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
     let rows_per_page = 22usize;
     let shift_pages = if summary.shifts.is_empty() {
-        1
+        summary.raw_report.lines().count().max(1).div_ceil(18)
     } else {
         summary.shifts.len().div_ceil(rows_per_page)
     };
@@ -1574,16 +1628,13 @@ pub fn write_calcheck_pdf_report(
     let title = custom_banner.as_str();
     let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
-        .add_builtin_font(BuiltinFont::Helvetica)
+        .add_external_font(std::io::Cursor::new(REGULAR))
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_bold = doc
-        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .add_external_font(std::io::Cursor::new(BOLD))
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_mono =
         load_embedded_mono_font(&doc).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let font_sym = doc
-        .add_builtin_font(BuiltinFont::Symbol)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let draw_footer = |layer: &PdfLayerReference, p_num: usize| {
         draw_line_seg(layer, 10.0, 12.0, 287.0, 12.0, rgb(0.75, 0.78, 0.82), 0.5);
@@ -1597,8 +1648,6 @@ pub fn write_calcheck_pdf_report(
             10.0,
             7.5,
             &font,
-            &font_sym,
-            false,
         );
     };
 
@@ -1617,7 +1666,7 @@ pub fn write_calcheck_pdf_report(
 
         draw_filled_rect(&l, 10.0, 188.0, 277.0, 14.0, rgb(0.08, 0.12, 0.18));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text(&l, title, 11.8, 14.0, 193.5, &font_bold, &font_sym, false);
+        draw_pdf_text(&l, title, 11.8, 14.0, 193.5, &font_bold);
 
         let (badge_col, badge_txt) = if status_ok {
             (rgb(0.13, 0.72, 0.36), "CAL_CHK: NO FAULTS".to_string())
@@ -1680,26 +1729,29 @@ pub fn write_calcheck_pdf_report(
 
         draw_filled_rect(&l, 10.0, 162.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        l.use_text(
-            format!(
-                "{:<4} {:<26} {:>16}    {}",
-                "#", "Constant / Range", "Shift (ppm / %)", "Raw Instrument Line"
-            ),
-            7.2,
-            Mm(12.0),
-            Mm(164.0),
+        let columns = [5, 26, 22, 96];
+        const CALCHK_LEFT: &[bool] = &[true, true, false, true];
+        table_line_aligned(
+            &l,
             &font_mono,
+            164.,
+            7.2,
+            274.,
+            &columns,
+            CALCHK_LEFT,
+            &[
+                "#",
+                "Constant / Range",
+                "Shift (ppm / %)",
+                "Raw Instrument Line",
+            ],
         );
 
         if summary.shifts.is_empty() {
             l.set_fill_color(rgb(0.20, 0.24, 0.30));
             let mut y = 154.0f32;
-            for line in summary.raw_report.lines().take(18) {
-                let mut txt = line.trim().to_string();
-                if txt.len() > 115 {
-                    txt.truncate(115);
-                }
-                l.use_text(txt, 7.2, Mm(14.0), Mm(y), &font_mono);
+            for line in summary.raw_report.lines().skip(sp * 18).take(18) {
+                table_line(&l, &font_mono, y, 7.2, 274., &[1], &[line.trim()]);
                 y -= 5.6;
             }
             if summary.raw_report.trim().is_empty() {
@@ -1719,29 +1771,24 @@ pub fn write_calcheck_pdf_report(
                 if r_off % 2 == 1 {
                     draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.0, rgb(0.96, 0.97, 0.99));
                 }
-                let name = truncate_chars(
-                    &cal5700_instruments::units::human_calibrator_range_label(
-                        &entry.constant_or_range,
-                    ),
-                    26,
+                let name = cal5700_instruments::units::human_calibrator_range_label(
+                    &entry.constant_or_range,
                 );
-                let raw = truncate_chars(&entry.raw_line, 62);
                 l.set_fill_color(rgb(0.08, 0.10, 0.14));
-                draw_pdf_text(
+                table_line_aligned(
                     &l,
-                    &format!(
-                        "{:<4} {:<26} {:>+16.4}    {}",
-                        start + r_off + 1,
-                        name,
-                        entry.shift_ppm_or_val,
-                        raw
-                    ),
-                    7.0,
-                    12.0,
-                    row_y + 0.4,
                     &font_mono,
-                    &font_sym,
-                    true,
+                    row_y + 0.4,
+                    7.,
+                    274.,
+                    &columns,
+                    CALCHK_LEFT,
+                    &[
+                        &(start + r_off + 1).to_string(),
+                        &name,
+                        &format!("{:+.4}", entry.shift_ppm_or_val),
+                        &entry.raw_line,
+                    ],
                 );
             }
         }
@@ -1790,8 +1837,6 @@ pub fn write_calcheck_pdf_report(
             14.0,
             193.8,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         let x_left = 26.0f32;
@@ -1898,15 +1943,19 @@ pub fn write_calcheck_pdf_report(
             14.0,
             193.8,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         draw_filled_rect(&l, 10.0, 181.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        l.use_text(
-            format!(
-                "{:<4} {:<12} {:<16} {:>18} {:>18} {:>10} {:>10} {:>8}",
+        let columns = [5, 14, 17, 19, 19, 12, 12, 10];
+        table_line(
+            &l,
+            &font_mono,
+            183.,
+            7.,
+            274.,
+            &columns,
+            &[
                 "#",
                 "Function",
                 "Test Point",
@@ -1914,12 +1963,8 @@ pub fn write_calcheck_pdf_report(
                 "Std Reading",
                 "Rel.Dev",
                 "UUT Spec",
-                "Verdict"
-            ),
-            7.0,
-            Mm(12.0),
-            Mm(183.0),
-            &font_mono,
+                "Verdict",
+            ],
         );
 
         let start = vp * rows_per_page;
@@ -1931,30 +1976,26 @@ pub fn write_calcheck_pdf_report(
             }
             let st = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
             let (uut_raw, std_raw) = r.format_uut_and_standard(st, false);
-            let uut_s = truncate_chars(&uut_raw, 18);
-            let std_s = truncate_chars(&std_raw, 18);
-            let tp = truncate_chars(&r.clean_test_point(false), 16);
+
             let verdict = r.stage_verdict(st);
             l.set_fill_color(rgb(0.08, 0.10, 0.14));
-            draw_pdf_text(
+            table_line(
                 &l,
-                &format!(
-                    "{:<4} {:<12} {:<16} {:>18} {:>18} {:>+10.2} {:>10.2} {:>8}",
-                    r.index + 1,
-                    r.human_function_name(),
-                    tp,
-                    uut_s,
-                    std_s,
-                    st.mean_ppm,
-                    r.spec_ppm,
-                    verdict.short_label()
-                ),
-                6.9,
-                12.0,
-                row_y + 0.4,
                 &font_mono,
-                &font_sym,
-                true,
+                row_y + 0.4,
+                6.9,
+                274.,
+                &columns,
+                &[
+                    &(r.index + 1).to_string(),
+                    r.human_function_name(),
+                    &r.clean_test_point(false),
+                    &uut_raw,
+                    &std_raw,
+                    &format!("{:+.2}", st.mean_ppm),
+                    &format!("{:.2}", r.spec_ppm),
+                    verdict.short_label(),
+                ],
             );
         }
 
@@ -1992,16 +2033,13 @@ pub fn write_ac_flatness_pdf_report(
 
     let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
-        .add_builtin_font(BuiltinFont::Helvetica)
+        .add_external_font(std::io::Cursor::new(REGULAR))
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_bold = doc
-        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .add_external_font(std::io::Cursor::new(BOLD))
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_mono =
         load_embedded_mono_font(&doc).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let font_sym = doc
-        .add_builtin_font(BuiltinFont::Symbol)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let unit_symbol = cal5700_instruments::units::display_unit_symbol(&sweep.unit);
     let draw_footer = |layer: &PdfLayerReference, p_num: usize| {
@@ -2024,7 +2062,7 @@ pub fn write_ac_flatness_pdf_report(
         draw_filled_rect(&l, 0.0, 0.0, 297.0, 210.0, rgb(1.0, 1.0, 1.0));
         draw_filled_rect(&l, 10.0, 189.0, 277.0, 12.5, rgb(0.08, 0.12, 0.18));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text(&l, title, 11.2, 14.0, 193.8, &font_bold, &font_sym, false);
+        draw_pdf_text(&l, title, 11.2, 14.0, 193.8, &font_bold);
 
         draw_filled_rect(&l, 10.0, 173.5, 277.0, 13.5, rgb(0.95, 0.97, 0.99));
         draw_stroked_rect(&l, 10.0, 173.5, 277.0, 13.5, rgb(0.78, 0.82, 0.88), 0.5);
@@ -2053,8 +2091,6 @@ pub fn write_ac_flatness_pdf_report(
             13.0,
             182.0,
             &font_bold,
-            &font_sym,
-            false,
         );
         draw_pdf_text(
             &l,
@@ -2076,8 +2112,6 @@ pub fn write_ac_flatness_pdf_report(
             13.0,
             176.4,
             &font,
-            &font_sym,
-            false,
         );
 
         let x_left = 29.0_f32;
@@ -2135,8 +2169,6 @@ pub fn write_ac_flatness_pdf_report(
                 11.2,
                 yp - 0.8,
                 &font_mono,
-                &font_sym,
-                true,
             );
         }
         for k in 0..=8 {
@@ -2145,13 +2177,10 @@ pub fn write_ac_flatness_pdf_report(
             let xp = map_x(fv);
             draw_dashed_vline(&l, xp, y_bot, y_top, 1.8, 1.6, rgb(0.84, 0.87, 0.92), 0.35);
             l.set_fill_color(rgb(0.22, 0.26, 0.32));
-            l.use_text(
-                format!("{fv:.0} Hz"),
-                6.0,
-                Mm((xp - 5.0).max(x_left)),
-                Mm(y_bot - 4.2),
-                &font_mono,
-            );
+            let tick_lbl = format!("{fv:.0} Hz");
+            let tick_w_mm = face_advance_mm_per_pt(mono_face(), &tick_lbl) * 6.0;
+            let tick_x = (xp - tick_w_mm * 0.5).clamp(x_left, 285.5 - tick_w_mm);
+            l.use_text(tick_lbl, 6.0, Mm(tick_x), Mm(y_bot - 4.2), &font_mono);
         }
         if y_lo <= 0.0 && y_hi >= 0.0 {
             let y0 = map_y(0.0);
@@ -2206,26 +2235,31 @@ pub fn write_ac_flatness_pdf_report(
             14.0,
             193.8,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         draw_filled_rect(&l, 10.0, 181.5, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        let hdr = format!(
-            "{:<4} {:<8} {:>13} {:>12} {:>15} {:>12} {:>12} {:>10} {:>10} {:>10}",
-            "#",
-            "Cal Rng",
-            "Amplitude",
-            "Freq (Hz)",
-            "Std Mean",
-            "Deviation",
-            "Flatness",
-            "Gain(mdB)",
-            "1-sigma",
-            "%Spec"
+        let columns = [5, 12, 16, 13, 18, 13, 13, 11, 11, 10];
+        table_line(
+            &l,
+            &font_mono,
+            183.4,
+            6.2,
+            274.,
+            &columns,
+            &[
+                "#",
+                "Cal Rng",
+                "Amplitude",
+                "Freq (Hz)",
+                "Std Mean",
+                "Deviation",
+                "Flatness",
+                "Gain(mdB)",
+                "1-sigma",
+                "%Spec",
+            ],
         );
-        l.use_text(hdr, 6.2, Mm(12.0), Mm(183.4), &font_mono);
 
         let start = p_idx * rows_per_page;
         let end = (start + rows_per_page).min(records.len());
@@ -2244,23 +2278,27 @@ pub fn write_ac_flatness_pdf_report(
                 .pct_of_spec
                 .map(|p| format!("{p:+.1}%"))
                 .unwrap_or_else(|| "—".to_string());
-            let line = format!(
-                "{:<4} {:<8} {:>11.5} {:<1} {:>12.2} {:>13.7} {:<1} {:>12} {:>12} {:>+10.3} {:>10} {:>10}",
-                r.point_index + 1,
-                truncate_chars(&rng_h, 8),
-                r.programmed_amplitude,
-                unit_symbol,
-                r.programmed_freq_hz,
-                r.measured_mean,
-                unit_symbol,
-                dev_s,
-                flat_s,
-                r.error_db * 1000.0,
-                RangePointResult::format_rel_ppm_or_pct(r.stdev_ppm, false, false),
-                pct_s,
-            );
             l.set_fill_color(rgb(0.08, 0.10, 0.14));
-            draw_pdf_text(&l, &line, 6.2, 12.0, ry + 0.4, &font_mono, &font_sym, true);
+            table_line(
+                &l,
+                &font_mono,
+                ry + 0.4,
+                6.2,
+                274.,
+                &columns,
+                &[
+                    &(r.point_index + 1).to_string(),
+                    &rng_h,
+                    &format!("{:.5} {unit_symbol}", r.programmed_amplitude),
+                    &format!("{:.2}", r.programmed_freq_hz),
+                    &format!("{:.7} {unit_symbol}", r.measured_mean),
+                    &dev_s,
+                    &flat_s,
+                    &format!("{:+.3}", r.error_db * 1000.),
+                    &RangePointResult::format_rel_ppm_or_pct(r.stdev_ppm, false, false),
+                    &pct_s,
+                ],
+            );
         }
         draw_footer(&l, 2 + p_idx);
     }
@@ -2304,16 +2342,13 @@ pub fn write_linearity_pdf_report(
 
     let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
-        .add_builtin_font(BuiltinFont::Helvetica)
+        .add_external_font(std::io::Cursor::new(REGULAR))
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_bold = doc
-        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .add_external_font(std::io::Cursor::new(BOLD))
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let font_mono =
         load_embedded_mono_font(&doc).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let font_sym = doc
-        .add_builtin_font(BuiltinFont::Symbol)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let range_label = cal5700_instruments::units::human_calibrator_range_label(&sweep.range_token);
     let unit_symbol = cal5700_instruments::units::display_unit_symbol(&sweep.unit);
@@ -2337,8 +2372,6 @@ pub fn write_linearity_pdf_report(
             10.0,
             7.2,
             &font,
-            &font_sym,
-            false,
         );
     };
 
@@ -2348,7 +2381,7 @@ pub fn write_linearity_pdf_report(
         draw_filled_rect(&l, 0.0, 0.0, 297.0, 210.0, rgb(1.0, 1.0, 1.0));
         draw_filled_rect(&l, 10.0, 189.0, 277.0, 12.5, rgb(0.08, 0.12, 0.18));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text(&l, title, 11.2, 14.0, 193.8, &font_bold, &font_sym, false);
+        draw_pdf_text(&l, title, 11.2, 14.0, 193.8, &font_bold);
 
         draw_filled_rect(&l, 10.0, 173.5, 277.0, 13.5, rgb(0.95, 0.97, 0.99));
         draw_stroked_rect(&l, 10.0, 173.5, 277.0, 13.5, rgb(0.78, 0.82, 0.88), 0.5);
@@ -2413,8 +2446,6 @@ pub fn write_linearity_pdf_report(
             13.0,
             182.0,
             &font_bold,
-            &font_sym,
-            false,
         );
         draw_pdf_text(
             &l,
@@ -2438,8 +2469,6 @@ pub fn write_linearity_pdf_report(
             13.0,
             176.4,
             &font,
-            &font_sym,
-            false,
         );
 
         let x_left = 28.0_f32;
@@ -2504,16 +2533,9 @@ pub fn write_linearity_pdf_report(
             } else {
                 format!("{xv:+.4}")
             };
-            draw_pdf_text(
-                &l,
-                &lbl,
-                6.8,
-                xp - 4.2,
-                y_bot - 4.5,
-                &font_mono,
-                &font_sym,
-                true,
-            );
+            let tick_w_mm = face_advance_mm_per_pt(mono_face(), &lbl) * 6.8;
+            let tick_x = (xp - tick_w_mm * 0.5).clamp(x_left - 2.0, 285.5 - tick_w_mm);
+            draw_pdf_text(&l, &lbl, 6.8, tick_x, y_bot - 4.5, &font_mono);
         }
 
         let n_y_ticks = 8usize;
@@ -2538,16 +2560,7 @@ pub fn write_linearity_pdf_report(
             }
             draw_line_seg(&l, x_left - 1.3, yp, x_left, yp, rgb(0.35, 0.40, 0.48), 0.6);
             l.set_fill_color(rgb(0.20, 0.24, 0.30));
-            draw_pdf_text(
-                &l,
-                &format!("{yv:+.3}"),
-                6.8,
-                11.5,
-                yp - 0.8,
-                &font_mono,
-                &font_sym,
-                true,
-            );
+            draw_pdf_text(&l, &format!("{yv:+.3}"), 6.8, 11.5, yp - 0.8, &font_mono);
         }
 
         draw_stroked_rect(&l, x_left, y_bot, pw, ph, rgb(0.32, 0.37, 0.45), 0.75);
@@ -2560,8 +2573,6 @@ pub fn write_linearity_pdf_report(
             x_left + pw * 0.42,
             16.2,
             &font_bold,
-            &font_sym,
-            false,
         );
         draw_pdf_text(
             &l,
@@ -2570,8 +2581,6 @@ pub fn write_linearity_pdf_report(
             x_left,
             y_top + 2.6,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         let trace_colors = [
@@ -2690,7 +2699,7 @@ pub fn write_linearity_pdf_report(
             l.set_fill_color(rgb(0.14, 0.18, 0.24));
             let mut short = lbl.clone();
             if short.len() > 22 {
-                short.truncate(22);
+                short = short.chars().take(22).collect();
             }
             l.use_text(short, 6.9, Mm(lx + 6.2), Mm(y_top + 2.6), &font);
             lx += 33.0;
@@ -2718,15 +2727,19 @@ pub fn write_linearity_pdf_report(
             14.0,
             193.8,
             &font_bold,
-            &font_sym,
-            false,
         );
 
         draw_filled_rect(&l, 10.0, 181.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        l.use_text(
-            format!(
-                "{:<4} {:<4} {:>8} {:>16} {:>18} {:>11} {:>11} {:>10} {:>8} {:>20}",
+        let columns = [5, 5, 9, 17, 19, 13, 13, 11, 9, 21];
+        table_line(
+            &l,
+            &font_mono,
+            183.,
+            6.9,
+            274.,
+            &columns,
+            &[
                 "Step",
                 "Ord",
                 "% FS",
@@ -2736,12 +2749,8 @@ pub fn write_linearity_pdf_report(
                 "INL ppmFS",
                 "1-sig ppm",
                 "Kept",
-                "DMM / Lab THP"
-            ),
-            6.9,
-            Mm(12.0),
-            Mm(183.0),
-            &font_mono,
+                "DMM / Lab THP",
+            ],
         );
 
         let start = tp * rows_per_page;
@@ -2759,29 +2768,25 @@ pub fn write_linearity_pdf_report(
             };
             let row_unit = cal5700_instruments::units::display_unit_symbol(&r.unit);
             l.set_fill_color(rgb(0.08, 0.10, 0.14));
-            draw_pdf_text(
+            table_line(
                 &l,
-                &format!(
-                    "{:<4} {:<4} {:>+7.1}% {:>+14.7} {:<1} {:>+16.8} {:<1} {:>+11.3} {:>+11.3} {:>10.3} {:>8} {:>20}",
-                    r.step_index + 1,
-                    r.sweep_order_index + 1,
-                    r.pct_full_scale,
-                    r.nominal,
-                    row_unit,
-                    r.measured_mean,
-                    row_unit,
-                    r.raw_error_ppm_fs,
-                    r.inl_residual_ppm_fs,
-                    r.stdev_ppm_fs,
-                    r.kept_samples,
-                    thp
-                ),
-                6.7,
-                12.0,
-                row_y + 0.4,
                 &font_mono,
-                &font_sym,
-                true,
+                row_y + 0.4,
+                6.7,
+                274.,
+                &columns,
+                &[
+                    &(r.step_index + 1).to_string(),
+                    &(r.sweep_order_index + 1).to_string(),
+                    &format!("{:+.1}%", r.pct_full_scale),
+                    &format!("{:+.7} {row_unit}", r.nominal),
+                    &format!("{:+.8} {row_unit}", r.measured_mean),
+                    &format!("{:+.3}", r.raw_error_ppm_fs),
+                    &format!("{:+.3}", r.inl_residual_ppm_fs),
+                    &format!("{:.3}", r.stdev_ppm_fs),
+                    &r.kept_samples.to_string(),
+                    &thp,
+                ],
             );
         }
 
@@ -3227,10 +3232,43 @@ mod tests {
         assert!(bytes.starts_with(b"%PDF-"));
         let pdf_lossy = String::from_utf8_lossy(&bytes);
         assert!(pdf_lossy.contains("%%EOF"));
-        assert!(
-            pdf_lossy.contains("/Symbol"),
-            "Expected /Symbol font entry in PDF for vector Omega glyph"
-        );
+        assert!(!pdf_lossy.contains("/Symbol"));
+        let document = lopdf::Document::load_mem(&bytes).unwrap();
+        let mut maps = 0;
+        for obj in document.objects.values() {
+            if let Ok(reference) = obj
+                .as_dict()
+                .and_then(|d| d.get(b"ToUnicode"))
+                .and_then(|v| v.as_reference())
+            {
+                maps += 1;
+                let stream = document.get_object(reference).unwrap().as_stream().unwrap();
+                let data = stream
+                    .decompressed_content()
+                    .unwrap_or_else(|_| stream.content.clone());
+                let cmap = String::from_utf8(data).unwrap();
+                assert!(cmap.to_lowercase().contains("<03a9>"));
+                let mut remaining = 0;
+                for line in cmap.lines() {
+                    if let Some(n) = line.trim().strip_suffix(" beginbfchar") {
+                        remaining = n.parse::<usize>().unwrap();
+                        assert!((1..=100).contains(&remaining));
+                    } else if remaining > 0 {
+                        let dest = line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap()
+                            .trim_matches(['<', '>']);
+                        assert_eq!(dest.len(), 4);
+                        assert!(char::from_u32(u32::from_str_radix(dest, 16).unwrap()).is_some());
+                        remaining -= 1;
+                    }
+                }
+                assert_eq!(remaining, 0);
+            }
+        }
+        assert!(maps >= 3);
+        assert_eq!(pdf_text("100 Ω ± 5 μΩ 𝕚"), r"100 Ω ± 5 µΩ \u{1d55a}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3396,6 +3434,101 @@ mod tests {
         let flat_bytes = std::fs::read(&flat_pdf).unwrap();
         assert!(flat_bytes.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&flat_bytes).contains("%%EOF"));
+
+        if let Ok(accept_dir) = std::env::var("PANDORA_ACCEPT_PDF_DIR") {
+            let ad = PathBuf::from(accept_dir);
+            let _ = std::fs::create_dir_all(&ad);
+            let _ = std::fs::copy(&cert_pdf, ad.join("cert_v062.pdf"));
+            let _ = std::fs::copy(&flat_pdf, ad.join("ac_flatness.pdf"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_long_headings_scientific_values_and_calcheck_layout() {
+        let mut r_sci = make_result(0);
+        r_sci.function = "DCI".to_string();
+        r_sci.range_token = "DCI220UA".to_string();
+        r_sci.point_label = "-1.00000045e-07 A".to_string();
+        r_sci.nominal_setpoint = Some(-1.000_000_45e-7);
+        r_sci.nominal = -1.000_000_45e-7;
+        r_sci.unit = "A".to_string();
+        r_sci.spec_ppm = 85.0;
+        r_sci.pre_stats = SampleBurstStats::compute_with_discard(
+            -1.000_000_45e-7,
+            vec![-1.000_012e-7, -1.000_015e-7, -1.000_011e-7, -1.000_014e-7],
+            0,
+            Some(12.0),
+        );
+        r_sci.pre_stats.is_trending = true;
+        r_sci.pre_stats.outlier_indices = vec![1];
+        r_sci.skipped_reason = Some("Extended guardband thermal check active".to_string());
+
+        let mut cfg = RunConfiguration {
+            calibrator_family: crate::CalibratorFamily::Datron4808,
+            ..Default::default()
+        };
+        cfg.user_tags.calibrator = "Primary Multifunction Standard Bench A Rack 2".to_string();
+        cfg.user_tags.meter_3458a = "Reference 8.5-Digit Transfer Multimeter Gold".to_string();
+        cfg.user_tags.thp_sensor = "Metrology Lab Environmental Probe North".to_string();
+
+        let dir = std::env::temp_dir().join("pandora_pdf_long_stress");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let stress_pdf = dir.join("long_stress_cert.pdf");
+        generate_stage_pdf_report(
+            &[r_sci],
+            &cfg,
+            "DATRON / WAVETEK 4808 MULTIFUNCTION CALIBRATOR SN 0000100",
+            "HP / KEYSIGHT 3458A OPT 002 HFL REFERENCE MULTIMETER",
+            CertificateStage::AsReturned,
+            &stress_pdf,
+        )
+        .unwrap();
+        let bytes = std::fs::read(&stress_pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("/Symbol"));
+
+        use cal5700_instruments::fluke5700::CalCheckShiftEntry;
+        let calchk = CalCheckSummary {
+            captured_at_utc: "2026-12-13T06:00:00Z".into(),
+            model: "Fluke 5720A".into(),
+            serial: "0000100".into(),
+            firmware: "V1.4+B+*".into(),
+            cal_date: "15 MAY 25".into(),
+            zero_date: "12 DEC 26".into(),
+            cal_days: 212,
+            cal_temp_c: 23.15,
+            raw_report: "DC11V, +0.35\nOHM10K, -0.22".into(),
+            shifts: vec![
+                CalCheckShiftEntry {
+                    constant_or_range: "DC11V".into(),
+                    shift_ppm_or_val: 0.35,
+                    raw_line: "DC11V, +0.35".into(),
+                },
+                CalCheckShiftEntry {
+                    constant_or_range: "OHM10K".into(),
+                    shift_ppm_or_val: -0.22,
+                    raw_line: "OHM10K, -0.22".into(),
+                },
+            ],
+            faults: Vec::new(),
+            history_csv_path: None,
+            report_title: String::new(),
+            report_txt_path: None,
+        };
+        let calchk_pdf = dir.join("calcheck_aligned.pdf");
+        write_calcheck_pdf_report(&calchk, &[], None, &calchk_pdf).unwrap();
+        assert!(calchk_pdf.exists());
+
+        if let Ok(accept_dir) = std::env::var("PANDORA_ACCEPT_PDF_DIR") {
+            let ad = PathBuf::from(accept_dir);
+            let _ = std::fs::create_dir_all(&ad);
+            let _ = std::fs::copy(&stress_pdf, ad.join("long_stress_cert.pdf"));
+            let _ = std::fs::copy(&calchk_pdf, ad.join("calcheck_aligned.pdf"));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

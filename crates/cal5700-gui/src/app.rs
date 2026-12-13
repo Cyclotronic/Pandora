@@ -2661,9 +2661,6 @@ impl Cal5700App {
                 dismissed: false,
             });
         }
-        if self.activity_log.len() >= 1000 {
-            self.activity_log.pop_back();
-        }
         self.activity_log.push_front((Utc::now(), level, msg));
     }
 
@@ -4919,7 +4916,7 @@ impl Cal5700App {
                                 if let Some(ref bundle) = self.last_debug_bundle {
                                     if ui
                                         .button(
-                                            RichText::new("Copy Summary for Issue Tracker")
+                                            RichText::new("Copy Diagnostics and Full I/O Log")
                                                 .size(12.0),
                                         )
                                         .clicked()
@@ -5145,9 +5142,6 @@ impl Cal5700App {
             },
             EngineEvent::Bus(ev) => {
                 if !self.gpib_paused {
-                    if self.bus_events.len() >= 5000 {
-                        self.bus_events.pop_back();
-                    }
                     self.bus_events.push_front(ev);
                 }
             }
@@ -5163,9 +5157,6 @@ impl Cal5700App {
                         created_at: std::time::Instant::now(),
                         dismissed: false,
                     });
-                }
-                if self.activity_log.len() >= 1000 {
-                    self.activity_log.pop_back();
                 }
                 self.activity_log.push_front((timestamp, level, message));
             }
@@ -5588,9 +5579,6 @@ impl Cal5700App {
                     created_at: std::time::Instant::now(),
                     dismissed: false,
                 });
-                if self.activity_log.len() >= 1000 {
-                    self.activity_log.pop_back();
-                }
                 self.activity_log.push_front((
                     Utc::now(),
                     LogLevel::Error,
@@ -7063,53 +7051,60 @@ mod tests {
             );
         }
 
-        let bottom_rect = app
-            .last_inner_split_bottom_rect
-            .expect("ResultsPanel bottom rect recorded");
-        // Click on `Test Point` / `Error` text columns (~260 px from left of table, row #4 -> orig_idx 3)
-        // Header + toolbar + table header occupy ~98 px at top of `ResultsPanel`; each row is 25 px tall.
-        let mut clicked_different_row = false;
-        for dy in [136.0_f32, 161.0, 186.0] {
-            let pos = egui::pos2(bottom_rect.min.x + 260.0, bottom_rect.min.y + dy);
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events: vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: true,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ctx| app.update_ui(ctx),
-            );
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events: vec![egui::Event::PointerButton {
+        // Locate the actual cell after layout, including the copy toolbar and theme spacing.
+        let row = 2usize;
+        let pos = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("results-test-point", row))))
+            .expect("rendered Test Point")
+            .center();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
                         pos,
                         button: egui::PointerButton::Primary,
-                        pressed: false,
+                        pressed: true,
                         modifiers: egui::Modifiers::NONE,
-                    }],
-                    ..Default::default()
-                },
-                |ctx| app.update_ui(ctx),
-            );
-            if app.selected_result_idx != Some(0) {
-                clicked_different_row = true;
-                break;
-            }
-        }
-        assert!(
-            clicked_different_row,
-            "Clicking on non-button text columns in ResultsPanel must select that test row (got {:?})",
-            app.selected_result_idx
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
         );
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
+        );
+        assert_eq!(app.selected_result_idx, Some(row));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Copy],
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
+        );
+        let copied: Vec<_> = output
+            .platform_output
+            .commands
+            .into_iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, [app.completed_results[row].clean_test_point(false)]);
     }
 
     #[test]
@@ -7266,5 +7261,68 @@ mod tests {
             }
             assert!(app.pending_gate.is_some());
         }
+    }
+
+    #[test]
+    fn app_retains_more_than_5000_bus_events_and_uncapped_activity_log() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+
+        let total_bus = 5200;
+        for i in 0..total_bus {
+            app.handle_event(EngineEvent::Bus(BusEvent {
+                seq: i as u64,
+                timestamp: Utc::now(),
+                backend: "sim".to_string(),
+                target: "FL5720A".to_string(),
+                direction: BusDirection::Tx,
+                payload: format!("*IDN? {i}"),
+                eoi: true,
+                stb: None,
+                elapsed_us: 5,
+            }));
+        }
+        assert_eq!(app.bus_events.len(), total_bus);
+        assert_eq!(app.bus_events.back().unwrap().payload, "*IDN? 0");
+        assert_eq!(
+            app.bus_events.front().unwrap().payload,
+            format!("*IDN? {}", total_bus - 1)
+        );
+
+        let total_logs = 1500;
+        for i in 0..total_logs {
+            app.push_log(LogLevel::Info, format!("Log entry {i}"));
+        }
+        assert_eq!(app.activity_log.len(), total_logs);
+        assert_eq!(app.activity_log.back().unwrap().2, "Log entry 0");
+        assert_eq!(
+            app.activity_log.front().unwrap().2,
+            format!("Log entry {}", total_logs - 1)
+        );
+
+        let dir = std::env::temp_dir().join(format!("pandora-full-trace-{}", std::process::id()));
+        app.output_dir_text = dir.display().to_string();
+        let diagnostic = app.save_diagnostic_log_file().unwrap();
+        let bundle = app.last_debug_bundle.as_ref().unwrap();
+        let events = BusMonitor::load_recorded_events(&bundle.json_path).unwrap();
+        assert_eq!(events.len(), total_bus);
+        assert!(events.iter().enumerate().all(|(i, e)| e.seq == i as u64));
+        for text in [
+            std::fs::read_to_string(diagnostic).unwrap(),
+            std::fs::read_to_string(&bundle.log_path).unwrap(),
+            bundle.clipboard_summary.clone(),
+        ] {
+            let frames: Vec<_> = text
+                .lines()
+                .filter_map(|line| {
+                    line.split_once("*IDN? ")
+                        .map(|(_, v)| v.split_whitespace().next().unwrap())
+                })
+                .collect();
+            assert_eq!(frames.len(), total_bus);
+            assert_eq!(frames[0], "0");
+            assert_eq!(frames[total_bus - 1], "5199");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

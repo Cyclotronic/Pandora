@@ -23,6 +23,32 @@ fn format_elapsed_us(us: u64) -> String {
     }
 }
 
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len())
+        .any(|w| w.iter().zip(nb).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
+#[derive(Clone, Default)]
+struct CachedBusTraceFilter {
+    key: u64,
+    filtered: std::sync::Arc<Vec<usize>>,
+    ids: std::sync::Arc<Vec<u64>>,
+}
+
+#[derive(Clone, Default)]
+struct CachedActivityIds {
+    key: u64,
+    ids: std::sync::Arc<Vec<u64>>,
+}
+
 impl GpibMonitor {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         if let Some(ret_tgt) = app.gpib_scanner_return_target {
@@ -806,60 +832,135 @@ impl GpibMonitor {
             None
         };
 
-        let filtered: Vec<usize> = app
-            .bus_events
-            .iter()
-            .enumerate()
-            .filter(|(_, ev)| {
-                let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
-                let tgt_ok = match app.flavor {
-                    AppFlavor::Study3458a => match &slot_filter_lbl {
-                        Some(want) => inst_lbl.to_ascii_lowercase().contains(want),
-                        None => true,
-                    },
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => match app.gpib_target_filter {
-                        1 => {
-                            let l = inst_lbl.to_ascii_lowercase();
-                            l.contains("5700")
-                                || l.contains("5720")
-                                || l.contains("5730")
-                                || l.contains("4708")
-                                || l.contains("4808")
-                                || l.contains("datron")
-                                || l.contains("cal")
-                        }
-                        2 => {
-                            let l = inst_lbl.to_ascii_lowercase();
-                            l.contains("3458") || l.contains("meter")
-                        }
-                        _ => true,
-                    },
-                };
-                let dir_ok = match app.gpib_dir_filter {
-                    1 => ev.direction == BusDirection::Tx,
-                    2 => ev.direction == BusDirection::Rx,
-                    3 => matches!(
-                        ev.direction,
-                        BusDirection::GateRefused | BusDirection::Error
-                    ),
-                    _ => true,
-                };
-                let txt_ok = needle.is_empty()
-                    || ev.payload.to_ascii_lowercase().contains(&needle)
-                    || ev.target.to_ascii_lowercase().contains(&needle)
-                    || inst_lbl.to_ascii_lowercase().contains(&needle)
-                    || gw_lbl.to_ascii_lowercase().contains(&needle)
-                    || bus_lbl.to_ascii_lowercase().contains(&needle)
-                    || pad_lbl.to_ascii_lowercase().contains(&needle);
-                tgt_ok && dir_ok && txt_ok
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let is_filtered =
+            !needle.is_empty() || app.gpib_target_filter != 0 || app.gpib_dir_filter != 0;
 
-        TableBuilder::new(ui)
+        let filter_cache_key = egui::Id::new((
+            app.bus_events.len(),
+            app.bus_events.front().map(|e| e.seq),
+            app.bus_events.back().map(|e| e.seq),
+            app.flavor as u8,
+            app.gpib_target_filter,
+            app.gpib_dir_filter,
+            &needle,
+            &slot_filter_lbl,
+        ))
+        .value();
+        let cache_id = egui::Id::new("gpib_bus_trace_filter_cache");
+        let cached = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<CachedBusTraceFilter>(cache_id))
+            .filter(|c| c.key == filter_cache_key);
+
+        let (filtered, ids_arc) = if let Some(hit) = cached {
+            (hit.filtered, hit.ids)
+        } else {
+            let filt_vec: Vec<usize> = if is_filtered {
+                app.bus_events
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ev)| {
+                        let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
+                        let tgt_ok = match app.flavor {
+                            AppFlavor::Study3458a => match &slot_filter_lbl {
+                                Some(want) => contains_ascii_case_insensitive(&inst_lbl, want),
+                                None => true,
+                            },
+                            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                                match app.gpib_target_filter {
+                                    1 => {
+                                        contains_ascii_case_insensitive(&inst_lbl, "5700")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "5720")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "5730")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "4708")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "4808")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "datron")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "cal")
+                                    }
+                                    2 => {
+                                        contains_ascii_case_insensitive(&inst_lbl, "3458")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "meter")
+                                    }
+                                    _ => true,
+                                }
+                            }
+                        };
+                        let dir_ok = match app.gpib_dir_filter {
+                            1 => ev.direction == BusDirection::Tx,
+                            2 => ev.direction == BusDirection::Rx,
+                            3 => matches!(
+                                ev.direction,
+                                BusDirection::GateRefused | BusDirection::Error
+                            ),
+                            _ => true,
+                        };
+                        let txt_ok = needle.is_empty()
+                            || contains_ascii_case_insensitive(&ev.payload, &needle)
+                            || contains_ascii_case_insensitive(&ev.target, &needle)
+                            || contains_ascii_case_insensitive(&inst_lbl, &needle)
+                            || contains_ascii_case_insensitive(&gw_lbl, &needle)
+                            || contains_ascii_case_insensitive(&bus_lbl, &needle)
+                            || contains_ascii_case_insensitive(&pad_lbl, &needle);
+                        tgt_ok && dir_ok && txt_ok
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            } else {
+                (0..app.bus_events.len()).collect()
+            };
+            let ids_vec: Vec<u64> = filt_vec.iter().map(|&i| app.bus_events[i].seq).collect();
+            let f_arc = std::sync::Arc::new(filt_vec);
+            let i_arc = std::sync::Arc::new(ids_vec);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    cache_id,
+                    CachedBusTraceFilter {
+                        key: filter_cache_key,
+                        filtered: std::sync::Arc::clone(&f_arc),
+                        ids: std::sync::Arc::clone(&i_arc),
+                    },
+                );
+            });
+            (f_arc, i_arc)
+        };
+        let ids: Vec<u64> = (*ids_arc).clone();
+
+        const HEADERS: &[&str] = &[
+            "Seq #",
+            "Timestamp",
+            "Instrument",
+            "Gateway / Host",
+            "Interface / Bus",
+            "PAD",
+            "Direction",
+            "Duration",
+            "ASCII / SCPI / HPL Payload",
+        ];
+
+        let mut grid = crate::grid::Grid::new(ui, "gpib_bus_trace", HEADERS, ids, |r, c| {
+            if let Some(&idx) = filtered.get(r) {
+                if let Some(ev) = app.bus_events.get(idx) {
+                    Self::format_bus_event_cell(ev, c)
+                } else {
+                    crate::grid::Cell::empty("")
+                }
+            } else {
+                crate::grid::Cell::empty("")
+            }
+        });
+
+        grid.toolbar(ui);
+
+        let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+
+        if let Some(target) = grid.scroll_target() {
+            table = table.scroll_to_row(target, None);
+        }
+
+        let out = table
             .column(Column::initial(52.0))
             .column(Column::initial(90.0))
             .column(Column::initial(138.0))
@@ -870,42 +971,46 @@ impl GpibMonitor {
             .column(Column::initial(74.0))
             .column(Column::remainder())
             .header(26.0, |mut h| {
-                for col in [
-                    "Seq #",
-                    "Timestamp",
-                    "Instrument",
-                    "Gateway / Host",
-                    "Interface / Bus",
-                    "PAD",
-                    "Direction",
-                    "Duration",
-                    "ASCII / SCPI / HPL Payload",
-                ] {
-                    h.col(|ui| {
-                        ui.label(RichText::new(col).strong().color(pal.text_secondary));
+                for (c, col) in HEADERS.iter().enumerate() {
+                    let resp = grid.column(&mut h, true, |ui| {
+                        ui.label(RichText::new(*col).strong().color(pal.text_secondary));
                     });
+                    grid.header(&resp, c);
                 }
             })
             .body(|body| {
                 body.rows(24.0, filtered.len(), |mut row| {
-                    let ev = &app.bus_events[filtered[row.index()]];
+                    let r = row.index();
+                    row.set_selected(grid.selected_row(r));
+                    let ev = &app.bus_events[filtered[r]];
                     let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
-                    row.col(|ui| {
+
+                    let resp0 = grid.column(&mut row, false, |ui| {
                         ui.monospace(format!("#{}", ev.seq));
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp0, r, 0);
+
+                    let resp1 = grid.column(&mut row, false, |ui| {
                         ui.monospace(ev.timestamp.format("%H:%M:%S%.3f").to_string());
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp1, r, 1);
+
+                    let resp2 = grid.column(&mut row, false, |ui| {
                         ui.label(RichText::new(inst_lbl).strong().size(12.2));
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp2, r, 2);
+
+                    let resp3 = grid.column(&mut row, false, |ui| {
                         ui.monospace(gw_lbl);
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp3, r, 3);
+
+                    let resp4 = grid.column(&mut row, false, |ui| {
                         ui.monospace(bus_lbl);
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp4, r, 4);
+
+                    let resp5 = grid.column(&mut row, false, |ui| {
                         ui.label(
                             RichText::new(pad_lbl)
                                 .monospace()
@@ -913,7 +1018,9 @@ impl GpibMonitor {
                                 .color(pal.accent_fg()),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp5, r, 5);
+
+                    let resp6 = grid.column(&mut row, false, |ui| {
                         let col = pal.bus_dir_color(ev.direction);
                         ui.label(
                             RichText::new(format!("{:?}", ev.direction))
@@ -922,10 +1029,14 @@ impl GpibMonitor {
                                 .color(col),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp6, r, 6);
+
+                    let resp7 = grid.column(&mut row, false, |ui| {
                         ui.monospace(format_elapsed_us(ev.elapsed_us));
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp7, r, 7);
+
+                    let resp8 = grid.column(&mut row, false, |ui| {
                         let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
                         ui.monospace(if ev.eoi {
                             format!("{clean}   [EOI]")
@@ -933,8 +1044,53 @@ impl GpibMonitor {
                             clean
                         });
                     });
+                    grid.cell(&resp8, r, 8);
                 });
             });
+
+        let _ = grid.finish(ui, out.inner_rect);
+    }
+
+    pub(crate) fn format_bus_event_cell(
+        ev: &cal5700_transport::BusEvent,
+        col: usize,
+    ) -> crate::grid::Cell {
+        match col {
+            0 => crate::grid::Cell::number(format!("#{}", ev.seq), ev.seq as f64, ""),
+            1 => crate::grid::Cell::text(ev.timestamp.format("%H:%M:%S%.3f").to_string()),
+            2 => {
+                let (inst, _, _, _) = ev.display_address_columns();
+                crate::grid::Cell::text(inst)
+            }
+            3 => {
+                let (_, gw, _, _) = ev.display_address_columns();
+                crate::grid::Cell::text(gw)
+            }
+            4 => {
+                let (_, _, bus, _) = ev.display_address_columns();
+                crate::grid::Cell::text(bus)
+            }
+            5 => {
+                let (_, _, _, pad) = ev.display_address_columns();
+                crate::grid::Cell::text(pad)
+            }
+            6 => crate::grid::Cell::text(format!("{:?}", ev.direction)),
+            7 => crate::grid::Cell::number(
+                format_elapsed_us(ev.elapsed_us),
+                ev.elapsed_us as f64,
+                "µs",
+            ),
+            8 => {
+                let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
+                let text = if ev.eoi {
+                    format!("{clean}   [EOI]")
+                } else {
+                    clean
+                };
+                crate::grid::Cell::text(text)
+            }
+            _ => crate::grid::Cell::empty(""),
+        }
     }
 
     fn show_bus_scanner(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -1311,6 +1467,40 @@ impl GpibMonitor {
             });
     }
 
+    pub(crate) fn format_activity_log_cell(
+        (ts, lvl, msg): &(chrono::DateTime<chrono::Utc>, LogLevel, String),
+        col: usize,
+    ) -> crate::grid::Cell {
+        match col {
+            0 => crate::grid::Cell::text(ts.format("%H:%M:%S%.3f").to_string()),
+            1 => {
+                let lbl = match lvl {
+                    LogLevel::Info => "INFO",
+                    LogLevel::Success => "OK",
+                    LogLevel::Warn => "WARN",
+                    LogLevel::Error => "ERROR",
+                };
+                crate::grid::Cell::text(lbl)
+            }
+            2 => crate::grid::Cell::text(msg),
+            _ => crate::grid::Cell::empty(""),
+        }
+    }
+
+    pub(crate) fn activity_log_entry_id(
+        idx: usize,
+        ts: &chrono::DateTime<chrono::Utc>,
+        lvl: LogLevel,
+        msg: &str,
+    ) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&ts.timestamp_micros(), &mut hasher);
+        std::hash::Hash::hash(&(lvl as u8), &mut hasher);
+        std::hash::Hash::hash(msg, &mut hasher);
+        let h = std::hash::Hasher::finish(&hasher);
+        h ^ ((idx as u64).wrapping_mul(0x517c_c1b7_2722_0a95))
+    }
+
     fn show_activity_log(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Session Activity, Backup & Fault History").strong());
@@ -1323,27 +1513,90 @@ impl GpibMonitor {
         });
         ui.add_space(6.0);
 
-        TableBuilder::new(ui)
+        const HEADERS: &[&str] = &["UTC Time", "Level", "Event Detail"];
+
+        let act_key = egui::Id::new((
+            app.activity_log.len(),
+            app.activity_log
+                .front()
+                .map(|(ts, lvl, msg)| (ts.timestamp_micros(), *lvl as u8, msg.len())),
+            app.activity_log
+                .back()
+                .map(|(ts, lvl, msg)| (ts.timestamp_micros(), *lvl as u8, msg.len())),
+        ))
+        .value();
+        let act_cache_id = egui::Id::new("gpib_activity_log_ids_cache");
+        let ids: Vec<u64> = if let Some(hit) = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<CachedActivityIds>(act_cache_id))
+            .filter(|c| c.key == act_key)
+        {
+            (*hit.ids).clone()
+        } else {
+            let built: Vec<u64> = app
+                .activity_log
+                .iter()
+                .enumerate()
+                .map(|(i, (ts, lvl, msg))| {
+                    Self::activity_log_entry_id(app.activity_log.len() - 1 - i, ts, *lvl, msg)
+                })
+                .collect();
+            let arc = std::sync::Arc::new(built.clone());
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    act_cache_id,
+                    CachedActivityIds {
+                        key: act_key,
+                        ids: arc,
+                    },
+                );
+            });
+            built
+        };
+
+        let mut grid = crate::grid::Grid::new(ui, "gpib_activity_log", HEADERS, ids, |r, c| {
+            if let Some(entry) = app.activity_log.get(r) {
+                Self::format_activity_log_cell(entry, c)
+            } else {
+                crate::grid::Cell::empty("")
+            }
+        });
+
+        grid.toolbar(ui);
+
+        let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+
+        if let Some(target) = grid.scroll_target() {
+            table = table.scroll_to_row(target, None);
+        }
+
+        let out = table
             .column(Column::initial(105.0))
             .column(Column::initial(85.0))
             .column(Column::remainder())
             .header(26.0, |mut h| {
-                for col in ["UTC Time", "Level", "Event Detail"] {
-                    h.col(|ui| {
-                        ui.label(RichText::new(col).strong().color(pal.text_secondary));
+                for (c, title) in HEADERS.iter().enumerate() {
+                    let resp = grid.column(&mut h, true, |ui| {
+                        ui.label(RichText::new(*title).strong().color(pal.text_secondary));
                     });
+                    grid.header(&resp, c);
                 }
             })
             .body(|body| {
                 body.rows(24.0, app.activity_log.len(), |mut row| {
-                    let (ts, lvl, msg) = &app.activity_log[row.index()];
-                    row.col(|ui| {
+                    let r = row.index();
+                    row.set_selected(grid.selected_row(r));
+                    let (ts, lvl, msg) = &app.activity_log[r];
+
+                    let resp0 = grid.column(&mut row, false, |ui| {
                         ui.monospace(ts.format("%H:%M:%S%.3f").to_string());
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp0, r, 0);
+
+                    let resp1 = grid.column(&mut row, false, |ui| {
                         let (lbl, col) = match lvl {
                             LogLevel::Info => ("INFO", pal.pass),
                             LogLevel::Success => ("OK", pal.good),
@@ -1352,10 +1605,60 @@ impl GpibMonitor {
                         };
                         draw_pill(ui, lbl, Color32::WHITE, col);
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp1, r, 1);
+
+                    let resp2 = grid.column(&mut row, false, |ui| {
                         ui.label(msg);
                     });
+                    grid.cell(&resp2, r, 2);
                 });
             });
+
+        let _ = grid.finish(ui, out.inner_rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_activity_log_cell() {
+        let ts = chrono::DateTime::from_timestamp(1_700_000_000, 123_000_000).unwrap();
+        let entry = (ts, LogLevel::Success, "Cal complete".to_string());
+
+        assert_eq!(
+            GpibMonitor::format_activity_log_cell(&entry, 0).display,
+            "22:13:20.123"
+        );
+        assert_eq!(
+            GpibMonitor::format_activity_log_cell(&entry, 1).display,
+            "OK"
+        );
+        assert_eq!(
+            GpibMonitor::format_activity_log_cell(&entry, 2).display,
+            "Cal complete"
+        );
+        assert_eq!(
+            GpibMonitor::format_activity_log_cell(&entry, 99).display,
+            ""
+        );
+    }
+
+    #[test]
+    fn test_activity_log_ids_stability() {
+        let ts1 = chrono::DateTime::from_timestamp(1_700_000_000, 100_000_000).unwrap();
+        let ts2 = chrono::DateTime::from_timestamp(1_700_000_001, 200_000_000).unwrap();
+
+        let id0 = GpibMonitor::activity_log_entry_id(0, &ts1, LogLevel::Info, "Msg 1");
+        let id1 = GpibMonitor::activity_log_entry_id(1, &ts2, LogLevel::Warn, "Msg 2");
+
+        assert_ne!(id0, id1, "Distinct log entries must have distinct IDs");
+
+        let id0_recheck = GpibMonitor::activity_log_entry_id(0, &ts1, LogLevel::Info, "Msg 1");
+        assert_eq!(
+            id0, id0_recheck,
+            "Entry ID must be deterministic across frames and additions"
+        );
     }
 }

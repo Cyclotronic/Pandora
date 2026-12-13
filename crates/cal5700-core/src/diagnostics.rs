@@ -116,10 +116,7 @@ pub fn write_debug_capture_bundle_with_tags(
     let json_path = diag_dir.join(format!("{file_prefix}.diag.json"));
     let log_path = diag_dir.join(format!("{file_prefix}.bundle.log"));
 
-    let tail_start = bus_events.len().saturating_sub(5_000);
-    let recent_slice = &bus_events[tail_start..];
-
-    let mut clipboard = String::new();
+    let mut clipboard = String::with_capacity(512 + bus_events.len().saturating_mul(96));
     let _ = writeln!(
         clipboard,
         "[{app_flavor} {version} ({git_hash}, {os_arch})] @ {}",
@@ -204,14 +201,13 @@ pub fn write_debug_capture_bundle_with_tags(
         );
     }
 
-    let mut full_log = clipboard.clone();
+    let mut full_log = clipboard;
     let _ = writeln!(
         full_log,
-        "\n--- Recent I/O Stream Frames ({} recorded) ---",
-        recent_slice.len()
+        "\n--- I/O Stream Frames ({} recorded) ---",
+        bus_events.len()
     );
-    let human_tail = recent_slice.len().saturating_sub(250);
-    for ev in &recent_slice[human_tail..] {
+    for ev in bus_events {
         let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
         let _ = writeln!(
             full_log,
@@ -225,24 +221,6 @@ pub fn write_debug_capture_bundle_with_tags(
             if ev.eoi { " [EOI]" } else { "" }
         );
     }
-    let tail_clip = recent_slice.len().saturating_sub(15);
-    if !recent_slice[tail_clip..].is_empty() {
-        let _ = writeln!(
-            clipboard,
-            "Last {} I/O frames:",
-            recent_slice[tail_clip..].len()
-        );
-        for ev in &recent_slice[tail_clip..] {
-            let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
-            let _ = writeln!(
-                clipboard,
-                "  #{:04} [{}] {:?}: {}",
-                ev.seq, ev.target, ev.direction, clean
-            );
-        }
-    }
-    let _ = writeln!(clipboard, "Saved Bundle: {}", json_path.display());
-
     let payload = DebugBundlePayload {
         captured_at_utc: now.to_rfc3339(),
         app_flavor,
@@ -255,16 +233,17 @@ pub fn write_debug_capture_bundle_with_tags(
         calibrator,
         meter,
         fluke_5790a,
-        bus_events: recent_slice,
+        bus_events,
     };
     let json_bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
     std::fs::write(&json_path, json_bytes).map_err(|e| e.to_string())?;
-    std::fs::write(&log_path, full_log).map_err(|e| e.to_string())?;
+    std::fs::write(&log_path, &full_log).map_err(|e| e.to_string())?;
+    let _ = writeln!(full_log, "Saved Bundle: {}", json_path.display());
 
     Ok(SavedDebugBundle {
         json_path,
         log_path,
-        clipboard_summary: clipboard,
+        clipboard_summary: full_log,
     })
 }
 

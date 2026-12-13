@@ -140,6 +140,30 @@ The [desktop design language](DESIGN.md#desktop-design-language) describes the
 layout, plotting conventions, and visual review criteria shared across all three
 tools.
 
+## Selecting measurements and copying tables
+
+Click a value to activate its plot point and select one cell. Drag for a rectangular block,
+or drag in the first column for whole rows. Ctrl-click (Cmd-click on macOS) toggles
+individual rows. Shift extends the current selection. Right-click for cell and row
+actions, or use F2 to select part of a value.
+
+| Action | Windows / Linux | macOS |
+|---|---|---|
+| Copy displayed selection without headers | Ctrl+C | Cmd+C |
+| Copy with headers | Ctrl+Shift+H | Cmd+Shift+H |
+| Copy Data with numeric values and units | Ctrl+Shift+D | Cmd+Shift+D |
+| Select the visible dataset | Ctrl+A | Cmd+A |
+| Select the current row | Shift+Space | Shift+Space |
+
+Use **Copy Data** for calculations. It uses stored values, so it can include more decimal
+places than the display. Mixed units appear in a companion column. Spreadsheets
+can still round long numbers or apply regional number formats. In pandas, use
+`read_clipboard(sep="\t")` with headers or add `header=None` without headers.
+
+The I/O stream and activity log retain session history in memory until cleared.
+Memory use grows with the session. Use session recording for an on-disk trace.
+Review diagnostics for identifying information before sharing them.
+
 ## Running on Windows, macOS, and Linux
 
 ### Windows (PowerShell)

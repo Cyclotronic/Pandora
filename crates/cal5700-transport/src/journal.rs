@@ -176,9 +176,6 @@ impl BusMonitor {
 
         let mut rec = self.recent.lock();
         rec.push(event.clone());
-        if rec.len() > 25_000 {
-            rec.remove(0);
-        }
         drop(rec);
 
         let json = serde_json::to_string(&event).unwrap_or_default();
@@ -228,5 +225,41 @@ impl BusMonitor {
 impl Default for BusMonitor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BusDirection;
+    use chrono::Utc;
+
+    #[test]
+    fn bus_monitor_retains_more_than_25000_events_preserving_oldest_and_newest() {
+        let monitor = BusMonitor::new();
+        let total_events = 26_000;
+        for i in 0..total_events {
+            monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "sim".to_string(),
+                target: "FL5720A".to_string(),
+                direction: BusDirection::Tx,
+                payload: format!("*IDN? seq_{i}"),
+                eoi: true,
+                stb: None,
+                elapsed_us: 10,
+            });
+        }
+
+        let all = monitor.all_events_chronological();
+        assert_eq!(all.len(), total_events);
+        assert_eq!(all.first().unwrap().payload, "*IDN? seq_0");
+        assert_eq!(all.first().unwrap().seq, 0);
+        assert_eq!(
+            all.last().unwrap().payload,
+            format!("*IDN? seq_{}", total_events - 1)
+        );
+        assert_eq!(all.last().unwrap().seq, (total_events - 1) as u64);
     }
 }

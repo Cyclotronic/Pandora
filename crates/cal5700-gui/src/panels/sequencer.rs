@@ -2590,8 +2590,151 @@ impl SequencerPanel {
                         let global_reject = app.config.discard_first_readings;
                         let table_h =
                             (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
-                        TableBuilder::new(ui)
+
+                        let points_snapshot = app.config.custom_points.clone();
+                        let ids: Vec<u64> = points_snapshot
+                            .iter()
+                            .enumerate()
+                            .map(|(i, pt)| {
+                                egui::Id::new((
+                                    i,
+                                    &pt.function,
+                                    &pt.range_token,
+                                    pt.value.to_bits(),
+                                    pt.freq_hz.to_bits(),
+                                ))
+                                .value()
+                            })
+                            .collect();
+                        const CUSTOM_HEADERS: &[&str] = &[
+                            "On",
+                            "Func",
+                            "Range",
+                            "Value",
+                            "Unit",
+                            "Freq (Hz)",
+                            "Detector",
+                            "NPLC",
+                            "Soak (s)",
+                            "Ref Unc (ppm)",
+                            "DMM Range",
+                            "Samples",
+                            "Reject",
+                            "Action",
+                        ];
+                        let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
+                            let Some(pt) = points_snapshot.get(r) else {
+                                return crate::grid::Cell::empty("");
+                            };
+                            match c {
+                                0 => crate::grid::Cell::text(if pt.enabled { "true" } else { "false" }),
+                                1 => crate::grid::Cell::text(&pt.function),
+                                2 => {
+                                    let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
+                                        "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                        "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                        "OHM2W" => {
+                                            cal5700_instruments::CalFunction::Resistance2W
+                                        }
+                                        "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                        "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                        _ => cal5700_instruments::CalFunction::DcVolts,
+                                    };
+                                    let human_rng = if is_datron {
+                                        cal5700_instruments::units::human_datron_range_label(
+                                            cal_fn,
+                                            &pt.range_token,
+                                        )
+                                    } else {
+                                        cal5700_instruments::units::human_calibrator_range_label(
+                                            &pt.range_token,
+                                        )
+                                    };
+                                    crate::grid::Cell::text(human_rng)
+                                }
+                                3 => {
+                                    let disp = cal5700_instruments::units::format_trimmed_value(
+                                        pt.value, 8,
+                                    );
+                                    crate::grid::Cell::number(disp, pt.value, &pt.unit)
+                                }
+                                4 => crate::grid::Cell::text(
+                                    cal5700_instruments::units::display_unit_symbol(&pt.unit),
+                                ),
+                                5 => {
+                                    if pt.freq_hz > 0.0 {
+                                        crate::grid::Cell::number(
+                                            format!("{:.1}", pt.freq_hz),
+                                            pt.freq_hz,
+                                            "Hz",
+                                        )
+                                    } else {
+                                        crate::grid::Cell::empty("0")
+                                    }
+                                }
+                                6 => crate::grid::Cell::text(pt.detector_override.label()),
+                                7 => {
+                                    let nplc = pt.nplc_override.unwrap_or(global_nplc);
+                                    let disp = cal5700_instruments::units::format_trimmed_value(
+                                        nplc, 3,
+                                    );
+                                    crate::grid::Cell::number(disp, nplc, "")
+                                }
+                                8 => {
+                                    let def_soak = default_soak_delay_secs_for_point(
+                                        cal_family,
+                                        &pt.function,
+                                        &pt.range_token,
+                                        pt.value,
+                                        pt.freq_hz,
+                                    );
+                                    let soak = pt.soak_delay_secs.unwrap_or(def_soak);
+                                    crate::grid::Cell::number(format!("{soak:.1} s"), soak, "s")
+                                }
+                                9 => {
+                                    if let Some(u) = pt.custom_ref_uncert_ppm {
+                                        crate::grid::Cell::number(format!("{u:.2}"), u, "ppm")
+                                    } else {
+                                        crate::grid::Cell::empty("Auto")
+                                    }
+                                }
+                                10 => {
+                                    if let Some(r) = pt.dmm_range_override {
+                                        crate::grid::Cell::number(r.to_string(), r, "")
+                                    } else {
+                                        crate::grid::Cell::empty("default")
+                                    }
+                                }
+                                11 => {
+                                    if let Some(s) = pt.samples_override {
+                                        crate::grid::Cell::number(s.to_string(), s as f64, "")
+                                    } else {
+                                        crate::grid::Cell::empty("default")
+                                    }
+                                }
+                                12 => {
+                                    if let Some(rej) = pt.reject_override {
+                                        crate::grid::Cell::number(rej.to_string(), rej as f64, "")
+                                    } else {
+                                        crate::grid::Cell::empty("default")
+                                    }
+                                }
+                                13 => crate::grid::Cell::text("Delete"),
+                                _ => crate::grid::Cell::empty(""),
+                            }
+                        };
+                        let mut grid = crate::grid::Grid::new(
+                            ui,
+                            "proto_custom_tbl",
+                            CUSTOM_HEADERS,
+                            ids,
+                            cell_at,
+                        );
+                        grid.toolbar(ui);
+
+                        let mut builder = TableBuilder::new(ui)
                             .id_salt("proto_custom_tbl")
+
                             .striped(true)
                             .resizable(true)
                             .max_scroll_height(table_h)
@@ -2608,37 +2751,32 @@ impl SequencerPanel {
                             .column(Column::initial(76.0))
                             .column(Column::initial(72.0))
                             .column(Column::initial(68.0))
-                            .column(Column::remainder())
+                            .column(Column::remainder());
+
+                        if let Some(target) = grid.scroll_target() {
+                            builder = builder.scroll_to_row(target, None);
+                        }
+
+                        let out = builder
                             .header(22.0, |mut h| {
-                                for col_lbl in [
-                                    "On",
-                                    "Func",
-                                    "Range",
-                                    "Value",
-                                    "Unit",
-                                    "Freq (Hz)",
-                                    "Detector",
-                                    "NPLC",
-                                    "Soak (s)",
-                                    "Ref Unc (ppm)",
-                                    "DMM Range",
-                                    "Samples",
-                                    "Reject",
-                                    "Action",
-                                ] {
-                                    h.col(|ui| {
-                                        ui.label(RichText::new(col_lbl).strong());
+                                for (c, col_lbl) in CUSTOM_HEADERS.iter().enumerate() {
+                                    let resp = grid.column(&mut h, true, |ui| {
+                                        ui.label(RichText::new(*col_lbl).strong());
                                     });
+                                    grid.header(&resp, c);
                                 }
                             })
                             .body(|body| {
                                 body.rows(24.0, n_rows, |mut row| {
                                     let i = row.index();
+                                    row.set_selected(grid.selected_row(i));
                                     let pt = &mut app.config.custom_points[i];
-                                    row.col(|ui| {
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.checkbox(&mut pt.enabled, "");
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 0);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         egui::ComboBox::from_id_salt(("cust_pt_fn", i))
                                             .selected_text(&pt.function)
                                             .width(66.0)
@@ -2667,7 +2805,9 @@ impl SequencerPanel {
                                                 }
                                             });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 1);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let cal_fn = match pt.function.to_ascii_uppercase().as_str()
                                         {
                                             "ACV" => cal5700_instruments::CalFunction::AcVolts,
@@ -2709,7 +2849,9 @@ impl SequencerPanel {
                                                 pt.range_token
                                             ));
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 2);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
                                             egui::DragValue::new(&mut pt.value)
                                                 .custom_formatter(|v, _| {
@@ -2721,21 +2863,27 @@ impl SequencerPanel {
                                                 .max_decimals(8),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 3);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(
                                             cal5700_instruments::units::display_unit_symbol(
                                                 &pt.unit,
                                             ),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 4);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
                                             egui::DragValue::new(&mut pt.freq_hz)
                                                 .speed(10.0)
                                                 .range(0.0..=30_000_000.0),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 5);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         egui::ComboBox::from_id_salt(("cust_pt_det", i))
                                             .selected_text(pt.detector_override.label())
                                             .width(118.0)
@@ -2755,7 +2903,9 @@ impl SequencerPanel {
                                                 pt.detector_override.short_code()
                                             ));
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 6);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_nplc = pt.nplc_override.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_nplc, "").changed() {
@@ -2781,7 +2931,9 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 7);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let def_soak = default_soak_delay_secs_for_point(
                                             cal_family,
                                             &pt.function,
@@ -2811,7 +2963,9 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 8);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_u = pt.custom_ref_uncert_ppm.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_u, "").changed() {
@@ -2829,7 +2983,9 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 9);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_dmm = pt.dmm_range_override.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_dmm, "").changed() {
@@ -2843,7 +2999,9 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 10);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_s = pt.samples_override.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_s, "").changed() {
@@ -2857,7 +3015,9 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 11);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_r = pt.reject_override.is_some();
                                         ui.horizontal(|ui| {
                                             if ui.checkbox(&mut has_r, "").changed() {
@@ -2871,13 +3031,17 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 12);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         if ui.small_button("Delete").clicked() {
                                             remove_idx = Some(i);
                                         }
                                     });
+                                    grid.cell(&resp, i, 13);
                                 });
                             });
+                        grid.finish(ui, out.inner_rect);
                         if let Some(idx) = remove_idx {
                             if idx < app.config.custom_points.len() {
                                 app.config.custom_points.remove(idx);
@@ -2939,8 +3103,126 @@ impl SequencerPanel {
                         let global_soak = app.config.global_soak_delay_secs;
                         let table_h =
                             (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
-                        TableBuilder::new(ui)
-                            .id_salt(("proto_preview_tbl", app.config.point_profile as u8, is_datron))
+
+                        let prof_tag = app.config.point_profile as u8;
+                        let ids: Vec<u64> = preview
+                            .iter()
+                            .enumerate()
+                            .map(|(i, pt)| {
+                                egui::Id::new((
+                                    prof_tag,
+                                    is_datron,
+                                    i,
+                                    &pt.function,
+                                    &pt.range_token,
+                                    pt.value.to_bits(),
+                                    pt.freq_hz.to_bits(),
+                                ))
+                                .value()
+                            })
+                            .collect();
+                        const PREVIEW_HEADERS: &[&str] = &[
+                            "#",
+                            "Func",
+                            "Range",
+                            "Nominal",
+                            "Unit",
+                            "Freq (Hz)",
+                            "Detector",
+                            "NPLC",
+                            "Soak (s)",
+                        ];
+                        let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
+                            let Some(pt) = preview.get(r) else {
+                                return crate::grid::Cell::empty("");
+                            };
+                            match c {
+                                0 => crate::grid::Cell::text((r + 1).to_string()),
+                                1 => crate::grid::Cell::text(&pt.function),
+                                2 => {
+                                    let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
+                                        "ACV" => cal5700_instruments::CalFunction::AcVolts,
+                                        "OHM" => cal5700_instruments::CalFunction::Resistance4W,
+                                        "OHM2W" => {
+                                            cal5700_instruments::CalFunction::Resistance2W
+                                        }
+                                        "DCI" => cal5700_instruments::CalFunction::DcCurrent,
+                                        "ACI" => cal5700_instruments::CalFunction::AcCurrent,
+                                        _ => cal5700_instruments::CalFunction::DcVolts,
+                                    };
+                                    let rng_lbl = if is_datron {
+                                        cal5700_instruments::units::human_datron_range_label(
+                                            cal_fn,
+                                            &pt.range_token,
+                                        )
+                                    } else {
+                                        cal5700_instruments::units::human_calibrator_range_label(
+                                            &pt.range_token,
+                                        )
+                                    };
+                                    crate::grid::Cell::text(rng_lbl)
+                                }
+                                3 => {
+                                    let nom_txt = cal5700_instruments::units::format_trimmed_value(
+                                        pt.value, 8,
+                                    );
+                                    crate::grid::Cell::number(nom_txt, pt.value, &pt.unit)
+                                }
+                                4 => crate::grid::Cell::text(
+                                    cal5700_instruments::units::display_unit_symbol(&pt.unit),
+                                ),
+                                5 => {
+                                    if pt.freq_hz > 0.0 {
+                                        crate::grid::Cell::number(
+                                            format!("{:.1}", pt.freq_hz),
+                                            pt.freq_hz,
+                                            "Hz",
+                                        )
+                                    } else {
+                                        crate::grid::Cell::empty("—")
+                                    }
+                                }
+                                6 => crate::grid::Cell::text(pt.detector_override.label()),
+                                7 => {
+                                    let nplc = pt.nplc_override.unwrap_or(global_nplc);
+                                    let txt = cal5700_instruments::units::format_trimmed_value(
+                                        nplc, 3,
+                                    );
+                                    crate::grid::Cell::number(txt, nplc, "")
+                                }
+                                8 => {
+                                    let soak = pt.soak_delay_secs.or(global_soak).unwrap_or_else(
+                                        || {
+                                            default_soak_delay_secs_for_point(
+                                                cal_family,
+                                                &pt.function,
+                                                &pt.range_token,
+                                                pt.value,
+                                                pt.freq_hz,
+                                            )
+                                        },
+                                    );
+                                    crate::grid::Cell::number(format!("{soak:.1} s"), soak, "s")
+                                }
+                                _ => crate::grid::Cell::empty(""),
+                            }
+                        };
+                        let mut grid = crate::grid::Grid::new(
+                            ui,
+                            "proto_preview_tbl",
+                            PREVIEW_HEADERS,
+                            ids,
+                            cell_at,
+                        );
+                        grid.toolbar(ui);
+
+                        let mut builder = TableBuilder::new(ui)
+                            .id_salt((
+                                "proto_preview_tbl",
+                                app.config.point_profile as u8,
+                                is_datron,
+                            ))
+
                             .striped(true)
                             .resizable(true)
                             .max_scroll_height(table_h)
@@ -2952,35 +3234,38 @@ impl SequencerPanel {
                             .column(Column::initial(94.0))
                             .column(Column::initial(120.0))
                             .column(Column::initial(78.0))
-                            .column(Column::remainder())
+                            .column(Column::remainder());
+
+                        if let Some(target) = grid.scroll_target() {
+                            builder = builder.scroll_to_row(target, None);
+                        }
+
+                        let out = builder
                             .header(22.0, |mut h| {
-                                for col_lbl in [
-                                    "#",
-                                    "Func",
-                                    "Range",
-                                    "Nominal",
-                                    "Unit",
-                                    "Freq (Hz)",
-                                    "Detector",
-                                    "NPLC",
-                                    "Soak (s)",
-                                ] {
-                                    h.col(|ui| {
-                                        ui.label(RichText::new(col_lbl).strong());
+                                for (c, col_lbl) in PREVIEW_HEADERS.iter().enumerate() {
+                                    let resp = grid.column(&mut h, true, |ui| {
+                                        ui.label(RichText::new(*col_lbl).strong());
                                     });
+                                    grid.header(&resp, c);
                                 }
                             })
                             .body(|body| {
                                 body.rows(22.0, preview.len(), |mut row| {
                                     let i = row.index();
+                                    row.set_selected(grid.selected_row(i));
                                     let pt = &preview[i];
-                                    row.col(|ui| {
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.label((i + 1).to_string());
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 0);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(&pt.function);
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 1);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let cal_fn = match pt.function.to_ascii_uppercase().as_str()
                                         {
                                             "ACV" => cal5700_instruments::CalFunction::AcVolts,
@@ -3004,7 +3289,9 @@ impl SequencerPanel {
                                         };
                                         ui.monospace(rng_lbl);
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 2);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let nom_txt =
                                             cal5700_instruments::units::format_trimmed_value(
                                                 pt.value, 8,
@@ -3020,24 +3307,32 @@ impl SequencerPanel {
                                             ui.monospace(nom_txt);
                                         }
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 3);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(
                                             cal5700_instruments::units::display_unit_symbol(
                                                 &pt.unit,
                                             ),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 4);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(if pt.freq_hz > 0.0 {
                                             format!("{:.1}", pt.freq_hz)
                                         } else {
                                             "—".to_string()
                                         });
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 5);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(pt.detector_override.label());
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, i, 6);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let nplc = pt.nplc_override.unwrap_or(global_nplc);
                                         ui.monospace(
                                             cal5700_instruments::units::format_trimmed_value(
@@ -3045,9 +3340,11 @@ impl SequencerPanel {
                                             ),
                                         );
                                     });
-                                    row.col(|ui| {
-                                        let soak = pt.soak_delay_secs.or(global_soak).unwrap_or_else(
-                                            || {
+                                    grid.cell(&resp, i, 7);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
+                                        let soak =
+                                            pt.soak_delay_secs.or(global_soak).unwrap_or_else(|| {
                                                 default_soak_delay_secs_for_point(
                                                     cal_family,
                                                     &pt.function,
@@ -3055,12 +3352,13 @@ impl SequencerPanel {
                                                     pt.value,
                                                     pt.freq_hz,
                                                 )
-                                            },
-                                        );
+                                            });
                                         ui.monospace(format!("{soak:.1} s"));
                                     });
+                                    grid.cell(&resp, i, 8);
                                 });
                             });
+                        grid.finish(ui, out.inner_rect);
                     }
                 });
             });
@@ -3578,8 +3876,49 @@ impl SequencerPanel {
                 .map(|(idx, st)| Self::extract_sim_step_columns(idx, st))
                 .collect();
 
-            TableBuilder::new(ui)
+            let ids: Vec<u64> = rows_extracted
+                .iter()
+                .enumerate()
+                .map(|(i, cols)| egui::Id::new((is_datron, i, cols)).value())
+                .collect();
+            const ADJ_DRY_HEADERS: &[&str] = &[
+                "#",
+                "Group",
+                "Step & Target",
+                "Standard & Wiring",
+                "Soak/Timeout",
+                "Calibrator Commands",
+                "Reference Meter Commands",
+                "NVM Write Effect",
+            ];
+            let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
+                let Some(cols) = rows_extracted.get(r) else {
+                    return crate::grid::Cell::empty("");
+                };
+                match c {
+                    0 => crate::grid::Cell::text(&cols[0]),
+                    1 => crate::grid::Cell::text(&cols[1]),
+                    2 => crate::grid::Cell::text(&cols[2]),
+                    3 => crate::grid::Cell::text(&cols[3]),
+                    4 => crate::grid::Cell::text(&cols[4]),
+                    5 => crate::grid::Cell::text(&cols[5]),
+                    6 => crate::grid::Cell::text(&cols[6]),
+                    7 => crate::grid::Cell::text(&cols[7]),
+                    _ => crate::grid::Cell::empty(""),
+                }
+            };
+            let mut grid = crate::grid::Grid::new(
+                ui,
+                "adj_dry_run_preview_tbl",
+                ADJ_DRY_HEADERS,
+                ids,
+                cell_at,
+            );
+            grid.toolbar(ui);
+
+            let mut builder = TableBuilder::new(ui)
                 .id_salt("adj_dry_run_preview_tbl")
+
                 .striped(true)
                 .resizable(true)
                 .max_scroll_height(420.0)
@@ -3590,55 +3929,71 @@ impl SequencerPanel {
                 .column(Column::initial(104.0))
                 .column(Column::initial(220.0))
                 .column(Column::initial(205.0))
-                .column(Column::remainder().at_least(150.0))
+                .column(Column::remainder().at_least(150.0));
+
+            if let Some(target) = grid.scroll_target() {
+                builder = builder.scroll_to_row(target, None);
+            }
+
+            let out = builder
                 .header(24.0, |mut h| {
-                    for col_lbl in [
-                        "#",
-                        "Group",
-                        "Step & Target",
-                        "Standard & Wiring",
-                        "Soak/Timeout",
-                        "Calibrator Commands",
-                        "Reference Meter Commands",
-                        "NVM Write Effect",
-                    ] {
-                        h.col(|ui| {
-                            ui.label(RichText::new(col_lbl).strong());
+                    for (c, col_lbl) in ADJ_DRY_HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*col_lbl).strong());
                         });
+                        grid.header(&resp, c);
                     }
                 })
                 .body(|mut body| {
-                    for cols in &rows_extracted {
+                    for (r, cols) in rows_extracted.iter().enumerate() {
                         let line_cnt = cols[5]
                             .lines()
                             .count()
                             .max(cols[6].lines().count())
                             .max(cols[2].lines().count())
                             .max(1);
-                        let row_h = (22.0 + ((line_cnt.saturating_sub(1)) as f32) * 15.0).min(110.0);
+                        let row_h = 22.0 + (line_cnt.saturating_sub(1) as f32) * 15.0;
                         body.row(row_h, |mut row| {
-                            row.col(|ui| {
+                            row.set_selected(grid.selected_row(r));
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 ui.monospace(&cols[0]);
                             });
-                            row.col(|ui| {
+                            grid.cell(&resp, r, 0);
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 ui.label(RichText::new(&cols[1]).strong().color(pal.accent_fg()));
                             });
-                            row.col(|ui| {
+                            grid.cell(&resp, r, 1);
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 ui.label(RichText::new(&cols[2]).color(pal.text_primary));
                             });
-                            row.col(|ui| {
-                                ui.label(RichText::new(&cols[3]).size(12.2).color(pal.text_secondary));
+                            grid.cell(&resp, r, 2);
+
+                            let resp = grid.column(&mut row, false, |ui| {
+                                ui.label(
+                                    RichText::new(&cols[3]).size(12.2).color(pal.text_secondary),
+                                );
                             });
-                            row.col(|ui| {
+                            grid.cell(&resp, r, 3);
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 ui.monospace(&cols[4]);
                             });
-                            row.col(|ui| {
+                            grid.cell(&resp, r, 4);
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 ui.monospace(&cols[5]);
                             });
-                            row.col(|ui| {
+                            grid.cell(&resp, r, 5);
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 ui.monospace(&cols[6]);
                             });
-                            row.col(|ui| {
+                            grid.cell(&resp, r, 6);
+
+                            let resp = grid.column(&mut row, false, |ui| {
                                 let is_write = cols[7].to_ascii_uppercase().contains("WRITE")
                                     || cols[7].to_ascii_uppercase().contains("STORE")
                                     || cols[7].to_ascii_uppercase().contains("EEPROM")
@@ -3651,9 +4006,11 @@ impl SequencerPanel {
                                     pal.text_secondary
                                 }));
                             });
+                            grid.cell(&resp, r, 7);
                         });
                     }
                 });
+            grid.finish(ui, out.inner_rect);
         });
     }
 

@@ -327,6 +327,8 @@ let S = {
   isoTarget: null,
   isoTol: 0.055,
   state: null,
+  activityLogFull: [],
+  activityLogSeq: null,
   deep: null,
   deepKey: ''
 };
@@ -400,6 +402,235 @@ function openDeep(idx) {
   fetchDeepAndRender();
 }
 
+let stateSeq = 0;
+let deepSeq = 0;
+let isTableDragging = false;
+let activeDragTable = null;
+let pendingTableUpdate = false;
+
+function tableToTSV(table) {
+  if (!table) return '';
+  const rows = Array.from(table.querySelectorAll('tr'));
+  return rows.map(tr => {
+    const cells = Array.from(tr.querySelectorAll('th, td'));
+    return cells.map(cell => {
+      let txt = (cell.innerText !== undefined ? cell.innerText : cell.textContent) || '';
+      return txt.trim().replace(/\t/g, ' ').replace(/[\r\n]+/g, ' ');
+    }).join('\t');
+  }).filter(r => r.length > 0).join('\n');
+}
+
+function fallbackCopyText(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '-9999px';
+  ta.style.opacity = '0';
+  ta.setAttribute('readonly', '');
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (_) {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+async function copyTextToClipboard(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText && (typeof window === 'undefined' || window.isSecureContext !== false)) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      return fallbackCopyText(text);
+    }
+  }
+  return fallbackCopyText(text);
+}
+
+async function copyTableWithHeadersTSV(tableOrSelector, btn) {
+  const table = (typeof tableOrSelector === 'string')
+    ? document.querySelector(tableOrSelector)
+    : (tableOrSelector && tableOrSelector.tagName === 'TABLE'
+        ? tableOrSelector
+        : (tableOrSelector && tableOrSelector.closest ? tableOrSelector.closest('table') : null));
+  if (!table) return '';
+  const tsv = tableToTSV(table);
+  await copyTextToClipboard(tsv);
+  if (btn) {
+    const orig = btn.textContent;
+    btn.textContent = 'Copied TSV!';
+    setTimeout(() => { btn.textContent = orig; }, 1500);
+  }
+  return tsv;
+}
+
+function isTableSelectionLive(table) {
+  if (!table) return false;
+  if (isTableDragging && (activeDragTable === table || !activeDragTable)) return true;
+  const sel = (typeof window !== 'undefined' && window.getSelection) ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  try {
+    const range = sel.getRangeAt(0);
+    if (!range) return false;
+    if (table.contains(sel.anchorNode) || table.contains(sel.focusNode)) return true;
+    const common = range.commonAncestorContainer;
+    if (common && (table.contains(common) || table === common)) return true;
+    if (range.intersectsNode && range.intersectsNode(table)) return true;
+  } catch (_) {}
+  return false;
+}
+
+function isAnyTableSelectionLive() {
+  if (isTableDragging) return true;
+  const sel = (typeof window !== 'undefined' && window.getSelection) ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  try {
+    const range = sel.getRangeAt(0);
+    if (!range) return false;
+    const common = range.commonAncestorContainer;
+    const el = (common && common.nodeType === 1) ? common : (common ? common.parentElement : null);
+    if (el && el.closest('table')) return true;
+    if (sel.anchorNode) {
+      const aEl = (sel.anchorNode.nodeType === 1) ? sel.anchorNode : sel.anchorNode.parentElement;
+      if (aEl && aEl.closest('table')) return true;
+    }
+    if (sel.focusNode) {
+      const fEl = (sel.focusNode.nodeType === 1) ? sel.focusNode : sel.focusNode.parentElement;
+      if (fEl && fEl.closest('table')) return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function coalescePendingUpdates() {
+  if (pendingTableUpdate) {
+    pendingTableUpdate = false;
+    render();
+  }
+}
+
+function handleGridCopyEvent(e) {
+  const sel = (typeof window !== 'undefined' && window.getSelection) ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+
+  let range;
+  try {
+    range = sel.getRangeAt(0);
+  } catch (_) {
+    return;
+  }
+  if (!range) return;
+
+  const startNode = range.startContainer;
+  const endNode = range.endContainer;
+  const startEl = (startNode && startNode.nodeType === 1) ? startNode : (startNode ? startNode.parentElement : null);
+  const endEl = (endNode && endNode.nodeType === 1) ? endNode : (endNode ? endNode.parentElement : null);
+
+  const startCell = startEl ? startEl.closest('th, td') : null;
+  const endCell = endEl ? endEl.closest('th, td') : null;
+
+  // If outside of a table, let native copy handle it
+  if (!startCell && !endCell && !(startEl && startEl.closest('table'))) return;
+
+  // Single cell selection (or native substring inside a single cell):
+  // Scope is strictly grid multi-cell selections, preserving native substring!
+  if (startCell && endCell && startCell === endCell) {
+    return;
+  }
+
+  // Find the common table
+  const table = (startCell && startCell.closest('table')) || (endCell && endCell.closest('table')) || startEl.closest('table');
+  if (!table) return;
+
+  // If cells belong to different tables, let native copy handle it
+  if (!startEl || !endEl || startEl.closest('table') !== endEl.closest('table')) return;
+
+  // Multi-cell grid selection: extract rows and columns as TSV
+  const rows = Array.from(table.querySelectorAll('tr'));
+  const tsvRows = [];
+
+  for (const tr of rows) {
+    const cells = Array.from(tr.querySelectorAll('th, td')).filter(cell => {
+      try {
+        if (range.intersectsNode) {
+          return range.intersectsNode(cell);
+        }
+        if (sel.containsNode) {
+          return sel.containsNode(cell, true);
+        }
+      } catch (_) {}
+      return false;
+    });
+
+    if (cells.length > 0) {
+      const rowTxt = cells.map(c => {
+        let t = (c.innerText !== undefined ? c.innerText : c.textContent) || '';
+        return t.trim().replace(/\t/g, ' ').replace(/[\r\n]+/g, ' ');
+      }).join('\t');
+      tsvRows.push(rowTxt);
+    }
+  }
+
+  if (tsvRows.length > 0) {
+    const tsv = tsvRows.join('\n');
+    if (e && e.clipboardData && e.clipboardData.setData) {
+      e.clipboardData.setData('text/plain', tsv);
+      if (typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+    }
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('mousedown', (e) => {
+    const tbl = e.target && e.target.closest && e.target.closest('table');
+    if (tbl) {
+      isTableDragging = true;
+      activeDragTable = tbl;
+    }
+  });
+
+  const releaseTable = () => {
+    const wasDragging = isTableDragging;
+    isTableDragging = false;
+    activeDragTable = null;
+    if (wasDragging && !isAnyTableSelectionLive() && pendingTableUpdate) {
+      coalescePendingUpdates();
+    }
+  };
+  document.addEventListener('mouseup', releaseTable);
+  document.addEventListener('pointercancel', releaseTable);
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('blur',releaseTable);
+
+  document.addEventListener('selectionchange', () => {
+    if (!isTableDragging && !isAnyTableSelectionLive() && pendingTableUpdate) {
+      coalescePendingUpdates();
+    }
+  });
+
+  document.addEventListener('copy', (e) => {
+    handleGridCopyEvent(e);
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.tableToTSV = tableToTSV;
+  window.fallbackCopyText = fallbackCopyText;
+  window.copyTextToClipboard = copyTextToClipboard;
+  window.copyTableWithHeadersTSV = copyTableWithHeadersTSV;
+  window.handleGridCopyEvent = handleGridCopyEvent;
+  window.isTableSelectionLive = isTableSelectionLive;
+  window.isAnyTableSelectionLive = isAnyTableSelectionLive;
+  window.coalescePendingUpdates = coalescePendingUpdates;
+}
+
 async function fetchDeepAndRender() {
   if (typeof S.driftSub !== 'number') { render(); return; }
   const req = {
@@ -416,8 +647,11 @@ async function fetchDeepAndRender() {
   };
   const key = JSON.stringify(req) + ':' + ((S.state && S.state.cal72_slots[S.driftSub]) ? S.state.cal72_slots[S.driftSub].samples.length : 0);
   if (key !== S.deepKey) {
+    const seq = ++deepSeq;
     try {
-      S.deep = await api('/api/deep', 'POST', req);
+      const res = await api('/api/deep', 'POST', req);
+      if (seq < deepSeq) return;
+      S.deep = res;
       S.deepKey = key;
     } catch (_) {}
   }
@@ -425,8 +659,25 @@ async function fetchDeepAndRender() {
 }
 
 async function pollState() {
+  const seq = ++stateSeq;
   try {
-    S.state = await api('/api/state');
+    const stateUrl = (S.activityLogSeq !== null)
+      ? ('/api/state?log_seq=' + S.activityLogSeq)
+      : '/api/state';
+    const st = await api(stateUrl);
+    if (seq < stateSeq) return;
+    if (st && st.activity_log_delta) {
+      if (Array.isArray(st.activity_log) && st.activity_log.length > 0) {
+        S.activityLogFull = st.activity_log.concat(S.activityLogFull);
+      }
+    } else if (st) {
+      S.activityLogFull = Array.isArray(st.activity_log) ? st.activity_log.slice() : [];
+    }
+    if (st) {
+      S.activityLogSeq = (typeof st.activity_log_seq === 'number') ? st.activity_log_seq : null;
+      st.activity_log = S.activityLogFull;
+    }
+    S.state = st;
     updateHeader();
     if (typeof S.driftSub === 'number') {
       await fetchDeepAndRender();
@@ -554,7 +805,15 @@ function render() {
   if (S.area === 'cal') {
     renderCalArea(main, st);
   } else if (typeof S.driftSub === 'number') {
+    if (isAnyTableSelectionLive()) { pendingTableUpdate = true; return; }
     renderDeepAnalyzer(main, st, S.driftSub);
+    for (const table of main.querySelectorAll('table')) {
+      const button = document.createElement('button');
+      button.textContent = 'Copy Table with Headers TSV';
+      button.className = 'pill-btn';
+      button.onclick = () => copyTableWithHeadersTSV(table, button);
+      table.before(button);
+    }
   } else {
     renderStackedMonitor(main, st);
   }
@@ -598,38 +857,53 @@ function renderStackedMonitor(main, st) {
     </tr>`;
   }).join('');
 
-  main.innerHTML = `
-    <div class="card">
-      <div class="toolbar">
-        <span class="card-title" style="margin:0">Synchronized Stacked Stability Graphs</span>
-        ${unitChecks}
-        <div class="spacer"></div>
-        ${totSamples > 0 ? `<button class="pill-btn btn-warn" onclick="openFreshModal()">New Fresh Session...</button>` : ''}
+  const existingTable = document.getElementById('tbl-health-summary');
+  const existingBody = document.getElementById('tbl-health-summary-body');
+  const isTableLive = existingTable && isTableSelectionLive(existingTable);
+
+  if (existingTable && existingBody && document.getElementById('cv-stack-1')) {
+    if (isTableLive) {
+      pendingTableUpdate = true;
+    } else {
+      existingBody.innerHTML = rows;
+    }
+  } else {
+    main.innerHTML = `
+      <div class="card">
+        <div class="toolbar">
+          <span class="card-title" style="margin:0">Synchronized Stacked Stability Graphs</span>
+          ${unitChecks}
+          <div class="spacer"></div>
+          ${totSamples > 0 ? `<button class="pill-btn btn-warn" onclick="openFreshModal()">New Fresh Session...</button>` : ''}
+        </div>
+        <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
+          <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
+          <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
+        </div>
+        <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. Multi-Meter CAL? 72 Drift from Baseline (ppm)</div>
+        <canvas id="cv-stack-1" class="plot" height="135"></canvas>
+        <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">2. Internal Multimeter Temperature (TEMP? °C)</div>
+        <canvas id="cv-stack-2" class="plot" height="92"></canvas>
+        <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">3. A3 ADC 10 V Short-Term RMS Noise (ppm)</div>
+        <canvas id="cv-stack-3" class="plot" height="92"></canvas>
       </div>
-      <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
-        <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
-        <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
-      </div>
-      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. Multi-Meter CAL? 72 Drift from Baseline (ppm)</div>
-      <canvas id="cv-stack-1" class="plot" height="135"></canvas>
-      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">2. Internal Multimeter Temperature (TEMP? °C)</div>
-      <canvas id="cv-stack-2" class="plot" height="92"></canvas>
-      <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">3. A3 ADC 10 V Short-Term RMS Noise (ppm)</div>
-      <canvas id="cv-stack-3" class="plot" height="92"></canvas>
-    </div>
-    <div class="card">
-      <div class="card-title">Unit Health &amp; Service Note 3458A-18A Summary</div>
-      <div class="tbl-wrap">
-        <table>
-          <thead><tr>
-            <th>3458A Unit</th><th>U180 Verdict</th><th>Span</th><th>Latest CAL? 72</th>
-            <th>Net Δ</th><th>SN18A Raw</th><th>Temp-Comp U180</th><th>Tempco</th>
-            <th>Modal T</th><th>10V Noise</th><th>Actions</th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-    </div>`;
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <div class="card-title" style="margin:0">Unit Health &amp; Service Note 3458A-18A Summary</div>
+          <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+        </div>
+        <div class="tbl-wrap">
+          <table id="tbl-health-summary">
+            <thead><tr>
+              <th>3458A Unit</th><th>U180 Verdict</th><th>Span</th><th>Latest CAL? 72</th>
+              <th>Net Δ</th><th>SN18A Raw</th><th>Temp-Comp U180</th><th>Tempco</th>
+              <th>Modal T</th><th>10V Noise</th><th>Actions</th>
+            </tr></thead>
+            <tbody id="tbl-health-summary-body">${rows}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
   requestAnimationFrame(drawStackedPlots);
 }
 
@@ -1041,8 +1315,14 @@ function renderCalArea(main, st) {
   const gateHtml = renderPendingGateCard(st);
 
   let subHtml = '';
+  let activeTableId = '';
+  let activeBodyId = '';
+  let newRowsHtml = '';
+
   if (S.calSub === 'results') {
-    const rRows = st.completed_results.map(r => {
+    activeTableId = 'tbl-cal-results';
+    activeBodyId = 'tbl-cal-results-body';
+    newRowsHtml = st.completed_results.map(r => {
       const pct = (r.pct_of_spec_post != null ? r.pct_of_spec_post : r.pct_of_spec_pre);
       return `<tr>
       <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
@@ -1051,12 +1331,22 @@ function renderCalArea(main, st) {
       <td><span class="chip ${pct != null && pct<=100?'chip-good':'chip-bad'}">${pct != null ? pct.toFixed(1)+'%' : '—'}</span></td>
     </tr>`;
     }).join('');
-    subHtml = `<div class="card"><div class="card-title">Completed Calibration / Verification Points</div>
-      <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Point</th><th>Pre Error</th><th>Spec</th><th>% Spec</th></tr></thead><tbody>${rRows}</tbody></table></div></div>`;
+    subHtml = `<div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+        <div class="card-title" style="margin:0">Completed Calibration / Verification Points</div>
+        <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+      </div>
+      <div class="tbl-wrap"><table id="tbl-cal-results"><thead><tr><th>#</th><th>Point</th><th>Pre Error</th><th>Spec</th><th>% Spec</th></tr></thead><tbody id="tbl-cal-results-body">${newRowsHtml}</tbody></table></div></div>`;
   } else if (S.calSub === 'log') {
-    const lRows = st.activity_log.map(([t,l,m]) => `<tr><td class="mono">${esc(t)}</td><td>${esc(l)}</td><td>${esc(m)}</td></tr>`).join('');
-    subHtml = `<div class="card"><div class="card-title">Engine Activity Log</div>
-      <div class="tbl-wrap"><table><thead><tr><th>UTC</th><th>Level</th><th>Message</th></tr></thead><tbody>${lRows}</tbody></table></div></div>`;
+    activeTableId = 'tbl-cal-log';
+    activeBodyId = 'tbl-cal-log-body';
+    newRowsHtml = st.activity_log.map(([t,l,m]) => `<tr><td class="mono">${esc(t)}</td><td>${esc(l)}</td><td>${esc(m)}</td></tr>`).join('');
+    subHtml = `<div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+        <div class="card-title" style="margin:0">Engine Activity Log</div>
+        <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+      </div>
+      <div class="tbl-wrap"><table id="tbl-cal-log"><thead><tr><th>UTC</th><th>Level</th><th>Message</th></tr></thead><tbody id="tbl-cal-log-body">${newRowsHtml}</tbody></table></div></div>`;
   }
 
   const isDatronApp = st.app_flavor === 'datron4708';
@@ -1066,8 +1356,9 @@ function renderCalArea(main, st) {
         ? `${esc(String(cs.model || 'Datron'))} • FW ${esc(cs.firmware || '')}`
         : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)}`)
     : srcOfflineTitle;
-  main.innerHTML = `
-    <div class="bezel-grid">
+
+  const bezelHtml = `
+    <div class="bezel-grid" id="cal-bezel-grid">
       <div class="bezel">
         <div style="display:flex;justify-content:space-between">
           <strong>${srcOnlineTitle}</strong>
@@ -1084,9 +1375,36 @@ function renderCalArea(main, st) {
         <div class="bezel-digits-dmm mono">${ms && ms.latest_reading != null ? ms.latest_reading.toPrecision(9) : 'Not Connected'}</div>
         <div style="font-size:12px;color:#94a3b8">Status: ${esc(st.phase_title)}</div>
       </div>
-    </div>
-    ${gateHtml}
-    ${subHtml}`;
+    </div>`;
+
+  const existingTable = activeTableId ? document.getElementById(activeTableId) : null;
+  const isTableLive = existingTable && isTableSelectionLive(existingTable);
+
+  const existingBezel = document.getElementById('cal-bezel-grid');
+  const existingGate = document.getElementById('cal-gate-container');
+  const existingSub = document.getElementById('cal-sub-container');
+
+  if (existingBezel && existingGate && existingSub) {
+    existingBezel.outerHTML = bezelHtml;
+    existingGate.innerHTML = gateHtml;
+
+    if (isTableLive) {
+      pendingTableUpdate = true;
+    } else {
+      const existingBody = activeBodyId ? document.getElementById(activeBodyId) : null;
+      if (existingTable && existingBody && S._lastCalSub === S.calSub) {
+        existingBody.innerHTML = newRowsHtml;
+      } else {
+        existingSub.innerHTML = subHtml;
+      }
+    }
+  } else {
+    main.innerHTML = `
+      ${bezelHtml}
+      <div id="cal-gate-container">${gateHtml}</div>
+      <div id="cal-sub-container">${subHtml}</div>`;
+  }
+  S._lastCalSub = S.calSub;
 }
 
 function arrMinMax(arr) {

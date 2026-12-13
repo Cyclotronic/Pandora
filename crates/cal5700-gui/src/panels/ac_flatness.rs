@@ -1238,155 +1238,234 @@ impl AcFlatnessPanel {
                 return;
             }
 
+            use crate::grid::Grid;
+
+            let ids: Vec<u64> = self.records.iter().map(|r| egui::Id::new((r.point_index,r.completed_at)).value()).collect();
+            let records = &self.records;
+            let mut grid = Grid::new(
+                ui,
+                "ac_flatness_results_grid",
+                &AC_FLATNESS_HEADERS,
+                ids,
+                |r, c| Self::build_cell(&records[r], c).0,
+            );
+            grid.state.active_record=self.selected_record_idx;
+            grid.toolbar(ui);
+            ui.add_space(2.0);
+
             let tbl_h = (ui.available_height() - 4.0).max(80.0);
-            let mut next_sel: Option<usize> = None;
-            egui::ScrollArea::horizontal()
-                .id_salt("ac_flatness_tbl_hscroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    TableBuilder::new(ui)
-                        .id_salt("ac_flatness_records_tbl")
-                        .striped(true)
-                        .resizable(true)
-                        .sense(egui::Sense::click())
-                        .max_scroll_height(tbl_h)
-                        .column(Column::initial(42.0))
-                        .column(Column::initial(84.0))
-                        .column(Column::initial(106.0))
-                        .column(Column::initial(98.0))
-                        .column(Column::initial(126.0))
-                        .column(Column::initial(98.0))
-                        .column(Column::initial(104.0))
-                        .column(Column::initial(88.0))
-                        .column(Column::initial(84.0))
-                        .column(Column::remainder().at_least(170.0))
-                        .header(22.0, |mut h| {
-                            for c in [
-                                "#",
-                                "Cal Range",
-                                "Amplitude",
-                                "Freq (Hz)",
-                                "Measured Mean",
-                                "Deviation",
-                                "ΔFlat vs Ref",
-                                "Gain (mdB)",
-                                "±1σ",
-                                "Kept / THP",
-                            ] {
-                                h.col(|ui| {
-                                    ui.label(RichText::new(c).size(12.0).strong());
-                                });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, self.records.len(), |mut row| {
-                                let idx = row.index();
-                                let r = &self.records[idx];
-                                let is_sel = self.selected_record_idx == Some(idx);
-                                row.set_selected(is_sel);
+            let mut table = TableBuilder::new(ui)
+                .id_salt("ac_flatness_records_tbl")
+                .striped(true)
+                .resizable(true)
 
-                                let rng_str = if r.range_token == "AUTO" {
-                                    "Auto".to_string()
-                                } else {
-                                    cal5700_instruments::units::human_calibrator_range_label(
-                                        &r.range_token,
-                                    )
-                                };
-                                let amp_str = format!(
-                                    "{} {}",
-                                    cal5700_instruments::units::format_trimmed_value(
-                                        r.programmed_amplitude,
-                                        6
-                                    ),
-                                    r.unit
-                                );
-                                let freq_str = crate::formatting::format_frequency(r.programmed_freq_hz);
-                                let meas_str = format!("{:.8} {}", r.measured_mean, r.unit);
-                                let dev_str = RangePointResult::format_rel_ppm_or_pct(
-                                    r.error_ppm,
-                                    true,
-                                    false,
-                                );
-                                let flat_str = r
-                                    .flatness_vs_ref_ppm
-                                    .map(|fl| RangePointResult::format_rel_ppm_or_pct(fl, true, false))
-                                    .unwrap_or_else(|| "—".to_string());
-                                let mdb_str = format!("{:+.3} mdB", r.error_db * 1_000.0);
-                                let sig_str = RangePointResult::format_rel_ppm_or_pct(
-                                    r.stdev_ppm,
-                                    false,
-                                    false,
-                                );
-                                let env_str = match (r.env_temp_c, r.env_rh_pct) {
-                                    (Some(t), Some(rh)) => {
-                                        format!("n={} • {t:.2}°C • {rh:.1}%RH", r.kept_samples)
-                                    }
-                                    _ => format!("n={}", r.kept_samples),
-                                };
-                                let row_tsv = format!(
-                                    "#{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                                    r.point_index + 1,
-                                    rng_str,
-                                    amp_str,
-                                    freq_str,
-                                    meas_str,
-                                    dev_str,
-                                    flat_str,
-                                    mdb_str,
-                                    sig_str
-                                );
+                .max_scroll_height(tbl_h)
+                .column(Column::initial(42.0))
+                .column(Column::initial(84.0))
+                .column(Column::initial(106.0))
+                .column(Column::initial(98.0))
+                .column(Column::initial(126.0))
+                .column(Column::initial(98.0))
+                .column(Column::initial(104.0))
+                .column(Column::initial(88.0))
+                .column(Column::initial(84.0))
+                .column(Column::remainder().at_least(170.0));
 
-                                row.col(|ui| {
-                                    if ui
-                                        .selectable_label(is_sel, format!("{}", r.point_index + 1))
-                                        .clicked()
-                                    {
-                                        next_sel = Some(idx);
-                                    }
-                                });
-                                for cell_txt in [
-                                    &rng_str, &amp_str, &freq_str, &meas_str, &dev_str, &flat_str,
-                                    &mdb_str, &sig_str, &env_str,
-                                ] {
-                                    row.col(|ui| {
-                                        let resp = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(cell_txt).monospace(),
-                                                )
-                                                .sense(egui::Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if resp.clicked() {
-                                            next_sel = Some(idx);
-                                        }
-                                        let c_val = cell_txt.clone();
-                                        let r_tsv = row_tsv.clone();
-                                        resp.context_menu(|ui| {
-                                            if ui.button("Select Row").clicked() {
-                                                next_sel = Some(idx);
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Copy Value").clicked() {
-                                                ui.ctx().copy_text(c_val.clone());
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Copy Row (TSV)").clicked() {
-                                                ui.ctx().copy_text(r_tsv.clone());
-                                                ui.close_menu();
-                                            }
-                                        });
-                                    });
-                                }
-                                if row.response().clicked() {
-                                    next_sel = Some(idx);
-                                }
-                            });
+            if let Some(target) = grid.scroll_target() {
+                table = table.scroll_to_row(target, None);
+            }
+
+            let out = table
+                .header(22.0, |mut h| {
+                    for (c, title) in AC_FLATNESS_HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*title).size(12.0).strong());
                         });
+                        grid.header(&resp, c);
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, records.len(), |mut row| {
+                        let r = row.index();
+                        row.set_selected(grid.selected_row(r));
+                        for c in 0..AC_FLATNESS_HEADERS.len() {
+                            let resp = grid.column(&mut row, false, |ui| {
+                                let (_, text) = Self::build_cell(&records[r], c);
+                                ui.label(RichText::new(text).monospace());
+                            });
+                            grid.cell(&resp, r, c);
+                        }
+                    });
                 });
-            if let Some(s) = next_sel {
+
+            if let Some(s) = grid.finish(ui, out.inner_rect) {
                 self.selected_record_idx = Some(s);
             }
         });
+    }
+
+    pub fn build_cell(r: &AcFlatnessPointRecord, col: usize) -> (crate::grid::Cell, String) {
+        use crate::grid::Cell;
+        match col {
+            0 => {
+                let s = (r.point_index + 1).to_string();
+                (Cell::number(&s, (r.point_index + 1) as f64, ""), s)
+            }
+            1 => {
+                let rng_str = if r.range_token == "AUTO" {
+                    "Auto".to_string()
+                } else {
+                    cal5700_instruments::units::human_calibrator_range_label(&r.range_token)
+                };
+                (Cell::text(&rng_str), rng_str)
+            }
+            2 => {
+                let amp_str = format!(
+                    "{} {}",
+                    cal5700_instruments::units::format_trimmed_value(r.programmed_amplitude, 6),
+                    r.unit
+                );
+                (
+                    Cell::number(&amp_str, r.programmed_amplitude, &r.unit),
+                    amp_str,
+                )
+            }
+            3 => {
+                let freq_str = crate::formatting::format_frequency(r.programmed_freq_hz);
+                (
+                    Cell::number(&freq_str, r.programmed_freq_hz, "Hz"),
+                    freq_str,
+                )
+            }
+            4 => {
+                let meas_str = format!("{:.8} {}", r.measured_mean, r.unit);
+                (Cell::number(&meas_str, r.measured_mean, &r.unit), meas_str)
+            }
+            5 => {
+                let dev_str = RangePointResult::format_rel_ppm_or_pct(r.error_ppm, true, false);
+                (Cell::number(&dev_str, r.error_ppm, "ppm"), dev_str)
+            }
+            6 => {
+                let flat_str = r
+                    .flatness_vs_ref_ppm
+                    .map(|fl| RangePointResult::format_rel_ppm_or_pct(fl, true, false))
+                    .unwrap_or_else(|| "—".to_string());
+                let cell = if let Some(fl) = r.flatness_vs_ref_ppm {
+                    Cell::number(&flat_str, fl, "ppm")
+                } else {
+                    Cell::empty(&flat_str)
+                };
+                (cell, flat_str)
+            }
+            7 => {
+                let mdb_val = r.error_db * 1_000.0;
+                let mdb_str = format!("{:+.3} mdB", mdb_val);
+                (Cell::number(&mdb_str, mdb_val, "mdB"), mdb_str)
+            }
+            8 => {
+                let sig_str = RangePointResult::format_rel_ppm_or_pct(r.stdev_ppm, false, false);
+                (Cell::number(&sig_str, r.stdev_ppm, "ppm"), sig_str)
+            }
+            9 => {
+                let env_str = match (r.env_temp_c, r.env_rh_pct, r.env_pressure_hpa) {
+                    (Some(t), Some(rh), Some(p)) => {
+                        format!("n={} • {t:.2}°C • {rh:.1}%RH • {p:.1}hPa", r.kept_samples)
+                    }
+                    (Some(t), Some(rh), None) => {
+                        format!("n={} • {t:.2}°C • {rh:.1}%RH", r.kept_samples)
+                    }
+                    (Some(t), None, _) => {
+                        format!("n={} • Lab {t:.2}°C", r.kept_samples)
+                    }
+                    _ => format!("n={}", r.kept_samples),
+                };
+                let cell = Cell::compound(
+                    &env_str,
+                    vec![
+                        ("Samples", Some(r.kept_samples as f64)),
+                        ("Temp (°C)", r.env_temp_c),
+                        ("RH (%)", r.env_rh_pct),
+                        ("Pressure (hPa)", r.env_pressure_hpa),
+                    ],
+                );
+                (cell, env_str)
+            }
+            _ => (Cell::empty(""), String::new()),
+        }
+    }
+}
+
+pub const AC_FLATNESS_HEADERS: [&str; 10] = [
+    "#",
+    "Cal Range",
+    "Amplitude",
+    "Freq (Hz)",
+    "Measured Mean",
+    "Deviation",
+    "ΔFlat vs Ref",
+    "Gain (mdB)",
+    "±1σ",
+    "Kept / THP",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ac_flatness_cell_building_including_env() {
+        let rec = AcFlatnessPointRecord {
+            point_index: 0,
+            amp_index: 0,
+            freq_index: 0,
+            range_token: "AC2.2V".into(),
+            unit: "V".into(),
+            programmed_amplitude: 1.0,
+            programmed_freq_hz: 1000.0,
+            function: "ACV".into(),
+            measured_median: 0.999998,
+            abs_error: -0.000002,
+            measured_freq_hz: None,
+            ref_uncert_ppm: None,
+            pct_of_spec: None,
+            meter_temp_c: None,
+            measured_mean: 0.999998,
+            stdev_ppm: 0.25,
+            error_ppm: -2.0,
+            error_pct: -0.0002,
+            error_db: -0.00001737,
+            flatness_vs_ref_ppm: Some(-0.5),
+            uut_spec_ppm: Some(50.0),
+            kept_samples: 10,
+            discarded_samples: 0,
+            env_temp_c: Some(23.45),
+            env_rh_pct: Some(45.2),
+            env_pressure_hpa: Some(1013.25),
+            completed_at: Utc::now(),
+        };
+
+        // Check gutter / column 0
+        let (_, c0_text) = AcFlatnessPanel::build_cell(&rec, 0);
+        assert_eq!(c0_text, "1");
+
+        // Check Cal Range
+        let (_, c1_text) = AcFlatnessPanel::build_cell(&rec, 1);
+        assert!(c1_text.contains("2.2 V"));
+
+        // Check Freq
+        let (_, c3_text) = AcFlatnessPanel::build_cell(&rec, 3);
+        assert!(
+            c3_text.contains("1.000 kHz") || c3_text.contains("1 kHz") || c3_text.contains("1000")
+        );
+
+        // Check env THP formatting includes pressure
+        let (_, c9_text) = AcFlatnessPanel::build_cell(&rec, 9);
+        assert!(
+            c9_text.contains("1013.2hPa")
+                || c9_text.contains("1013.25hPa")
+                || c9_text.contains("1013")
+        );
+        assert!(c9_text.contains("23.45°C"));
+        assert!(c9_text.contains("45.2%RH"));
     }
 }

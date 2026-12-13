@@ -1834,7 +1834,7 @@ impl EngineWorker {
 
                 let mut bundle_path = None;
                 if aborted {
-                    let recent_bus = self.hub.monitor.recent_events(5_000);
+                    let recent_bus = self.hub.monitor.all_events_chronological();
                     if let Ok(bundle) = crate::diagnostics::write_debug_capture_bundle_in_dir(
                         Some(&self.last_config.output_dir),
                         self.last_config.calibrator_family.short_label(),

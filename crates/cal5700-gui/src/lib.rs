@@ -6,6 +6,7 @@
 pub mod app;
 pub mod file_dialog;
 pub mod formatting;
+pub mod grid;
 pub mod panels;
 pub mod presets;
 pub mod screenshot;

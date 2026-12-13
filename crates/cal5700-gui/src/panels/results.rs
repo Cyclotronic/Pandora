@@ -1,9 +1,10 @@
 //! Workspace 4 (Bottom Half): Color-Graded Metrological Results Matrix + Separate As-Found / As-Returned
 //! Vector PDF Certificate, CSV/JSON Exporters, Native Explorer Save/Load Dataset (`.json`) with Append,
-//! Explicit Clear All Data Results, Cal Range column, physical SI units on zero points, and selectable/copyable cells.
+//! Explicit Clear All Data Results, Cal Range column, physical SI units on zero points, and shared grid integration.
 
 use crate::app::Cal5700App;
 use crate::file_dialog::{pick_open_dataset_json, pick_save_dataset_json, DialogOutcome};
+use crate::grid::{Cell, Grid};
 use crate::panels::stage::{stage_label, stage_stats};
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::report::CertificateStage;
@@ -51,7 +52,45 @@ pub fn verdict_color(verdict: cal5700_core::ConformanceVerdict, pal: &Palette) -
     }
 }
 
-const RESULTS_TSV_HEADER: &str = "#\tFunction\tTest Point\tCal Range\tError\tDMM Uncert.\tUUT Spec\tVerdict\t% Total\tTotal Uncertainty\tTUR\tCalibrator Output\tStandard Reading\tTemp (°C)\tRH (%)\tPress (hPa)\tFlags / Notes";
+pub const RESULTS_COL_HEADERS: &[&str] = &[
+    "#",
+    "Function",
+    "Test Point",
+    "Cal Range",
+    "Error",
+    "DMM Uncert.",
+    "UUT Spec",
+    "Verdict",
+    "% Total",
+    "Total Uncertainty",
+    "TUR",
+    "Calibrator Output",
+    "Standard Reading",
+    "Temp (°C)",
+    "RH (%)",
+    "Press (hPa)",
+    "Flags / Notes",
+];
+
+const RESULTS_COL_TIPS: &[&str] = &[
+    "Click row to select; drag or Shift+Click to select range",
+    "Calibrated electrical function",
+    "Cardinal nominal test point",
+    "Active calibrator hardware range",
+    "Deviation from calibrator output (physical SI units on zero points, % above 500 ppm, else ppm)",
+    "Expanded (k=2, 95%) measurement uncertainty with explicit unit",
+    "Calibrator (UUT) specification limit with explicit unit",
+    "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict",
+    "Error as % of Total Uncertainty",
+    "RSS-combined uncertainty: sqrt(UUT Spec² + DMM Uncert.²)",
+    "Test Uncertainty Ratio: UUT Spec / DMM Uncert.",
+    "Actual calibrator output readback (true resistance on OHM, programmed output on V/A)",
+    "Reference DMM / 5790A measured reading",
+    "Lab ambient temperature",
+    "Lab relative humidity",
+    "Lab barometric pressure",
+    "Settling drift, outliers, rejected samples, and notes",
+];
 
 fn format_cal_and_std_for_row(
     r: &cal5700_core::RangePointResult,
@@ -100,81 +139,98 @@ fn format_row_flags_text(
     }
 }
 
-fn format_result_row_tsv(r: &cal5700_core::RangePointResult, as_returned: bool) -> String {
+pub fn result_cell(r: &cal5700_core::RangePointResult, as_returned: bool, c: usize) -> Cell {
     let stats = stage_stats(r, as_returned);
-    let dash = || "—".to_string();
-    let cal_rng_str = r.human_cal_range(false);
-    let (uut_str, std_str) = stats
-        .map(|s| format_cal_and_std_for_row(r, s))
-        .unwrap_or_else(|| (dash(), dash()));
-    let err_str = stats
-        .map(|s| r.format_error_with_unit(s, false))
-        .unwrap_or_else(dash);
-    let dmm_u_str = stats
-        .map(|s| r.format_dmm_unc_with_unit(s, false))
-        .unwrap_or_else(dash);
-    let spec_str = r.format_uut_spec_with_unit(stats.unwrap_or(&r.pre_stats), false);
-    let verdict_str = match stats {
-        Some(s) => r.stage_verdict(s).short_label(),
-        None => "NO DATA",
-    };
-    let pct_tot_str = stats
-        .map(|s| format!("{:+.1}%", r.stage_pct_of_total_uncert(s)))
-        .unwrap_or_else(dash);
-    let tot_u_str = stats
-        .map(|s| r.format_total_unc_with_unit(s, false))
-        .unwrap_or_else(dash);
-    let tur = stats.and_then(|s| r.stage_tur(s));
-    let tur_str = tur.map(|t| format!("{t:.2}:1")).unwrap_or_else(dash);
-    let temp_str = r.env_temp_c.map(|v| format!("{v:.2}")).unwrap_or_else(dash);
-    let rh_str = r.env_rh_pct.map(|v| format!("{v:.1}")).unwrap_or_else(dash);
-    let press_str = r
-        .env_pressure_hpa
-        .map(|v| format!("{v:.1}"))
-        .unwrap_or_else(dash);
-    let flags_str = format_row_flags_text(r, stats, tur);
-
-    format!(
-        "#{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-        r.index + 1,
-        r.human_function_name(),
-        r.clean_test_point(false),
-        cal_rng_str,
-        err_str,
-        dmm_u_str,
-        spec_str,
-        verdict_str,
-        pct_tot_str,
-        tot_u_str,
-        tur_str,
-        uut_str,
-        std_str,
-        temp_str,
-        rh_str,
-        press_str,
-        flags_str
-    )
-}
-
-fn build_rows_tsv(
-    results: &[cal5700_core::RangePointResult],
-    indices: &[usize],
-    as_returned: bool,
-) -> String {
-    let valid: Vec<&cal5700_core::RangePointResult> =
-        indices.iter().filter_map(|&i| results.get(i)).collect();
-    if valid.is_empty() {
-        return String::new();
-    }
-    if valid.len() == 1 {
-        format_result_row_tsv(valid[0], as_returned)
-    } else {
-        let mut out = String::from(RESULTS_TSV_HEADER);
-        for r in valid {
-            out.push('\n');
-            out.push_str(&format_result_row_tsv(r, as_returned));
+    let limit = |text: String, s: &cal5700_core::SampleBurstStats, ppm: f64| {
+        if r.is_zero_point() {
+            Cell::number(text, ppm.abs() * 1e-6 * r.zero_scale(s), &r.unit)
+        } else {
+            Cell::number(text, ppm.abs(), "ppm")
         }
-        out
+    };
+    match c {
+        0 => Cell::number(format!("{}", r.index + 1), (r.index + 1) as f64, ""),
+        1 => Cell::text(r.human_function_name()),
+        2 => Cell::text(r.clean_test_point(false)),
+        3 => Cell::text(r.human_cal_range(false)),
+        4 => match stats {
+            Some(s) => Cell::number(
+                r.format_error_with_unit(s, false),
+                if r.is_zero_point() {
+                    s.mean
+                } else {
+                    s.mean_ppm
+                },
+                if r.is_zero_point() { &r.unit } else { "ppm" },
+            ),
+            None => Cell::empty("—"),
+        },
+        5 => match stats {
+            Some(s) => r
+                .measurement_uncert_ppm(s)
+                .map(|v| limit(r.format_dmm_unc_with_unit(s, false), s, v))
+                .unwrap_or_else(|| Cell::empty("—")),
+            None => Cell::empty("—"),
+        },
+        6 => limit(
+            r.format_uut_spec_with_unit(stats.unwrap_or(&r.pre_stats), false),
+            stats.unwrap_or(&r.pre_stats),
+            r.spec_ppm,
+        ),
+        7 => match stats {
+            Some(s) => Cell::text(r.stage_verdict(s).short_label()),
+            None => Cell::text("NO DATA"),
+        },
+        8 => match stats {
+            Some(s) => {
+                let pct = r.stage_pct_of_total_uncert(s);
+                Cell::number(format!("{:+.1}%", pct), pct, "%")
+            }
+            None => Cell::empty("—"),
+        },
+        9 => match stats {
+            Some(s) => limit(
+                r.format_total_unc_with_unit(s, false),
+                s,
+                r.total_uncertainty_ppm(s),
+            ),
+            None => Cell::empty("—"),
+        },
+        10 => match stats.and_then(|s| r.stage_tur(s)) {
+            Some(tur) => Cell::number(format!("{tur:.2}:1"), tur, ":1"),
+            None => Cell::empty("—"),
+        },
+        11 => match stats {
+            Some(s) => {
+                let (uut_str, _) = format_cal_and_std_for_row(r, s);
+                Cell::number(uut_str, r.nominal, &r.unit)
+            }
+            None => Cell::empty("—"),
+        },
+        12 => match stats {
+            Some(s) => {
+                let (_, std_str) = format_cal_and_std_for_row(r, s);
+                Cell::number(std_str, s.mean, &r.unit)
+            }
+            None => Cell::empty("—"),
+        },
+        13 => match r.env_temp_c {
+            Some(t) => Cell::number(format!("{t:.2}"), t, "°C"),
+            None => Cell::empty("—"),
+        },
+        14 => match r.env_rh_pct {
+            Some(rh) => Cell::number(format!("{rh:.1}"), rh, "%"),
+            None => Cell::empty("—"),
+        },
+        15 => match r.env_pressure_hpa {
+            Some(p) => Cell::number(format!("{p:.1}"), p, "hPa"),
+            None => Cell::empty("—"),
+        },
+        16 => {
+            let tur = stats.and_then(|s| r.stage_tur(s));
+            Cell::text(format_row_flags_text(r, stats, tur))
+        }
+        _ => Cell::empty(""),
     }
 }
 
@@ -413,89 +469,9 @@ impl ResultsPanel {
                     });
                 }
 
-                // Multi-Row Clipboard Copy & Select All right next to Export CSV + JSON
-                let mut copy_indices: Vec<usize> = app
-                    .selected_result_indices
-                    .iter()
-                    .copied()
-                    .filter(|&i| i < app.completed_results.len())
-                    .collect();
-                if copy_indices.is_empty() {
-                    if let Some(f_idx) = app.focused_result_idx() {
-                        copy_indices.push(f_idx);
-                    }
-                }
-                let copy_btn_lbl = if copy_indices.len() > 1 {
-                    format!("Copy Selected ({})", copy_indices.len())
-                } else {
-                    "Copy Row".to_string()
-                };
-                if ui
-                    .add_enabled(
-                        !copy_indices.is_empty(),
-                        egui::Button::new(&copy_btn_lbl),
-                    )
-                    .on_hover_text(
-                        "Copies all selected calibration result rows as tab-separated values (TSV, with header when multiple rows are selected) to the clipboard (Ctrl+C)",
-                    )
-                    .clicked()
-                {
-                    let tsv = build_rows_tsv(&app.completed_results, &copy_indices, as_returned);
-                    if !tsv.is_empty() {
-                        ui.ctx().copy_text(tsv);
-                        app.push_log(
-                            cal5700_core::LogLevel::Success,
-                            format!(
-                                "Copied {} calibration row(s) as TSV to clipboard.",
-                                copy_indices.len()
-                            ),
-                        );
-                    }
-                }
-
-                if ui
-                    .add_enabled(
-                        !app.completed_results.is_empty(),
-                        egui::Button::new("Select All"),
-                    )
-                    .on_hover_text(
-                        "Selects all visible rows in the Calibration Results table (Ctrl+Click to toggle individual rows, Shift+Click to select a range)",
-                    )
-                    .clicked()
-                {
-                    let vis_indices: Vec<usize> = app
-                        .completed_results
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, r)| {
-                            let fn_ok = app.results_func_filter == "ALL"
-                                || r.function.eq_ignore_ascii_case(&app.results_func_filter);
-                            let gr_ok = app.results_grade_filter == 0
-                                || stage_stats(r, as_returned).is_some_and(|st| {
-                                    let g = r.stage_grade_by_total_uncert(st);
-                                    match app.results_grade_filter {
-                                        1 => g == SpecGrade::Good,
-                                        2 => g == SpecGrade::Pass,
-                                        3 => g == SpecGrade::Weak,
-                                        _ => matches!(g, SpecGrade::Fail | SpecGrade::Bad),
-                                    }
-                                });
-                            fn_ok && gr_ok
-                        })
-                        .map(|(i, _)| i)
-                        .collect();
-                    app.selected_result_indices = vis_indices.iter().copied().collect();
-                    if let Some(&first) = vis_indices.first() {
-                        app.result_selection_anchor = Some(first);
-                    }
-                    if let Some(&last) = vis_indices.last() {
-                        app.selected_result_idx = Some(last);
-                    }
-                }
-
                 ui.separator();
 
-                // Save Data... (#21)
+                // Save Data...
                 if ui
                     .add_enabled(
                         !app.completed_results.is_empty(),
@@ -525,7 +501,7 @@ impl ResultsPanel {
                     }
                 }
 
-                // Load Data... + Append data? (#21)
+                // Load Data... + Append data?
                 if ui
                     .add_enabled(
                         !is_running,
@@ -565,7 +541,7 @@ impl ResultsPanel {
 
                 ui.separator();
 
-                // Explicit Clear All Data Results (#28)
+                // Explicit Clear All Data Results
                 let can_clear = !is_running && !app.completed_results.is_empty();
                 if !app.confirm_clear_results_armed {
                     if ui
@@ -738,49 +714,51 @@ impl ResultsPanel {
                 .map(|(i, _)| i)
                 .collect();
 
-            #[derive(Clone, Copy)]
-            enum RowClickAction {
-                Single(usize),
-                Toggle(usize),
-                RangeTo(usize),
-                SelectAll,
-            }
-            #[derive(Clone)]
-            enum ClipboardCopyAction {
-                RowsTsv(Vec<usize>),
-                StandardReadings(Vec<usize>),
-                CalibratorOutputs(Vec<usize>),
-                SingleValue(String),
-            }
-
             let mut deferred_open_pdf: Option<std::path::PathBuf> = None;
-            let mut deferred_run_suncal_idx: Option<usize> = None;
-            let mut deferred_export_yaml_idx: Option<usize> = None;
-            let mut deferred_click_action: Option<RowClickAction> = None;
-            let mut deferred_copy_action: Option<ClipboardCopyAction> = None;
-
             let focused = app.focused_result_idx();
-            let active_selected_vec: Vec<usize> = app
-                .selected_result_indices
-                .iter()
-                .copied()
-                .filter(|&i| i < app.completed_results.len())
-                .collect();
 
-            // Click anywhere on any row to select (Click / Ctrl+Click / Shift+Click); right-click or Ctrl+C to copy!
-            egui::ScrollArea::horizontal()
+            let ids: Vec<u64> = filtered_indices
+                .iter()
+                .map(|&idx| {
+                    let r = &app.completed_results[idx];
+                    egui::Id::new((
+                        r.index,
+                        r.completed_at,
+                        &r.function,
+                        &r.range_token,
+                        r.nominal.to_bits(),
+                    ))
+                    .value()
+                })
+                .collect();
+            let results_ref = &app.completed_results;
+            let filt_ref = &filtered_indices;
+
+            let mut grid = Grid::new(
+                ui,
+                "results_matrix_grid",
+                RESULTS_COL_HEADERS,
+                ids,
+                |r, c| {
+                    let orig_idx = filt_ref[r];
+                    let res = &results_ref[orig_idx];
+                    result_cell(res, as_returned, c)
+                },
+            );
+
+            grid.state.active_record=focused.and_then(|idx| filtered_indices.iter().position(|&v|v==idx));
+            grid.toolbar(ui);
+
+            let scroll_out = egui::ScrollArea::horizontal()
                 .id_salt("results_matrix_hscroll")
                 .drag_to_scroll(false)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let (ctrl_or_cmd, shift) = ui.input(|i| {
-                        (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift)
-                    });
-                    TableBuilder::new(ui)
+                    let mut table = TableBuilder::new(ui)
                         .id_salt("results_matrix_tbl")
                         .striped(true)
                         .resizable(true)
-                        .sense(egui::Sense::click())
+
                         .min_scrolled_height(50.0)
                         .max_scroll_height(f32::INFINITY)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -800,227 +778,103 @@ impl ResultsPanel {
                         .column(Column::initial(66.0))
                         .column(Column::initial(60.0))
                         .column(Column::initial(76.0))
-                        .column(Column::initial(240.0))
+                        .column(Column::initial(240.0));
+
+                    if let Some(target) = grid.scroll_target() {
+                        table = table.scroll_to_row(target, None);
+                    }
+
+                    table
                         .header(26.0, |mut header| {
-                            for (title, tip) in [
-                                ("#", "Click row to select; Ctrl+Click to toggle; Shift+Click to select range"),
-                                ("Function", "Calibrated electrical function (click anywhere on row to select)"),
-                                ("Test Point", "Cardinal nominal test point (click anywhere on row to select)"),
-                                ("Cal Range", "Active calibrator hardware range"),
-                                ("Error", "Deviation from calibrator output (physical SI units on zero points, % above 500 ppm, else ppm)"),
-                                ("DMM Uncert.", "Expanded (k=2, 95%) measurement uncertainty with explicit unit"),
-                                ("UUT Spec", "Calibrator (UUT) specification limit with explicit unit"),
-                                ("Verdict", "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict"),
-                                ("% Total", "Error as % of Total Uncertainty"),
-                                ("Total Uncertainty", "RSS-combined uncertainty: sqrt(UUT Spec² + DMM Uncert.²)"),
-                                ("TUR", "Test Uncertainty Ratio: UUT Spec / DMM Uncert."),
-                                ("Calibrator Output", "Actual calibrator output readback (true resistance on OHM, programmed output on V/A)"),
-                                ("Standard Reading", "Reference DMM / 5790A measured reading (right-click or Ctrl+C to copy)"),
-                                ("Temp (°C)", "Lab ambient temperature"),
-                                ("RH (%)", "Lab relative humidity"),
-                                ("Press (hPa)", "Lab barometric pressure"),
-                                ("Flags / Notes", "Settling drift, outliers, rejected samples, and notes"),
-                            ] {
-                                header.col(|ui| {
-                                    ui.label(
-                                        RichText::new(title).strong().color(pal.text_secondary),
-                                    )
-                                    .on_hover_text(tip);
+                            for (c, (&title, &tip)) in RESULTS_COL_HEADERS
+                                .iter()
+                                .zip(RESULTS_COL_TIPS.iter())
+                                .enumerate()
+                            {
+                                let resp = grid.column(&mut header, true, |ui| {
+                                    ui.label(RichText::new(title).strong().color(pal.text_secondary))
+                                        .on_hover_text(tip);
                                 });
+                                grid.header(&resp, c);
                             }
                         })
                         .body(|body| {
-                            body.rows(25.0, filtered_indices.len(), |mut row| {
-                                let orig_idx = filtered_indices[row.index()];
-                                let r = &app.completed_results[orig_idx];
-                                let stats = stage_stats(r, as_returned);
-                                let dash = || "—".to_string();
-                                let cal_rng_str = r.human_cal_range(false);
-                                let (uut_str, std_str) = stats
-                                    .map(|s| format_cal_and_std_for_row(r, s))
-                                    .unwrap_or_else(|| (dash(), dash()));
-                                let err_str = stats
-                                    .map(|s| r.format_error_with_unit(s, false))
-                                    .unwrap_or_else(dash);
-                                let dmm_u_str = stats
-                                    .map(|s| r.format_dmm_unc_with_unit(s, false))
-                                    .unwrap_or_else(dash);
-                                let spec_str = r.format_uut_spec_with_unit(
-                                    stats.unwrap_or(&r.pre_stats),
-                                    false,
-                                );
-                                let tot_u_str = stats
-                                    .map(|s| r.format_total_unc_with_unit(s, false))
-                                    .unwrap_or_else(dash);
-                                let pct_tot_str = stats
-                                    .map(|s| format!("{:+.1}%", r.stage_pct_of_total_uncert(s)))
-                                    .unwrap_or_else(dash);
-                                let tur = stats.and_then(|s| r.stage_tur(s));
-                                let tur_str =
-                                    tur.map(|t| format!("{t:.2}:1")).unwrap_or_else(dash);
-                                let temp_str = r
-                                    .env_temp_c
-                                    .map(|v| format!("{v:.2}"))
-                                    .unwrap_or_else(dash);
-                                let rh_str = r
-                                    .env_rh_pct
-                                    .map(|v| format!("{v:.1}"))
-                                    .unwrap_or_else(dash);
-                                let press_str = r
-                                    .env_pressure_hpa
-                                    .map(|v| format!("{v:.1}"))
-                                    .unwrap_or_else(dash);
-
-                                let is_row_selected = if app.selected_result_indices.is_empty() {
-                                    focused == Some(orig_idx)
-                                } else {
-                                    app.selected_result_indices.contains(&orig_idx)
-                                };
+                            body.rows(25.0, filt_ref.len(), |mut row| {
+                                let r = row.index();
+                                let orig_idx = filt_ref[r];
+                                let res = &results_ref[orig_idx];
+                                let stats = stage_stats(res, as_returned);
                                 let is_focused = focused == Some(orig_idx);
-                                row.set_selected(is_row_selected);
+                                row.set_selected(grid.selected_row(r));
 
-                                let row_pdf_opt =
-                                    app.suncal_reports.get(&(r.index, as_returned)).cloned();
-                                let can_suncal = stats.is_some();
-                                let busy_suncal = app.suncal_running_point.is_some();
-                                let pt_hdr = format!(
-                                    "Point #{}: {} [{}] ({}) {}",
-                                    r.index + 1,
-                                    r.clean_test_point(false),
-                                    cal_rng_str,
-                                    r.human_function_name(),
-                                    stage_label(as_returned)
-                                );
-                                let ctx_target_indices: Vec<usize> =
-                                    if active_selected_vec.contains(&orig_idx)
-                                        && !active_selected_vec.is_empty()
-                                    {
-                                        active_selected_vec.clone()
+                                // 0: "#"
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let idx_lbl = format!("{}", res.index + 1);
+                                    if is_focused {
+                                        draw_pill(ui, &idx_lbl, Color32::WHITE, pal.accent);
                                     } else {
-                                        vec![orig_idx]
-                                    };
+                                        ui.label(
+                                            RichText::new(&idx_lbl)
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                        );
+                                    }
+                                });
+                                grid.cell(&resp, r, 0);
 
-                                let mut inner_btn_clicked = false;
-                                let mut inner_btn_resps: Vec<(egui::Response, Option<String>)> =
-                                    Vec::new();
+                                // 1: Function
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    ui.label(RichText::new(res.human_function_name()));
+                                });
+                                grid.cell(&resp, r, 1);
 
-                                // 1. `#` Index selector button
-                                row.col(|ui| {
-                                    let idx_lbl = format!("{}", r.index + 1);
-                                    let btn = egui::Button::new(
-                                        RichText::new(&idx_lbl)
-                                            .size(12.0)
-                                            .strong()
-                                            .color(if is_row_selected {
-                                                Color32::WHITE
-                                            } else {
-                                                pal.accent_fg()
-                                            }),
-                                    )
-                                    .fill(if is_focused {
-                                        pal.accent
-                                    } else if is_row_selected {
-                                        pal.accent.gamma_multiply(0.75)
-                                    } else {
-                                        pal.card_alt_bg
-                                    });
-                                    let resp = ui.add(btn).on_hover_text(
-                                        "Click to select row (Ctrl+Click to toggle, Shift+Click for range)",
+                                // 2: Test Point
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    ui.label(RichText::new(res.clean_test_point(false)));
+                                });
+                                #[cfg(test)]
+                                ui_record_test_cell(&resp,r);
+                                grid.cell(&resp, r, 2);
+
+                                // 3: Cal Range
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    ui.label(RichText::new(res.human_cal_range(false)).monospace());
+                                });
+                                grid.cell(&resp, r, 3);
+
+                                // 4: Error
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let err_str = stats
+                                        .map(|s| res.format_error_with_unit(s, false))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(err_str).monospace());
+                                });
+                                grid.cell(&resp, r, 4);
+
+                                // 5: DMM Uncert.
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let dmm_u_str = stats
+                                        .map(|s| res.format_dmm_unc_with_unit(s, false))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(dmm_u_str).monospace());
+                                });
+                                grid.cell(&resp, r, 5);
+
+                                // 6: UUT Spec
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let spec_str = res.format_uut_spec_with_unit(
+                                        stats.unwrap_or(&res.pre_stats),
+                                        false,
                                     );
-                                    if resp.clicked() {
-                                        inner_btn_clicked = true;
-                                    }
-                                    inner_btn_resps.push((resp, Some(idx_lbl)));
+                                    ui.label(RichText::new(spec_str).monospace());
                                 });
+                                grid.cell(&resp, r, 6);
 
-                                // 2. Function
-                                row.col(|ui| {
-                                    let cell_rect = ui.max_rect();
-                                    let fn_s = r.human_function_name();
-                                    let txt = if is_row_selected {
-                                        RichText::new(fn_s).strong().color(pal.accent_fg())
-                                    } else {
-                                        RichText::new(fn_s)
-                                    };
-                                    let resp = ui
-                                        .add(egui::Label::new(txt).sense(egui::Sense::click()))
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    let bg_resp = ui
-                                        .interact(
-                                            cell_rect,
-                                            ui.id().with(("res_col_fn", orig_idx)),
-                                            egui::Sense::click(),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if resp.clicked() || bg_resp.clicked() {
-                                        inner_btn_clicked = true;
-                                    }
-                                    inner_btn_resps.push((resp.union(bg_resp), Some(fn_s.to_string())));
-                                });
-
-                                // 3. Test Point (Cardinal Nominal: `nominal_setpoint.unwrap_or(nominal)`)
-                                row.col(|ui| {
-                                    let cell_rect = ui.max_rect();
-                                    let tp_s = r.clean_test_point(false);
-                                    let txt = if is_row_selected {
-                                        RichText::new(&tp_s).strong().color(pal.accent_fg())
-                                    } else {
-                                        RichText::new(&tp_s)
-                                    };
-                                    let resp = ui
-                                        .add(egui::Label::new(txt).sense(egui::Sense::click()))
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    let bg_resp = ui
-                                        .interact(
-                                            cell_rect,
-                                            ui.id().with(("res_col_tp", orig_idx)),
-                                            egui::Sense::click(),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if resp.clicked() || bg_resp.clicked() {
-                                        inner_btn_clicked = true;
-                                    }
-                                    inner_btn_resps.push((resp.union(bg_resp), Some(tp_s)));
-                                });
-
-                                // 4..7. Cal Range, Error, DMM Uncert., UUT Spec
-                                for (c_idx, cell_txt) in
-                                    [&cal_rng_str, &err_str, &dmm_u_str, &spec_str]
-                                        .into_iter()
-                                        .enumerate()
-                                {
-                                    row.col(|ui| {
-                                        let cell_rect = ui.max_rect();
-                                        let resp = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(cell_txt).monospace(),
-                                                )
-                                                .sense(egui::Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        let bg_resp = ui
-                                            .interact(
-                                                cell_rect,
-                                                ui.id().with(("res_col_a", orig_idx, c_idx)),
-                                                egui::Sense::click(),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if resp.clicked() || bg_resp.clicked() {
-                                            inner_btn_clicked = true;
-                                        }
-                                        inner_btn_resps.push((
-                                            resp.union(bg_resp),
-                                            Some((*cell_txt).clone()),
-                                        ));
-                                    });
-                                }
-
-                                // 8. Verdict pill
-                                row.col(|ui| {
+                                // 7: Verdict
+                                let resp = grid.column(&mut row, false, |ui| {
                                     let (v_lbl, v_fg, v_bg) = match stats {
                                         Some(s) => {
-                                            let verdict = r.stage_verdict(s);
+                                            let verdict = res.stage_verdict(s);
                                             (
                                                 verdict.short_label(),
                                                 Color32::WHITE,
@@ -1029,66 +883,91 @@ impl ResultsPanel {
                                         }
                                         None => ("NO DATA", pal.text_primary, pal.card_alt_bg),
                                     };
-                                    let btn = egui::Button::new(
-                                        RichText::new(v_lbl).size(12.0).strong().color(v_fg),
-                                    )
-                                    .fill(v_bg)
-                                    .corner_radius(CornerRadius::same(5));
-                                    let resp = ui
-                                        .add(btn)
-                                        .on_hover_text("Click to select row and focus plot");
-                                    if resp.clicked() {
-                                        inner_btn_clicked = true;
-                                    }
-                                    inner_btn_resps.push((resp, Some(v_lbl.to_string())));
+                                    draw_pill(ui, v_lbl, v_fg, v_bg);
                                 });
+                                grid.cell(&resp, r, 7);
 
-                                // 9..16. % Total, Total Uncert., TUR, Calibrator Output, Standard Reading, THP
-                                for (c_idx, cell_txt) in [
-                                    &pct_tot_str,
-                                    &tot_u_str,
-                                    &tur_str,
-                                    &uut_str,
-                                    &std_str,
-                                    &temp_str,
-                                    &rh_str,
-                                    &press_str,
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    row.col(|ui| {
-                                        let cell_rect = ui.max_rect();
-                                        let resp = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(cell_txt).monospace(),
-                                                )
-                                                .sense(egui::Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        let bg_resp = ui
-                                            .interact(
-                                                cell_rect,
-                                                ui.id().with(("res_col_b", orig_idx, c_idx)),
-                                                egui::Sense::click(),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if resp.clicked() || bg_resp.clicked() {
-                                            inner_btn_clicked = true;
-                                        }
-                                        inner_btn_resps.push((
-                                            resp.union(bg_resp),
-                                            Some((*cell_txt).clone()),
-                                        ));
-                                    });
-                                }
+                                // 8: % Total
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let pct_tot_str = stats
+                                        .map(|s| format!("{:+.1}%", res.stage_pct_of_total_uncert(s)))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(pct_tot_str).monospace());
+                                });
+                                grid.cell(&resp, r, 8);
 
-                                // 17. Flags / Notes
-                                row.col(|ui| {
+                                // 9: Total Uncertainty
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let tot_u_str = stats
+                                        .map(|s| res.format_total_unc_with_unit(s, false))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(tot_u_str).monospace());
+                                });
+                                grid.cell(&resp, r, 9);
+
+                                // 10: TUR
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let tur_str = stats
+                                        .and_then(|s| res.stage_tur(s))
+                                        .map(|t| format!("{t:.2}:1"))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(tur_str).monospace());
+                                });
+                                grid.cell(&resp, r, 10);
+
+                                // 11: Calibrator Output
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let uut_str = stats
+                                        .map(|s| format_cal_and_std_for_row(res, s).0)
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(uut_str).monospace());
+                                });
+                                grid.cell(&resp, r, 11);
+
+                                // 12: Standard Reading
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let std_str = stats
+                                        .map(|s| format_cal_and_std_for_row(res, s).1)
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(std_str).monospace());
+                                });
+                                grid.cell(&resp, r, 12);
+
+                                // 13: Temp (°C)
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let temp_str = res
+                                        .env_temp_c
+                                        .map(|v| format!("{v:.2}"))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(temp_str).monospace());
+                                });
+                                grid.cell(&resp, r, 13);
+
+                                // 14: RH (%)
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let rh_str = res
+                                        .env_rh_pct
+                                        .map(|v| format!("{v:.1}"))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(rh_str).monospace());
+                                });
+                                grid.cell(&resp, r, 14);
+
+                                // 15: Press (hPa)
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let press_str = res
+                                        .env_pressure_hpa
+                                        .map(|v| format!("{v:.1}"))
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.label(RichText::new(press_str).monospace());
+                                });
+                                grid.cell(&resp, r, 15);
+
+                                // 16: Flags / Notes
+                                let resp = grid.column(&mut row, false, |ui| {
                                     ui.horizontal(|ui| {
                                         if let Some((yaml_p, pdf_p)) =
-                                            app.suncal_reports.get(&(r.index, as_returned))
+                                            app.suncal_reports.get(&(res.index, as_returned))
                                         {
                                             if pdf_p.exists()
                                                 && ui
@@ -1100,7 +979,7 @@ impl ResultsPanel {
                                                     ))
                                                     .on_hover_text(format!(
                                                         "Open Sandia Suncal PDF report for Point #{}:\nPDF: {}\nYAML: {}",
-                                                        r.index + 1,
+                                                        res.index + 1,
                                                         pdf_p.display(),
                                                         yaml_p.display()
                                                     ))
@@ -1110,413 +989,129 @@ impl ResultsPanel {
                                             }
                                         }
                                         let Some(st) = stats else {
-                                            let resp = ui
-                                                .add(
-                                                    egui::Label::new(
-                                                        RichText::new("No As-Returned reading")
-                                                            .size(12.0)
-                                                            .color(pal.text_secondary),
-                                                    )
-                                                    .sense(egui::Sense::click()),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            if resp.clicked() {
-                                                inner_btn_clicked = true;
-                                            }
-                                            inner_btn_resps.push((
-                                                resp,
-                                                Some("No As-Returned reading".to_string()),
-                                            ));
+                                            ui.label(
+                                                RichText::new("No As-Returned reading")
+                                                    .size(12.0)
+                                                    .color(pal.text_secondary),
+                                            );
                                             return;
                                         };
-                                        let text = format_row_flags_text(r, Some(st), tur);
-                                        let color = if st.is_trending
-                                            || !st.outlier_indices.is_empty()
-                                        {
+                                        let tur = res.stage_tur(st);
+                                        let text = format_row_flags_text(res, Some(st), tur);
+                                        let color = if st.is_trending || !st.outlier_indices.is_empty() {
                                             pal.weak
-                                        } else if text.starts_with("Simple acc.")
-                                            || !r.notes.is_empty()
-                                        {
+                                        } else if text.starts_with("Simple acc.") || !res.notes.is_empty() {
                                             pal.text_secondary
                                         } else {
                                             pal.text_muted
                                         };
-                                        let resp = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(&text).size(12.0).color(color),
-                                                )
-                                                .sense(egui::Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if resp.clicked() {
-                                            inner_btn_clicked = true;
-                                        }
-                                        inner_btn_resps.push((resp, Some(text)));
+                                        ui.label(RichText::new(&text).size(12.0).color(color));
                                     });
                                 });
-
-                                let row_resp = row
-                                    .response()
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if row_resp.clicked() || inner_btn_clicked {
-                                    deferred_click_action = Some(if shift {
-                                        RowClickAction::RangeTo(orig_idx)
-                                    } else if ctrl_or_cmd {
-                                        RowClickAction::Toggle(orig_idx)
-                                    } else {
-                                        RowClickAction::Single(orig_idx)
-                                    });
-                                }
-
-                                let attach_ctx_menu =
-                                    |resp: egui::Response,
-                                     cell_opt: Option<String>,
-                                     hdr_owned: String,
-                                     targets: Vec<usize>,
-                                     single_std: String,
-                                     single_uut: String,
-                                     pdf_clone: Option<(std::path::PathBuf, std::path::PathBuf)>,
-                                     click_out: &mut Option<RowClickAction>,
-                                     copy_out: &mut Option<ClipboardCopyAction>,
-                                     sun_out: &mut Option<usize>,
-                                     yml_out: &mut Option<usize>,
-                                     pdf_out: &mut Option<std::path::PathBuf>| {
-                                        resp.context_menu(|ui| {
-                                            ui.label(RichText::new(&hdr_owned).strong());
-                                            ui.separator();
-                                            if let Some(cell_val) = cell_opt {
-                                                if ui
-                                                    .button(format!("Copy Cell Value ({cell_val})"))
-                                                    .clicked()
-                                                {
-                                                    *copy_out = Some(
-                                                        ClipboardCopyAction::SingleValue(cell_val),
-                                                    );
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                            let n_sel = targets.len();
-                                            let copy_rows_lbl = if n_sel > 1 {
-                                                format!("Copy Selected Rows ({n_sel}) as TSV")
-                                            } else {
-                                                "Copy Selected Rows (1) as TSV".to_string()
-                                            };
-                                            if ui.button(copy_rows_lbl).clicked() {
-                                                *copy_out = Some(ClipboardCopyAction::RowsTsv(
-                                                    targets.clone(),
-                                                ));
-                                                ui.close_menu();
-                                            }
-                                            if ui
-                                                .button(if n_sel > 1 {
-                                                    format!("Copy Standard Reading ({n_sel} rows)")
-                                                } else {
-                                                    format!("Copy Standard Reading ({single_std})")
-                                                })
-                                                .clicked()
-                                            {
-                                                if n_sel > 1 {
-                                                    *copy_out = Some(
-                                                        ClipboardCopyAction::StandardReadings(
-                                                            targets.clone(),
-                                                        ),
-                                                    );
-                                                } else {
-                                                    *copy_out = Some(
-                                                        ClipboardCopyAction::SingleValue(
-                                                            single_std.clone(),
-                                                        ),
-                                                    );
-                                                }
-                                                ui.close_menu();
-                                            }
-                                            if ui
-                                                .button(if n_sel > 1 {
-                                                    format!("Copy Calibrator Output ({n_sel} rows)")
-                                                } else {
-                                                    format!("Copy Calibrator Output ({single_uut})")
-                                                })
-                                                .clicked()
-                                            {
-                                                if n_sel > 1 {
-                                                    *copy_out = Some(
-                                                        ClipboardCopyAction::CalibratorOutputs(
-                                                            targets.clone(),
-                                                        ),
-                                                    );
-                                                } else {
-                                                    *copy_out = Some(
-                                                        ClipboardCopyAction::SingleValue(
-                                                            single_uut.clone(),
-                                                        ),
-                                                    );
-                                                }
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Select All Rows").clicked() {
-                                                *click_out = Some(RowClickAction::SelectAll);
-                                                ui.close_menu();
-                                            }
-                                            ui.separator();
-                                            if ui.button("Focus Point in Plot").clicked() {
-                                                *click_out = Some(RowClickAction::Single(orig_idx));
-                                                ui.close_menu();
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    !busy_suncal && can_suncal,
-                                                    egui::Button::new("Run Host Suncal -> PDF"),
-                                                )
-                                                .clicked()
-                                            {
-                                                *sun_out = Some(orig_idx);
-                                                ui.close_menu();
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    can_suncal,
-                                                    egui::Button::new("Export Suncal (.yaml)"),
-                                                )
-                                                .clicked()
-                                            {
-                                                *yml_out = Some(orig_idx);
-                                                ui.close_menu();
-                                            }
-                                            if let Some((_, pdf_p)) = pdf_clone {
-                                                if pdf_p.exists()
-                                                    && ui.button("📄 Open Suncal PDF").clicked()
-                                                {
-                                                    *pdf_out = Some(pdf_p);
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        });
-                                    };
-
-                                attach_ctx_menu(
-                                    row_resp,
-                                    None,
-                                    pt_hdr.clone(),
-                                    ctx_target_indices.clone(),
-                                    std_str.clone(),
-                                    uut_str.clone(),
-                                    row_pdf_opt.clone(),
-                                    &mut deferred_click_action,
-                                    &mut deferred_copy_action,
-                                    &mut deferred_run_suncal_idx,
-                                    &mut deferred_export_yaml_idx,
-                                    &mut deferred_open_pdf,
-                                );
-                                for (b_resp, cell_opt) in inner_btn_resps {
-                                    attach_ctx_menu(
-                                        b_resp,
-                                        cell_opt,
-                                        pt_hdr.clone(),
-                                        ctx_target_indices.clone(),
-                                        std_str.clone(),
-                                        uut_str.clone(),
-                                        row_pdf_opt.clone(),
-                                        &mut deferred_click_action,
-                                        &mut deferred_copy_action,
-                                        &mut deferred_run_suncal_idx,
-                                        &mut deferred_export_yaml_idx,
-                                        &mut deferred_open_pdf,
-                                    );
-                                }
+                                grid.cell(&resp, r, 16);
                             });
-                        });
+                        })
                 });
 
-            // Keyboard Up/Down row selection, Ctrl+A Select All, & Ctrl+C copy of ALL selected rows:
-            if !ui.ctx().wants_keyboard_input() && !filtered_indices.is_empty() {
-                let (go_up, go_down, shift_held, select_all_req, copy_req) = ui.input(|i| {
-                    let up = i.key_pressed(egui::Key::ArrowUp);
-                    let down = i.key_pressed(egui::Key::ArrowDown);
-                    let shift = i.modifiers.shift;
-                    let sel_all =
-                        (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::A);
-                    let copy = i.events.iter().any(|ev| matches!(ev, egui::Event::Copy))
-                        || ((i.modifiers.command || i.modifiers.ctrl)
-                            && i.key_pressed(egui::Key::C));
-                    (up, down, shift, sel_all, copy)
-                });
-                if select_all_req {
-                    deferred_click_action = Some(RowClickAction::SelectAll);
-                } else if go_up || go_down {
-                    let cur_pos = focused
-                        .and_then(|sel| filtered_indices.iter().position(|&idx| idx == sel))
-                        .unwrap_or(0);
-                    let next_pos = if go_up {
-                        cur_pos.saturating_sub(1)
-                    } else {
-                        (cur_pos + 1).min(filtered_indices.len() - 1)
-                    };
-                    let target_idx = filtered_indices[next_pos];
-                    deferred_click_action = Some(if shift_held {
-                        RowClickAction::RangeTo(target_idx)
-                    } else {
-                        RowClickAction::Single(target_idx)
-                    });
-                }
-                if copy_req {
-                    let mut rows_to_copy: Vec<usize> = app
-                        .selected_result_indices
-                        .iter()
-                        .copied()
-                        .filter(|&i| i < app.completed_results.len())
-                        .collect();
-                    if rows_to_copy.is_empty() {
-                        if let Some(sel) = focused {
-                            rows_to_copy.push(sel);
-                        }
-                    }
-                    if !rows_to_copy.is_empty() {
-                        deferred_copy_action = Some(ClipboardCopyAction::RowsTsv(rows_to_copy));
+            let viewport = scroll_out.inner.inner_rect.intersect(scroll_out.inner_rect);
+            let newly_activated = grid.finish(ui, viewport);
+            if grid.state.dragging && viewport.is_positive() {
+                // The outer ScrollArea owns the horizontal offset, the table owns Y.
+                if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+                    let dx = pointer.x - pointer.x.clamp(viewport.left(), viewport.right());
+                    if dx != 0.0 {
+                        let mut state = scroll_out.state;
+                        let step = dx.clamp(-400.0,400.0) * 5.0 * ui.input(|i| i.stable_dt.min(0.05));
+                        state.offset.x = (state.offset.x + step).clamp(0., (scroll_out.content_size.x - viewport.width()).max(0.));
+                        state.store(ui.ctx(), scroll_out.id);
+                        ui.ctx().request_repaint();
                     }
                 }
             }
+            let sel_rows = grid.selected_rows();
+            let row_mode_active = grid.state.mode == Some(crate::grid::SelectionMode::Row);
+            let grid_focused = grid.state.is_focused;
+            drop(grid);
 
-            if let Some(action) = deferred_click_action {
-                match action {
-                    RowClickAction::Single(idx) => {
-                        app.selected_result_idx = Some(idx);
-                        app.selected_result_indices.clear();
-                        app.selected_result_indices.insert(idx);
-                        app.result_selection_anchor = Some(idx);
-                    }
-                    RowClickAction::Toggle(idx) => {
-                        if app.selected_result_indices.is_empty() {
-                            if let Some(prev) = focused {
-                                app.selected_result_indices.insert(prev);
-                            }
-                        }
-                        if !app.selected_result_indices.remove(&idx) {
-                            app.selected_result_indices.insert(idx);
-                        }
-                        app.selected_result_idx = Some(idx);
-                        app.result_selection_anchor = Some(idx);
-                    }
-                    RowClickAction::RangeTo(idx) => {
-                        let anchor = app.result_selection_anchor.or(focused).unwrap_or(idx);
-                        app.selected_result_indices.clear();
-                        if let (Some(p0), Some(p1)) = (
-                            filtered_indices.iter().position(|&i| i == anchor),
-                            filtered_indices.iter().position(|&i| i == idx),
-                        ) {
-                            let lo = p0.min(p1);
-                            let hi = p0.max(p1);
-                            for &r_idx in &filtered_indices[lo..=hi] {
-                                app.selected_result_indices.insert(r_idx);
-                            }
-                        } else {
-                            let lo = anchor.min(idx);
-                            let hi = anchor.max(idx);
-                            for r_idx in lo..=hi {
-                                if r_idx < app.completed_results.len() {
-                                    app.selected_result_indices.insert(r_idx);
-                                }
-                            }
-                        }
-                        app.selected_result_idx = Some(idx);
-                        if app.result_selection_anchor.is_none() {
-                            app.result_selection_anchor = Some(anchor);
-                        }
-                    }
-                    RowClickAction::SelectAll => {
-                        app.selected_result_indices = filtered_indices.iter().copied().collect();
-                        if let Some(&first) = filtered_indices.first() {
-                            app.result_selection_anchor = Some(first);
-                        }
-                        if let Some(&last) = filtered_indices.last() {
-                            app.selected_result_idx = Some(last);
-                        }
-                    }
+            if let Some(v_idx) = newly_activated {
+                if let Some(&orig_idx) = filtered_indices.get(v_idx) {
+                    app.selected_result_idx = Some(orig_idx);
+                    app.result_selection_anchor = Some(orig_idx);
                 }
             }
-
-            if let Some(copy_act) = deferred_copy_action {
-                match copy_act {
-                    ClipboardCopyAction::RowsTsv(indices) => {
-                        let tsv = build_rows_tsv(&app.completed_results, &indices, as_returned);
-                        if !tsv.is_empty() {
-                            ui.ctx().copy_text(tsv);
-                            app.push_log(
-                                cal5700_core::LogLevel::Success,
-                                format!(
-                                    "Copied {} calibration row(s) as TSV to clipboard.",
-                                    indices.len()
-                                ),
-                            );
-                        }
-                    }
-                    ClipboardCopyAction::StandardReadings(indices) => {
-                        let lines: Vec<String> = indices
-                            .iter()
-                            .filter_map(|&i| app.completed_results.get(i))
-                            .map(|r| {
-                                stage_stats(r, as_returned)
-                                    .map(|s| format_cal_and_std_for_row(r, s).1)
-                                    .unwrap_or_else(|| "—".to_string())
-                            })
-                            .collect();
-                        if !lines.is_empty() {
-                            ui.ctx().copy_text(lines.join("\n"));
-                            app.push_log(
-                                cal5700_core::LogLevel::Success,
-                                format!(
-                                    "Copied {} Standard Reading value(s) to clipboard.",
-                                    lines.len()
-                                ),
-                            );
-                        }
-                    }
-                    ClipboardCopyAction::CalibratorOutputs(indices) => {
-                        let lines: Vec<String> = indices
-                            .iter()
-                            .filter_map(|&i| app.completed_results.get(i))
-                            .map(|r| {
-                                stage_stats(r, as_returned)
-                                    .map(|s| format_cal_and_std_for_row(r, s).0)
-                                    .unwrap_or_else(|| "—".to_string())
-                            })
-                            .collect();
-                        if !lines.is_empty() {
-                            ui.ctx().copy_text(lines.join("\n"));
-                            app.push_log(
-                                cal5700_core::LogLevel::Success,
-                                format!(
-                                    "Copied {} Calibrator Output value(s) to clipboard.",
-                                    lines.len()
-                                ),
-                            );
-                        }
-                    }
-                    ClipboardCopyAction::SingleValue(val) => {
-                        ui.ctx().copy_text(val.clone());
-                        app.push_log(
-                            cal5700_core::LogLevel::Success,
-                            format!("Copied \"{val}\" to clipboard."),
-                        );
-                    }
-                }
+            if row_mode_active {
+                app.selected_result_indices = sel_rows
+                    .iter()
+                    .filter_map(|&v| filtered_indices.get(v).copied())
+                    .collect();
+            } else if newly_activated.is_some() || grid_focused {
+                app.selected_result_indices.clear();
             }
 
             if let Some(pdf_p) = deferred_open_pdf {
                 Cal5700App::open_file_with_os_default(&pdf_p);
             }
-            if let Some(idx) = deferred_run_suncal_idx {
-                app.selected_result_idx = Some(idx);
-                if let Some(pt) = app.completed_results.get(idx).cloned() {
-                    app.trigger_host_suncal_for_point(&pt);
-                }
-            }
-            if let Some(idx) = deferred_export_yaml_idx {
-                app.selected_result_idx = Some(idx);
-                if let Some(pt) = app.completed_results.get(idx).cloned() {
-                    app.export_suncal_yaml_only_for_point(&pt);
-                }
-            }
         });
+    }
+}
+
+#[cfg(test)]
+fn ui_record_test_cell(resp: &egui::Response, row: usize) {
+    resp.ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(("results-test-point", row)),
+            resp.interact_rect,
+        )
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_results_grid_columns() {
+        assert_eq!(RESULTS_COL_HEADERS.len(), 17);
+        assert_eq!(RESULTS_COL_TIPS.len(), 17);
+        assert_eq!(RESULTS_COL_HEADERS[0], "#");
+        assert_eq!(RESULTS_COL_HEADERS[1], "Function");
+        assert_eq!(RESULTS_COL_HEADERS[2], "Test Point");
+        assert_eq!(RESULTS_COL_HEADERS[3], "Cal Range");
+        assert_eq!(RESULTS_COL_HEADERS[4], "Error");
+        assert_eq!(RESULTS_COL_HEADERS[5], "DMM Uncert.");
+        assert_eq!(RESULTS_COL_HEADERS[6], "UUT Spec");
+        assert_eq!(RESULTS_COL_HEADERS[7], "Verdict");
+        assert_eq!(RESULTS_COL_HEADERS[8], "% Total");
+        assert_eq!(RESULTS_COL_HEADERS[9], "Total Uncertainty");
+        assert_eq!(RESULTS_COL_HEADERS[10], "TUR");
+        assert_eq!(RESULTS_COL_HEADERS[11], "Calibrator Output");
+        assert_eq!(RESULTS_COL_HEADERS[12], "Standard Reading");
+        assert_eq!(RESULTS_COL_HEADERS[13], "Temp (°C)");
+        assert_eq!(RESULTS_COL_HEADERS[14], "RH (%)");
+        assert_eq!(RESULTS_COL_HEADERS[15], "Press (hPa)");
+        assert_eq!(RESULTS_COL_HEADERS[16], "Flags / Notes");
+    }
+
+    #[test]
+    fn test_func_filter_label() {
+        assert_eq!(func_filter_label("DCV"), "DC Voltage");
+        assert_eq!(func_filter_label("ACV"), "AC Voltage");
+        assert_eq!(func_filter_label("OHM"), "Resistance (4W)");
+        assert_eq!(func_filter_label("OHM2W"), "Resistance (2W)");
+        assert_eq!(func_filter_label("DCI"), "DC Current");
+        assert_eq!(func_filter_label("ACI"), "AC Current");
+        assert_eq!(func_filter_label("UNKNOWN"), "All Functions");
+    }
+
+    #[test]
+    fn test_verdict_colors() {
+        let pal = Palette::for_mode(crate::theme::ThemeMode::Light);
+        use cal5700_core::ConformanceVerdict as V;
+        assert_eq!(verdict_color(V::Pass, &pal), pal.good);
+        assert_eq!(verdict_color(V::ConditionalPass, &pal), pal.pass);
+        assert_eq!(verdict_color(V::IndeterminateLowTur, &pal), pal.weak);
+        assert_eq!(verdict_color(V::ConditionalFail, &pal), pal.bad);
+        assert_eq!(verdict_color(V::Fail, &pal), pal.bad);
+        assert_eq!(verdict_color(V::NotTested, &pal), pal.text_muted);
     }
 }

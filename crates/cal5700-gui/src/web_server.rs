@@ -83,6 +83,7 @@ pub struct SharedWebSnapshot {
     pub pending_gate_context: cal5700_core::GateContext,
     pub completed_results: Vec<RangePointResult>,
     pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
+    pub activity_log_seq: u64,
     pub bus_events: VecDeque<BusEvent>,
     pub cal72_config: Cal72MonitorConfig,
     pub cal72_active: bool,
@@ -146,6 +147,7 @@ impl SharedWebSnapshot {
             pending_gate_context: Default::default(),
             completed_results: Vec::new(),
             activity_log: VecDeque::new(),
+            activity_log_seq: 0,
             bus_events: VecDeque::new(),
             cal72_config,
             cal72_active: false,
@@ -162,9 +164,6 @@ impl SharedWebSnapshot {
     pub fn apply_engine_event(&mut self, ev: &EngineEvent) {
         match ev {
             EngineEvent::Bus(b) => {
-                if self.bus_events.len() >= 120 {
-                    self.bus_events.pop_back();
-                }
                 self.bus_events.push_front(b.clone());
             }
             EngineEvent::Log {
@@ -172,11 +171,9 @@ impl SharedWebSnapshot {
                 level,
                 message,
             } => {
-                if self.activity_log.len() >= 120 {
-                    self.activity_log.pop_back();
-                }
                 self.activity_log
                     .push_front((*timestamp, *level, message.clone()));
+                self.activity_log_seq = self.activity_log_seq.wrapping_add(1);
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s.clone()),
             EngineEvent::MeterState(s) => self.meter_state = Some(s.clone()),
@@ -231,9 +228,6 @@ impl SharedWebSnapshot {
             }
             EngineEvent::PointCompleted(r) => {
                 self.pending_gate = None;
-                if self.completed_results.len() >= 250 {
-                    self.completed_results.remove(0);
-                }
                 self.completed_results.push(r.clone());
             }
             EngineEvent::CampaignFinished { summary, .. } => {
@@ -669,6 +663,8 @@ struct ApiStateResponse<'a> {
     cable_harness: CableHarnessMode,
     completed_results: &'a [RangePointResult],
     activity_log: Vec<(String, String, String)>,
+    activity_log_seq: u64,
+    activity_log_delta: bool,
     cal72_active: bool,
     cal72_polling_now: bool,
     cal72_status_text: &'a str,
@@ -918,14 +914,29 @@ fn handle_http_connection(
             WIRING_HELP_HTML.as_bytes(),
         ),
         ("GET", "/api/state") => {
+            let known_seq: Option<u64> = raw_path.split_once('?').and_then(|(_, qs)| {
+                qs.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    (k == "log_seq").then(|| v.parse::<u64>().ok())?
+                })
+            });
             let g = shared.read().unwrap_or_else(|e| e.into_inner());
             let next_secs = g
                 .cal72_next_due_utc
                 .map(|d| (d - Utc::now()).num_seconds().max(0));
+            let (activity_log_delta, take_n) = match known_seq {
+                Some(seq)
+                    if seq <= g.activity_log_seq
+                        && (g.activity_log_seq - seq) as usize <= g.activity_log.len() =>
+                {
+                    (true, (g.activity_log_seq - seq) as usize)
+                }
+                _ => (false, g.activity_log.len()),
+            };
             let log_items: Vec<(String, String, String)> = g
                 .activity_log
                 .iter()
-                .take(50)
+                .take(take_n)
                 .map(|(ts, lvl, msg)| {
                     (
                         ts.format("%H:%M:%S").to_string(),
@@ -953,6 +964,8 @@ fn handle_http_connection(
                 cable_harness: g.run_config.cable_harness,
                 completed_results: &g.completed_results,
                 activity_log: log_items,
+                activity_log_seq: g.activity_log_seq,
+                activity_log_delta,
                 cal72_active: g.cal72_active,
                 cal72_polling_now: g.cal72_polling_now,
                 cal72_status_text: &g.cal72_status_text,
@@ -2064,6 +2077,92 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("emergency standby sent");
         assert!(matches!(received_cmd, EngineCommand::EmergencyStandby));
+
+        srv.stop();
+    }
+
+    #[test]
+    fn shared_web_snapshot_retains_uncapped_bus_and_activity_logs() {
+        let mut snapshot = SharedWebSnapshot::new(AppFlavor::Cal57xx, true);
+        for i in 0..150 {
+            snapshot.apply_engine_event(&EngineEvent::Bus(BusEvent {
+                seq: i as u64,
+                timestamp: Utc::now(),
+                backend: "sim".to_string(),
+                target: "FL5720A".to_string(),
+                direction: cal5700_transport::BusDirection::Tx,
+                payload: format!("*IDN? {i}"),
+                eoi: true,
+                stb: None,
+                elapsed_us: 10,
+            }));
+            snapshot.apply_engine_event(&EngineEvent::Log {
+                timestamp: Utc::now(),
+                level: LogLevel::Info,
+                message: format!("Log msg {i}"),
+            });
+        }
+        assert_eq!(snapshot.bus_events.len(), 150);
+        assert_eq!(snapshot.activity_log.len(), 150);
+        assert_eq!(snapshot.activity_log_seq, 150);
+    }
+
+    #[test]
+    fn api_state_incremental_log_seq_avoids_resending_full_history() {
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Cal57xx,
+            true,
+        )));
+        {
+            let mut g = shared.write().unwrap();
+            for i in 0..500 {
+                g.apply_engine_event(&EngineEvent::Log {
+                    timestamp: Utc::now(),
+                    level: LogLevel::Info,
+                    message: format!("Entry #{i}"),
+                });
+            }
+        }
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut srv = spawn_web_server("127.0.0.1:0", Arc::clone(&shared), channels).unwrap();
+        let addr = srv.bound_addr.clone();
+
+        // 1. Initial GET /api/state returns full 500-item history
+        let (code1, body1) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(code1, 200);
+        let v1: serde_json::Value = serde_json::from_str(&body1).unwrap();
+        assert_eq!(v1["activity_log_delta"], false);
+        assert_eq!(v1["activity_log_seq"], 500);
+        assert_eq!(v1["activity_log"].as_array().unwrap().len(), 500);
+
+        // 2. Caught-up poll GET /api/state?log_seq=500 returns 0 items (delta=true)
+        let (code2, body2) = raw_http_call(&addr, "GET", "/api/state?log_seq=500", None, "");
+        assert_eq!(code2, 200);
+        let v2: serde_json::Value = serde_json::from_str(&body2).unwrap();
+        assert_eq!(v2["activity_log_delta"], true);
+        assert_eq!(v2["activity_log_seq"], 500);
+        assert_eq!(v2["activity_log"].as_array().unwrap().len(), 0);
+
+        // 3. Two new log entries arrive -> GET /api/state?log_seq=500 returns only those 2 newest entries
+        {
+            let mut g = shared.write().unwrap();
+            for i in 500..502 {
+                g.apply_engine_event(&EngineEvent::Log {
+                    timestamp: Utc::now(),
+                    level: LogLevel::Warn,
+                    message: format!("Entry #{i}"),
+                });
+            }
+        }
+        let (code3, body3) = raw_http_call(&addr, "GET", "/api/state?log_seq=500", None, "");
+        assert_eq!(code3, 200);
+        let v3: serde_json::Value = serde_json::from_str(&body3).unwrap();
+        assert_eq!(v3["activity_log_delta"], true);
+        assert_eq!(v3["activity_log_seq"], 502);
+        let delta_arr = v3["activity_log"].as_array().unwrap();
+        assert_eq!(delta_arr.len(), 2);
+        assert_eq!(delta_arr[0][2], "Entry #501");
+        assert_eq!(delta_arr[1][2], "Entry #500");
 
         srv.stop();
     }

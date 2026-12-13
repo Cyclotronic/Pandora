@@ -4,6 +4,7 @@
 //! calibration campaigns, with crash/reboot-resilient CSV logging and external log ingestion.
 
 use crate::app::{Cal5700App, Cal72SlotUiState, DriftLabSubView, EndpointFormState};
+use crate::grid::{Cell, Grid};
 use crate::panels::cal72_analyzer_ui::Cal72AnalyzerPanel;
 use crate::theme::{
     apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
@@ -2322,22 +2323,6 @@ impl Cal72MonitorPanel {
         let const_lbl = constant_short_title(&const_key);
         let unit_suffix = constant_unit_suffix(&const_key);
 
-        struct RecentReadingRow {
-            slot_idx: usize,
-            seq_no: usize,
-            meter_name: String,
-            timestamp_utc: chrono::DateTime<chrono::Utc>,
-            elapsed_hours: f64,
-            event_kind: String,
-            const_val: Option<f64>,
-            baseline_c0: Option<f64>,
-            temp_c: f64,
-            err_codes: String,
-            env_temp_c: Option<f64>,
-            env_rh_pct: Option<f64>,
-            env_pressure_hpa: Option<f64>,
-        }
-
         // Gather matching recent samples across visible/selected 3458A meters (newest first)
         let mut collected: Vec<RecentReadingRow> = Vec::new();
         let mut active_slot_indices = Vec::new();
@@ -2492,11 +2477,56 @@ impl Cal72MonitorPanel {
                     } else {
                         let use_days = app.cal72_plot_x_days;
                         let sci_fmt = app.raw_scientific_readout;
-                        TableBuilder::new(ui)
+                        let elapsed_hdr = if use_days { "Elapsed (d)" } else { "Elapsed (h)" };
+                        let headers = [
+                            "UTC Timestamp",
+                            elapsed_hdr,
+                            "Meter (#)",
+                            "Mode",
+                            const_lbl.as_str(),
+                            "Δ Baseline",
+                            "TEMP?",
+                            "Status / Lab THP",
+                        ];
+                        let ids: Vec<u64> = collected
+                            .iter()
+                            .map(|r| {
+                                egui::Id::new((
+                                    recent_reading_id(r.slot_idx, r.seq_no),
+                                    r.timestamp_utc.timestamp_micros(),
+                                    &const_key,
+                                ))
+                                .value()
+                            })
+                            .collect();
+
+                        let mut grid = Grid::new(
+                            ui,
+                            "cal72_stacked_recent_readings_grid",
+                            &headers,
+                            ids,
+                            |r, c| {
+                                build_recent_reading_cell(
+                                    &collected[r],
+                                    c,
+                                    use_days,
+                                    sci_fmt,
+                                    unit_suffix,
+                                )
+                            },
+                        );
+                        grid.toolbar(ui);
+
+                        let mut table = TableBuilder::new(ui)
                             .id_salt("cal72_stacked_recent_readings_tbl")
                             .striped(true)
                             .resizable(true)
-                            .max_scroll_height(165.0)
+
+                            .max_scroll_height(165.0);
+                        if let Some(target) = grid.scroll_target() {
+                            table = table.scroll_to_row(target, None);
+                        }
+                        let out = table
                             .column(Column::initial(152.0))
                             .column(Column::initial(78.0))
                             .column(Column::initial(118.0))
@@ -2506,56 +2536,63 @@ impl Cal72MonitorPanel {
                             .column(Column::initial(84.0))
                             .column(Column::remainder())
                             .header(22.0, |mut h| {
-                                let elapsed_hdr = if use_days { "Elapsed (d)" } else { "Elapsed (h)" };
-                                for col in [
-                                    "UTC Timestamp",
-                                    elapsed_hdr,
-                                    "Meter (#)",
-                                    "Mode",
-                                    const_lbl.as_str(),
-                                    "Δ Baseline",
-                                    "TEMP?",
-                                    "Status / Lab THP",
-                                ] {
-                                    h.col(|ui| {
+                                for (c, title) in headers.iter().enumerate() {
+                                    let resp = grid.column(&mut h, true, |ui| {
                                         ui.label(
-                                            RichText::new(col)
+                                            RichText::new(*title)
                                                 .size(11.8)
                                                 .strong()
                                                 .color(pal.text_secondary),
                                         );
                                     });
+                                    grid.header(&resp, c);
                                 }
                             })
                             .body(|body| {
                                 body.rows(20.0, collected.len(), |mut row| {
-                                    let r = &collected[row.index()];
-                                    let sc = Self::slot_color(r.slot_idx, pal.is_dark);
-                                    row.col(|ui| {
+                                    let r = row.index();
+                                    row.set_selected(grid.selected_row(r));
+                                    let r_data = &collected[r];
+                                    let sc = Self::slot_color(r_data.slot_idx, pal.is_dark);
+
+                                    // Col 0: UTC Timestamp
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(
-                                            r.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                            r_data.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string(),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, r, 0);
+
+                                    // Col 1: Elapsed
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         if use_days {
-                                            ui.monospace(format!("{:.3} d", r.elapsed_hours / 24.0));
+                                            ui.monospace(format!("{:.3} d", r_data.elapsed_hours / 24.0));
                                         } else {
-                                            ui.monospace(format!("{:.2} h", r.elapsed_hours));
+                                            ui.monospace(format!("{:.2} h", r_data.elapsed_hours));
                                         }
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, r, 1);
+
+                                    // Col 2: Meter (#)
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         ui.label(
-                                            RichText::new(format!("{} #{}", r.meter_name, r.seq_no))
+                                            RichText::new(format!("{} #{}", r_data.meter_name, r_data.seq_no))
                                                 .monospace()
                                                 .strong()
                                                 .color(sc),
                                         );
                                     });
-                                    row.col(|ui| {
-                                        ui.monospace(&r.event_kind);
+                                    grid.cell(&resp, r, 2);
+
+                                    // Col 3: Mode
+                                    let resp = grid.column(&mut row, false, |ui| {
+                                        ui.monospace(&r_data.event_kind);
                                     });
-                                    row.col(|ui| {
-                                        if let Some(cv) = r.const_val {
+                                    grid.cell(&resp, r, 3);
+
+                                    // Col 4: const_val
+                                    let resp = grid.column(&mut row, false, |ui| {
+                                        if let Some(cv) = r_data.const_val {
                                             let val_s = if sci_fmt {
                                                 format!("{cv:+.8E}{unit_suffix}")
                                             } else {
@@ -2566,9 +2603,12 @@ impl Cal72MonitorPanel {
                                             ui.monospace("—");
                                         }
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, r, 4);
+
+                                    // Col 5: Δ Baseline
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         if let (Some(cv), Some(base)) =
-                                            (r.const_val, r.baseline_c0)
+                                            (r_data.const_val, r_data.baseline_c0)
                                         {
                                             let d_ppm = ((cv - base) / base) * 1e6;
                                             ui.monospace(format!("{d_ppm:+.3} ppm"));
@@ -2576,14 +2616,20 @@ impl Cal72MonitorPanel {
                                             ui.monospace("—");
                                         }
                                     });
-                                    row.col(|ui| {
-                                        ui.monospace(format!("{:.2} °C", r.temp_c));
+                                    grid.cell(&resp, r, 5);
+
+                                    // Col 6: TEMP?
+                                    let resp = grid.column(&mut row, false, |ui| {
+                                        ui.monospace(format!("{:.2} °C", r_data.temp_c));
                                     });
-                                    row.col(|ui| {
+                                    grid.cell(&resp, r, 6);
+
+                                    // Col 7: Status / Lab THP
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         let thp = match (
-                                            r.env_temp_c,
-                                            r.env_rh_pct,
-                                            r.env_pressure_hpa,
+                                            r_data.env_temp_c,
+                                            r_data.env_rh_pct,
+                                            r_data.env_pressure_hpa,
                                         ) {
                                             (Some(t), Some(rh), Some(p)) => {
                                                 format!(" • {t:.2}°C {rh:.1}% {p:.1}hPa")
@@ -2594,18 +2640,20 @@ impl Cal72MonitorPanel {
                                             (Some(t), None, _) => format!(" • {t:.2}°C"),
                                             _ => String::new(),
                                         };
-                                        if r.err_codes.is_empty() {
+                                        if r_data.err_codes.is_empty() {
                                             ui.monospace(format!("OK{thp}"));
                                         } else {
                                             ui.label(
-                                                RichText::new(format!("ERR {}{thp}", r.err_codes))
+                                                RichText::new(format!("ERR {}{thp}", r_data.err_codes))
                                                     .monospace()
                                                     .color(pal.bad),
                                             );
                                         }
                                     });
+                                    grid.cell(&resp, r, 7);
                                 });
                             });
+                        let _ = grid.finish(ui, out.inner_rect);
                     }
                 }
             });
@@ -3027,15 +3075,44 @@ impl Cal72MonitorPanel {
         );
         ui.add_space(4.0);
 
-        let mut clicked_slot: Option<usize> = None;
         let mut open_deep_slot: Option<usize> = None;
         let row_cnt = app.cal72_slots.len();
 
-        TableBuilder::new(ui)
+        let headers = [
+            "3458A Unit",
+            "U180 Verdict",
+            "Span",
+            "Latest CAL? 72",
+            "Net Δ",
+            "SN18A Raw",
+            "Temp-Comp U180",
+            "Tempco (R²)",
+            "Modal T",
+            "10V Noise",
+            "NPLC / Errs",
+            "Deep Dive",
+        ];
+        let ids: Vec<u64> = app
+            .cal72_slots
+            .iter()
+            .enumerate()
+            .map(|(i, sl)| egui::Id::new((i, &sl.slot_id, &sl.label)).value())
+            .collect();
+
+        let mut grid = Grid::new(ui, "cal72_summary_matrix_grid", &headers, ids, |r, c| {
+            build_summary_matrix_cell(&app.cal72_slots[r].label, &app.cal72_slots[r].analysis, c)
+        });
+        grid.toolbar(ui);
+
+        let mut table = TableBuilder::new(ui)
+            .id_salt("cal72_summary_matrix_tbl")
             .striped(true)
             .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        if let Some(target) = grid.scroll_target() {
+            table = table.scroll_to_row(target, None);
+        }
+        let out = table
             .column(Column::initial(142.0))
             .column(Column::initial(114.0))
             .column(Column::initial(64.0))
@@ -3049,68 +3126,75 @@ impl Cal72MonitorPanel {
             .column(Column::initial(88.0))
             .column(Column::remainder().at_least(86.0))
             .header(26.0, |mut h| {
-                for title in [
-                    "3458A Unit",
-                    "U180 Verdict",
-                    "Span",
-                    "Latest CAL? 72",
-                    "Net Δ",
-                    "SN18A Raw",
-                    "Temp-Comp U180",
-                    "Tempco (R²)",
-                    "Modal T",
-                    "10V Noise",
-                    "NPLC / Errs",
-                    "Deep Dive",
-                ] {
-                    h.col(|ui| {
-                        ui.label(RichText::new(title).strong().color(pal.text_secondary));
+                for (c, title) in headers.iter().enumerate() {
+                    let resp = grid.column(&mut h, true, |ui| {
+                        ui.label(RichText::new(*title).strong().color(pal.text_secondary));
                     });
+                    grid.header(&resp, c);
                 }
             })
             .body(|body| {
                 body.rows(28.0, row_cnt, |mut row| {
                     let i = row.index();
-                    row.set_selected(app.cal72_selected_slot_idx == i);
+                    row.set_selected(grid.selected_row(i) || app.cal72_selected_slot_idx == i);
                     let slot = &app.cal72_slots[i];
                     let a: &Cal72SlotAnalysis = &slot.analysis;
                     let swatch = Self::slot_color(i, pal.is_dark);
 
-                    row.col(|ui| {
+                    // Col 0: 3458A Unit
+                    let resp = grid.column(&mut row, false, |ui| {
                         let (r, _) =
                             ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                         ui.painter().circle_filled(r.center(), 4.0, swatch);
                         ui.label(RichText::new(&slot.label).strong());
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 0);
+
+                    // Col 1: U180 Verdict
+                    let resp = grid.column(&mut row, false, |ui| {
                         let (fg, bg) = Self::verdict_colors(a.verdict, pal);
                         draw_pill(ui, a.verdict.badge_text(), fg, bg);
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 1);
+
+                    // Col 2: Span
+                    let resp = grid.column(&mut row, false, |ui| {
                         ui.monospace(format!("{:.1}d ({})", a.elapsed_days, a.sample_count));
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 2);
+
+                    // Col 3: Latest CAL? 72
+                    let resp = grid.column(&mut row, false, |ui| {
                         ui.monospace(
                             a.latest_cal72
                                 .map(|v| format!("{v:.8}"))
                                 .unwrap_or_else(|| "—".into()),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 3);
+
+                    // Col 4: Net Δ
+                    let resp = grid.column(&mut row, false, |ui| {
                         ui.monospace(
                             a.net_delta_ppm
                                 .map(|v| format!("{v:+.3} ppm"))
                                 .unwrap_or_else(|| "—".into()),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 4);
+
+                    // Col 5: SN18A Raw
+                    let resp = grid.column(&mut row, false, |ui| {
                         ui.monospace(
                             a.sn18a_endpoint_ppm_per_day
                                 .map(|v| format!("{v:+.3}/d"))
                                 .unwrap_or_else(|| "—".into()),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 5);
+
+                    // Col 6: Temp-Comp U180
+                    let resp = grid.column(&mut row, false, |ui| {
                         if let Some(alpha) = a.temp_decoupled_ppm_per_day {
                             let col = if alpha.abs() > app.cal72_drift_limit_ppm_day {
                                 pal.bad
@@ -3128,7 +3212,10 @@ impl Cal72MonitorPanel {
                             ui.monospace("—");
                         }
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 6);
+
+                    // Col 7: Tempco (R²)
+                    let resp = grid.column(&mut row, false, |ui| {
                         if let Some(tc) = a.tempco_ppm_per_c {
                             let r2 = a.bivariate_r2.unwrap_or(0.0);
                             ui.monospace(format!("{tc:+.2}/°C ({r2:.2})"));
@@ -3136,21 +3223,30 @@ impl Cal72MonitorPanel {
                             ui.monospace("—");
                         }
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 7);
+
+                    // Col 8: Modal T
+                    let resp = grid.column(&mut row, false, |ui| {
                         ui.monospace(
                             a.modal_temp_c
                                 .map(|t| format!("{t:.1} °C"))
                                 .unwrap_or_else(|| "—".into()),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 8);
+
+                    // Col 9: 10V Noise
+                    let resp = grid.column(&mut row, false, |ui| {
                         ui.monospace(
                             a.mean_rms_noise_ppm
                                 .map(|n| format!("{n:.3} ppm"))
                                 .unwrap_or_else(|| "—".into()),
                         );
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 9);
+
+                    // Col 10: NPLC / Errs
+                    let resp = grid.column(&mut row, false, |ui| {
                         let lin = a
                             .latest_aperture_offset_ppm
                             .map(|v| format!("{v:+.2} ppm"))
@@ -3165,23 +3261,24 @@ impl Cal72MonitorPanel {
                             ui.monospace(format!("{lin} • 0 err"));
                         }
                     });
-                    row.col(|ui| {
+                    grid.cell(&resp, i, 10);
+
+                    // Col 11: Deep Dive
+                    let resp = grid.column(&mut row, false, |ui| {
                         if ui.small_button("Analyze ->").clicked() {
                             open_deep_slot = Some(i);
                         }
                     });
-
-                    if row.response().clicked() {
-                        clicked_slot = Some(i);
-                    }
+                    grid.cell(&resp, i, 11);
                 });
             });
 
+        let activated = grid.finish(ui, out.inner_rect);
         if let Some(di) = open_deep_slot {
             app.open_deep_analyzer(di);
             return;
         }
-        if let Some(sel) = clicked_slot {
+        if let Some(sel) = activated {
             app.cal72_selected_slot_idx = sel;
         }
 
@@ -3748,6 +3845,250 @@ impl Cal72MonitorPanel {
             app.cal72_analyzer_subtab = 0;
             app.reset_plot_zoom();
             app.open_deep_analyzer(slot_idx);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecentReadingRow {
+    pub slot_idx: usize,
+    pub seq_no: usize,
+    pub meter_name: String,
+    pub timestamp_utc: chrono::DateTime<chrono::Utc>,
+    pub elapsed_hours: f64,
+    pub event_kind: String,
+    pub const_val: Option<f64>,
+    pub baseline_c0: Option<f64>,
+    pub temp_c: f64,
+    pub err_codes: String,
+    pub env_temp_c: Option<f64>,
+    pub env_rh_pct: Option<f64>,
+    pub env_pressure_hpa: Option<f64>,
+}
+
+#[inline]
+pub(crate) fn recent_reading_id(slot_idx: usize, seq_no: usize) -> u64 {
+    ((slot_idx as u64) << 32) | (seq_no as u64)
+}
+
+pub(crate) fn build_recent_reading_cell(
+    row: &RecentReadingRow,
+    c: usize,
+    use_days: bool,
+    sci_fmt: bool,
+    unit_suffix: &str,
+) -> Cell {
+    match c {
+        0 => Cell::text(row.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string()),
+        1 => {
+            if use_days {
+                Cell::number(
+                    format!("{:.3} d", row.elapsed_hours / 24.0),
+                    row.elapsed_hours / 24.0,
+                    "d",
+                )
+            } else {
+                Cell::number(
+                    format!("{:.2} h", row.elapsed_hours),
+                    row.elapsed_hours,
+                    "h",
+                )
+            }
+        }
+        2 => Cell::text(format!("{} #{}", row.meter_name, row.seq_no)),
+        3 => Cell::text(&row.event_kind),
+        4 => {
+            if let Some(cv) = row.const_val {
+                let val_s = if sci_fmt {
+                    format!("{cv:+.8E}{unit_suffix}")
+                } else {
+                    format_abs_value_with_unit(cv, unit_suffix)
+                };
+                Cell::number(val_s, cv, unit_suffix.trim())
+            } else {
+                Cell::empty("—")
+            }
+        }
+        5 => {
+            if let (Some(cv), Some(base)) = (row.const_val, row.baseline_c0) {
+                let d_ppm = ((cv - base) / base) * 1e6;
+                Cell::number(format!("{d_ppm:+.3} ppm"), d_ppm, "ppm")
+            } else {
+                Cell::empty("—")
+            }
+        }
+        6 => Cell::number(format!("{:.2} °C", row.temp_c), row.temp_c, "°C"),
+        7 => {
+            let thp = match (row.env_temp_c, row.env_rh_pct, row.env_pressure_hpa) {
+                (Some(t), Some(rh), Some(p)) => {
+                    format!(" • {t:.2}°C {rh:.1}% {p:.1}hPa")
+                }
+                (Some(t), Some(rh), None) => {
+                    format!(" • {t:.2}°C {rh:.1}%")
+                }
+                (Some(t), None, _) => format!(" • {t:.2}°C"),
+                _ => String::new(),
+            };
+            let disp = if row.err_codes.is_empty() {
+                format!("OK{thp}")
+            } else {
+                format!("ERR {}{thp}", row.err_codes)
+            };
+            Cell::compound(
+                disp,
+                vec![
+                    ("Temp (°C)", row.env_temp_c),
+                    ("RH (%)", row.env_rh_pct),
+                    ("Pressure (hPa)", row.env_pressure_hpa),
+                ],
+            )
+        }
+        _ => Cell::empty(""),
+    }
+}
+
+pub(crate) fn build_summary_matrix_cell(label: &str, a: &Cal72SlotAnalysis, c: usize) -> Cell {
+    match c {
+        0 => Cell::text(label),
+        1 => Cell::text(a.verdict.badge_text()),
+        2 => Cell::compound(
+            format!("{:.1}d ({})", a.elapsed_days, a.sample_count),
+            vec![
+                ("Elapsed (d)", Some(a.elapsed_days)),
+                ("Samples", Some(a.sample_count as f64)),
+            ],
+        ),
+        3 => match a.latest_cal72 {
+            Some(v) => Cell::number(format!("{v:.8}"), v, "V"),
+            None => Cell::empty("—"),
+        },
+        4 => match a.net_delta_ppm {
+            Some(v) => Cell::number(format!("{v:+.3} ppm"), v, "ppm"),
+            None => Cell::empty("—"),
+        },
+        5 => match a.sn18a_endpoint_ppm_per_day {
+            Some(v) => Cell::number(format!("{v:+.3}/d"), v, "ppm/day"),
+            None => Cell::empty("—"),
+        },
+        6 => match a.temp_decoupled_ppm_per_day {
+            Some(alpha) => {
+                let txt = match a.alpha_ci95_ppm_per_day {
+                    Some(ci) => format!("{alpha:+.3}±{ci:.2}"),
+                    None => format!("{alpha:+.3}/d"),
+                };
+                Cell::compound(
+                    txt,
+                    vec![
+                        ("Alpha (ppm/day)", Some(alpha)),
+                        ("CI95 (ppm/day)", a.alpha_ci95_ppm_per_day),
+                    ],
+                )
+            }
+            None => Cell::empty("—"),
+        },
+        7 => match a.tempco_ppm_per_c {
+            Some(tc) => {
+                let r2 = a.bivariate_r2.unwrap_or(0.0);
+                Cell::compound(
+                    format!("{tc:+.2}/°C ({r2:.2})"),
+                    vec![("Tempco (ppm/°C)", Some(tc)), ("R²", a.bivariate_r2)],
+                )
+            }
+            None => Cell::empty("—"),
+        },
+        8 => match a.modal_temp_c {
+            Some(t) => Cell::number(format!("{t:.1} °C"), t, "°C"),
+            None => Cell::empty("—"),
+        },
+        9 => match a.mean_rms_noise_ppm {
+            Some(n) => Cell::number(format!("{n:.3} ppm"), n, "ppm"),
+            None => Cell::empty("—"),
+        },
+        10 => {
+            let lin = a
+                .latest_aperture_offset_ppm
+                .map(|v| format!("{v:+.2} ppm"))
+                .unwrap_or_else(|| "—".into());
+            let disp = if a.hardware_fault_count > 0 {
+                format!("{lin} • {} ERR!", a.hardware_fault_count)
+            } else {
+                format!("{lin} • 0 err")
+            };
+            Cell::compound(
+                disp,
+                vec![
+                    ("Aperture Offset (ppm)", a.latest_aperture_offset_ppm),
+                    ("Hardware Faults", Some(a.hardware_fault_count as f64)),
+                ],
+            )
+        }
+        11 => Cell::text("Analyze ->"),
+        _ => Cell::empty(""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_recent_reading_stable_id_preservation_on_arrival() {
+        let id_slot0_samp1 = recent_reading_id(0, 1);
+        let id_slot0_samp2 = recent_reading_id(0, 2);
+        let id_slot1_samp1 = recent_reading_id(1, 1);
+
+        assert_ne!(id_slot0_samp1, id_slot0_samp2);
+        assert_ne!(id_slot0_samp1, id_slot1_samp1);
+
+        // Arriving new samples do not alter existing sample IDs
+        assert_eq!(id_slot0_samp1, recent_reading_id(0, 1));
+        assert_eq!(id_slot0_samp2, recent_reading_id(0, 2));
+    }
+
+    #[test]
+    fn test_recent_reading_cell_builder_thp_and_units() {
+        let row = RecentReadingRow {
+            slot_idx: 0,
+            seq_no: 42,
+            meter_name: "HP3458A-REF1".to_string(),
+            timestamp_utc: chrono::Utc::now(),
+            elapsed_hours: 48.0,
+            event_kind: "CAL72_POLL".to_string(),
+            const_val: Some(10.000_024),
+            baseline_c0: Some(10.000_000),
+            temp_c: 34.5,
+            err_codes: String::new(),
+            env_temp_c: Some(23.12),
+            env_rh_pct: Some(45.2),
+            env_pressure_hpa: Some(1013.25),
+        };
+
+        for c in 0..8 {
+            let _ = build_recent_reading_cell(&row, c, false, false, " V");
+            let _ = build_recent_reading_cell(&row, c, true, true, " V");
+        }
+    }
+
+    #[test]
+    fn test_summary_matrix_cell_builder_compounds() {
+        let mut a = analyze_slot_with_limit("S1", &[], 0.1);
+
+        a.elapsed_days = 12.5;
+        a.sample_count = 120;
+        a.latest_cal72 = Some(7.150_123_45);
+        a.net_delta_ppm = Some(0.125);
+        a.sn18a_endpoint_ppm_per_day = Some(-0.012);
+        a.temp_decoupled_ppm_per_day = Some(0.008);
+        a.alpha_ci95_ppm_per_day = Some(0.002);
+        a.tempco_ppm_per_c = Some(-0.04);
+        a.bivariate_r2 = Some(0.92);
+        a.modal_temp_c = Some(35.2);
+        a.mean_rms_noise_ppm = Some(0.015);
+        a.latest_aperture_offset_ppm = Some(0.01);
+        a.hardware_fault_count = 0;
+
+        for c in 0..12 {
+            let _ = build_summary_matrix_cell("Slot 1", &a, c);
         }
     }
 }

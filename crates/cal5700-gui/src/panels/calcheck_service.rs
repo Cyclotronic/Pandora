@@ -793,7 +793,33 @@ impl ServiceFunctionsPanel {
                     })
                     .collect();
 
-                TableBuilder::new(ui)
+                use crate::grid::Grid;
+                use std::hash::{Hash, Hasher};
+
+                let ids: Vec<u64> = filtered
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        r.captured_at_utc.hash(&mut hasher);
+                        r.constant_or_range.hash(&mut hasher);
+                        (i as u64).hash(&mut hasher);
+                        hasher.finish()
+                    })
+                    .collect();
+
+                let mut grid = Grid::new(
+                    ui,
+                    "calcheck_history_grid",
+                    &CALCHECK_HISTORY_HEADERS,
+                    ids,
+                    |r, c| Self::build_calcheck_history_cell(filtered[r], c).0,
+                );
+                grid.toolbar(ui);
+                ui.add_space(2.0);
+
+                let mut table = TableBuilder::new(ui)
+                    .id_salt("calcheck_history_records_tbl")
                     .striped(true)
                     .resizable(true)
                     .max_scroll_height(220.0)
@@ -801,38 +827,37 @@ impl ServiceFunctionsPanel {
                     .column(Column::initial(95.0))
                     .column(Column::initial(82.0))
                     .column(Column::initial(72.0))
-                    .column(Column::remainder())
+                    .column(Column::remainder());
+
+                if let Some(target) = grid.scroll_target() {
+                    table = table.scroll_to_row(target, None);
+                }
+
+                let out = table
                     .header(22.0, |mut h| {
-                        for c in ["Captured UTC", "Constant", "Shift", "Temp °C", "CAL_DAYS"] {
-                            h.col(|ui| {
-                                ui.label(RichText::new(c).strong());
+                        for (c, title) in CALCHECK_HISTORY_HEADERS.iter().enumerate() {
+                            let resp = grid.column(&mut h, true, |ui| {
+                                ui.label(RichText::new(*title).strong());
                             });
+                            grid.header(&resp, c);
                         }
                     })
                     .body(|body| {
                         body.rows(22.0, filtered.len(), |mut row| {
-                            let r = filtered[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(&r.captured_at_utc);
-                            });
-                            row.col(|ui| {
-                                ui.monospace(&r.constant_or_range);
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format!("{:+.4}", r.shift_ppm_or_val));
-                            });
-                            row.col(|ui| {
-                                ui.monospace(if r.cal_temp_c.is_finite() {
-                                    format!("{:.2}", r.cal_temp_c)
-                                } else {
-                                    "—".to_string()
+                            let r = row.index();
+                            row.set_selected(grid.selected_row(r));
+                            for c in 0..CALCHECK_HISTORY_HEADERS.len() {
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let (_, text) =
+                                        Self::build_calcheck_history_cell(filtered[r], c);
+                                    ui.label(RichText::new(text).monospace());
                                 });
-                            });
-                            row.col(|ui| {
-                                ui.monospace(r.cal_days.to_string());
-                            });
+                                grid.cell(&resp, r, c);
+                            }
                         });
                     });
+
+                let _ = grid.finish(ui, out.inner_rect);
             });
 
             card_frame(pal).show(&mut cols[1], |ui| {
@@ -938,7 +963,46 @@ impl ServiceFunctionsPanel {
             });
         });
     }
+
+    pub fn build_calcheck_history_cell(
+        r: &CalCheckHistoryRow,
+        col: usize,
+    ) -> (crate::grid::Cell, String) {
+        use crate::grid::Cell;
+        match col {
+            0 => (Cell::text(&r.captured_at_utc), r.captured_at_utc.clone()),
+            1 => (
+                Cell::text(&r.constant_or_range),
+                r.constant_or_range.clone(),
+            ),
+            2 => {
+                let shift_s = format!("{:+.4}", r.shift_ppm_or_val);
+                (Cell::number(&shift_s, r.shift_ppm_or_val, "ppm"), shift_s)
+            }
+            3 => {
+                let temp_s = if r.cal_temp_c.is_finite() {
+                    format!("{:.2}", r.cal_temp_c)
+                } else {
+                    "—".to_string()
+                };
+                let cell = if r.cal_temp_c.is_finite() {
+                    Cell::number(&temp_s, r.cal_temp_c, "°C")
+                } else {
+                    Cell::empty(&temp_s)
+                };
+                (cell, temp_s)
+            }
+            4 => {
+                let days_s = r.cal_days.to_string();
+                (Cell::number(&days_s, r.cal_days as f64, "days"), days_s)
+            }
+            _ => (Cell::empty(""), String::new()),
+        }
+    }
 }
+
+pub const CALCHECK_HISTORY_HEADERS: [&str; 5] =
+    ["Captured UTC", "Constant", "Shift", "Temp °C", "CAL_DAYS"];
 
 type SuncalPendingSlot = std::sync::Arc<
     std::sync::Mutex<Option<Result<cal5700_core::gum_mc::SuncalHostArtifacts, String>>>,
@@ -2537,252 +2601,290 @@ impl LinearitySweepPanel {
             });
             ui.add_space(4.0);
 
+            use crate::grid::Grid;
+
+            let ids: Vec<u64> = self.records.iter().map(|r| egui::Id::new((r.step_index,r.completed_at)).value()).collect();
+            let records = &self.records;
+            let mut grid = Grid::new(
+                ui,
+                "linearity_sweep_grid",
+                &LINEARITY_HEADERS,
+                ids,
+                |r, c| Self::build_linearity_cell(&records[r], c).0,
+            );
+            grid.state.active_record=self.selected_record_idx;
+            grid.toolbar(ui);
+            ui.add_space(2.0);
+
             let mut deferred_open_pdf: Option<PathBuf> = None;
-            let mut deferred_sel_idx: Option<usize> = None;
             let tbl_h = (ui.available_height() - 4.0).max(80.0);
-            ui.scope(|ui| {
-                TableBuilder::new(ui)
-                    .id_salt("linearity_sweep_records_tbl")
-                    .striped(true)
-                    .resizable(true)
-                    .sense(egui::Sense::click())
-                    .max_scroll_height(tbl_h)
-                    .column(Column::initial(42.0))
-                    .column(Column::initial(40.0))
-                    .column(Column::initial(62.0))
-                    .column(Column::initial(112.0))
-                    .column(Column::initial(126.0))
-                    .column(Column::initial(92.0))
-                    .column(Column::initial(92.0))
-                    .column(Column::initial(86.0))
-                    .column(Column::initial(62.0))
-                    .column(Column::remainder().at_least(210.0))
-                    .header(22.0, |mut h| {
-                        for c in [
-                            "Step",
-                            "Ord",
-                            "% FS",
-                            "Nominal",
-                            "Measured Mean",
-                            "Raw (ppm FS)",
-                            "INL (ppm FS)",
-                            "1σ (ppm FS)",
-                            "DMM °C",
-                            "Kept / Lab THP",
-                        ] {
-                            h.col(|ui| {
-                                ui.label(RichText::new(c).size(12.0).strong());
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, self.records.len(), |mut row| {
-                            let r_idx = row.index();
-                            let r = &self.records[r_idx];
-                            let is_sel = self.selected_record_idx == Some(r_idx);
-                            row.set_selected(is_sel);
-                            let disp_u =
-                                cal5700_instruments::units::display_unit_symbol(&r.unit);
-                            let nom_s = format!("{:+.7} {disp_u}", r.nominal);
-                            let meas_s = format!("{:+.8} {disp_u}", r.measured_mean);
-                            let raw_s = format!("{:+.3} ppm FS", r.raw_error_ppm_fs);
-                            let inl_s = format!("{:+.3} ppm FS", r.inl_residual_ppm_fs);
-                            let sig_s = format!("±{:.3} ppm FS", r.stdev_ppm_fs);
-                            let row_tsv = format!(
-                                "{}\t{}\t{:+.1}%\t{}\t{}\t{}\t{}\t{}",
-                                r.step_index + 1,
-                                r.sweep_order_index + 1,
-                                r.pct_full_scale,
-                                nom_s,
-                                meas_s,
-                                raw_s,
-                                inl_s,
-                                sig_s
-                            );
+            let mut table = TableBuilder::new(ui)
+                .id_salt("linearity_sweep_records_tbl")
+                .striped(true)
+                .resizable(true)
 
-                            let attach_ctx = |resp: egui::Response,
-                                              val: &str,
-                                              sel_out: &mut Option<usize>| {
-                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if resp.clicked() {
-                                    *sel_out = Some(r_idx);
-                                }
-                                let v_own = val.to_string();
-                                let tsv_own = row_tsv.clone();
-                                resp.context_menu(move |ui| {
-                                    if ui.button("Select Step for Suncal").clicked() {
-                                        *sel_out = Some(r_idx);
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(format!("Copy Value ({v_own})")).clicked() {
-                                        ui.ctx().copy_text(v_own.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Copy Row (TSV)").clicked() {
-                                        ui.ctx().copy_text(tsv_own.clone());
-                                        ui.close_menu();
-                                    }
-                                });
-                            };
+                .max_scroll_height(tbl_h)
+                .column(Column::initial(42.0))
+                .column(Column::initial(40.0))
+                .column(Column::initial(62.0))
+                .column(Column::initial(112.0))
+                .column(Column::initial(126.0))
+                .column(Column::initial(92.0))
+                .column(Column::initial(92.0))
+                .column(Column::initial(86.0))
+                .column(Column::initial(62.0))
+                .column(Column::remainder().at_least(210.0));
 
-                            row.col(|ui| {
-                                let s_lbl = (r.step_index + 1).to_string();
-                                let btn = egui::Button::new(
-                                    RichText::new(&s_lbl)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(if is_sel {
-                                            Color32::WHITE
-                                        } else {
-                                            pal.accent_fg()
-                                        }),
-                                )
-                                .fill(if is_sel {
-                                    pal.accent
-                                } else {
-                                    pal.card_alt_bg
-                                });
-                                let resp = ui.add(btn);
-                                attach_ctx(resp, &s_lbl, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let o_lbl = (r.sweep_order_index + 1).to_string();
-                                let resp = ui.add(
-                                    egui::Label::new(RichText::new(&o_lbl).monospace())
-                                        .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &o_lbl, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let p_lbl = format!("{:+.1}%", r.pct_full_scale);
-                                let resp = ui.add(
-                                    egui::Label::new(RichText::new(&p_lbl).monospace())
-                                        .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &p_lbl, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let resp = ui.add(
-                                    egui::Label::new(RichText::new(&nom_s).monospace())
-                                        .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &nom_s, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let resp = ui.add(
-                                    egui::Label::new(RichText::new(&meas_s).monospace())
-                                        .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &meas_s, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{:+.3}", r.raw_error_ppm_fs))
-                                            .monospace(),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &raw_s, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{:+.3}", r.inl_residual_ppm_fs))
+            if let Some(target) = grid.scroll_target() {
+                table = table.scroll_to_row(target, None);
+            }
+
+            let suncal_reports = &self.suncal_reports;
+            let out = table
+                .header(22.0, |mut h| {
+                    for (c, title) in LINEARITY_HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*title).size(12.0).strong());
+                        });
+                        grid.header(&resp, c);
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, records.len(), |mut row| {
+                        let r = row.index();
+                        row.set_selected(grid.selected_row(r));
+                        for c in 0..LINEARITY_HEADERS.len() {
+                            let resp = grid.column(&mut row, false, |ui| {
+                                let (_, text) = Self::build_linearity_cell(&records[r], c);
+                                if c == 6 {
+                                    ui.label(
+                                        RichText::new(text)
                                             .monospace()
                                             .strong()
                                             .color(pal.good),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &inl_s, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("±{:.3}", r.stdev_ppm_fs))
-                                            .monospace(),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &sig_s, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let t_s = r
-                                    .meter_temp_c
-                                    .map(|t| format!("{t:.2}"))
-                                    .unwrap_or_else(|| "—".into());
-                                let resp = ui.add(
-                                    egui::Label::new(RichText::new(&t_s).monospace())
-                                        .sense(egui::Sense::click()),
-                                );
-                                attach_ctx(resp, &t_s, &mut deferred_sel_idx);
-                            });
-                            row.col(|ui| {
-                                let env_str = match (r.env_temp_c, r.env_rh_pct, r.env_pressure_hpa)
-                                {
-                                    (Some(et), Some(rh), Some(pr)) => {
-                                        format!(
-                                            "n={} • {et:.2}°C • {rh:.1}%RH • {pr:.1}hPa",
-                                            r.kept_samples
-                                        )
-                                    }
-                                    (Some(et), Some(rh), None) => {
-                                        format!("n={} • {et:.2}°C • {rh:.1}%RH", r.kept_samples)
-                                    }
-                                    (Some(et), None, _) => {
-                                        format!("n={} • Lab {et:.2}°C", r.kept_samples)
-                                    }
-                                    _ if !r.aux_readings.is_empty() => {
-                                        format!(
-                                            "n={} (+{} aux DMMs)",
-                                            r.kept_samples,
-                                            r.aux_readings.len()
-                                        )
-                                    }
-                                    _ => format!("n={}", r.kept_samples),
-                                };
-                                ui.horizontal(|ui| {
-                                    if let Some((yaml_p, pdf_p)) =
-                                        self.suncal_reports.get(&r.step_index)
-                                    {
-                                        if pdf_p.exists()
-                                            && ui
-                                                .add(egui::Link::new(
-                                                    RichText::new("[📄 Suncal PDF]")
-                                                        .size(12.0)
-                                                        .strong()
-                                                        .color(pal.accent_fg()),
-                                                ))
-                                                .on_hover_text(format!(
-                                                    "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
-                                                    pdf_p.display(),
-                                                    yaml_p.display()
-                                                ))
-                                                .clicked()
-                                        {
-                                            deferred_open_pdf = Some(pdf_p.clone());
-                                        }
-                                    }
-                                    let resp = ui.add(
-                                        egui::Label::new(RichText::new(&env_str).monospace())
-                                            .sense(egui::Sense::click()),
                                     );
-                                    attach_ctx(resp, &env_str, &mut deferred_sel_idx);
-                                });
+                                } else if c == 9 {
+                                    ui.horizontal(|ui| {
+                                        if let Some((yaml_p, pdf_p)) =
+                                            suncal_reports.get(&records[r].step_index)
+                                        {
+                                            if pdf_p.exists()
+                                                && ui
+                                                    .add(egui::Link::new(
+                                                        RichText::new("[📄 Suncal PDF]")
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(pal.accent_fg()),
+                                                    ))
+                                                    .on_hover_text(format!(
+                                                        "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                                        pdf_p.display(),
+                                                        yaml_p.display()
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                deferred_open_pdf = Some(pdf_p.clone());
+                                            }
+                                        }
+                                        ui.label(RichText::new(text).monospace());
+                                    });
+                                } else {
+                                    ui.label(RichText::new(text).monospace());
+                                }
                             });
-                            let row_resp = row.response();
-                            attach_ctx(row_resp, &meas_s, &mut deferred_sel_idx);
-                        });
+                            grid.cell(&resp, r, c);
+                        }
                     });
-            });
-            if let Some(sel) = deferred_sel_idx {
-                self.selected_record_idx = Some(sel);
+                });
+
+            if let Some(activated) = grid.finish(ui, out.inner_rect) {
+                self.selected_record_idx = Some(activated);
             }
             if let Some(pdf_p) = deferred_open_pdf {
                 crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
             }
         });
+    }
+
+    pub fn build_linearity_cell(
+        r: &LinearityPointRecord,
+        col: usize,
+    ) -> (crate::grid::Cell, String) {
+        use crate::grid::Cell;
+        let disp_u = cal5700_instruments::units::display_unit_symbol(&r.unit);
+        match col {
+            0 => {
+                let s = (r.step_index + 1).to_string();
+                (Cell::number(&s, (r.step_index + 1) as f64, ""), s)
+            }
+            1 => {
+                let s = (r.sweep_order_index + 1).to_string();
+                (Cell::number(&s, (r.sweep_order_index + 1) as f64, ""), s)
+            }
+            2 => {
+                let s = format!("{:+.1}%", r.pct_full_scale);
+                (Cell::number(&s, r.pct_full_scale, "%"), s)
+            }
+            3 => {
+                let s = format!("{:+.7} {disp_u}", r.nominal);
+                (Cell::number(&s, r.nominal, disp_u), s)
+            }
+            4 => {
+                let s = format!("{:+.8} {disp_u}", r.measured_mean);
+                (Cell::number(&s, r.measured_mean, disp_u), s)
+            }
+            5 => {
+                let s = format!("{:+.3} ppm FS", r.raw_error_ppm_fs);
+                (Cell::number(&s, r.raw_error_ppm_fs, "ppm FS"), s)
+            }
+            6 => {
+                let s = format!("{:+.3} ppm FS", r.inl_residual_ppm_fs);
+                (Cell::number(&s, r.inl_residual_ppm_fs, "ppm FS"), s)
+            }
+            7 => {
+                let s = format!("±{:.3} ppm FS", r.stdev_ppm_fs);
+                (Cell::number(&s, r.stdev_ppm_fs, "ppm FS"), s)
+            }
+            8 => {
+                let t_s = r
+                    .meter_temp_c
+                    .map(|t| format!("{t:.2}"))
+                    .unwrap_or_else(|| "—".into());
+                let cell = if let Some(t) = r.meter_temp_c {
+                    Cell::number(&t_s, t, "°C")
+                } else {
+                    Cell::empty(&t_s)
+                };
+                (cell, t_s)
+            }
+            9 => {
+                let env_str = match (r.env_temp_c, r.env_rh_pct, r.env_pressure_hpa) {
+                    (Some(et), Some(rh), Some(pr)) => {
+                        format!("n={} • {et:.2}°C • {rh:.1}%RH • {pr:.1}hPa", r.kept_samples)
+                    }
+                    (Some(et), Some(rh), None) => {
+                        format!("n={} • {et:.2}°C • {rh:.1}%RH", r.kept_samples)
+                    }
+                    (Some(et), None, _) => {
+                        format!("n={} • Lab {et:.2}°C", r.kept_samples)
+                    }
+                    _ if !r.aux_readings.is_empty() => {
+                        format!("n={} (+{} aux DMMs)", r.kept_samples, r.aux_readings.len())
+                    }
+                    _ => format!("n={}", r.kept_samples),
+                };
+                let cell = Cell::compound(
+                    &env_str,
+                    vec![
+                        ("Samples", Some(r.kept_samples as f64)),
+                        ("Temp (°C)", r.env_temp_c),
+                        ("RH (%)", r.env_rh_pct),
+                        ("Pressure (hPa)", r.env_pressure_hpa),
+                    ],
+                );
+                (cell, env_str)
+            }
+            _ => (Cell::empty(""), String::new()),
+        }
+    }
+}
+
+pub const LINEARITY_HEADERS: [&str; 10] = [
+    "Step",
+    "Ord",
+    "% FS",
+    "Nominal",
+    "Measured Mean",
+    "Raw (ppm FS)",
+    "INL (ppm FS)",
+    "1σ (ppm FS)",
+    "DMM °C",
+    "Kept / Lab THP",
+];
+
+#[cfg(test)]
+mod linearity_grid_regression_tests {
+    use super::*;
+
+    #[test]
+    fn test_linearity_cell_building_including_env() {
+        let rec = LinearityPointRecord {
+            step_index: 0,
+            function: "DCV".into(),
+            range_token: "DC11V".into(),
+            freq_hz: 0.0,
+            measured_median: 10.000012,
+            sweep_order_index: 0,
+            nominal: 10.0,
+            pct_full_scale: 100.0,
+            unit: "V".into(),
+            measured_mean: 10.000012,
+            stdev_ppm_fs: 0.12,
+            raw_error_ppm_fs: 1.2,
+            inl_residual_ppm_fs: -0.3,
+            kept_samples: 20,
+            discarded_samples: 0,
+            meter_temp_c: Some(25.3),
+            env_temp_c: Some(23.1),
+            env_rh_pct: Some(40.5),
+            env_pressure_hpa: Some(1012.8),
+            aux_readings: Vec::new(),
+            completed_at: Utc::now(),
+        };
+
+        // Gutter / column 0
+        let (_, c0) = LinearitySweepPanel::build_linearity_cell(&rec, 0);
+        assert_eq!(c0, "1");
+
+        // Step Ord
+        let (_, c1) = LinearitySweepPanel::build_linearity_cell(&rec, 1);
+        assert_eq!(c1, "1");
+
+        // % FS
+        let (_, c2) = LinearitySweepPanel::build_linearity_cell(&rec, 2);
+        assert_eq!(c2, "+100.0%");
+
+        // DMM temp
+        let (_, c8) = LinearitySweepPanel::build_linearity_cell(&rec, 8);
+        assert_eq!(c8, "25.30");
+
+        // Env THP compound string contains pressure, temp, RH
+        let (_, c9) = LinearitySweepPanel::build_linearity_cell(&rec, 9);
+        assert!(c9.contains("1012.8hPa"));
+        assert!(c9.contains("23.10°C"));
+        assert!(c9.contains("40.5%RH"));
+    }
+
+    #[test]
+    fn test_calcheck_history_cell_building() {
+        let row = CalCheckHistoryRow {
+            captured_at_utc: "2026-12-10T12:00:00Z".into(),
+            model: "5720A".into(),
+            serial: "1234567".into(),
+            firmware: "V1.0".into(),
+            cal_date: "2026-01-01".into(),
+            zero_date: "2026-06-01".into(),
+            cal_days: 180,
+            cal_temp_c: 22.8,
+            constant_or_range: "DC10V".into(),
+            shift_ppm_or_val: 0.85,
+            fault_count: 0,
+        };
+
+        let (_, c0) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 0);
+        assert_eq!(c0, "2026-12-10T12:00:00Z");
+
+        let (_, c1) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 1);
+        assert_eq!(c1, "DC10V");
+
+        let (_, c2) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 2);
+        assert_eq!(c2, "+0.8500");
+
+        let (_, c3) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 3);
+        assert_eq!(c3, "22.80");
+
+        let (_, c4) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 4);
+        assert_eq!(c4, "180");
     }
 }
 
