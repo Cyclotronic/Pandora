@@ -31,6 +31,14 @@ covering both accepted and refused commands.
 
 All contributions are accepted under the repository's [MIT License](LICENSE).
 
+## Release checklist
+
+Every tagged public release (`vX.Y.Z`) must include:
+
+- A matching `[workspace.package] version = "X.Y.Z"` in `Cargo.toml` (and updated `Cargo.lock`).
+- A matching `## [X.Y.Z]` entry in [`CHANGELOG.md`](CHANGELOG.md) summarizing all user-visible additions, changes, and fixes.
+- Complete, human-readable release notes on the GitHub Release page (automated from `CHANGELOG.md` by `.github/workflows/publish-release.yml`, never bare download boilerplate alone).
+
 ## Commit identity and privacy
 
 Do not add tooling or assistant attribution (`Co-Authored-By` trailers or

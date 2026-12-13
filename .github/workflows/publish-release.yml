@@ -67,7 +67,7 @@ jobs:
       - name: Install Sandia SunCAL
         run: python -m pip install --upgrade pip suncal
 
-      - name: Confirm tag matches Cargo.toml version
+      - name: Confirm tag matches Cargo.toml version and CHANGELOG.md
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -78,10 +78,15 @@ jobs:
             echo "::error::Invalid release tag format: $TAG"
             exit 1
           fi
+          RAW_VER="${TAG#v}"
           VER="v$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
           echo "tag=$TAG  cargo_version=$VER"
           if [ "$TAG" != "$VER" ]; then
             echo "::error::Tag $TAG does not match $VER in Cargo.toml."
+            exit 1
+          fi
+          if [ ! -f CHANGELOG.md ] || ! grep -Eq "^## \[$RAW_VER\]( |$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md is missing a '## [$RAW_VER]' release notes section."
             exit 1
           fi
 
@@ -174,6 +179,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Check out source for CHANGELOG.md
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
       - name: Download verified artifacts
         uses: actions/download-artifact@v4
         with:
@@ -185,6 +195,71 @@ jobs:
           mkdir -p upload
           find release_assets -type f -exec cp {} upload/ \;
           ls -la upload/
+
+      - name: Compose release notes from CHANGELOG.md
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          RAW_VER="${TAG#v}"
+          python3 - "$RAW_VER" "$TAG" << 'PY'
+          import pathlib, re, sys
+          raw_ver, tag = sys.argv[1], sys.argv[2]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(
+              rf"^## \[{re.escape(raw_ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              text,
+              re.M | re.S,
+          )
+          if not m or not m.group(1).strip():
+              sys.exit(f"CHANGELOG.md section for [{raw_ver}] is missing or empty")
+          notes = m.group(1).strip()
+          footer = """## Verifying your download
+
+          Each Pandora tool ships with a `.sha256` checksum file:
+          - `Pandora-57xx` — **Pandora - 5700A / 5720A / 5730A Metrology**
+          - `Pandora-Datron` — **Pandora - Datron 4708 / 4808 Metrology**
+          - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
+
+          ```powershell
+          # Windows (x86-64, statically linked MSVC CRT — no VC++ Redistributable required)
+          Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
+          Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
+          Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
+          ```
+
+          ```sh
+          # macOS (Apple Silicon ARM64, macOS 11+ — no Homebrew or Xcode packages required)
+          shasum -a 256 -c Pandora-57xx-macos-arm64.sha256
+          shasum -a 256 -c Pandora-Datron-macos-arm64.sha256
+          shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
+          chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+          xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+          ```
+
+          ```sh
+          # Linux (x86-64, base glibc only — no VISA/udev/SSL libraries required to start)
+          sha256sum -c Pandora-57xx-linux-amd64.sha256
+          sha256sum -c Pandora-Datron-linux-amd64.sha256
+          sha256sum -c Pandora-3458A-linux-amd64.sha256
+          chmod +x Pandora-57xx-linux-amd64 Pandora-Datron-linux-amd64 Pandora-3458A-linux-amd64
+          ```
+
+          Release binaries carry ad-hoc (macOS ARM64) or unsigned (Windows/Linux)
+          metadata rather than commercial EV/Developer ID certificates, so Windows
+          SmartScreen or macOS Gatekeeper may warn on first run. Verify the SHA-256
+          checksum above (and clear `com.apple.quarantine` via `xattr -cr` on macOS
+          if downloaded in a browser), or build from source with
+          `cargo build --release --locked -p cal5700-gui --bins`.
+          """
+          footer = "\n".join(ln[10:] if ln.startswith("          ") else ln for ln in footer.splitlines())
+          pathlib.Path("release_body.md").write_text(
+              f"## What's Changed in {tag}\n\n{notes}\n\n{footer}\n",
+              encoding="utf-8",
+          )
+          PY
 
       - name: Attest build provenance
         continue-on-error: true
@@ -199,41 +274,4 @@ jobs:
           files: upload/*
           generate_release_notes: true
           fail_on_unmatched_files: true
-          body: |
-            ## Verifying your download
-
-            Each Pandora tool ships with a `.sha256` checksum file:
-            - `Pandora-57xx` — **Pandora - 5700A / 5720A / 5730A Metrology**
-            - `Pandora-Datron` — **Pandora - Datron 4708 / 4808 Metrology**
-            - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
-
-            ```powershell
-            # Windows (x86-64, statically linked MSVC CRT — no VC++ Redistributable required)
-            Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
-            Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
-            Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
-            ```
-
-            ```sh
-            # macOS (Apple Silicon ARM64, macOS 11+ — no Homebrew or Xcode packages required)
-            shasum -a 256 -c Pandora-57xx-macos-arm64.sha256
-            shasum -a 256 -c Pandora-Datron-macos-arm64.sha256
-            shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
-            chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
-            xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
-            ```
-
-            ```sh
-            # Linux (x86-64, base glibc only — no VISA/udev/SSL libraries required to start)
-            sha256sum -c Pandora-57xx-linux-amd64.sha256
-            sha256sum -c Pandora-Datron-linux-amd64.sha256
-            sha256sum -c Pandora-3458A-linux-amd64.sha256
-            chmod +x Pandora-57xx-linux-amd64 Pandora-Datron-linux-amd64 Pandora-3458A-linux-amd64
-            ```
-
-            Release binaries carry ad-hoc (macOS ARM64) or unsigned (Windows/Linux)
-            metadata rather than commercial EV/Developer ID certificates, so Windows
-            SmartScreen or macOS Gatekeeper may warn on first run. Verify the SHA-256
-            checksum above (and clear `com.apple.quarantine` via `xattr -cr` on macOS
-            if downloaded in a browser), or build from source with
-            `cargo build --release --locked -p cal5700-gui --bins`.
+          body_path: release_body.md
