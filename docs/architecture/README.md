@@ -1,5 +1,8 @@
 # Pandora Architecture and Signal Pathways
 
+The [design principles](design-principles.md) describe how the applications should
+evolve. The diagram below describes the implementation.
+
 The editable Draw.io (`diagrams.net`) architecture diagram lives at [pandora-architecture.drawio](pandora-architecture.drawio). Open it in the desktop Draw.io application, the VS Code Draw.io Integration extension, or `app.diagrams.net` (`File -> Open from -> Device`).
 
 ## Pathway conventions in the Draw.io diagram

@@ -436,7 +436,8 @@ saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
   for the `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` binaries
   (`target/release/{Pandora-57xx,Pandora-Datron,Pandora-3458A}`, or `.exe` on Windows).
 
-See [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
+See the [Pandora design principles](docs/architecture/design-principles.md) for
+the direction of the suite and [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
 [docs/architecture/README.md](docs/architecture/README.md) (and the editable
 Draw.io diagram [pandora-architecture.drawio](docs/architecture/pandora-architecture.drawio))
 for the workspace module map and data vs parameter pathways,
