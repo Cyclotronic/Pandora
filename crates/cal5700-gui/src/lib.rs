@@ -307,6 +307,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                     DriftLabSubView::TempcoAndTables,
                     DriftLabSubView::GpibBusMonitor,
                     DriftLabSubView::WebAndService,
+                    DriftLabSubView::SessionAndImport,
                     DriftLabSubView::UnitAnalyzer(2),
                 ] {
                     app.drift_subview = d_sub;

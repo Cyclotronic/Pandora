@@ -13,14 +13,15 @@
 
 use crate::app::{Cal5700App, DriftLabSubView};
 use crate::panels::cal72_monitor::{
-    constant_unit_suffix, format_abs_value_with_unit, format_abs_y_tick, load_y_mode_state,
-    save_y_mode_state, Cal72MonitorPanel,
+    apply_graph_point_action, constant_unit_suffix, format_abs_value_with_unit, format_abs_y_tick,
+    load_y_mode_state, resolve_cal72_context_target, save_y_mode_state, Cal72MonitorPanel,
 };
 use crate::theme::{
     apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
     begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
-    interactive_plot, mark_scroll_content_origin, remaining_viewport_height,
-    show_snapped_hover_tooltip, snap_plot_cursor, time_gradient_color, with_subtle_plot_grid,
+    draw_upright_y_axis_label, handle_graph_point_context_menu, interactive_plot,
+    mark_scroll_content_origin, remaining_viewport_height, show_snapped_hover_tooltip,
+    snap_plot_cursor, time_gradient_color, with_subtle_plot_grid, GraphPointContextAction,
     LegendGlyph, Palette, SnapSeries,
 };
 use cal5700_core::{
@@ -913,6 +914,9 @@ impl Cal72AnalyzerPanel {
         let nonce = app.cal72_plot_bounds_nonce;
         let x_link = egui::Id::new(("xdevs_2x2_time_x", slot_idx, nonce));
         let (preset_x, preset_y) = Self::active_preset_bounds(app);
+        let slots_ref = &app.cal72_slots;
+        let pending_ctx: std::cell::RefCell<Option<GraphPointContextAction>> =
+            std::cell::RefCell::new(None);
 
         let raw_col = if pal.is_dark {
             Color32::from_rgb(148, 163, 184)
@@ -1202,13 +1206,13 @@ impl Cal72AnalyzerPanel {
                     } else {
                         format!("{const_short} Δ (ppm)")
                     };
+                    draw_upright_y_axis_label(ui, pal, &tl_y_lbl);
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                         let mut plt = interactive_plot("xdevs_2x2_tl_stability", nonce)
                             .height(row_plot_h)
                             .grid_spacing(18.0..=42.0)
                             .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
-                            .link_axis(x_link, [true, false])
-                            .y_axis_label(tl_y_lbl);
+                            .link_axis(x_link, [true, false]);
                         if y_mode.absolute_mode {
                             plt = plt.y_axis_formatter(format_abs_y_tick);
                         }
@@ -1380,6 +1384,22 @@ impl Cal72AnalyzerPanel {
                             snap_plot_cursor(plot_ui, pal, &snap_list)
                         })
                     });
+                    if let Some(act) = handle_graph_point_context_menu(
+                        &plot_resp.response,
+                        pal,
+                        plot_resp.inner.as_ref(),
+                        |snap| {
+                            resolve_cal72_context_target(
+                                slots_ref,
+                                snap,
+                                true,
+                                false,
+                                Some(slot_idx),
+                            )
+                        },
+                    ) {
+                        *pending_ctx.borrow_mut() = Some(act);
+                    }
                     show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
                         if y_mode.absolute_mode {
                             let delta_ppm = if c0_base.abs() > 1e-15 {
@@ -1459,13 +1479,13 @@ impl Cal72AnalyzerPanel {
                         .collect();
                     let tr_series_lbl = format!("{const_short} Detrended");
 
+                    draw_upright_y_axis_label(ui, pal, format!("{const_short} Detrended (ppm)"));
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                         interactive_plot("xdevs_2x2_tr_tempco", nonce)
                             .height(side_plot_h)
                             .grid_spacing(18.0..=42.0)
                             .y_axis_min_width(48.0)
                             .x_axis_label("Internal Temperature TEMP? (°C)")
-                            .y_axis_label(format!("{const_short} Detrended (ppm)"))
                             .show(ui, |plot_ui| {
                                 apply_plot_zoom_and_preset_bounds(
                                     plot_ui,
@@ -1563,6 +1583,22 @@ impl Cal72AnalyzerPanel {
                                 )
                             })
                     });
+                    if let Some(act) = handle_graph_point_context_menu(
+                        &plot_resp.response,
+                        pal,
+                        plot_resp.inner.as_ref(),
+                        |snap| {
+                            resolve_cal72_context_target(
+                                slots_ref,
+                                snap,
+                                true,
+                                true,
+                                Some(slot_idx),
+                            )
+                        },
+                    ) {
+                        *pending_ctx.borrow_mut() = Some(act);
+                    }
                     show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
                         format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
                     });
@@ -1623,6 +1659,7 @@ impl Cal72AnalyzerPanel {
                         .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.acal_temp_176_c?]))
                         .collect();
 
+                    draw_upright_y_axis_label(ui, pal, "TEMP? (°C)");
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                         interactive_plot("xdevs_2x2_bl_temp", nonce)
                             .height(row_plot_h)
@@ -1630,7 +1667,6 @@ impl Cal72AnalyzerPanel {
                             .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
                             .link_axis(x_link, [true, false])
                             .x_axis_label("Elapsed Time (Days)")
-                            .y_axis_label("TEMP? (°C)")
                             .show(ui, |plot_ui| {
                                 apply_time_plot_zoom_and_bounds(
                                     plot_ui,
@@ -1692,6 +1728,22 @@ impl Cal72AnalyzerPanel {
                                 snap_plot_cursor(plot_ui, pal, &snap_list)
                             })
                     });
+                    if let Some(act) = handle_graph_point_context_menu(
+                        &plot_resp.response,
+                        pal,
+                        plot_resp.inner.as_ref(),
+                        |snap| {
+                            resolve_cal72_context_target(
+                                slots_ref,
+                                snap,
+                                true,
+                                false,
+                                Some(slot_idx),
+                            )
+                        },
+                    ) {
+                        *pending_ctx.borrow_mut() = Some(act);
+                    }
                     show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
                         format!("Day {x:.3} d ({:.1} h)\nTEMP? = {y:.2} °C", x * 24.0)
                     });
@@ -1770,6 +1822,7 @@ impl Cal72AnalyzerPanel {
                             }
                             let rpad = ((ry1 - ry0) * 0.16).max(0.08);
 
+                            draw_upright_y_axis_label(ui, pal, "Ref Relative Change (ppm)");
                             let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                                 interactive_plot("xdevs_2x2_br_refs", nonce)
                                     .height(side_plot_h)
@@ -1777,7 +1830,6 @@ impl Cal72AnalyzerPanel {
                                     .y_axis_min_width(52.0)
                                     .link_axis(x_link, [true, false])
                                     .x_axis_label("Elapsed Time (Days)")
-                                    .y_axis_label("Ref Relative Change (ppm)")
                                     .show(ui, |plot_ui| {
                                         apply_time_plot_zoom_and_bounds(
                                             plot_ui,
@@ -1846,6 +1898,22 @@ impl Cal72AnalyzerPanel {
                                         snap_plot_cursor(plot_ui, pal, &snap_list)
                                     })
                             });
+                            if let Some(act) = handle_graph_point_context_menu(
+                                &plot_resp.response,
+                                pal,
+                                plot_resp.inner.as_ref(),
+                                |snap| {
+                                    resolve_cal72_context_target(
+                                        slots_ref,
+                                        snap,
+                                        true,
+                                        false,
+                                        Some(slot_idx),
+                                    )
+                                },
+                            ) {
+                                *pending_ctx.borrow_mut() = Some(act);
+                            }
                             show_snapped_hover_tooltip(
                                 plot_resp.response,
                                 pal,
@@ -1896,6 +1964,7 @@ impl Cal72AnalyzerPanel {
                                 res_pts.iter().map(|p| p[1].abs()).fold(0.0_f64, f64::max);
                             let bound_r = (res_rms * 3.0).max(max_abs_r * 1.15).max(0.15);
 
+                            draw_upright_y_axis_label(ui, pal, "Residual (ppm)");
                             let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                                 interactive_plot("xdevs_2x2_br_resid", nonce)
                                     .height(side_plot_h)
@@ -1903,7 +1972,6 @@ impl Cal72AnalyzerPanel {
                                     .y_axis_min_width(52.0)
                                     .link_axis(x_link, [true, false])
                                     .x_axis_label("Elapsed Time (Days)")
-                                    .y_axis_label("Residual (ppm)")
                                     .show(ui, |plot_ui| {
                                         apply_time_plot_zoom_and_bounds(
                                             plot_ui,
@@ -1953,6 +2021,22 @@ impl Cal72AnalyzerPanel {
                                         )
                                     })
                             });
+                            if let Some(act) = handle_graph_point_context_menu(
+                                &plot_resp.response,
+                                pal,
+                                plot_resp.inner.as_ref(),
+                                |snap| {
+                                    resolve_cal72_context_target(
+                                        slots_ref,
+                                        snap,
+                                        true,
+                                        false,
+                                        Some(slot_idx),
+                                    )
+                                },
+                            ) {
+                                *pending_ctx.borrow_mut() = Some(act);
+                            }
                             show_snapped_hover_tooltip(
                                 plot_resp.response,
                                 pal,
@@ -1979,6 +2063,7 @@ impl Cal72AnalyzerPanel {
             ui.add_space(7.0);
             render_br(ui);
         }
+        apply_graph_point_action(app, pending_ctx.into_inner());
     }
 
     // ========================================================================
@@ -2059,13 +2144,13 @@ impl Cal72AnalyzerPanel {
                 }
             }
 
+            draw_upright_y_axis_label(&mut cols[0], pal, "Time-Detrended Δ ppm");
             let hys_resp = with_subtle_plot_grid(&mut cols[0], pal, |ui| {
                 interactive_plot("deep_tempco_hysteresis_plot", nonce)
                     .grid_spacing(18.0..=44.0)
                     .y_axis_min_width(48.0)
                     .height(plot_h)
                     .x_axis_label("Internal Temperature TEMP? (°C)")
-                    .y_axis_label("Time-Detrended Δ ppm")
                     .show(ui, |plot_ui| {
                         apply_plot_zoom_and_preset_bounds(
                             plot_ui,
@@ -2172,6 +2257,15 @@ impl Cal72AnalyzerPanel {
                         )
                     })
             });
+            let hys_ctx_action = handle_graph_point_context_menu(
+                &hys_resp.response,
+                pal,
+                hys_resp.inner.as_ref(),
+                |snap| {
+                    resolve_cal72_context_target(&app.cal72_slots, snap, true, true, Some(slot_idx))
+                },
+            );
+            apply_graph_point_action(app, hys_ctx_action);
             show_snapped_hover_tooltip(hys_resp.response, pal, hys_resp.inner, |x, y| {
                 format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
             });
@@ -2207,12 +2301,12 @@ impl Cal72AnalyzerPanel {
                 .map(|b| b.share_pct)
                 .fold(10.0_f64, f64::max);
 
+            draw_upright_y_axis_label(&mut cols[1], pal, "Session Share (%)");
             let hist_resp = with_subtle_plot_grid(&mut cols[1], pal, |ui| {
                 interactive_plot("deep_temp_hist_plot", nonce)
                     .grid_spacing(34.0..=86.0)
                     .height(plot_h)
                     .x_axis_label("TEMP? Bin Center (°C)")
-                    .y_axis_label("Session Share (%)")
                     .show(ui, |plot_ui| {
                         apply_plot_zoom_and_preset_bounds(
                             plot_ui,
@@ -2500,13 +2594,13 @@ impl Cal72AnalyzerPanel {
         let avail_h = remaining_viewport_height(ui).max(ui.available_height());
         let proj_plot_h = (avail_h - 235.0).max(300.0);
 
+        draw_upright_y_axis_label(ui, pal, "Projected Δ ppm");
         let proj_resp = with_subtle_plot_grid(ui, pal, |ui| {
             interactive_plot("deep_projection_cone_plot", nonce)
                 .grid_spacing(18.0..=44.0)
                 .y_axis_min_width(50.0)
                 .height(proj_plot_h)
                 .x_axis_label("Elapsed Time (Days: Historical + 30-Day Forward Forecast)")
-                .y_axis_label("Projected Δ ppm")
                 .show(ui, |plot_ui| {
                     apply_time_plot_zoom_and_bounds(
                         plot_ui,
@@ -2728,13 +2822,13 @@ impl Cal72AnalyzerPanel {
             )
         };
 
+        draw_upright_y_axis_label(ui, pal, "Allan σy(τ) ppm (Log Scale)");
         let allan_resp = with_subtle_plot_grid(ui, pal, |ui| {
             interactive_plot(id_str, nonce)
                 .grid_spacing(20.0..=48.0)
                 .y_axis_min_width(52.0)
                 .height(height)
                 .x_axis_label("Averaging Interval τ (Log Scale)")
-                .y_axis_label("Allan σy(τ) ppm (Log Scale)")
                 .x_axis_formatter(format_log10_tau_hours)
                 .y_axis_formatter(format_log10_ppm)
                 .show(ui, |plot_ui| {
@@ -2976,13 +3070,13 @@ impl Cal72AnalyzerPanel {
             let x_max_s = step_pts.last().map(|p| p[0]).unwrap_or(1.0).max(0.1) * 1.02;
             let y_lim_s = max_abs_inv.max(thresh_val * 0.5).max(0.1) * 1.2;
 
+            draw_upright_y_axis_label(&mut cols[1], pal, "Detrended Step Δ ppm");
             let step_resp = with_subtle_plot_grid(&mut cols[1], pal, |ui| {
                 interactive_plot("deep_step_diff_plot", nonce)
                     .grid_spacing(18.0..=44.0)
                     .y_axis_min_width(52.0)
                     .height(tab4_plot_h)
                     .x_axis_label("Elapsed Time (Days)")
-                    .y_axis_label("Detrended Step Δ ppm")
                     .show(ui, |plot_ui| {
                         apply_time_plot_zoom_and_bounds(
                             plot_ui,

@@ -11,7 +11,7 @@ use crate::service_manager::{
     control_os_service, generate_macos_launchd_plist, generate_systemd_unit,
     generate_windows_service_ps1, install_os_service, query_os_service_status,
     write_macos_launchd_plist_file, write_systemd_unit_file, write_windows_ps1_file,
-    OsServiceState, ServiceInstallSpec,
+    OsServiceAction, OsServiceAsyncResult, OsServiceState, ServiceInstallSpec,
 };
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{LogLevel, DEFAULT_WEB_PIN, DEFAULT_WEB_PORT};
@@ -56,18 +56,113 @@ impl ServicePanel {
         }
     }
 
-    pub fn refresh_service_status(app: &mut Cal5700App) {
+    pub fn refresh_service_status_async(app: &mut Cal5700App, ctx: &egui::Context) {
+        Self::run_service_action_async(app, ctx, OsServiceAction::QueryStatus);
+    }
+
+    pub fn run_service_action_async(
+        app: &mut Cal5700App,
+        ctx: &egui::Context,
+        action: OsServiceAction,
+    ) {
+        if app.service_op_in_flight {
+            return;
+        }
         let spec = Self::build_service_spec(app);
-        let (st, msg) = query_os_service_status(&spec);
-        app.service_cached_state = st;
-        app.service_status_message = msg;
+        match action {
+            OsServiceAction::Install => {
+                let _ = app.export_config_bundle(&spec.config_path);
+            }
+            OsServiceAction::Start
+                if app.web_running_bind().as_deref() == Some(app.service_web_bind_text.trim()) =>
+            {
+                app.stop_web_server();
+            }
+            _ => {}
+        }
+
+        let allow_elevate = app.service_allow_uac_elevation;
+        let prev_state = app.service_cached_state.clone();
+        app.service_op_in_flight = true;
+        if matches!(action, OsServiceAction::QueryStatus) {
+            app.service_cached_state = OsServiceState::Checking;
+        }
+        app.service_status_message = action.progress_label().to_string();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.service_op_rx = Some(rx);
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("os-service-worker".into())
+            .spawn(move || {
+                let result = match action {
+                    OsServiceAction::QueryStatus => {
+                        let (state, message) = query_os_service_status(&spec);
+                        OsServiceAsyncResult {
+                            state,
+                            message,
+                            log_entry: None,
+                        }
+                    }
+                    OsServiceAction::Install => match install_os_service(&spec, allow_elevate) {
+                        Ok(msg) => {
+                            let (state, _) = query_os_service_status(&spec);
+                            OsServiceAsyncResult {
+                                state,
+                                message: msg.clone(),
+                                log_entry: Some((LogLevel::Success, msg)),
+                            }
+                        }
+                        Err(err) => OsServiceAsyncResult {
+                            state: prev_state,
+                            message: err.clone(),
+                            log_entry: Some((LogLevel::Error, err)),
+                        },
+                    },
+                    OsServiceAction::Start
+                    | OsServiceAction::Stop
+                    | OsServiceAction::Restart
+                    | OsServiceAction::Uninstall => {
+                        let verb = action.control_verb().unwrap_or("status");
+                        match control_os_service(&spec, verb, allow_elevate) {
+                            Ok(msg) => {
+                                let (state, status_msg) = query_os_service_status(&spec);
+                                let lvl = if matches!(action, OsServiceAction::Start) {
+                                    LogLevel::Success
+                                } else {
+                                    LogLevel::Info
+                                };
+                                let final_msg = if matches!(action, OsServiceAction::Uninstall) {
+                                    msg.clone()
+                                } else {
+                                    status_msg
+                                };
+                                OsServiceAsyncResult {
+                                    state,
+                                    message: final_msg,
+                                    log_entry: Some((lvl, msg)),
+                                }
+                            }
+                            Err(err) => OsServiceAsyncResult {
+                                state: prev_state,
+                                message: err.clone(),
+                                log_entry: Some((LogLevel::Error, err)),
+                            },
+                        }
+                    }
+                };
+                let _ = tx.send(result);
+                ctx_clone.request_repaint();
+            })
+            .ok();
     }
 
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         if !app.service_status_queried_once {
             app.service_status_queried_once = true;
             if app.screenshot_tour.is_none() {
-                Self::refresh_service_status(app);
+                Self::refresh_service_status_async(app, ui.ctx());
             }
         }
 
@@ -424,6 +519,7 @@ impl ServicePanel {
             ui.set_width(ui.available_width());
 
             let (st_fg, st_bg) = match app.service_cached_state {
+                OsServiceState::Checking => (Color32::WHITE, pal.accent),
                 OsServiceState::Running => (Color32::WHITE, pal.good),
                 OsServiceState::Stopped => (Color32::from_rgb(20, 20, 20), pal.weak),
                 OsServiceState::NotInstalled => (pal.text_secondary, pal.card_alt_bg),
@@ -436,9 +532,17 @@ impl ServicePanel {
                         .size(16.5)
                         .strong(),
                 );
-                draw_pill(ui, app.service_cached_state.badge_text(), st_fg, st_bg);
-                if ui.small_button("Refresh Status").clicked() {
-                    Self::refresh_service_status(app);
+                let badge = if app.service_op_in_flight {
+                    "CHECKING..."
+                } else {
+                    app.service_cached_state.badge_text()
+                };
+                draw_pill(ui, badge, st_fg, st_bg);
+                if ui
+                    .add_enabled(!app.service_op_in_flight, egui::Button::new("Refresh Status").small())
+                    .clicked()
+                {
+                    Self::refresh_service_status_async(app, ui.ctx());
                 }
                 ui.label(
                     RichText::new(&app.service_status_message)
@@ -523,7 +627,11 @@ impl ServicePanel {
 
             ui.add_space(8.0);
             // Primary Service Control Action Buttons (explicit state-driven enablement & symmetric remove)
-            let is_installed = !matches!(app.service_cached_state, OsServiceState::NotInstalled);
+            let busy = app.service_op_in_flight;
+            let is_installed = matches!(
+                app.service_cached_state,
+                OsServiceState::Running | OsServiceState::Stopped
+            );
             let is_running = matches!(app.service_cached_state, OsServiceState::Running);
             ui.horizontal_wrapped(|ui| {
                 let inst_lbl = if is_installed {
@@ -544,21 +652,8 @@ impl ServicePanel {
                 let inst_btn =
                     egui::Button::new(RichText::new(inst_lbl).strong().color(Color32::WHITE))
                         .fill(pal.accent);
-                if ui.add(inst_btn).clicked() {
-                    // Save current settings to the target service config file first!
-                    let spec = Self::build_service_spec(app);
-                    let _ = app.export_config_bundle(&spec.config_path);
-                    match install_os_service(&spec, app.service_allow_uac_elevation) {
-                        Ok(msg) => {
-                            app.push_log(LogLevel::Success, msg.clone());
-                            Self::refresh_service_status(app);
-                            app.service_status_message = msg;
-                        }
-                        Err(err) => {
-                            app.push_log(LogLevel::Error, err.clone());
-                            app.service_status_message = err;
-                        }
-                    }
+                if ui.add_enabled(!busy, inst_btn).clicked() {
+                    Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Install);
                 }
 
                 let start_svc_btn = egui::Button::new(
@@ -566,68 +661,44 @@ impl ServicePanel {
                 )
                 .fill(pal.good);
                 if ui
-                    .add_enabled(is_installed && !is_running, start_svc_btn)
-                    .on_disabled_hover_text(if !is_installed {
+                    .add_enabled(!busy && is_installed && !is_running, start_svc_btn)
+                    .on_disabled_hover_text(if busy {
+                        "OS service operation in progress..."
+                    } else if !is_installed {
                         "Service is not installed yet"
                     } else {
                         "Service is already running"
                     })
                     .clicked()
                 {
-                    // If desktop GUI is currently holding the exact same port, release it cleanly first
-                    if app.web_running_bind().as_deref() == Some(app.service_web_bind_text.trim()) {
-                        app.stop_web_server();
-                    }
-                    let spec = Self::build_service_spec(app);
-                    match control_os_service(&spec, "start", app.service_allow_uac_elevation) {
-                        Ok(msg) => {
-                            app.push_log(LogLevel::Success, msg);
-                            Self::refresh_service_status(app);
-                        }
-                        Err(err) => {
-                            app.push_log(LogLevel::Error, err.clone());
-                            app.service_status_message = err;
-                        }
-                    }
+                    Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Start);
                 }
 
                 if ui
                     .add_enabled(
-                        is_installed,
+                        !busy && is_installed,
                         egui::Button::new(RichText::new("Stop Service").strong()),
                     )
-                    .on_disabled_hover_text("Service is not installed")
+                    .on_disabled_hover_text(if busy {
+                        "OS service operation in progress..."
+                    } else {
+                        "Service is not installed"
+                    })
                     .clicked()
                 {
-                    let spec = Self::build_service_spec(app);
-                    match control_os_service(&spec, "stop", app.service_allow_uac_elevation) {
-                        Ok(msg) => {
-                            app.push_log(LogLevel::Info, msg);
-                            Self::refresh_service_status(app);
-                        }
-                        Err(err) => {
-                            app.push_log(LogLevel::Error, err.clone());
-                            app.service_status_message = err;
-                        }
-                    }
+                    Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Stop);
                 }
 
                 if ui
-                    .add_enabled(is_installed, egui::Button::new("Restart Service"))
-                    .on_disabled_hover_text("Service is not installed")
+                    .add_enabled(!busy && is_installed, egui::Button::new("Restart Service"))
+                    .on_disabled_hover_text(if busy {
+                        "OS service operation in progress..."
+                    } else {
+                        "Service is not installed"
+                    })
                     .clicked()
                 {
-                    let spec = Self::build_service_spec(app);
-                    match control_os_service(&spec, "restart", app.service_allow_uac_elevation) {
-                        Ok(msg) => {
-                            app.push_log(LogLevel::Info, msg);
-                            Self::refresh_service_status(app);
-                        }
-                        Err(err) => {
-                            app.push_log(LogLevel::Error, err.clone());
-                            app.service_status_message = err;
-                        }
-                    }
+                    Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Restart);
                 }
 
                 let uninst_btn = egui::Button::new(
@@ -637,23 +708,16 @@ impl ServicePanel {
                 )
                 .fill(pal.fail);
                 if ui
-                    .add_enabled(is_installed, uninst_btn)
+                    .add_enabled(!busy && is_installed, uninst_btn)
                     .on_hover_text("Stops the background service and completely removes its OS service registration")
-                    .on_disabled_hover_text("No background service is currently installed")
+                    .on_disabled_hover_text(if busy {
+                        "OS service operation in progress..."
+                    } else {
+                        "No background service is currently installed"
+                    })
                     .clicked()
                 {
-                    let spec = Self::build_service_spec(app);
-                    match control_os_service(&spec, "uninstall", app.service_allow_uac_elevation) {
-                        Ok(msg) => {
-                            app.push_log(LogLevel::Info, msg.clone());
-                            ServicePanel::refresh_service_status(app);
-                            app.service_status_message = msg;
-                        }
-                        Err(err) => {
-                            app.push_log(LogLevel::Error, err.clone());
-                            app.service_status_message = err;
-                        }
-                    }
+                    Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Uninstall);
                 }
             });
 

@@ -11376,10 +11376,7 @@ impl Cal72MonitorWorker {
                     effective_cfg.log_dir.display()
                 ),
             );
-            self.emit_status(
-                false,
-                "Resumed active background CAL? 72 monitoring schedule",
-            );
+            self.emit_status(false, "");
         } else {
             self.emit_status(false, "Loaded saved CAL? 72 histories (Idle)");
         }

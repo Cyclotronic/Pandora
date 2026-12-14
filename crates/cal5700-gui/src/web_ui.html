@@ -180,8 +180,23 @@
   th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
   th { color: var(--fg-sec); font-weight: 700; background: var(--card-alt); position: sticky; top: 0; }
   tr:hover td { background: var(--accent-soft); }
+  tr.row-highlight td { background: rgba(56, 189, 248, 0.28) !important; font-weight: 700; }
   .tbl-wrap { overflow-x: auto; max-height: 250px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
   canvas.plot { width: 100%; display: block; border: 1px solid var(--border); border-radius: 6px; background: var(--card-alt); }
+  #plot-ctx-menu {
+    position: fixed; display: none; z-index: 250; min-width: 230px;
+    background: var(--card-bg); border: 1px solid var(--border-strong); border-radius: 7px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); padding: 6px;
+  }
+  #plot-ctx-menu .ctx-hdr {
+    display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700;
+    color: var(--fg); padding: 4px 6px 6px 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px;
+  }
+  #plot-ctx-menu button {
+    display: block; width: 100%; text-align: left; border: none; background: transparent;
+    padding: 6px 8px; border-radius: 5px; font-size: 12.2px; color: var(--fg); cursor: pointer;
+  }
+  #plot-ctx-menu button:hover { background: var(--accent-soft); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 6px; }
   .pill-btn { padding: 4px 10px; font-size: 12.5px; border-radius: 6px; }
   .pill-btn.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -213,7 +228,7 @@
   <button id="btn-wiring-help" onclick="window.open('/help','_blank')">Help &amp; Wiring ↗</button>
   <div class="spacer"></div>
   <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start New Session</button>
-  <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Cycle</button>
+  <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Now</button>
   <button id="btn-pin" onclick="openPinModal()">PIN Status</button>
   <button onclick="toggleTheme()" id="btn-theme">Light</button>
   <button id="btn-emg-stby" class="btn-danger" onclick="emergencyStandby()" title="Always active — immediately places calibrator in STANDBY">EMERGENCY STBY</button>
@@ -902,6 +917,17 @@ function renderStackedMonitor(main, st) {
             <tbody id="tbl-health-summary-body">${rows}</tbody>
           </table>
         </div>
+      </div>
+      <div class="card" id="sample-log-card" style="display:none">
+        <div class="card-title"><span id="sample-log-title">Sample Log</span></div>
+        <div class="tbl-wrap" id="sample-log-wrap">
+          <table id="tbl-sample-log">
+            <thead><tr>
+              <th>#</th><th>UTC Timestamp</th><th>Elapsed</th><th>TEMP?</th><th>CAL? 72</th><th>Δ ppm</th><th>Noise RMS</th>
+            </tr></thead>
+            <tbody id="tbl-sample-log-body"></tbody>
+          </table>
+        </div>
       </div>`;
   }
   requestAnimationFrame(drawStackedPlots);
@@ -1500,6 +1526,7 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
     ctx.restore();
   });
 
+  const hitPts = [];
   seriesList.forEach(s => {
     if (!s.pts.length) return;
     ctx.save();
@@ -1523,8 +1550,16 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
         }
       });
     }
+    if (s.meta && s.meta.length === s.pts.length) {
+      s.pts.forEach((p, k) => {
+        const m = s.meta[k];
+        if (m) hitPts.push({ px: tx(p[0]), py: ty(p[1]), color: s.color, seriesName: s.name || m.seriesName || '', ts: m.ts, day: m.day, slotIdx: m.slotIdx, sampleIdx: m.sampleIdx });
+      });
+    }
     ctx.restore();
   });
+  window._plotHitMaps = window._plotHitMaps || {};
+  window._plotHitMaps[id] = hitPts;
 }
 
 function drawStackedPlots() {
@@ -1534,14 +1569,16 @@ function drawStackedPlots() {
   st.cal72_slots.forEach((sl, i) => {
     if (!S.vis[i] || !sl.samples.length) return;
     const c = slotColor(i);
+    const metaAll = sl.samples.map((p, si) => ({ ts: (p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: p.elapsed_hours / 24, slotIdx: i, sampleIdx: si, seriesName: sl.label }));
     const p1 = sl.samples.map(p => { const d = p.elapsed_hours/24; if (d > maxD) maxD = d; return [d, p.cal72_ppm]; });
-    s1.push({ pts: p1, color: c, width: 2, dots: p1.length <= 60, radius: 2.6 });
+    s1.push({ name: sl.label, pts: p1, meta: metaAll, color: c, width: 2, dots: p1.length <= 60, radius: 2.6 });
     if (S.showTempComp && sl.analysis.temp_compensated_trace.length >= 2) {
       s1.push({ pts: sl.analysis.temp_compensated_trace.map(t => [t[0]/24, t[1]]), color: c, width: 1.7, dash: [6,4] });
     }
-    s2.push({ pts: sl.samples.map(p => [p.elapsed_hours/24, p.temp_c]), color: c, width: 1.8 });
-    const p3 = sl.samples.filter(p => p.rms_noise_ppm != null).map(p => [p.elapsed_hours/24, p.rms_noise_ppm]);
-    if (p3.length) s3.push({ pts: p3, color: c, width: 1.8, dots: true, radius: 2.5 });
+    s2.push({ name: sl.label + ' TEMP?', pts: sl.samples.map(p => [p.elapsed_hours/24, p.temp_c]), meta: metaAll, color: c, width: 1.8 });
+    const p3 = [], m3 = [];
+    sl.samples.forEach((p, si) => { if (p.rms_noise_ppm != null) { p3.push([p.elapsed_hours/24, p.rms_noise_ppm]); m3.push(metaAll[si]); } });
+    if (p3.length) s3.push({ name: sl.label + ' Noise', pts: p3, meta: m3, color: c, width: 1.8, dots: true, radius: 2.5 });
   });
   if (S.showCone && maxD > 0) {
     s1.push({ pts: [[0,0],[maxD, 0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
@@ -1557,6 +1594,14 @@ function drawDeepPlots(idx) {
   if (!d || !d.points.length) return;
   const dr = d.drift;
   const c = slotColor(idx);
+  const sl = (S.state && S.state.cal72_slots && S.state.cal72_slots[idx]) || null;
+  const slName = sl ? sl.label : ('Slot ' + (idx + 1));
+  const deepMeta = d.points.map((p, k) => {
+    const si = p.original_index != null ? p.original_index : k;
+    const rawSample = sl && sl.samples && sl.samples[si];
+    const tsRaw = (p.timestamp_utc || (rawSample && rawSample.timestamp_utc) || '');
+    return { ts: tsRaw.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: p.hours / 24, slotIdx: idx, sampleIdx: si, seriesName: slName };
+  });
   const raw = d.points.map(p => [p.hours/24, p.raw_ppm]);
   const norm = d.points.map(p => [p.hours/24, p.temp_normalized_ppm]);
   const ltz = d.points.map(p => [p.hours/24, p.ltz_shift_ppm || 0]);
@@ -1569,8 +1614,8 @@ function drawDeepPlots(idx) {
     .map(p => [p.hours/24, p.ols_fitted_ppm]);
   const y0 = olsFit.length ? olsFit[0][1] : 0.0;
   const s1 = [
-    { pts: raw, color: '#94a3b8', width: 1.2, dots: raw.length <= 120, openRing: true, ringWidth: 1.4, radius: 3.0 },
-    { pts: norm, color: '#22c55e', width: 2.0, dots: norm.length <= 120, radius: 3.0 },
+    { name: slName + ' Raw', pts: raw, meta: deepMeta, color: '#94a3b8', width: 1.2, dots: raw.length <= 120, openRing: true, ringWidth: 1.4, radius: 3.0 },
+    { name: slName + ' Temp-Norm', pts: norm, meta: deepMeta, color: '#22c55e', width: 2.0, dots: norm.length <= 120, radius: 3.0 },
     ...(olsFit.length >= 2 ? [{ pts: olsFit, color: '#22c55e', width: 1.4, dash: [3,3] }] : []),
     ...(ltz.some(p => Math.abs(p[1]) > 1e-6) ? [{ pts: ltz, color: '#ef4444', width: 1.5, dash: [4,3], dots: ltz.length <= 80, radius: 3.2 }] : []),
     { pts: iso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 2.0, radius: 5.0 }
@@ -1580,7 +1625,7 @@ function drawDeepPlots(idx) {
 
   // [0,1] <Constant> ppms vs TEMP? (°C) Scatter + Linear Fit
   const scPts = d.points.map(p => [p.temp_c, p.time_detrended_ppm]);
-  const scSeries = [{ pts: scPts, color: c, pointsOnly: true, dots: true, radius: 3.4 }];
+  const scSeries = [{ name: slName + ' Tempco', pts: scPts, meta: deepMeta, color: c, pointsOnly: true, dots: true, radius: 3.4 }];
   if (dr.tempco_ppm_per_c != null && d.temp_trends && d.temp_trends.pk_to_pk_c >= 0.15) {
     const t0 = d.temp_trends.min_c, t1 = d.temp_trends.max_c, tref = dr.reference_temp_c;
     const meanY = scPts.reduce((a, p) => a + p[1], 0) / scPts.length;
@@ -1590,16 +1635,15 @@ function drawDeepPlots(idx) {
   }
   drawMultiSeries('cv-deep-tempco', scSeries, 'ppm', [{ y: 0, color: '#64748b' }]);
 
-  const residPts = d.points
-    .filter(p => p.ols_residual_ppm != null)
-    .map(p => [p.hours/24, p.ols_residual_ppm]);
+  const residPts = [], residMeta = [];
+  d.points.forEach((p, k) => { if (p.ols_residual_ppm != null) { residPts.push([p.hours/24, p.ols_residual_ppm]); residMeta.push(deepMeta[k]); } });
   const twoSigma = 2 * (dr.bivariate_residual_rms_ppm || 0);
   const residHLines = [{ y: 0, color: '#64748b', dash: [2, 3] }];
   if (twoSigma > 0) {
     residHLines.push({ y: twoSigma, color: '#f59e0b', dash: [4, 4] });
     residHLines.push({ y: -twoSigma, color: '#f59e0b', dash: [4, 4] });
   }
-  const residSeries = [{ pts: residPts, color: c, width: 1.3, dots: residPts.length <= 120, radius: 2.2 }];
+  const residSeries = [{ name: slName + ' Residual', pts: residPts, meta: residMeta, color: c, width: 1.3, dots: residPts.length <= 120, radius: 2.2 }];
   if (ltz.some(p => Math.abs(p[1]) > 1e-6)) {
     residSeries.push({ pts: ltz, color: '#ef4444', width: 1.5 });
   }
@@ -1608,7 +1652,7 @@ function drawDeepPlots(idx) {
   const tPts = d.points.map(p => [p.hours/24, p.temp_c]);
   const tIso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_c]);
   drawMultiSeries('cv-deep-temp', [
-    { pts: tPts, color: '#a855f7', width: 1.7, dots: tPts.length <= 120, radius: 2.4 },
+    { name: slName + ' TEMP?', pts: tPts, meta: deepMeta, color: '#a855f7', width: 1.7, dots: tPts.length <= 120, radius: 2.4 },
     { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 1.8, radius: 4.2 }
   ], 'C', [
     { y: d.iso_thermal.target_temp_c + d.iso_thermal.tolerance_c, color: '#eab308' },
@@ -1956,6 +2000,79 @@ window.addEventListener('resize', () => {
     }
   }
 });
+
+function showSampleInWebTable(slotIdx, sampleIdx) {
+  if (!S.state || !S.state.cal72_slots || !S.state.cal72_slots[slotIdx]) return;
+  if (S.driftSub !== 'stack') {
+    S.driftSub = 'stack';
+    render();
+  }
+  const sl = S.state.cal72_slots[slotIdx];
+  const card = document.getElementById('sample-log-card');
+  const title = document.getElementById('sample-log-title');
+  const tbody = document.getElementById('tbl-sample-log-body');
+  if (!card || !tbody) return;
+  card.style.display = 'block';
+  if (title) title.textContent = `${sl.label} — Sample Log (${sl.samples.length} rows, newest first)`;
+  const n = sl.samples.length;
+  tbody.innerHTML = sl.samples.slice().reverse().map((p, revIdx) => {
+    const origIdx = n - 1 - revIdx;
+    const hl = origIdx === sampleIdx ? ' class="row-highlight"' : '';
+    const ts = (p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
+    return `<tr${hl} data-sample-idx="${origIdx}">
+      <td class="mono">${origIdx + 1}</td>
+      <td class="mono">${esc(ts)}</td>
+      <td class="mono">${(p.elapsed_hours / 24).toFixed(3)} d</td>
+      <td class="mono">${p.temp_c.toFixed(2)} °C</td>
+      <td class="mono">${p.cal72_value != null ? p.cal72_value.toFixed(8) : '—'}</td>
+      <td class="mono">${fmtSigned(p.cal72_ppm, 4)}</td>
+      <td class="mono">${p.rms_noise_ppm != null ? p.rms_noise_ppm.toFixed(4) : '—'}</td>
+    </tr>`;
+  }).join('');
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const targetRow = tbody.querySelector(`tr[data-sample-idx="${sampleIdx}"]`);
+  if (targetRow) targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+(function initPlotContextMenu() {
+  const menu = document.createElement('div');
+  menu.id = 'plot-ctx-menu';
+  document.body.appendChild(menu);
+  const hideMenu = () => { menu.style.display = 'none'; };
+  document.addEventListener('click', e => { if (!menu.contains(e.target)) hideMenu(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
+  document.addEventListener('contextmenu', e => {
+    const cv = e.target && e.target.closest ? e.target.closest('canvas.plot') : null;
+    if (!cv || !window._plotHitMaps || !window._plotHitMaps[cv.id]) { hideMenu(); return; }
+    const rect = cv.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    let best = null, bestD2 = 24 * 24;
+    for (const pt of window._plotHitMaps[cv.id]) {
+      const dx = pt.px - mx, dy = pt.py - my, d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) { bestD2 = d2; best = pt; }
+    }
+    if (!best) { hideMenu(); return; }
+    e.preventDefault();
+    const tsText = best.ts || `Day ${best.day.toFixed(3)}`;
+    menu.innerHTML = `
+      <div class="ctx-hdr"><span class="dot" style="background:${esc(best.color)}"></span>${esc(best.seriesName)}</div>
+      <button id="ctx-copy-ts" class="mono">Time Stamp: ${esc(tsText)} (Day ${best.day.toFixed(3)})</button>
+      <button id="ctx-show-tbl"><strong>Show in table</strong></button>
+    `;
+    menu.style.left = Math.min(e.clientX + 4, window.innerWidth - 260) + 'px';
+    menu.style.top = Math.min(e.clientY + 4, window.innerHeight - 120) + 'px';
+    menu.style.display = 'block';
+    document.getElementById('ctx-copy-ts').onclick = () => {
+      if (navigator.clipboard) navigator.clipboard.writeText(tsText).catch(() => {});
+      hideMenu();
+    };
+    document.getElementById('ctx-show-tbl').onclick = () => {
+      hideMenu();
+      showSampleInWebTable(best.slotIdx, best.sampleIdx);
+    };
+  });
+})();
 
 pollState();
 setInterval(pollState, 1500);

@@ -4,6 +4,26 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.14] - 2026-12-14
+
+### Added
+- **Graph Point Right-Click Context Menu (`Pandora-3458A` Desktop & Web UI)**:
+  - Stationary right-clicks on plotted datapoints (without interfering with right-drag box zoom) open a context menu displaying **`Time Stamp`** (exact UTC timestamp + elapsed day; clicking copies to clipboard) and **`Show in table`** (jumps to the Raw Log / CSV table, scrolls to the exact sample row, and highlights it).
+- **`6. Session & Data Import` Workflow Step (`Pandora-3458A`)**:
+  - Added a dedicated numbered left-panel step consolidating **Session Data Reload** (reload saved CSV histories), **New Fresh Session** (archive CSVs & reset Day-0), and **Import Data for Analysis** (all supported external log importers and example templates).
+
+### Changed
+- **Upright Horizontal Y-Axis Labels (`Pandora-3458A`)**:
+  - Replaced sideways 90°-CCW vertical Y-axis text with crisp upright horizontal axis labels positioned cleanly above the left Y-axis gutter across Stacked Monitor, Small Multiples, and Unit Deep Analyzer plots.
+- **Streamlined `Pandora-3458A` Top Bar & Left Panel**:
+  - Moved the **Background Daemon** status card to the top of the left rail and removed redundant left-panel banner text and the redundant `"Resumed active background CAL? 72 monitoring schedule"` status line.
+  - Removed the top-bar `Session` and `Import Log` dropdowns (eliminating the duplicate `Stop Monitoring` entry), consolidated diagnostic log saving into the `Options` drawer, and moved the live **`Next cycle: HH:MM:SS`** countdown to the left side of the top bar.
+  - Renamed **`Capture Cycle`** to **`Capture Now`** across the desktop header, embedded Web UI, and empty-plot guidance text.
+
+### Fixed
+- **Non-Blocking OS Service Queries & Controls (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Moved OS service status queries (`sc.exe`, `systemctl`, `launchctl`) and service install/start/stop/restart/uninstall actions onto background worker threads with `CREATE_NO_WINDOW` on Windows, eliminating the first-click stall when opening the `Options` drawer or `Web & OS Service` panel and showing an explicit `CHECKING...` indicator while queries run.
+
 ## [0.6.13] - 2026-12-14
 
 ### Added

@@ -12,7 +12,7 @@ use crate::panels::{
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
-use crate::service_manager::{detect_primary_lan_ipv4, OsServiceState};
+use crate::service_manager::{detect_primary_lan_ipv4, OsServiceAsyncResult, OsServiceState};
 use crate::theme::{apply_theme, draw_pill, DisplayTheme, Palette, ThemeMode};
 use crate::updater::{UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::web_server::{
@@ -97,6 +97,7 @@ pub enum DriftLabSubView {
     TempcoAndTables,
     GpibBusMonitor,
     WebAndService,
+    SessionAndImport,
     UnitAnalyzer(usize),
 }
 
@@ -517,6 +518,8 @@ pub struct Cal5700App {
     pub cal72_show_tempco_scatter: bool,
     pub cal72_noise_submode: usize,
     pub cal72_table_subtab: usize,
+    pub cal72_highlight_row: Option<(usize, usize)>,
+    pub cal72_scroll_to_highlight: bool,
     pub cal72_selected_slot_idx: usize,
     pub cal72_import_slot_idx: usize,
     pub cal72_import_format: ExternalLogFormat,
@@ -583,6 +586,8 @@ pub struct Cal5700App {
     pub service_cached_state: OsServiceState,
     pub service_status_message: String,
     pub service_status_queried_once: bool,
+    pub service_op_in_flight: bool,
+    pub service_op_rx: Option<std::sync::mpsc::Receiver<OsServiceAsyncResult>>,
     pub service_preview_tab: usize,
 
     // Automated Visual QA Tour & Service/Linearity/AC Flatness Workspaces
@@ -1074,6 +1079,8 @@ impl Cal5700App {
             cal72_show_tempco_scatter: false,
             cal72_noise_submode: 0,
             cal72_table_subtab: 0,
+            cal72_highlight_row: None,
+            cal72_scroll_to_highlight: false,
             cal72_selected_slot_idx: 0,
             cal72_import_slot_idx: 0,
             cal72_import_format: ExternalLogFormat::AutoDetect,
@@ -1130,10 +1137,12 @@ impl Cal5700App {
             service_allow_uac_elevation: true,
             service_linux_user_mode: !cfg!(windows),
             service_linux_user_text: cur_user,
-            service_cached_state: OsServiceState::NotInstalled,
+            service_cached_state: OsServiceState::Unknown("Not queried yet".into()),
             service_status_message:
                 "Click 'Refresh Status' or 'Install' to configure background OS service.".into(),
             service_status_queried_once: false,
+            service_op_in_flight: false,
+            service_op_rx: None,
             service_preview_tab: 0,
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
             ac_flatness_ws: AcFlatnessPanel::default(),
@@ -1152,6 +1161,45 @@ impl Cal5700App {
             Arc::clone(&self.update_check_state),
             ctx.clone(),
         );
+    }
+
+    pub fn jump_to_cal72_table_sample(&mut self, slot_idx: usize, sample_idx: usize) {
+        if self.cal72_slots.is_empty() {
+            return;
+        }
+        let clamped_slot = slot_idx.min(self.cal72_slots.len() - 1);
+        let max_sample = self.cal72_slots[clamped_slot]
+            .samples
+            .len()
+            .saturating_sub(1);
+        let clamped_sample = sample_idx.min(max_sample);
+        self.cal72_selected_slot_idx = clamped_slot;
+        self.cal72_table_subtab = 2; // 3. Findings & CSV Log
+        self.drift_subview = DriftLabSubView::TempcoAndTables;
+        self.cal72_highlight_row = Some((clamped_slot, clamped_sample));
+        self.cal72_scroll_to_highlight = true;
+    }
+
+    pub fn poll_service_op_results(&mut self) {
+        let result = match self.service_op_rx.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(res) => Some(Some(res)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+            },
+            None => None,
+        };
+        if let Some(maybe_res) = result {
+            self.service_op_rx = None;
+            self.service_op_in_flight = false;
+            if let Some(res) = maybe_res {
+                self.service_cached_state = res.state;
+                self.service_status_message = res.message;
+                if let Some((lvl, msg)) = res.log_entry {
+                    self.push_log(lvl, msg);
+                }
+            }
+        }
     }
 
     pub fn execute_start_fresh_session(&mut self, start_immediately: bool) {
@@ -4361,31 +4409,63 @@ impl Cal5700App {
 
     fn show_drift_lab_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("3458A DRIFT & U180 LAB")
-                    .size(11.5)
-                    .strong()
-                    .color(pal.text_muted),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button(RichText::new("◀ Hide").strong())
-                    .on_hover_text(
-                        "Collapse left navigation panel to maximize chart width (Ctrl+B)",
+        // Background Daemon card at the top of the left panel (#594, #595)
+        Frame::NONE
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(
+                1.0_f32,
+                if self.cal72_active {
+                    pal.good
+                } else {
+                    pal.border
+                },
+            ))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if self.cal72_active {
+                            "BACKGROUND DAEMON: ACTIVE"
+                        } else {
+                            "BACKGROUND DAEMON: IDLE"
+                        })
+                        .size(11.0)
+                        .strong()
+                        .color(if self.cal72_active {
+                            pal.good
+                        } else {
+                            pal.text_muted
+                        }),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(RichText::new("◀ Hide").strong())
+                            .on_hover_text(
+                                "Collapse left navigation panel to maximize chart width (Ctrl+B)",
+                            )
+                            .clicked()
+                        {
+                            self.left_panel_collapsed = true;
+                            self.persist_local_state();
+                        }
+                    });
+                });
+                let status_txt = self.cal72_status_text.trim();
+                if !status_txt.is_empty()
+                    && !status_txt.eq_ignore_ascii_case(
+                        "Resumed active background CAL? 72 monitoring schedule",
                     )
-                    .clicked()
                 {
-                    self.left_panel_collapsed = true;
-                    self.persist_local_state();
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(status_txt)
+                            .size(11.4)
+                            .color(pal.text_secondary),
+                    );
                 }
             });
-        });
-        ui.label(
-            RichText::new("Multi-Meter CAL? 72 & Stability")
-                .size(12.0)
-                .color(pal.text_secondary),
-        );
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -4460,6 +4540,17 @@ impl Cal5700App {
             self.drift_subview = DriftLabSubView::WebAndService;
         }
 
+        if Self::draw_rail_item(
+            ui,
+            pal,
+            self.drift_subview == DriftLabSubView::SessionAndImport,
+            "6. Session & Data Import",
+            None,
+            None,
+        ) {
+            self.drift_subview = DriftLabSubView::SessionAndImport;
+        }
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -4492,53 +4583,6 @@ impl Cal5700App {
         if let Some(idx) = open_unit {
             self.open_deep_analyzer(idx);
         }
-
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.add_space(8.0);
-            Frame::NONE
-                .fill(pal.card_bg)
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(&self.cal72_status_text)
-                            .size(11.8)
-                            .color(pal.text_secondary),
-                    );
-                    if self.cal72_active {
-                        if let Some(next_due) = self.cal72_next_due_utc {
-                            let rem = (next_due - Utc::now()).num_seconds().max(0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "Next cycle: {:02}h {:02}m {:02}s",
-                                    rem / 3600,
-                                    (rem % 3600) / 60,
-                                    rem % 60
-                                ))
-                                .monospace()
-                                .size(11.5)
-                                .color(pal.accent_fg()),
-                            );
-                        }
-                    }
-                    ui.label(
-                        RichText::new(if self.cal72_active {
-                            "BACKGROUND DAEMON: ACTIVE"
-                        } else {
-                            "BACKGROUND DAEMON: IDLE"
-                        })
-                        .size(11.0)
-                        .strong()
-                        .color(if self.cal72_active {
-                            pal.good
-                        } else {
-                            pal.text_muted
-                        }),
-                    );
-                });
-        });
     }
 
     pub fn update_ui(&mut self, ctx: &egui::Context) {
@@ -4569,6 +4613,8 @@ impl Cal5700App {
             apply_theme(ctx, self.theme_mode, self.ui_zoom);
             self.style_dirty = false;
         }
+
+        self.poll_service_op_results();
 
         let mut received_any = false;
         while let Ok(ev) = self.channels.event_rx.try_recv() {

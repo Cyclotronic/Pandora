@@ -733,6 +733,24 @@ pub fn remaining_viewport_height(ui: &egui::Ui) -> f32 {
     }
 }
 
+/// Renders an upright horizontal Y-axis unit/quantity label positioned cleanly above the left
+/// Y-axis tick gutter instead of `egui_plot`'s 90°-CCW sideways vertical text (#592).
+pub fn draw_upright_y_axis_label(ui: &mut egui::Ui, pal: &Palette, label: impl AsRef<str>) {
+    let text = label.as_ref().trim();
+    if text.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(format!("↑ {text}"))
+                .size(11.0)
+                .strong()
+                .color(pal.text_secondary),
+        );
+    });
+}
+
 /// Scopes subtle ~10%-luminosity plot grid lines (`pal.plot_grid`) and clean plot background (`pal.plot_bg`)
 /// around `Plot::show` while keeping `fg_stroke` untouched so axis labels remain crisp.
 pub fn with_subtle_plot_grid<R>(
@@ -1156,6 +1174,170 @@ pub struct SnappedDatapoint {
     pub x: f64,
     pub y: f64,
     pub color: Color32,
+    pub dist_px: f32,
+}
+
+/// Resolved metadata for a stationary right-click on a plotted datapoint (#591).
+#[derive(Debug, Clone)]
+pub struct GraphPointContextTarget {
+    pub series_name: String,
+    pub color: Color32,
+    pub timestamp_utc: String,
+    pub elapsed_label: String,
+    pub slot_idx: usize,
+    pub sample_idx: usize,
+}
+
+/// Action chosen from the graph-point right-click context menu (#591).
+#[derive(Debug, Clone)]
+pub enum GraphPointContextAction {
+    CopyTimestamp(String),
+    ShowInTable { slot_idx: usize, sample_idx: usize },
+}
+
+#[derive(Debug, Clone)]
+struct OpenGraphPointMenu {
+    plot_id: egui::Id,
+    pos: egui::Pos2,
+    target: GraphPointContextTarget,
+}
+
+/// Handles a stationary right-click on a snapped plot datapoint without interfering with
+/// `egui_plot`'s right-click-drag box zoom (#591).
+pub fn handle_graph_point_context_menu(
+    response: &egui::Response,
+    pal: &Palette,
+    snapped: Option<&SnappedDatapoint>,
+    resolve_target: impl FnOnce(&SnappedDatapoint) -> Option<GraphPointContextTarget>,
+) -> Option<GraphPointContextAction> {
+    const SNAP_THRESHOLD_PX: f32 = 24.0;
+    const STATIONARY_DRAG_LIMIT_PX: f32 = 5.0;
+    let menu_state_id = egui::Id::new("pandora_graph_point_ctx_menu_state");
+    let ctx = response.ctx.clone();
+
+    if response.secondary_clicked() {
+        let is_stationary = ctx.input(|i| {
+            i.pointer
+                .press_origin()
+                .zip(i.pointer.interact_pos())
+                .map_or(true, |(a, b)| a.distance(b) <= STATIONARY_DRAG_LIMIT_PX)
+        });
+        if is_stationary {
+            if let Some(snap) = snapped.filter(|s| s.dist_px <= SNAP_THRESHOLD_PX) {
+                if let Some(target) = resolve_target(snap) {
+                    let pos = ctx
+                        .input(|i| i.pointer.interact_pos())
+                        .unwrap_or(response.rect.center());
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            menu_state_id,
+                            OpenGraphPointMenu {
+                                plot_id: response.id,
+                                pos,
+                                target,
+                            },
+                        );
+                    });
+                } else {
+                    ctx.data_mut(|d| d.remove::<OpenGraphPointMenu>(menu_state_id));
+                }
+            } else {
+                ctx.data_mut(|d| d.remove::<OpenGraphPointMenu>(menu_state_id));
+            }
+        }
+    }
+
+    let menu: OpenGraphPointMenu = ctx.data(|d| d.get_temp(menu_state_id))?;
+    if menu.plot_id != response.id {
+        return None;
+    }
+
+    let mut action: Option<GraphPointContextAction> = None;
+    let mut close_menu = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+    let area_resp = egui::Area::new(egui::Id::new(("pandora_graph_point_ctx_area", response.id)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(menu.pos + egui::vec2(4.0, 4.0))
+        .constrain(true)
+        .show(&ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(1.0_f32, pal.border_strong))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width(235.0);
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, menu.target.color);
+                        ui.label(
+                            egui::RichText::new(&menu.target.series_name)
+                                .size(12.0)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                    });
+                    ui.separator();
+
+                    let ts_btn_lbl = format!(
+                        "Time Stamp: {} ({})",
+                        menu.target.timestamp_utc, menu.target.elapsed_label
+                    );
+                    if ui
+                        .button(
+                            egui::RichText::new(&ts_btn_lbl)
+                                .monospace()
+                                .size(11.6)
+                                .color(pal.text_primary),
+                        )
+                        .on_hover_text("Click to copy exact UTC timestamp to clipboard")
+                        .clicked()
+                    {
+                        ctx.copy_text(menu.target.timestamp_utc.clone());
+                        action = Some(GraphPointContextAction::CopyTimestamp(
+                            menu.target.timestamp_utc.clone(),
+                        ));
+                        close_menu = true;
+                    }
+
+                    if ui
+                        .button(
+                            egui::RichText::new("Show in table")
+                                .size(12.2)
+                                .strong()
+                                .color(pal.accent_fg()),
+                        )
+                        .on_hover_text(
+                            "Switch to Raw Log / CSV table, scroll to this exact sample, and highlight it",
+                        )
+                        .clicked()
+                    {
+                        action = Some(GraphPointContextAction::ShowInTable {
+                            slot_idx: menu.target.slot_idx,
+                            sample_idx: menu.target.sample_idx,
+                        });
+                        close_menu = true;
+                    }
+                });
+        });
+
+    if !close_menu {
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area_resp.response.rect.contains(p))
+        });
+        if clicked_outside && !response.secondary_clicked() {
+            close_menu = true;
+        }
+    }
+
+    if close_menu {
+        ctx.data_mut(|d| d.remove::<OpenGraphPointMenu>(menu_state_id));
+    }
+    action
 }
 
 /// Finds the nearest actual datapoint `(x_i, y_i)` in normalized screen-pixel coordinates when
@@ -1200,7 +1382,7 @@ pub fn snap_plot_cursor(
         }
     }
 
-    let (_, name, [nx, ny], col) = best?;
+    let (best_d2, name, [nx, ny], col) = best?;
     plot_ui.points(
         egui_plot::Points::new(vec![[nx, ny]])
             .radius(6.5_f32)
@@ -1221,6 +1403,7 @@ pub fn snap_plot_cursor(
         x: nx,
         y: ny,
         color: col,
+        dist_px: best_d2.sqrt() as f32,
     })
 }
 

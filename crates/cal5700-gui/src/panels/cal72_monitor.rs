@@ -9,9 +9,10 @@ use crate::panels::cal72_analyzer_ui::Cal72AnalyzerPanel;
 use crate::theme::{
     apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
     begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
-    interactive_plot, mark_scroll_content_origin, remaining_viewport_height,
-    show_snapped_hover_tooltip, snap_plot_cursor, with_subtle_plot_grid, LegendGlyph, Palette,
-    SnapSeries,
+    draw_upright_y_axis_label, handle_graph_point_context_menu, interactive_plot,
+    mark_scroll_content_origin, remaining_viewport_height, show_snapped_hover_tooltip,
+    snap_plot_cursor, with_subtle_plot_grid, GraphPointContextAction, GraphPointContextTarget,
+    LegendGlyph, Palette, SnapSeries, SnappedDatapoint,
 };
 use cal5700_core::{
     analyze_slot_with_limit, available_constants_in_samples, canonical_constant_key_for_index,
@@ -26,6 +27,87 @@ use egui_plot::{GridMark, HLine, Line, LineStyle, MarkerShape, PlotPoints, Point
 use std::ops::RangeInclusive;
 
 pub struct Cal72MonitorPanel;
+
+/// Resolves a snapped 3458A plot point to its exact `(slot_idx, sample_idx)` and UTC timestamp (#591).
+pub(crate) fn resolve_cal72_context_target(
+    slots: &[Cal72SlotUiState],
+    snap: &SnappedDatapoint,
+    x_is_days: bool,
+    x_is_temp: bool,
+    fixed_slot: Option<usize>,
+) -> Option<GraphPointContextTarget> {
+    let slot_idx = if let Some(idx) = fixed_slot {
+        (idx < slots.len() && !slots[idx].samples.is_empty()).then_some(idx)?
+    } else {
+        slots
+            .iter()
+            .enumerate()
+            .find(|(_, s)| !s.samples.is_empty() && snap.series_name.starts_with(&s.label))
+            .or_else(|| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| !s.samples.is_empty() && snap.series_name.contains(&s.label))
+            })
+            .or_else(|| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.visible_on_plot && !s.samples.is_empty())
+            })
+            .map(|(i, _)| i)?
+    };
+
+    let slot = &slots[slot_idx];
+    let target_hours = if x_is_days { snap.x * 24.0 } else { snap.x };
+    let (sample_idx, sample) = slot.samples.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let da = if x_is_temp {
+            (a.temp_c - snap.x).abs()
+        } else {
+            (a.elapsed_hours - target_hours).abs()
+        };
+        let db = if x_is_temp {
+            (b.temp_c - snap.x).abs()
+        } else {
+            (b.elapsed_hours - target_hours).abs()
+        };
+        da.total_cmp(&db)
+    })?;
+
+    Some(GraphPointContextTarget {
+        series_name: snap.series_name.clone(),
+        color: snap.color,
+        timestamp_utc: sample
+            .timestamp_utc
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string(),
+        elapsed_label: format!("Day {:.3}", sample.elapsed_hours / 24.0),
+        slot_idx,
+        sample_idx,
+    })
+}
+
+/// Applies the user's chosen right-click graph point context menu action (#591).
+pub(crate) fn apply_graph_point_action(
+    app: &mut Cal5700App,
+    action: Option<GraphPointContextAction>,
+) {
+    match action {
+        Some(GraphPointContextAction::CopyTimestamp(ts)) => {
+            app.push_log(
+                cal5700_core::LogLevel::Info,
+                format!("Copied sample timestamp to clipboard: {ts}"),
+            );
+        }
+        Some(GraphPointContextAction::ShowInTable {
+            slot_idx,
+            sample_idx,
+        }) => {
+            app.jump_to_cal72_table_sample(slot_idx, sample_idx);
+        }
+        None => {}
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cal72YModeUiState {
@@ -217,6 +299,9 @@ impl Cal72MonitorPanel {
                     DriftLabSubView::TempcoAndTables => {
                         Self::show_tables_and_projections_card(app, ui, pal);
                     }
+                    DriftLabSubView::SessionAndImport => {
+                        Self::show_session_and_import_workspace(app, ui, pal);
+                    }
                     DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
                     DriftLabSubView::UnitAnalyzer(idx) => {
                         Cal72AnalyzerPanel::show(app, ui, pal, idx);
@@ -226,6 +311,162 @@ impl Cal72MonitorPanel {
         }
 
         Cal72AnalyzerPanel::show_file_browser_modal(app, ui.ctx(), pal);
+    }
+
+    fn show_session_and_import_workspace(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let total_pts: usize = app.cal72_slots.iter().map(|s| s.samples.len()).sum();
+        let resolved_dir = cal5700_transport::resolve_app_path(std::path::Path::new(
+            app.cal72_log_dir_text.trim(),
+        ));
+
+        ui.heading("6. Session & Data Import");
+        ui.label(
+            RichText::new(
+                "Reload saved 3458A stability CSV histories, archive and start a fresh Day-0 session, or import external DMM logs for analysis.",
+            )
+            .color(pal.text_secondary),
+        );
+        ui.add_space(10.0);
+
+        // Card 1: Session Data Reload & New Fresh Session
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Session Data Reload & Fresh Session")
+                        .size(15.5)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                draw_pill(
+                    ui,
+                    &format!("{total_pts} loaded samples"),
+                    pal.text_primary,
+                    pal.card_alt_bg,
+                );
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("Active log directory: {}", resolved_dir.display()))
+                    .monospace()
+                    .size(11.8)
+                    .color(pal.text_muted),
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                let reload_btn = egui::Button::new(
+                    RichText::new("Session Data Reload (Reload Saved CSVs from Disk)")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent);
+                if ui
+                    .add(reload_btn)
+                    .on_hover_text("Reload all saved per-slot session CSV files from the active log directory without resetting Day-0")
+                    .clicked()
+                {
+                    let _ = app
+                        .channels
+                        .cmd_tx
+                        .send(EngineCommand::LoadOrResumeCal72Session {
+                            log_dir: resolved_dir.clone(),
+                            allow_auto_resume: false,
+                        });
+                }
+
+                let fresh_btn = egui::Button::new(
+                    RichText::new("New Fresh Session (Archive CSVs & Reset Day-0)...")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.fail);
+                if ui
+                    .add(fresh_btn)
+                    .on_hover_text("Archive current session CSVs into a timestamped backup folder and reset Day-0 baselines")
+                    .clicked()
+                {
+                    app.fresh_session_modal_open = true;
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+
+        // Card 2: Import Data for Analysis (all supported log importers + example templates)
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Import Data for Analysis")
+                    .size(15.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.label(
+                RichText::new(
+                    "Import external 3458A CAL? 72 / stability logs or DSV datasets into any meter slot for drift, tempco, and Allan deviation analysis.",
+                )
+                .size(12.0)
+                .color(pal.text_secondary),
+            );
+            ui.add_space(8.0);
+
+            ui.label(
+                RichText::new("Supported Log Importers:")
+                    .size(12.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for fmt in [
+                    ExternalLogFormat::AutoDetect,
+                    ExternalLogFormat::IanJohnstonWinGpib,
+                    ExternalLogFormat::Tin3458aDiag,
+                    ExternalLogFormat::XdevsX18Dsv,
+                    ExternalLogFormat::XdevsLegacyKeyValDsv,
+                    ExternalLogFormat::TestController,
+                    ExternalLogFormat::GenericDelimited,
+                ] {
+                    if ui.button(fmt.menu_label()).clicked() {
+                        app.open_import_modal_for_format(fmt);
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ui.label(
+                RichText::new("Save Example Import Template:")
+                    .size(12.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.label(
+                RichText::new(
+                    "Generate a ready-to-edit example file showing expected columns and formatting for any supported external format.",
+                )
+                .size(11.8)
+                .color(pal.text_muted),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for fmt in [
+                    ExternalLogFormat::GenericDelimited,
+                    ExternalLogFormat::IanJohnstonWinGpib,
+                    ExternalLogFormat::Tin3458aDiag,
+                    ExternalLogFormat::XdevsX18Dsv,
+                    ExternalLogFormat::XdevsLegacyKeyValDsv,
+                    ExternalLogFormat::TestController,
+                ] {
+                    if ui.button(fmt.menu_label()).clicked() {
+                        app.save_import_format_template(fmt);
+                    }
+                }
+            });
+        });
     }
 
     fn draw_help_badge(ui: &mut egui::Ui, pal: &Palette, tooltip: &str) {
@@ -1730,13 +1971,13 @@ impl Cal72MonitorPanel {
             } else {
                 "Δ ppm".to_string()
             };
+            draw_upright_y_axis_label(ui, pal, &y1_label);
             let drift_resp = with_subtle_plot_grid(ui, pal, |ui| {
                 let mut plt = interactive_plot("cal72_stack_drift", nonce)
                     .height(h_drift)
                     .grid_spacing(18.0..=42.0)
                     .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
-                    .link_axis(time_link, [true, false])
-                    .y_axis_label(y1_label);
+                    .link_axis(time_link, [true, false]);
                 if y_mode.absolute_mode {
                     plt = plt.y_axis_formatter(format_abs_y_tick);
                 }
@@ -1865,7 +2106,7 @@ impl Cal72MonitorPanel {
                 } else {
                     (
                         "Graphs will populate here once data has been captured",
-                        "Click Start Session, Capture Cycle, or Import Log v to begin plotting",
+                        "Click Start Session, Capture Now, or Session & Data Import to begin plotting",
                     )
                 };
                 Self::draw_empty_plot_waiting_overlay(
@@ -1877,6 +2118,21 @@ impl Cal72MonitorPanel {
                     sub,
                 );
             }
+            let drift_ctx_action = handle_graph_point_context_menu(
+                &drift_resp.response,
+                pal,
+                drift_resp.inner.as_ref(),
+                |snap| {
+                    resolve_cal72_context_target(
+                        &app.cal72_slots,
+                        snap,
+                        app.cal72_plot_x_days,
+                        false,
+                        None,
+                    )
+                },
+            );
+            apply_graph_point_action(app, drift_ctx_action);
             show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
                 if y_mode.absolute_mode {
                     let delta_ppm = if ref_c0.abs() > 1e-15 {
@@ -1926,13 +2182,13 @@ impl Cal72MonitorPanel {
                 ));
             }
 
+            draw_upright_y_axis_label(ui, pal, "°C");
             let temp_resp = with_subtle_plot_grid(ui, pal, |ui| {
                 let mut plt = interactive_plot("cal72_stack_temp", nonce)
                     .height(h_temp)
                     .grid_spacing(18.0..=40.0)
                     .y_axis_min_width(54.0)
-                    .link_axis(time_link, [true, false])
-                    .y_axis_label("°C");
+                    .link_axis(time_link, [true, false]);
                 if !any_noise_data && !any_thp_data {
                     plt = plt.x_axis_label(x_label);
                 }
@@ -2011,6 +2267,21 @@ impl Cal72MonitorPanel {
                 };
                 Self::draw_empty_plot_waiting_overlay(ui, temp_plot_rect, 54.0, pal, head, sub);
             }
+            let temp_ctx_action = handle_graph_point_context_menu(
+                &temp_resp.response,
+                pal,
+                temp_resp.inner.as_ref(),
+                |snap| {
+                    resolve_cal72_context_target(
+                        &app.cal72_slots,
+                        snap,
+                        app.cal72_plot_x_days,
+                        false,
+                        None,
+                    )
+                },
+            );
+            apply_graph_point_action(app, temp_ctx_action);
             show_snapped_hover_tooltip(temp_resp.response, pal, temp_resp.inner, |x, y| {
                 format!("Elapsed = {x:.3} {x_unit_lbl}\nTEMP? = {y:.2} °C")
             });
@@ -2086,13 +2357,13 @@ impl Cal72MonitorPanel {
                 let thp_pad = ((max_thp - min_thp) * 0.18).max(0.2);
                 let h_thp = (h_temp * 0.85).max(125.0);
 
+                draw_upright_y_axis_label(ui, pal, thp_y_lbl);
                 let thp_resp = with_subtle_plot_grid(ui, pal, |ui| {
                     let mut plt = interactive_plot("cal72_stack_thp", nonce)
                         .height(h_thp)
                         .grid_spacing(18.0..=40.0)
                         .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
-                        .link_axis(time_link, [true, false])
-                        .y_axis_label(thp_y_lbl);
+                        .link_axis(time_link, [true, false]);
                     if !any_noise_data {
                         plt = plt.x_axis_label(x_label);
                     }
@@ -2133,6 +2404,21 @@ impl Cal72MonitorPanel {
                         snap_plot_cursor(plot_ui, pal, &snap_refs)
                     })
                 });
+                let thp_ctx_action = handle_graph_point_context_menu(
+                    &thp_resp.response,
+                    pal,
+                    thp_resp.inner.as_ref(),
+                    |snap| {
+                        resolve_cal72_context_target(
+                            &app.cal72_slots,
+                            snap,
+                            app.cal72_plot_x_days,
+                            false,
+                            None,
+                        )
+                    },
+                );
+                apply_graph_point_action(app, thp_ctx_action);
                 show_snapped_hover_tooltip(thp_resp.response, pal, thp_resp.inner, |x, y| {
                     format!("Elapsed = {x:.3} {x_unit_lbl}\nLab {thp_y_lbl} = {y:.2} {thp_y_lbl}")
                 });
@@ -2200,6 +2486,7 @@ impl Cal72MonitorPanel {
                 }
                 let n_pad = ((max_n_y - min_n_y) * 0.16).max(0.005);
 
+                draw_upright_y_axis_label(ui, pal, y3_lbl);
                 let noise_resp = with_subtle_plot_grid(ui, pal, |ui| {
                     interactive_plot("cal72_stack_noise", nonce)
                         .height(h_noise)
@@ -2207,7 +2494,6 @@ impl Cal72MonitorPanel {
                         .y_axis_min_width(54.0)
                         .link_axis(time_link, [true, false])
                         .x_axis_label(x_label)
-                        .y_axis_label(y3_lbl)
                         .show(ui, |plot_ui| {
                             apply_time_plot_zoom_and_bounds(
                                 plot_ui,
@@ -2266,6 +2552,21 @@ impl Cal72MonitorPanel {
                             snap_plot_cursor(plot_ui, pal, &snap_refs)
                         })
                 });
+                let noise_ctx_action = handle_graph_point_context_menu(
+                    &noise_resp.response,
+                    pal,
+                    noise_resp.inner.as_ref(),
+                    |snap| {
+                        resolve_cal72_context_target(
+                            &app.cal72_slots,
+                            snap,
+                            app.cal72_plot_x_days,
+                            false,
+                            None,
+                        )
+                    },
+                );
+                apply_graph_point_action(app, noise_ctx_action);
                 show_snapped_hover_tooltip(noise_resp.response, pal, noise_resp.inner, |x, y| {
                     format!("Elapsed = {x:.3} {x_unit_lbl}\n{y3_lbl} = {y:.4}")
                 });
@@ -2326,11 +2627,11 @@ impl Cal72MonitorPanel {
                 }
                 let sc_pad_y = ((sc_max_y - sc_min_y) * 0.15).max(0.06);
 
+                draw_upright_y_axis_label(ui, pal, "Time-Detrended Δ ppm");
                 let sc_resp = with_subtle_plot_grid(ui, pal, |ui| {
                     interactive_plot("cal72_stack_tempco_scatter", nonce)
                         .height(h_scatter)
                         .x_axis_label("Internal Temperature TEMP? (°C)")
-                        .y_axis_label("Time-Detrended Δ ppm")
                         .show(ui, |plot_ui| {
                             apply_plot_zoom_and_preset_bounds(
                                 plot_ui,
@@ -2369,6 +2670,21 @@ impl Cal72MonitorPanel {
                             snap_plot_cursor(plot_ui, pal, &snap_refs)
                         })
                 });
+                let sc_ctx_action = handle_graph_point_context_menu(
+                    &sc_resp.response,
+                    pal,
+                    sc_resp.inner.as_ref(),
+                    |snap| {
+                        resolve_cal72_context_target(
+                            &app.cal72_slots,
+                            snap,
+                            app.cal72_plot_x_days,
+                            true,
+                            None,
+                        )
+                    },
+                );
+                apply_graph_point_action(app, sc_ctx_action);
                 show_snapped_hover_tooltip(sc_resp.response, pal, sc_resp.inner, |x, y| {
                     format!("TEMP? = {x:.2} °C\nDetrended Δ = {y:+.4} ppm")
                 });
@@ -2752,6 +3068,7 @@ impl Cal72MonitorPanel {
             .cal72_custom_x_enabled
             .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
         let mut open_idx: Option<usize> = None;
+        let mut pending_card_ctx_action: Option<GraphPointContextAction> = None;
 
         let n_vis = app
             .cal72_slots
@@ -2932,14 +3249,14 @@ impl Cal72MonitorPanel {
                         "Δ ppm".to_string()
                     };
 
+                    draw_upright_y_axis_label(ui, pal, &card_y_lbl);
                     let card_resp = with_subtle_plot_grid(ui, pal, |ui| {
                         let mut plt = interactive_plot(pid, nonce)
                             .height(per_card_plot_h)
                             .grid_spacing(18.0..=38.0)
                             .y_axis_min_width(if y_mode.absolute_mode { 74.0 } else { 52.0 })
                             .link_axis(time_link, [true, false])
-                            .x_axis_label(x_lbl)
-                            .y_axis_label(card_y_lbl);
+                            .x_axis_label(x_lbl);
                         if y_mode.absolute_mode {
                             plt = plt.y_axis_formatter(format_abs_y_tick);
                         }
@@ -3040,8 +3357,25 @@ impl Cal72MonitorPanel {
                             if y_mode.absolute_mode { 74.0 } else { 52.0 },
                             pal,
                             "Graphs will populate here once data has been captured",
-                            "Start Session, Capture Cycle, or Import Log v to record readings",
+                            "Start Session, Capture Now, or Session & Data Import to record readings",
                         );
+                    }
+                    let card_ctx_action = handle_graph_point_context_menu(
+                        &card_resp.response,
+                        pal,
+                        card_resp.inner.as_ref(),
+                        |snap| {
+                            resolve_cal72_context_target(
+                                &app.cal72_slots,
+                                snap,
+                                app.cal72_plot_x_days,
+                                false,
+                                Some(i),
+                            )
+                        },
+                    );
+                    if card_ctx_action.is_some() {
+                        pending_card_ctx_action = card_ctx_action;
                     }
                     show_snapped_hover_tooltip(card_resp.response, pal, card_resp.inner, |x, y| {
                         if y_mode.absolute_mode {
@@ -3065,6 +3399,7 @@ impl Cal72MonitorPanel {
         if let Some(di) = open_idx {
             app.open_deep_analyzer(di);
         }
+        apply_graph_point_action(app, pending_card_ctx_action);
     }
 
     fn show_tables_and_projections_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -3590,11 +3925,21 @@ impl Cal72MonitorPanel {
         ui.add_space(6.0);
 
         let n = slot.samples.len();
-        TableBuilder::new(ui)
+        let selected_slot_idx = app.cal72_selected_slot_idx;
+        let highlight_sample_idx = app
+            .cal72_highlight_row
+            .and_then(|(sl, si)| (sl == selected_slot_idx && si < n).then_some(si));
+        let scroll_to_tbl_row = if app.cal72_scroll_to_highlight {
+            highlight_sample_idx.map(|si| n.saturating_sub(1).saturating_sub(si))
+        } else {
+            None
+        };
+
+        let mut tb = TableBuilder::new(ui)
             .id_salt("cal72_raw_csv_tbl")
             .striped(true)
             .resizable(true)
-            .max_scroll_height(220.0)
+            .max_scroll_height(320.0)
             .column(Column::initial(155.0))
             .column(Column::initial(68.0))
             .column(Column::initial(84.0))
@@ -3606,101 +3951,111 @@ impl Cal72MonitorPanel {
             .column(Column::initial(98.0))
             .column(Column::initial(82.0))
             .column(Column::initial(88.0))
-            .column(Column::remainder())
-            .header(24.0, |mut h| {
-                for col in [
-                    "UTC Timestamp",
-                    "Hours",
-                    "Event",
-                    "TEMP?",
-                    "Lab THP",
-                    "CAL? 72",
-                    "Δ (ppm)",
-                    "CAL? 1,1 (40kΩ)",
-                    "CAL? 2,1 (7V)",
-                    "Noise RMS",
-                    "NPLC 1-100",
-                    "Errors",
-                ] {
-                    h.col(|ui| {
-                        ui.label(
-                            RichText::new(col)
-                                .size(12.0)
-                                .strong()
-                                .color(pal.text_secondary),
-                        );
-                    });
+            .column(Column::remainder());
+        if let Some(target_row) = scroll_to_tbl_row {
+            tb = tb.scroll_to_row(target_row, Some(egui::Align::Center));
+        }
+        tb.header(24.0, |mut h| {
+            for col in [
+                "UTC Timestamp",
+                "Hours",
+                "Event",
+                "TEMP?",
+                "Lab THP",
+                "CAL? 72",
+                "Δ (ppm)",
+                "CAL? 1,1 (40kΩ)",
+                "CAL? 2,1 (7V)",
+                "Noise RMS",
+                "NPLC 1-100",
+                "Errors",
+            ] {
+                h.col(|ui| {
+                    ui.label(
+                        RichText::new(col)
+                            .size(12.0)
+                            .strong()
+                            .color(pal.text_secondary),
+                    );
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(22.0, n, |mut row| {
+                let sample_idx = n - 1 - row.index();
+                if highlight_sample_idx == Some(sample_idx) {
+                    row.set_selected(true);
                 }
-            })
-            .body(|body| {
-                body.rows(22.0, n, |mut row| {
-                    let s = &slot.samples[n - 1 - row.index()];
-                    row.col(|ui| {
-                        ui.monospace(s.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string());
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format!("{:.2}", s.elapsed_hours));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(&s.event_kind);
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format!("{:.2} °C", s.temp_c));
-                    });
-                    row.col(|ui| {
-                        let thp_txt = match (s.env_temp_c, s.env_rh_pct, s.env_pressure_hpa) {
-                            (Some(t), Some(rh), Some(p)) => {
-                                format!("{t:.2}°C {rh:.1}% {p:.1}hPa")
-                            }
-                            (Some(t), Some(rh), None) => format!("{t:.2}°C {rh:.1}%"),
-                            (Some(t), None, _) => format!("{t:.2}°C"),
-                            _ => "—".to_string(),
-                        };
-                        ui.monospace(thp_txt);
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format!("{:.8}", s.cal72));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format!("{:+.3}", s.cal72_ppm));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(
-                            s.cal_40k_ohm
-                                .map(|v| format!("{v:.4}"))
-                                .unwrap_or_else(|| "—".into()),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.monospace(
-                            s.cal_7v_ref
-                                .map(|v| format!("{v:.6}"))
-                                .unwrap_or_else(|| "—".into()),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.monospace(
-                            s.rms_noise_ppm
-                                .map(|v| format!("{v:.3}"))
-                                .unwrap_or_else(|| "—".into()),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.monospace(
-                            s.nplc1_vs_100_ppm
-                                .map(|v| format!("{v:+.3}"))
-                                .unwrap_or_else(|| "—".into()),
-                        );
-                    });
-                    row.col(|ui| {
-                        if s.err_codes.is_empty() {
-                            ui.monospace("OK");
-                        } else {
-                            ui.label(RichText::new(&s.err_codes).monospace().color(pal.bad));
+                let s = &slot.samples[sample_idx];
+                row.col(|ui| {
+                    ui.monospace(s.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string());
+                });
+                row.col(|ui| {
+                    ui.monospace(format!("{:.2}", s.elapsed_hours));
+                });
+                row.col(|ui| {
+                    ui.monospace(&s.event_kind);
+                });
+                row.col(|ui| {
+                    ui.monospace(format!("{:.2} °C", s.temp_c));
+                });
+                row.col(|ui| {
+                    let thp_txt = match (s.env_temp_c, s.env_rh_pct, s.env_pressure_hpa) {
+                        (Some(t), Some(rh), Some(p)) => {
+                            format!("{t:.2}°C {rh:.1}% {p:.1}hPa")
                         }
-                    });
+                        (Some(t), Some(rh), None) => format!("{t:.2}°C {rh:.1}%"),
+                        (Some(t), None, _) => format!("{t:.2}°C"),
+                        _ => "—".to_string(),
+                    };
+                    ui.monospace(thp_txt);
+                });
+                row.col(|ui| {
+                    ui.monospace(format!("{:.8}", s.cal72));
+                });
+                row.col(|ui| {
+                    ui.monospace(format!("{:+.3}", s.cal72_ppm));
+                });
+                row.col(|ui| {
+                    ui.monospace(
+                        s.cal_40k_ohm
+                            .map(|v| format!("{v:.4}"))
+                            .unwrap_or_else(|| "—".into()),
+                    );
+                });
+                row.col(|ui| {
+                    ui.monospace(
+                        s.cal_7v_ref
+                            .map(|v| format!("{v:.6}"))
+                            .unwrap_or_else(|| "—".into()),
+                    );
+                });
+                row.col(|ui| {
+                    ui.monospace(
+                        s.rms_noise_ppm
+                            .map(|v| format!("{v:.3}"))
+                            .unwrap_or_else(|| "—".into()),
+                    );
+                });
+                row.col(|ui| {
+                    ui.monospace(
+                        s.nplc1_vs_100_ppm
+                            .map(|v| format!("{v:+.3}"))
+                            .unwrap_or_else(|| "—".into()),
+                    );
+                });
+                row.col(|ui| {
+                    if s.err_codes.is_empty() {
+                        ui.monospace("OK");
+                    } else {
+                        ui.label(RichText::new(&s.err_codes).monospace().color(pal.bad));
+                    }
                 });
             });
+        });
+        if scroll_to_tbl_row.is_some() {
+            app.cal72_scroll_to_highlight = false;
+        }
     }
 
     fn show_all_253_constants_viewer(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {

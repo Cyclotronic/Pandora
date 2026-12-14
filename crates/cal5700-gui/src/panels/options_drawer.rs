@@ -7,7 +7,7 @@
 
 use crate::app::Cal5700App;
 use crate::panels::service_panel::ServicePanel;
-use crate::service_manager::{control_os_service, install_os_service, OsServiceState};
+use crate::service_manager::{OsServiceAction, OsServiceState};
 use crate::theme::{card_frame, draw_pill, DisplayTheme, Palette, ThemeMode};
 use crate::updater::{
     UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG, RELEASES_WEB_URL,
@@ -204,7 +204,7 @@ impl OptionsDrawerPanel {
         if !app.service_status_queried_once {
             app.service_status_queried_once = true;
             if app.screenshot_tour.is_none() {
-                ServicePanel::refresh_service_status(app);
+                ServicePanel::refresh_service_status_async(app, ctx);
             }
         }
 
@@ -569,7 +569,9 @@ impl OptionsDrawerPanel {
                 format!("Linux systemd '{}'", spec.systemd_unit_filename())
             };
 
+            let busy = app.service_op_in_flight;
             let (st_fg, st_bg) = match app.service_cached_state {
+                OsServiceState::Checking => (Color32::WHITE, pal.accent),
                 OsServiceState::Running => (Color32::WHITE, pal.good),
                 OsServiceState::Stopped => (Color32::from_rgb(20, 20, 20), pal.weak),
                 OsServiceState::NotInstalled => (pal.text_secondary, pal.rail_bg),
@@ -581,6 +583,7 @@ impl OptionsDrawerPanel {
                 .stroke(Stroke::new(
                     1.0_f32,
                     match app.service_cached_state {
+                        OsServiceState::Checking => pal.accent,
                         OsServiceState::Running => pal.good,
                         OsServiceState::Stopped => pal.weak,
                         OsServiceState::NotInstalled => pal.border,
@@ -593,13 +596,18 @@ impl OptionsDrawerPanel {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Background OS Service:").strong());
-                        draw_pill(ui, app.service_cached_state.badge_text(), st_fg, st_bg);
+                        let badge = if busy {
+                            "CHECKING..."
+                        } else {
+                            app.service_cached_state.badge_text()
+                        };
+                        draw_pill(ui, badge, st_fg, st_bg);
                         if ui
-                            .small_button("↻ Refresh")
+                            .add_enabled(!busy, egui::Button::new("↻ Refresh").small())
                             .on_hover_text("Query live OS service registration & run state now")
                             .clicked()
                         {
-                            ServicePanel::refresh_service_status(app);
+                            ServicePanel::refresh_service_status_async(app, ctx);
                         }
                     });
                     ui.label(
@@ -631,8 +639,12 @@ impl OptionsDrawerPanel {
                     }
 
                     ui.add_space(4.0);
-                    let is_not_installed =
-                        matches!(app.service_cached_state, OsServiceState::NotInstalled);
+                    let is_not_installed = matches!(
+                        app.service_cached_state,
+                        OsServiceState::NotInstalled
+                            | OsServiceState::Checking
+                            | OsServiceState::Unknown(_)
+                    );
                     let is_running = matches!(app.service_cached_state, OsServiceState::Running);
 
                     ui.horizontal_wrapped(|ui| {
@@ -644,25 +656,18 @@ impl OptionsDrawerPanel {
                             )
                             .fill(pal.accent);
                             if ui
-                                .add(inst_btn)
+                                .add_enabled(!busy, inst_btn)
                                 .on_hover_text(format!(
                                     "Registers and starts {svc_identifier} bound to {}",
                                     spec.web_bind
                                 ))
                                 .clicked()
                             {
-                                let _ = app.export_config_bundle(&spec.config_path);
-                                match install_os_service(&spec, app.service_allow_uac_elevation) {
-                                    Ok(msg) => {
-                                        app.push_log(LogLevel::Success, msg.clone());
-                                        ServicePanel::refresh_service_status(app);
-                                        app.service_status_message = msg;
-                                    }
-                                    Err(err) => {
-                                        app.push_log(LogLevel::Error, err.clone());
-                                        app.service_status_message = err;
-                                    }
-                                }
+                                ServicePanel::run_service_action_async(
+                                    app,
+                                    ctx,
+                                    OsServiceAction::Install,
+                                );
                             }
                         } else {
                             if !is_running {
@@ -670,42 +675,25 @@ impl OptionsDrawerPanel {
                                     RichText::new("Start Service").strong().color(Color32::WHITE),
                                 )
                                 .fill(pal.good);
-                                if ui.add(start_btn).clicked() {
-                                    if app.web_running_bind().as_deref()
-                                        == Some(app.service_web_bind_text.trim())
-                                    {
-                                        app.stop_web_server();
-                                    }
-                                    match control_os_service(
-                                        &spec,
-                                        "start",
-                                        app.service_allow_uac_elevation,
-                                    ) {
-                                        Ok(msg) => {
-                                            app.push_log(LogLevel::Success, msg);
-                                            ServicePanel::refresh_service_status(app);
-                                        }
-                                        Err(err) => {
-                                            app.push_log(LogLevel::Error, err.clone());
-                                            app.service_status_message = err;
-                                        }
-                                    }
+                                if ui.add_enabled(!busy, start_btn).clicked() {
+                                    ServicePanel::run_service_action_async(
+                                        app,
+                                        ctx,
+                                        OsServiceAction::Start,
+                                    );
                                 }
-                            } else if ui.button(RichText::new("Stop Service").strong()).clicked() {
-                                match control_os_service(
-                                    &spec,
-                                    "stop",
-                                    app.service_allow_uac_elevation,
-                                ) {
-                                    Ok(msg) => {
-                                        app.push_log(LogLevel::Info, msg);
-                                        ServicePanel::refresh_service_status(app);
-                                    }
-                                    Err(err) => {
-                                        app.push_log(LogLevel::Error, err.clone());
-                                        app.service_status_message = err;
-                                    }
-                                }
+                            } else if ui
+                                .add_enabled(
+                                    !busy,
+                                    egui::Button::new(RichText::new("Stop Service").strong()),
+                                )
+                                .clicked()
+                            {
+                                ServicePanel::run_service_action_async(
+                                    app,
+                                    ctx,
+                                    OsServiceAction::Stop,
+                                );
                             }
 
                             let remove_btn = egui::Button::new(
@@ -715,27 +703,17 @@ impl OptionsDrawerPanel {
                             )
                             .fill(pal.fail);
                             if ui
-                                .add(remove_btn)
+                                .add_enabled(!busy, remove_btn)
                                 .on_hover_text(format!(
                                     "Stops {svc_identifier} and completely removes its OS background service registration"
                                 ))
                                 .clicked()
                             {
-                                match control_os_service(
-                                    &spec,
-                                    "uninstall",
-                                    app.service_allow_uac_elevation,
-                                ) {
-                                    Ok(msg) => {
-                                        app.push_log(LogLevel::Info, msg.clone());
-                                        ServicePanel::refresh_service_status(app);
-                                        app.service_status_message = msg;
-                                    }
-                                    Err(err) => {
-                                        app.push_log(LogLevel::Error, err.clone());
-                                        app.service_status_message = err;
-                                    }
-                                }
+                                ServicePanel::run_service_action_async(
+                                    app,
+                                    ctx,
+                                    OsServiceAction::Uninstall,
+                                );
                             }
                         }
                     });
@@ -879,7 +857,7 @@ impl OptionsDrawerPanel {
                 if ui.button("Capture Debug Bundle").clicked() {
                     let _ = app.capture_full_debug_bundle();
                 }
-                if ui.button("Save Activity Log (.log)").clicked() {
+                if ui.button("Save Diagnostic Log (.log)").clicked() {
                     let _ = app.save_diagnostic_log_file();
                 }
             });

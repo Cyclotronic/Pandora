@@ -22,6 +22,7 @@ use std::str::FromStr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OsServiceState {
+    Checking,
     Running,
     Stopped,
     NotInstalled,
@@ -31,12 +32,65 @@ pub enum OsServiceState {
 impl OsServiceState {
     pub fn badge_text(&self) -> &'static str {
         match self {
+            Self::Checking => "CHECKING...",
             Self::Running => "SERVICE RUNNING",
             Self::Stopped => "INSTALLED (STOPPED)",
             Self::NotInstalled => "NOT INSTALLED",
             Self::Unknown(_) => "STATUS UNKNOWN",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsServiceAction {
+    QueryStatus,
+    Install,
+    Start,
+    Stop,
+    Restart,
+    Uninstall,
+}
+
+impl OsServiceAction {
+    pub fn control_verb(self) -> Option<&'static str> {
+        match self {
+            Self::Start => Some("start"),
+            Self::Stop => Some("stop"),
+            Self::Restart => Some("restart"),
+            Self::Uninstall => Some("uninstall"),
+            Self::QueryStatus | Self::Install => None,
+        }
+    }
+
+    pub fn progress_label(self) -> &'static str {
+        match self {
+            Self::QueryStatus => "Checking OS service status...",
+            Self::Install => "Installing background OS service...",
+            Self::Start => "Starting background OS service...",
+            Self::Stop => "Stopping background OS service...",
+            Self::Restart => "Restarting background OS service...",
+            Self::Uninstall => "Stopping & removing background OS service...",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OsServiceAsyncResult {
+    pub state: OsServiceState,
+    pub message: String,
+    pub log_entry: Option<(cal5700_core::LogLevel, String)>,
+}
+
+/// Build a `Command` that suppresses console window flashes on Windows (`CREATE_NO_WINDOW`).
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 #[derive(Debug, Clone)]
@@ -444,7 +498,7 @@ pub fn write_macos_launchd_plist_file(
 pub fn query_os_service_status(spec: &ServiceInstallSpec) -> (OsServiceState, String) {
     if cfg!(windows) {
         let svc = spec.windows_service_name();
-        match Command::new("sc.exe").args(["query", svc]).output() {
+        match hidden_command("sc.exe").args(["query", svc]).output() {
             Ok(out) => {
                 let txt = format!(
                     "{}\n{}",
@@ -571,7 +625,7 @@ fn run_windows_elevated_powershell(ps_commands: &str) -> Result<String, String> 
     let launch = format!(
         "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
-    let out = Command::new("powershell.exe")
+    let out = hidden_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &launch])
         .output()
         .map_err(|e| format!("Failed to launch UAC prompt: {e}"))?;
@@ -606,7 +660,7 @@ pub fn install_os_service(
             spec.config_path.display()
         );
 
-        let out = Command::new("sc.exe")
+        let out = hidden_command("sc.exe")
             .args([
                 "create",
                 svc,
@@ -626,17 +680,17 @@ pub fn install_os_service(
             String::from_utf8_lossy(&out.stderr)
         );
         if out.status.success() || combined.contains("1073") {
-            let _ = Command::new("sc.exe")
+            let _ = hidden_command("sc.exe")
                 .args(["config", svc, "binPath=", &bin_cmd, "start=", start_mode])
                 .output();
-            let _ = Command::new("sc.exe")
+            let _ = hidden_command("sc.exe")
                 .args([
                     "description",
                     svc,
                     "Headless GPIB metrology engine and embedded Web UI (port 6380).",
                 ])
                 .output();
-            let _ = Command::new("sc.exe")
+            let _ = hidden_command("sc.exe")
                 .args([
                     "failure",
                     svc,
@@ -739,7 +793,7 @@ pub fn control_os_service(
     if cfg!(windows) {
         let svc = spec.windows_service_name();
         let run_sc = |args: &[&str]| -> Result<std::process::Output, String> {
-            Command::new("sc.exe")
+            hidden_command("sc.exe")
                 .args(args)
                 .output()
                 .map_err(|e| format!("sc.exe error: {e}"))

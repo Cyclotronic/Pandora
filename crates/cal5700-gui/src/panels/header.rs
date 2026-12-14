@@ -13,7 +13,7 @@ use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode, VfdPalette};
 use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::AppFlavor;
 use crate::WorkspaceTab;
-use cal5700_core::{model_display_str, EngineCommand, ExternalLogFormat};
+use cal5700_core::{model_display_str, EngineCommand};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
 pub struct HeaderPanel;
@@ -132,6 +132,9 @@ impl HeaderPanel {
                         DriftLabSubView::WebAndService => {
                             "View: 5. Web & OS Service v".to_string()
                         }
+                        DriftLabSubView::SessionAndImport => {
+                            "View: 6. Session & Data Import v".to_string()
+                        }
                         DriftLabSubView::UnitAnalyzer(idx) => {
                             let name = app
                                 .cal72_slots
@@ -155,6 +158,10 @@ impl HeaderPanel {
                                 (DriftLabSubView::TempcoAndTables, "3. Tempco & CSV Logs"),
                                 (DriftLabSubView::GpibBusMonitor, "4. I/O Stream Log"),
                                 (DriftLabSubView::WebAndService, "5. Web & OS Service"),
+                                (
+                                    DriftLabSubView::SessionAndImport,
+                                    "6. Session & Data Import",
+                                ),
                             ] {
                                 if ui
                                     .selectable_label(app.drift_subview == sv, lbl)
@@ -217,96 +224,77 @@ impl HeaderPanel {
             );
             ui.separator();
 
-            // Session Menu + Direct New Fresh Session Button
-            ui.menu_button(
-                RichText::new("Session v")
-                    .size(12.8)
-                    .strong()
-                    .color(top_fg),
-                |ui| {
-                    *ui.style_mut() = base_style.clone();
-                    ui.set_min_width(290.0);
-                    match app.flavor {
-                        AppFlavor::Study3458a => {
-                            let total_pts: usize =
-                                app.cal72_slots.iter().map(|s| s.samples.len()).sum();
-                            if !app.cal72_active {
-                                let start_lbl = if total_pts > 0 {
-                                    format!("Resume Existing Session ({total_pts} samples)")
-                                } else {
-                                    "Start Monitoring Session".to_string()
-                                };
-                                if ui
-                                    .button(RichText::new(start_lbl).strong().color(pal.good))
-                                    .clicked()
-                                {
-                                    let cfg = app.build_cal72_config();
-                                    app.persist_local_state();
-                                    let _ =
-                                        app.channels.cmd_tx.send(EngineCommand::StartCal72Monitor {
-                                            config: cfg,
-                                            capture_immediately: true,
-                                        });
-                                    ui.close_menu();
-                                }
-                            } else if ui.button("Stop Monitoring (Return 3458As to LOCAL)").clicked()
-                            {
-                                let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
-                                ui.close_menu();
-                            }
-                            if ui
-                                .button("Reload Saved Session CSVs from Disk")
-                                .clicked()
-                            {
-                                let _ = app.channels.cmd_tx.send(
-                                    EngineCommand::LoadOrResumeCal72Session {
-                                        log_dir: cal5700_transport::resolve_app_path(
-                                            std::path::Path::new(app.cal72_log_dir_text.trim()),
-                                        ),
-                                        allow_auto_resume: false,
-                                    },
-                                );
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui
-                                .button(
-                                    RichText::new(
-                                        "New Fresh Session (Archive CSVs & Reset Day-0)...",
-                                    )
-                                    .strong(),
-                                )
-                                .clicked()
-                            {
-                                app.fresh_session_modal_open = true;
-                                ui.close_menu();
-                            }
-                        }
-                        AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                            if ui
-                                .button(
-                                    RichText::new("New Fresh Session (Clear Run Results)...")
-                                        .strong(),
-                                )
-                                .clicked()
-                            {
-                                app.fresh_session_modal_open = true;
-                                ui.close_menu();
-                            }
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .button(
-                            RichText::new("Save Diagnostic Log (.log)").color(pal.accent_fg()),
+            // On Pandora-3458A, Session & Import actions live in "6. Session & Data Import"
+            // and Diagnostics live in Options; display the live Next cycle countdown on the left (#593, #596).
+            if app.flavor == AppFlavor::Study3458a {
+                let (cycle_text, cycle_color) = if app.cal72_polling_now {
+                    ("Next cycle: Capturing…".to_string(), pal.weak)
+                } else if app.cal72_active {
+                    if let Some(next_due) = app.cal72_next_due_utc {
+                        let rem = (next_due - chrono::Utc::now()).num_seconds().max(0);
+                        (
+                            format!(
+                                "Next cycle: {:02}:{:02}:{:02}",
+                                rem / 3600,
+                                (rem % 3600) / 60,
+                                rem % 60
+                            ),
+                            Color32::from_rgb(134, 239, 172),
                         )
-                        .clicked()
-                    {
-                        let _ = app.save_diagnostic_log_file();
-                        ui.close_menu();
+                    } else {
+                        ("Next cycle: --:--:--".to_string(), top_muted)
                     }
-                },
-            );
+                } else {
+                    ("Next cycle: Idle".to_string(), top_muted)
+                };
+                egui::Frame::NONE
+                    .fill(inactive_tab_bg)
+                    .stroke(Stroke::new(1.0_f32, inactive_tab_border))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(cycle_text)
+                                .monospace()
+                                .size(12.2)
+                                .strong()
+                                .color(cycle_color),
+                        );
+                    });
+            }
+
+            // Session Menu (Calibrator suites only; Study3458a uses left-panel step 6 & Options)
+            if app.flavor.is_calibrator_suite() {
+                ui.menu_button(
+                    RichText::new("Session v")
+                        .size(12.8)
+                        .strong()
+                        .color(top_fg),
+                    |ui| {
+                        *ui.style_mut() = base_style.clone();
+                        ui.set_min_width(290.0);
+                        if ui
+                            .button(
+                                RichText::new("New Fresh Session (Clear Run Results)...").strong(),
+                            )
+                            .clicked()
+                        {
+                            app.fresh_session_modal_open = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(
+                                RichText::new("Save Diagnostic Log (.log)").color(pal.accent_fg()),
+                            )
+                            .clicked()
+                        {
+                            let _ = app.save_diagnostic_log_file();
+                            ui.close_menu();
+                        }
+                    },
+                );
+            }
 
             // On Calibrator flavors, keep Config & Tools menus inline; on Study3458a, Config/Tools/Service/ENG-SCI/Updates
             // live cleanly inside the slide-out Global Options drawer!
@@ -433,56 +421,6 @@ impl HeaderPanel {
                             app.trigger_update_check(&ctx);
                             ui.close_menu();
                         }
-                    },
-                );
-            }
-
-            if app.flavor == AppFlavor::Study3458a {
-                ui.menu_button(
-                    RichText::new("Import Log v")
-                        .size(12.6)
-                        .strong()
-                        .color(top_fg),
-                    |ui| {
-                        *ui.style_mut() = base_style.clone();
-                        ui.set_min_width(310.0);
-                        ui.label(
-                            RichText::new("Import External 3458A Log / DSV")
-                                .size(12.0)
-                                .color(pal.text_muted),
-                        );
-                        ui.separator();
-                        for fmt in [
-                            ExternalLogFormat::AutoDetect,
-                            ExternalLogFormat::IanJohnstonWinGpib,
-                            ExternalLogFormat::Tin3458aDiag,
-                            ExternalLogFormat::XdevsX18Dsv,
-                            ExternalLogFormat::XdevsLegacyKeyValDsv,
-                            ExternalLogFormat::TestController,
-                            ExternalLogFormat::GenericDelimited,
-                        ] {
-                            if ui.button(fmt.menu_label()).clicked() {
-                                app.open_import_modal_for_format(fmt);
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        ui.menu_button("Save Example Import Template ->", |ui| {
-                            ui.set_min_width(275.0);
-                            for fmt in [
-                                ExternalLogFormat::GenericDelimited,
-                                ExternalLogFormat::IanJohnstonWinGpib,
-                                ExternalLogFormat::Tin3458aDiag,
-                                ExternalLogFormat::XdevsX18Dsv,
-                                ExternalLogFormat::XdevsLegacyKeyValDsv,
-                                ExternalLogFormat::TestController,
-                            ] {
-                                if ui.button(fmt.menu_label()).clicked() {
-                                    app.save_import_format_template(fmt);
-                                    ui.close_menu();
-                                }
-                            }
-                        });
                     },
                 );
             }
@@ -925,7 +863,7 @@ impl HeaderPanel {
                     let one_shot_lbl = if app.cal72_polling_now {
                         "Capturing…"
                     } else {
-                        "Capture Cycle"
+                        "Capture Now"
                     };
                     let one_shot = egui::Button::new(
                         RichText::new(one_shot_lbl)
