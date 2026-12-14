@@ -54,6 +54,7 @@ Thumbs.db
 .claude/
 .codex/
 .gemini/
+*.local.md
 *.swp
 /*-review.md
 
