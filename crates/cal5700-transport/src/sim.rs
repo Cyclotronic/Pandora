@@ -3350,6 +3350,8 @@ pub struct Sim3458AState {
     pub sim_elapsed_hours: f64,
     pub read_count: usize,
     pub front_terminals: bool,
+    /// HP 3458A front-panel VFD display control state (`0`=OFF, `1`=ON, `2`=MSG, `3`=CLR).
+    pub display_mode: u8,
     pub errors: VecDeque<(i32, String)>,
 
     rng: SimRng,
@@ -3393,6 +3395,7 @@ impl Sim3458AState {
             sim_elapsed_hours: 0.0,
             read_count: 0,
             front_terminals: true,
+            display_mode: 1,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -4049,8 +4052,26 @@ impl Sim3458AState {
                     self.push_error(103, "SYNTAX -- CAL");
                 }
             }
+            "DISP" => {
+                let first = arg_raw
+                    .split([',', ' ', '\t'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_uppercase();
+                match first.as_str() {
+                    "OFF" | "0" => self.display_mode = 0,
+                    "ON" | "1" | "" => self.display_mode = 1,
+                    "MSG" | "2" => self.display_mode = 2,
+                    "CLR" | "3" => self.display_mode = 3,
+                    _ => {}
+                }
+            }
+            "DISP?" => {
+                self.push_meter_reply(self.display_mode.to_string());
+            }
             "INBUF" | "MEM" | "NRDGS" | "ACBAND" | "SETACV" | "AZERO" | "FIXEDZ" | "DELAY"
-            | "DISP" | "MATH" | "CSB" => {}
+            | "MATH" | "CSB" => {}
             _ => {
                 self.push_error(103, &format!("SYNTAX -- {sub}"));
                 if head.ends_with('?') {

@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.13] - 2026-12-14
+
+### Added
+- **HP 3458A Front-Panel VFD Display Blanking (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Added HPL `DISP OFF,' '`, `DISP ON`, and `DISP?` support in the `Hp3458ADriver` and behavioral simulator (including `WriteGateMode::ReadOnly` allowance so passive monitoring and cleanup paths can always query and restore the VFD).
+  - Exposed a persisted **`Blank VFD during runs (DISP OFF,' ')`** option (default OFF / display ON) per-slot in `Pandora-3458A` (`2. Meters & Schedule`) and in `HP 3458A Metrology Settings` (`1. Bench Connection`) in `Pandora-57xx` and `Pandora-Datron`.
+  - Supports live toggling during active remote runs and monitoring, displays the queried/known `VFD OFF` / `VFD ON` state in settings and on the 3458A readout header, and always restores `DISP ON` cleanly on Stop, Abort, Disconnect, and **Release Instruments to Local Control**.
+- **ARM64 & Intel macOS Release Asset Mapping**:
+  - Extended the on-demand GitHub Releases updater (`updater.rs`) with explicit platform labels and binary asset mappings for `linux-arm64`, `windows-arm64`, and `macos-amd64` alongside existing `windows-amd64`, `linux-amd64`, and `macos-arm64` targets.
+
+### Fixed
+- **Live Scheduled Interval Rescheduling (`Pandora-3458A`)**:
+  - Changing the scheduled ACAL/monitoring interval (or simulated accelerated tick) in `2. Meters & Schedule` while a session is already running now propagates immediately to the active monitor worker via `UpdateCal72Schedule`, recalculating `next_due_utc` from `last_cycle_utc + new_interval` (running promptly if already past due), persisting the updated checkpoint, and refreshing the live countdown without requiring Stop and Restart.
+- **Linux ARM64 (`aarch64-unknown-linux-gnu`) VISA FFI Portability**:
+  - Switched VISA C-string function pointers and description buffers in `cal5700-transport/src/visa.rs` from `i8` to `std::ffi::c_char` (while keeping binary I/O payloads as `u8`) and added `/usr/lib/aarch64-linux-gnu/libvisa.so` to the Linux VISA search list so ARM64 builds compile cleanly without `E0308` signedness mismatches.
+- **`Same-TEMP? Match` Legend Entry (`Pandora-3458A`)**:
+  - Added the gold open-circle **`Same-TEMP? Match`** marker to the external legend of Deep Analyzer Tab 1 (`1. Performance metrics`) whenever iso-thermal matched points are plotted.
+
 ## [0.6.12] - 2026-12-14
 
 ### Added

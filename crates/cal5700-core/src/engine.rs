@@ -476,6 +476,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let ev_tx_router = ev_tx.clone();
     let paused = Arc::new(AtomicBool::new(false));
     let paused_router = paused.clone();
+    let meter_blank_display_flag = Arc::new(AtomicBool::new(false));
+    let meter_blank_display_router = meter_blank_display_flag.clone();
     let last_phase_status: Arc<std::sync::Mutex<(Option<CalibrationPhase>, f32, bool)>> =
         Arc::new(std::sync::Mutex::new((None, 0.0, false)));
     let last_phase_router = last_phase_status.clone();
@@ -635,6 +637,14 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                             start_immediately,
                         });
                     }
+                    EngineCommand::UpdateCal72Schedule { .. }
+                    | EngineCommand::SetCal72SlotDisplayBlank { .. } => {
+                        let _ = cal72_cmd_tx.send(cmd);
+                    }
+                    EngineCommand::SetMeter3458ADisplayBlank { blank_display, .. } => {
+                        meter_blank_display_router.store(blank_display, Ordering::SeqCst);
+                        let _ = cal_cmd_tx.send(cmd);
+                    }
                     EngineCommand::LoadOrResumeCal72Session { .. }
                     | EngineCommand::StartCal72Monitor { .. }
                     | EngineCommand::TriggerCal72PollNow { .. }
@@ -670,6 +680,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         last_phase_status,
         paused: paused.clone(),
         parked_5790a_in_run: false,
+        meter_blank_display_flag,
     };
 
     thread::Builder::new()
@@ -728,6 +739,7 @@ struct EngineWorker {
     last_phase_status: Arc<std::sync::Mutex<(Option<CalibrationPhase>, f32, bool)>>,
     paused: Arc<AtomicBool>,
     parked_5790a_in_run: bool,
+    meter_blank_display_flag: Arc<AtomicBool>,
 }
 
 struct Cal72MonitorWorker {
@@ -932,6 +944,22 @@ fn describe_wiring_group_for_function(
 }
 
 impl EngineWorker {
+    fn sync_3458a_display_blank(&self, meter: &mut Hp3458ADriver) {
+        let want_blank = self.meter_blank_display_flag.load(Ordering::SeqCst);
+        let desired = if want_blank {
+            cal5700_instruments::Hp3458ADisplayState::Off
+        } else {
+            cal5700_instruments::Hp3458ADisplayState::On
+        };
+        if meter.live_state().display_state != Some(desired)
+            && meter.set_display_blank(want_blank).is_ok()
+        {
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::MeterState(meter.live_state().clone()));
+        }
+    }
+
     fn run(mut self) {
         while let Ok(cmd) = self.cmd_rx.recv() {
             if matches!(cmd, EngineCommand::Shutdown) {
@@ -1228,6 +1256,39 @@ impl EngineWorker {
                     self.emit_phase(None, "Connection Failed (State Unknown)", 0.0, false);
                 }
             }
+            EngineCommand::SetMeter3458ADisplayBlank {
+                endpoint,
+                blank_display,
+            } => {
+                self.meter_blank_display_flag
+                    .store(blank_display, Ordering::SeqCst);
+                let dmm_tgt = endpoint.format_bus_target("HP 3458A", true);
+                let quick_tmo = Duration::from_secs(4);
+                let bus_lock = self.hub.bus_lock_for(&endpoint);
+                if let Some(_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) {
+                    if let Ok(sess) = self.hub.open_session_with_timeout(
+                        &dmm_tgt,
+                        endpoint,
+                        WriteGateMode::ReadOnly,
+                        quick_tmo,
+                    ) {
+                        let mut meter = Hp3458ADriver::new(sess).with_io_timeout(quick_tmo);
+                        if meter.set_display_blank(blank_display).is_ok() {
+                            let _ = meter.query_display_state();
+                            let _ = self
+                                .ev_tx
+                                .send(EngineEvent::MeterState(meter.live_state().clone()));
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "HP 3458A front-panel VFD set to {}",
+                                    if blank_display { "OFF (blanked)" } else { "ON" }
+                                ),
+                            );
+                        }
+                    }
+                };
+            }
             EngineCommand::DisconnectBench { config } => {
                 let tmo = config.io_timeout();
                 let cal_tgt = config
@@ -1261,6 +1322,9 @@ impl EngineWorker {
                     ) {
                         let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                         let _ = meter.disconnect_local();
+                        let _ = self
+                            .ev_tx
+                            .send(EngineEvent::MeterState(meter.live_state().clone()));
                     }
                 }
                 if let Some(ref ep5790) = config.meter_5790a_endpoint {
@@ -3543,11 +3607,18 @@ impl EngineWorker {
             let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
         }
 
+        self.meter_blank_display_flag
+            .store(config.meter_3458a_blank_display, Ordering::SeqCst);
         if let Some(ref mut m) = meter {
             m.identify()
                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
             m.initialize_for_metrology(config.nplc)
                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            if self.meter_blank_display_flag.load(Ordering::SeqCst) {
+                let _ = m.set_display_blank(true);
+            } else {
+                let _ = m.query_display_state();
+            }
             let is_front = m
                 .query_terminals_front()
                 .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
@@ -4063,6 +4134,7 @@ impl EngineWorker {
                 _ => CalFunction::DcVolts,
             };
 
+            self.sync_3458a_display_blank(meter);
             let pt_freq = (pt.freq_hz > 0.0).then_some(pt.freq_hz);
             let scale = if let Some(r_shunt) = active_shunt_ohms {
                 let v_func = if pt.function == "DCI" {
@@ -7430,10 +7502,17 @@ impl EngineWorker {
                     .map_err(|e| (Vec::new(), format!("HP 3458A open failed: {e}")))?,
             )
             .with_io_timeout(tmo);
+            self.meter_blank_display_flag
+                .store(config.meter_3458a_blank_display, Ordering::SeqCst);
             meter.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
             meter
                 .initialize_for_metrology(sweep.nplc)
                 .map_err(|e| (Vec::new(), format!("HP 3458A init failed: {e}")))?;
+            if self.meter_blank_display_flag.load(Ordering::SeqCst) {
+                let _ = meter.set_display_blank(true);
+            } else {
+                let _ = meter.query_display_state();
+            }
 
             match sweep.pre_acal {
                 crate::protocol::LinearityPreAcal::Off => {}
@@ -8523,8 +8602,15 @@ impl EngineWorker {
                     .map_err(|e| (Vec::new(), format!("HP 3458A open failed: {e}")))?,
             )
             .with_io_timeout(tmo);
+            self.meter_blank_display_flag
+                .store(config.meter_3458a_blank_display, Ordering::SeqCst);
             dmm.initialize_for_metrology(sweep.nplc)
                 .map_err(|e| (Vec::new(), format!("HP 3458A init failed: {e}")))?;
+            if self.meter_blank_display_flag.load(Ordering::SeqCst) {
+                let _ = dmm.set_display_blank(true);
+            } else {
+                let _ = dmm.query_display_state();
+            }
             let _ = dmm.query_temp_c();
             let _ = self
                 .ev_tx
@@ -9590,11 +9676,18 @@ impl EngineWorker {
             ),
         );
 
+        self.meter_blank_display_flag
+            .store(config.meter_3458a_blank_display, Ordering::SeqCst);
         if let Some(ref mut dmm) = meter {
             dmm.identify()
                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
             dmm.initialize_for_metrology(config.nplc)
                 .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            if self.meter_blank_display_flag.load(Ordering::SeqCst) {
+                let _ = dmm.set_display_blank(true);
+            } else {
+                let _ = dmm.query_display_state();
+            }
             let is_front = dmm
                 .query_terminals_front()
                 .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
@@ -10528,6 +10621,7 @@ impl EngineWorker {
                         PointDetectorChoice::Hp3458AOhmf4W => CalFunction::Resistance4W,
                         _ => pt.cal_function,
                     };
+                    self.sync_3458a_display_blank(dmm);
                     if let Err(e) =
                         dmm.configure_measurement_with_freq(eff_cal_fn, dmm_rng, pt.frequency_hz)
                     {
@@ -11017,6 +11111,25 @@ impl EngineWorker {
 // Dedicated Concurrent Background Worker: Multi-Unit HP 3458A `CAL? 72` Monitor
 // ============================================================================
 
+pub(crate) fn compute_rescheduled_next_due(
+    now: chrono::DateTime<Utc>,
+    last_cycle_utc: Option<chrono::DateTime<Utc>>,
+    effective_interval_secs: u64,
+) -> chrono::DateTime<Utc> {
+    let delta = chrono::Duration::seconds(effective_interval_secs.max(1) as i64);
+    match last_cycle_utc {
+        Some(last) => {
+            let candidate = last + delta;
+            if candidate <= now {
+                now
+            } else {
+                candidate
+            }
+        }
+        None => now + delta,
+    }
+}
+
 impl Cal72MonitorWorker {
     fn run(mut self) {
         loop {
@@ -11069,6 +11182,20 @@ impl Cal72MonitorWorker {
             }
             EngineCommand::StopCal72Monitor => {
                 self.handle_stop();
+            }
+            EngineCommand::UpdateCal72Schedule {
+                interval_minutes,
+                sim_accelerated_secs,
+            } => {
+                self.handle_update_schedule(interval_minutes, sim_accelerated_secs);
+            }
+            EngineCommand::SetCal72SlotDisplayBlank {
+                slot_id,
+                endpoint,
+                label,
+                blank_display,
+            } => {
+                self.handle_set_slot_display_blank(slot_id, endpoint, label, blank_display);
             }
             EngineCommand::TriggerCal72PollNow { config } => {
                 self.reload_slot_histories(&config);
@@ -11307,6 +11434,88 @@ impl Cal72MonitorWorker {
         }
     }
 
+    fn handle_update_schedule(&mut self, interval_minutes: u32, sim_accelerated_secs: u32) {
+        let clamped_interval = interval_minutes.max(1);
+        if self.config.interval_minutes == clamped_interval
+            && self.config.sim_accelerated_secs == sim_accelerated_secs
+        {
+            return;
+        }
+        self.config.interval_minutes = clamped_interval;
+        self.config.sim_accelerated_secs = sim_accelerated_secs;
+        if !self.active {
+            self.save_checkpoint();
+            return;
+        }
+
+        let now = Utc::now();
+        let effective_secs = self.config.effective_interval_secs();
+        let new_due = compute_rescheduled_next_due(now, self.last_cycle_utc, effective_secs);
+        self.next_due_utc = Some(new_due);
+        self.save_checkpoint();
+
+        let status_msg = if new_due <= now {
+            format!(
+                "Rescheduled interval to {} min — next cycle due now",
+                clamped_interval
+            )
+        } else {
+            format!(
+                "Rescheduled interval to {} min — next cycle at {} UTC",
+                clamped_interval,
+                new_due.format("%H:%M:%S")
+            )
+        };
+        self.log(LogLevel::Info, status_msg.clone());
+        self.emit_status(false, status_msg);
+    }
+
+    fn handle_set_slot_display_blank(
+        &mut self,
+        slot_id: String,
+        endpoint: EndpointConfig,
+        label: String,
+        blank_display: bool,
+    ) {
+        if let Some(slot) = self.config.slots.iter_mut().find(|s| s.slot_id == slot_id) {
+            slot.blank_display = blank_display;
+            self.save_checkpoint();
+        }
+        let leased = self
+            .leased_campaign_meter
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if leased.as_ref() == Some(&endpoint) {
+            return;
+        }
+        let bus_lock = self.hub.bus_lock_for(&endpoint);
+        let Some(_bus_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) else {
+            return;
+        };
+        let target_name = endpoint.format_bus_target(&label, true);
+        let quick_timeout = Duration::from_secs(3);
+        if let Ok(sess) = self.hub.open_session_with_timeout(
+            &target_name,
+            endpoint,
+            WriteGateMode::ReadOnly,
+            quick_timeout,
+        ) {
+            let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(quick_timeout);
+            if let Ok(applied) = dmm.set_display_blank(blank_display) {
+                let verified = dmm.query_display_state().unwrap_or(applied);
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                    slot_id,
+                    display_state: verified,
+                });
+                self.log(
+                    LogLevel::Info,
+                    format!("{label}: front-panel VFD set to {}", verified.short_label()),
+                );
+            }
+        }
+    }
+
     fn handle_stop(&mut self) {
         self.active = false;
         self.next_due_utc = None;
@@ -11343,6 +11552,10 @@ impl Cal72MonitorWorker {
             ) {
                 let mut dmm = Hp3458ADriver::new(sess);
                 let _ = dmm.disconnect_local();
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                    slot_id: slot.slot_id.clone(),
+                    display_state: cal5700_instruments::Hp3458ADisplayState::On,
+                });
             }
         }
         self.emit_status(false, "Monitoring stopped (idle 3458As returned to LOCAL)");
@@ -11363,6 +11576,31 @@ impl Cal72MonitorWorker {
         self.active = false;
         self.next_due_utc = None;
         self.save_checkpoint();
+        // Best-effort restore of VFD (`DISP ON`) and LOCAL control on all other healthy slots
+        let quick_timeout = Duration::from_millis(1200);
+        for other in &self.config.slots {
+            if !other.enabled || other.slot_id == slot.slot_id {
+                continue;
+            }
+            let bus_lock = self.hub.bus_lock_for(&other.endpoint);
+            let Some(_bus_guard) = bus_lock.try_lock_for(Duration::from_millis(250)) else {
+                continue;
+            };
+            let target_name = other.endpoint.format_bus_target(&other.label, true);
+            if let Ok(sess) = self.hub.open_session_with_timeout(
+                &target_name,
+                other.endpoint.clone(),
+                WriteGateMode::ReadOnly,
+                quick_timeout,
+            ) {
+                let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(quick_timeout);
+                let _ = dmm.disconnect_local();
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                    slot_id: other.slot_id.clone(),
+                    display_state: cal5700_instruments::Hp3458ADisplayState::On,
+                });
+            }
+        }
         self.emit_error(
             &format!("Communication timeout — {}", slot.label),
             msg.clone(),
@@ -11777,6 +12015,17 @@ impl Cal72MonitorWorker {
                 };
 
                 let pre_errs = dmm.drain_errors().unwrap_or_default();
+                let disp_state = if slot.blank_display {
+                    dmm.set_display_blank(true).ok()
+                } else {
+                    dmm.query_display_state().ok()
+                };
+                if let Some(st) = disp_state {
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id.clone(),
+                        display_state: st,
+                    });
+                }
                 if let Some(acal_kind) = match poll_mode {
                     Cal72PollMode::AcalDcvAndQuery => Some(AcalKind::DcVolts),
                     Cal72PollMode::AcalAllAndQuery => Some(AcalKind::All),
@@ -12005,7 +12254,15 @@ impl Cal72MonitorWorker {
                 if let Ok(post_errs) = dmm.drain_errors() {
                     collected_errs.extend(post_errs);
                 }
-                dmm.release_to_free_run();
+                if self.active && slot.blank_display {
+                    dmm.release_to_free_run_keeping_display();
+                } else {
+                    dmm.release_to_free_run();
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id.clone(),
+                        display_state: cal5700_instruments::Hp3458ADisplayState::On,
+                    });
+                }
                 drop(_bus_guard);
 
                 let err_codes = collected_errs
@@ -13243,6 +13500,7 @@ mod tests {
                 pad: 11,
             },
             csv_override: None,
+            blank_display: false,
         }];
         let t_abort = Instant::now();
         ch.cmd_tx
@@ -14502,5 +14760,23 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn cal72_reschedule_computes_next_due_from_last_cycle_or_now() {
+        let now = Utc::now();
+        // Last cycle 30 min ago; interval shortened from 4h to 1h -> due 30 min from now
+        let last_30m = now - chrono::Duration::minutes(30);
+        let due_1h = compute_rescheduled_next_due(now, Some(last_30m), 3600);
+        assert_eq!(due_1h, last_30m + chrono::Duration::seconds(3600));
+
+        // Last cycle 90 min ago; interval shortened to 1h -> already past due -> run now
+        let last_90m = now - chrono::Duration::minutes(90);
+        let due_past = compute_rescheduled_next_due(now, Some(last_90m), 3600);
+        assert_eq!(due_past, now);
+
+        // No completed cycle yet -> schedule relative to now
+        let due_none = compute_rescheduled_next_due(now, None, 1800);
+        assert_eq!(due_none, now + chrono::Duration::seconds(1800));
     }
 }

@@ -138,6 +138,9 @@ fn check_single_subcommand(
                 "OCOMP?",
                 "DELAY?",
                 "NPLC?",
+                "DISP?",
+                "DISP ON",
+                "DISP OFF,' '",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -245,6 +248,9 @@ fn check_single_subcommand(
                 "OCOMP?",
                 "DELAY?",
                 "NPLC?",
+                "DISP?",
+                "DISP ON",
+                "DISP OFF,' '",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -360,6 +366,9 @@ fn check_single_subcommand(
                 "OCOMP?",
                 "DELAY?",
                 "NPLC?",
+                "DISP?",
+                "DISP ON",
+                "DISP OFF,' '",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -1753,6 +1762,9 @@ mod tests {
         };
 
         assert!(check_gate("FUNC?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("DISP?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("DISP ON", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("DISP OFF,' '", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("OUT 1000 V, 0 HZ", unlocked).is_ok());
         assert!(check_gate("OUT -1000 V, 0 HZ", unlocked).is_ok());
         assert!(check_gate("OUT 600 V, 100000 HZ", unlocked).is_ok());

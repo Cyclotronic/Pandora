@@ -293,6 +293,8 @@ pub struct Cal72SlotUiState {
     pub samples: Vec<Cal72Sample>,
     pub analysis: Cal72SlotAnalysis,
     pub confirm_reset_armed: bool,
+    pub blank_display: bool,
+    pub display_state: Option<cal5700_instruments::Hp3458ADisplayState>,
 }
 
 /// Optional automated screenshot-tour state (`--capture-screenshots <dir>`).
@@ -870,6 +872,8 @@ impl Cal5700App {
                 samples: Vec::new(),
                 analysis: analyze_slot_with_limit(&sc.slot_id, &[], default_limit),
                 confirm_reset_armed: false,
+                blank_display: sc.blank_display,
+                display_state: None,
             })
             .collect();
 
@@ -1322,6 +1326,7 @@ impl Cal5700App {
                     enabled: s.enabled,
                     endpoint: s.ep_form.to_endpoint(),
                     csv_override: None,
+                    blank_display: s.blank_display,
                 })
                 .collect(),
             poll_mode: self.cal72_poll_mode,
@@ -1428,6 +1433,7 @@ impl Cal5700App {
             meter_ref_tier: self.config.meter_ref_tier,
             meter_ocomp_mode: self.config.meter_ocomp_mode,
             meter_ocomp_delay_secs: self.config.meter_ocomp_delay_secs,
+            meter_3458a_blank_display: self.config.meter_3458a_blank_display,
             shunt_enabled: self.shunt_enabled,
             shunt_ohms_val: self.shunt_ohms_val,
             artifact_10v_pos: self.config.artifact_10v_pos,
@@ -1536,6 +1542,7 @@ impl Cal5700App {
             };
             self.config.meter_ocomp_mode = snap.meter_ocomp_mode;
             self.config.meter_ocomp_delay_secs = snap.meter_ocomp_delay_secs.clamp(0.0, 10.0);
+            self.config.meter_3458a_blank_display = snap.meter_3458a_blank_display;
             self.shunt_enabled = snap.shunt_enabled;
             self.shunt_ohms_val = snap.shunt_ohms_val;
             self.config.artifact_10v_pos = snap.artifact_10v_pos;
@@ -1593,6 +1600,8 @@ impl Cal5700App {
                             samples: Vec::new(),
                             analysis: analyze_slot_with_limit(&sc.slot_id, &[], lim),
                             confirm_reset_armed: false,
+                            blank_display: sc.blank_display,
+                            display_state: None,
                         })
                         .collect();
                 }
@@ -2710,6 +2719,7 @@ impl Cal5700App {
             cur_post: "NORMAL".into(),
         });
         self.meter_state = Some(Meter3458ALiveState {
+            display_state: Some(cal5700_instruments::Hp3458ADisplayState::On),
             updated_at: Utc::now(),
             id_string: "HP 3458A".into(),
             active_function: "DCV".into(),
@@ -5450,6 +5460,8 @@ impl Cal5700App {
                             samples: Vec::new(),
                             analysis: analyze_slot_with_limit(&sc.slot_id, &[], lim),
                             confirm_reset_armed: false,
+                            blank_display: sc.blank_display,
+                            display_state: None,
                         })
                         .collect();
                 }
@@ -5469,6 +5481,14 @@ impl Cal5700App {
                 }
                 self.cal72_active = active;
                 self.cal72_next_due_utc = next_due_utc;
+            }
+            EngineEvent::Cal72SlotDisplayState {
+                slot_id,
+                display_state,
+            } => {
+                if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
+                    s.display_state = Some(display_state);
+                }
             }
             EngineEvent::Cal72SlotUpdated {
                 slot_id,

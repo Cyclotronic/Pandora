@@ -116,11 +116,44 @@ pub struct CalibratorLiveState {
     pub last_fault: Option<(u16, String)>,
 }
 
+/// HP/Agilent/Keysight 3458A front-panel VFD display control state (`DISP?`: `0`=OFF, `1`=ON, `2`=MSG, `3`=CLR).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Hp3458ADisplayState {
+    Off,
+    On,
+    Msg,
+    Clr,
+}
+
+impl Hp3458ADisplayState {
+    pub fn from_disp_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Off),
+            1 => Some(Self::On),
+            2 => Some(Self::Msg),
+            3 => Some(Self::Clr),
+            _ => None,
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "VFD OFF",
+            Self::On => "VFD ON",
+            Self::Msg => "VFD MSG",
+            Self::Clr => "VFD CLR",
+        }
+    }
+}
+
 /// Real-time telemetry snapshot of the HP 3458A Reference DMM for the Virtual Front Panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meter3458ALiveState {
     #[serde(default)]
     pub state_certainty: HardwareStateCertainty,
+    #[serde(default)]
+    pub display_state: Option<Hp3458ADisplayState>,
     #[serde(default)]
     pub acv_mode: String,
     #[serde(default)]
@@ -161,6 +194,7 @@ impl Meter3458ALiveState {
             state_certainty: HardwareStateCertainty::Unknown {
                 reason: reason.into(),
             },
+            display_state: None,
             acv_mode: "SETACV SYNC".to_string(),
             lfilter_on: false,
             acband_hz: None,

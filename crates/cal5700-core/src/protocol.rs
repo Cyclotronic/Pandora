@@ -981,6 +981,10 @@ pub struct RunConfiguration {
     pub meter_ocomp_mode: MeterOcompMode,
     #[serde(default = "default_ocomp_delay_secs")]
     pub meter_ocomp_delay_secs: f64,
+    /// When enabled, blanks the HP 3458A front-panel VFD (`DISP OFF,' '`) during active runs
+    /// and restores `DISP ON` on Stop, Abort, Disconnect, and Release-to-Local.
+    #[serde(default)]
+    pub meter_3458a_blank_display: bool,
     /// Output directory for backups, `.jsonl` journals, debug `.log` files, CSV exports, and PDF reports.
     pub output_dir: PathBuf,
     /// When running against `EndpointConfig::Simulated`, shortens multi-second settling delays
@@ -1093,6 +1097,7 @@ impl Default for RunConfiguration {
             meter_ref_tier: Meter3458ARefTier::Standard,
             meter_ocomp_mode: MeterOcompMode::On,
             meter_ocomp_delay_secs: default_ocomp_delay_secs(),
+            meter_3458a_blank_display: false,
             output_dir: PathBuf::from("reports"),
             sim_fast_settle: true,
             auto_confirm_gates_in_sim: false,
@@ -2923,6 +2928,26 @@ pub enum EngineCommand {
     },
     /// Stop continuous `CAL? 72` monitoring, unlock front panels (`GTL`), and mark checkpoint inactive.
     StopCal72Monitor,
+    /// Live-reschedule an active `CAL? 72` monitoring session when the user changes
+    /// the scheduled interval (or simulated accelerated tick) without stopping and restarting.
+    UpdateCal72Schedule {
+        interval_minutes: u32,
+        sim_accelerated_secs: u32,
+    },
+    /// Live-toggle HP 3458A front-panel VFD blanking (`DISP OFF,' '` / `DISP ON`) for a specific
+    /// `Pandora-3458A` monitor slot.
+    SetCal72SlotDisplayBlank {
+        slot_id: String,
+        endpoint: EndpointConfig,
+        label: String,
+        blank_display: bool,
+    },
+    /// Live-toggle HP 3458A front-panel VFD blanking (`DISP OFF,' '` / `DISP ON`) for the
+    /// reference 3458A in `Pandora-57xx` / `Pandora-Datron`.
+    SetMeter3458ADisplayBlank {
+        endpoint: EndpointConfig,
+        blank_display: bool,
+    },
     /// Execute a single immediate `CAL? 72` capture cycle across enabled 3458A slots.
     TriggerCal72PollNow {
         config: Cal72MonitorConfig,
@@ -3023,6 +3048,11 @@ pub enum EngineEvent {
     },
     CalibratorState(CalibratorLiveState),
     MeterState(Meter3458ALiveState),
+    /// Confirmed or queried front-panel VFD display state (`DISP?`) for a `Pandora-3458A` slot.
+    Cal72SlotDisplayState {
+        slot_id: String,
+        display_state: cal5700_instruments::Hp3458ADisplayState,
+    },
     BenchDisconnected,
     PhaseStatus {
         phase: Option<CalibrationPhase>,

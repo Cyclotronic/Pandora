@@ -344,6 +344,7 @@ impl Cal72MonitorPanel {
 
                 ui.separator();
                 ui.label(RichText::new("Interval:").strong());
+                let mut schedule_changed = false;
                 for &(mins, lbl) in &[
                     (60u32, "1h"),
                     (240, "4h"),
@@ -352,15 +353,22 @@ impl Cal72MonitorPanel {
                     (1440, "24h"),
                 ] {
                     let active = app.cal72_interval_minutes == mins;
-                    if ui.selectable_label(active, lbl).clicked() {
+                    if ui.selectable_label(active, lbl).clicked() && app.cal72_interval_minutes != mins
+                    {
                         app.cal72_interval_minutes = mins;
+                        schedule_changed = true;
                     }
                 }
-                ui.add(
-                    egui::DragValue::new(&mut app.cal72_interval_minutes)
-                        .range(1..=10080)
-                        .suffix(" min"),
-                );
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut app.cal72_interval_minutes)
+                            .range(1..=10080)
+                            .suffix(" min"),
+                    )
+                    .changed()
+                {
+                    schedule_changed = true;
+                }
 
                 let any_sim = app
                     .cal72_slots
@@ -368,11 +376,25 @@ impl Cal72MonitorPanel {
                     .any(|s| s.enabled && s.ep_form.backend_idx == 4);
                 if any_sim {
                     ui.label("Sim Tick:");
-                    ui.add(
-                        egui::DragValue::new(&mut app.cal72_sim_accel_secs)
-                            .range(1..=3600)
-                            .suffix(" s"),
-                    );
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut app.cal72_sim_accel_secs)
+                                .range(1..=3600)
+                                .suffix(" s"),
+                        )
+                        .changed()
+                    {
+                        schedule_changed = true;
+                    }
+                }
+                if schedule_changed && app.cal72_active {
+                    let _ = app
+                        .channels
+                        .cmd_tx
+                        .send(EngineCommand::UpdateCal72Schedule {
+                            interval_minutes: app.cal72_interval_minutes.max(1),
+                            sim_accelerated_secs: app.cal72_sim_accel_secs,
+                        });
                 }
 
                 ui.separator();
@@ -576,6 +598,8 @@ impl Cal72MonitorPanel {
                         samples: Vec::new(),
                         analysis: analyze_slot_with_limit(&format!("slot_{next_num}"), &[], lim),
                         confirm_reset_armed: false,
+                        blank_display: false,
+                        display_state: None,
                     });
                 }
                 if ui.small_button("Scan VISA").clicked() {
@@ -595,6 +619,7 @@ impl Cal72MonitorPanel {
             let mut remove_idx: Option<usize> = None;
             let mut reset_idx: Option<usize> = None;
             let mut open_deep_idx: Option<usize> = None;
+            let mut toggle_disp_idx: Option<usize> = None;
 
             let slot_count = app.cal72_slots.len();
             let row_pairs = slot_count.div_ceil(2);
@@ -619,11 +644,26 @@ impl Cal72MonitorPanel {
                             &mut remove_idx,
                             &mut reset_idx,
                             &mut open_deep_idx,
+                            &mut toggle_disp_idx,
                         );
                     }
                 });
                 if pair_r + 1 < row_pairs {
                     ui.add_space(6.0);
+                }
+            }
+
+            if let Some(ti) = toggle_disp_idx {
+                if let Some(slot) = app.cal72_slots.get(ti) {
+                    let _ = app
+                        .channels
+                        .cmd_tx
+                        .send(EngineCommand::SetCal72SlotDisplayBlank {
+                            slot_id: slot.slot_id.clone(),
+                            endpoint: slot.ep_form.to_endpoint(),
+                            label: slot.label.clone(),
+                            blank_display: slot.blank_display,
+                        });
                 }
             }
 
@@ -706,6 +746,7 @@ impl Cal72MonitorPanel {
         remove_idx: &mut Option<usize>,
         reset_idx: &mut Option<usize>,
         open_deep_idx: &mut Option<usize>,
+        toggle_disp_idx: &mut Option<usize>,
     ) {
         Frame::NONE
             .fill(pal.card_alt_bg)
@@ -869,6 +910,27 @@ impl Cal72MonitorPanel {
                             ui.label("PAD");
                             ui.add(egui::DragValue::new(&mut slot.ep_form.sim_pad).range(0..=30));
                         }
+                    }
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut slot.blank_display, "Blank VFD (DISP OFF,' ')")
+                        .on_hover_text(
+                            "Blanks this 3458A's front-panel VFD during active monitoring (`DISP OFF,' '`) and restores `DISP ON` on Stop, Abort, Disconnect, or Release to Local. Toggling applies live.",
+                        )
+                        .changed()
+                    {
+                        *toggle_disp_idx = Some(idx);
+                    }
+                    if let Some(disp) = slot.display_state {
+                        let (fg, bg) = match disp {
+                            cal5700_instruments::Hp3458ADisplayState::Off => {
+                                (pal.weak, pal.card_bg)
+                            }
+                            _ => (pal.good, pal.card_bg),
+                        };
+                        draw_pill(ui, disp.short_label(), fg, bg);
                     }
                 });
             });

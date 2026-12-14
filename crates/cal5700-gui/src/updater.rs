@@ -89,6 +89,8 @@ struct GithubAssetDto {
 pub fn platform_label() -> &'static str {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "windows-amd64"
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        "windows-arm64"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         "linux-amd64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
@@ -104,28 +106,48 @@ pub fn platform_label() -> &'static str {
     }
 }
 
-pub fn expected_asset_name(flavor: AppFlavor) -> Option<&'static str> {
-    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        Some(match flavor {
+pub fn expected_asset_name_for_target(
+    flavor: AppFlavor,
+    target_os: &str,
+    target_arch: &str,
+) -> Option<&'static str> {
+    match (target_os, target_arch) {
+        ("windows", "x86_64") => Some(match flavor {
             AppFlavor::Cal57xx => "Pandora-57xx-windows-amd64.exe",
             AppFlavor::Study3458a => "Pandora-3458A-windows-amd64.exe",
             AppFlavor::Datron4708 => "Pandora-Datron-windows-amd64.exe",
-        })
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some(match flavor {
+        }),
+        ("windows", "aarch64") => Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-windows-arm64.exe",
+            AppFlavor::Study3458a => "Pandora-3458A-windows-arm64.exe",
+            AppFlavor::Datron4708 => "Pandora-Datron-windows-arm64.exe",
+        }),
+        ("linux", "x86_64") => Some(match flavor {
             AppFlavor::Cal57xx => "Pandora-57xx-linux-amd64",
             AppFlavor::Study3458a => "Pandora-3458A-linux-amd64",
             AppFlavor::Datron4708 => "Pandora-Datron-linux-amd64",
-        })
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some(match flavor {
+        }),
+        ("linux", "aarch64") => Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-linux-arm64",
+            AppFlavor::Study3458a => "Pandora-3458A-linux-arm64",
+            AppFlavor::Datron4708 => "Pandora-Datron-linux-arm64",
+        }),
+        ("macos", "aarch64") => Some(match flavor {
             AppFlavor::Cal57xx => "Pandora-57xx-macos-arm64",
             AppFlavor::Study3458a => "Pandora-3458A-macos-arm64",
             AppFlavor::Datron4708 => "Pandora-Datron-macos-arm64",
-        })
-    } else {
-        None
+        }),
+        ("macos", "x86_64") => Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-macos-amd64",
+            AppFlavor::Study3458a => "Pandora-3458A-macos-amd64",
+            AppFlavor::Datron4708 => "Pandora-Datron-macos-amd64",
+        }),
+        _ => None,
     }
+}
+
+pub fn expected_asset_name(flavor: AppFlavor) -> Option<&'static str> {
+    expected_asset_name_for_target(flavor, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Normalizes a version string such as `"v0.2.4"` or `"0.2.4-rc.1"` into `"0.2.4"` + `(0, 2, 4)`
@@ -399,5 +421,29 @@ mod tests {
         assert_eq!(asset.size_bytes, 12_451_840);
         assert!(rep.sha256_asset_url.is_some());
         assert!(rep.notes_excerpt.contains("Added in-app version check"));
+    }
+
+    #[test]
+    fn maps_release_assets_for_arm64_and_intel_targets() {
+        assert_eq!(
+            expected_asset_name_for_target(AppFlavor::Cal57xx, "linux", "aarch64"),
+            Some("Pandora-57xx-linux-arm64")
+        );
+        assert_eq!(
+            expected_asset_name_for_target(AppFlavor::Study3458a, "linux", "aarch64"),
+            Some("Pandora-3458A-linux-arm64")
+        );
+        assert_eq!(
+            expected_asset_name_for_target(AppFlavor::Datron4708, "linux", "aarch64"),
+            Some("Pandora-Datron-linux-arm64")
+        );
+        assert_eq!(
+            expected_asset_name_for_target(AppFlavor::Cal57xx, "macos", "x86_64"),
+            Some("Pandora-57xx-macos-amd64")
+        );
+        assert_eq!(
+            expected_asset_name_for_target(AppFlavor::Study3458a, "windows", "aarch64"),
+            Some("Pandora-3458A-windows-arm64.exe")
+        );
     }
 }

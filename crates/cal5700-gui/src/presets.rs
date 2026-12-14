@@ -168,6 +168,8 @@ pub struct LastSessionSnapshot {
     pub meter_ocomp_mode: MeterOcompMode,
     #[serde(default = "default_ocomp_delay_secs")]
     pub meter_ocomp_delay_secs: f64,
+    #[serde(default)]
+    pub meter_3458a_blank_display: bool,
     pub shunt_enabled: bool,
     pub shunt_ohms_val: f64,
     pub artifact_10v_pos: f64,

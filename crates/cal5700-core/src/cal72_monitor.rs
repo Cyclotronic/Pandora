@@ -87,6 +87,10 @@ pub struct Cal72SlotConfig {
     pub endpoint: EndpointConfig,
     /// Optional explicit CSV path; when `None`, writes to `<log_dir>/<slot_id>_cal72.csv`.
     pub csv_override: Option<PathBuf>,
+    /// When enabled, blanks this 3458A's front-panel VFD (`DISP OFF,' '`) during active remote
+    /// monitoring to preserve VFD phosphor life, and restores `DISP ON` on Stop/Abort/Disconnect.
+    #[serde(default)]
+    pub blank_display: bool,
 }
 
 impl Cal72SlotConfig {
@@ -114,6 +118,7 @@ impl Cal72SlotConfig {
                     }
                 },
                 csv_override: None,
+                blank_display: false,
             })
             .collect()
     }

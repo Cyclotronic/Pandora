@@ -1434,6 +1434,8 @@ impl GpibMonitor {
                                                 0.055,
                                             ),
                                             confirm_reset_armed: false,
+                                            blank_display: false,
+                                            display_state: None,
                                         };
                                         app.cal72_slots.push(s);
                                     }

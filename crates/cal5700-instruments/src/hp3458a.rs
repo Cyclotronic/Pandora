@@ -188,7 +188,7 @@ impl Hp3458ADriver {
     pub fn reset_safe_after_fault(&mut self) -> Result<(), MeterError> {
         let t = self.io_timeout.max(Duration::from_secs(15));
         let _ = self.session.write(
-            "INBUF OFF; END ALWAYS; TARM HOLD; TRIG HOLD; OCOMP OFF; DELAY -1; DCV 1000",
+            "INBUF OFF; END ALWAYS; DISP ON; TARM HOLD; TRIG HOLD; OCOMP OFF; DELAY -1; DCV 1000",
             t,
         );
         for _ in 0..32 {
@@ -206,6 +206,7 @@ impl Hp3458ADriver {
         self.live_state.ocomp_on = false;
         self.live_state.delay_secs = None;
         self.live_state.latest_reading = None;
+        self.live_state.display_state = Some(crate::Hp3458ADisplayState::On);
         self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
         self.live_state.updated_at = Utc::now();
         Ok(())
@@ -223,6 +224,7 @@ impl Hp3458ADriver {
                 state_certainty: crate::HardwareStateCertainty::Unknown {
                     reason: "Init".to_string(),
                 },
+                display_state: None,
                 id_string: String::new(),
                 active_function: "DCV".to_string(),
                 meter_range: 10.0,
@@ -334,6 +336,7 @@ impl Hp3458ADriver {
         }
 
         let _ = self.query_temp_c();
+        let _ = self.query_display_state();
 
         if let Ok(raw_c175) = self.session.query("CAL? 175", t) {
             let cleaned_c175 = raw_c175
@@ -400,9 +403,87 @@ impl Hp3458ADriver {
         Ok(())
     }
 
-    /// Leaves the HP 3458A free-running (`TARM AUTO`) for normal front-panel observation when a
-    /// session finishes cleanly; skipped if the link is desynchronized or unresponsive.
+    /// Blanks (`DISP OFF,' '`) or restores (`DISP ON`) the HP 3458A front-panel VFD display.
+    /// Passing a single space with `DISP OFF,' '` suppresses the default `----` dashes and disables
+    /// all annunciators except `ERR` (HP 3458A User's Guide 03458-90014, pp. 171-172).
+    pub fn set_display_blank(
+        &mut self,
+        blank: bool,
+    ) -> Result<crate::Hp3458ADisplayState, MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let (cmd, state) = if blank {
+            ("DISP OFF,' '", crate::Hp3458ADisplayState::Off)
+        } else {
+            ("DISP ON", crate::Hp3458ADisplayState::On)
+        };
+        self.session.write(cmd, t)?;
+        self.live_state.display_state = Some(state);
+        self.live_state.updated_at = Utc::now();
+        Ok(state)
+    }
+
+    /// Best-effort restoration of the HP 3458A front-panel VFD (`DISP ON`) when the link is healthy.
+    pub fn restore_display_on(&mut self) {
+        if !self.session.is_desync_suspected()
+            && self
+                .session
+                .write("DISP ON", self.io_timeout.max(Duration::from_secs(10)))
+                .is_ok()
+        {
+            self.live_state.display_state = Some(crate::Hp3458ADisplayState::On);
+            self.live_state.updated_at = Utc::now();
+        }
+    }
+
+    /// Queries the current HP 3458A front-panel display control state (`DISP?`: `0`=OFF, `1`=ON, `2`=MSG, `3`=CLR).
+    pub fn query_display_state(&mut self) -> Result<crate::Hp3458ADisplayState, MeterError> {
+        self.prepare_for_queries()?;
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let raw = self.session.query("DISP?", t)?;
+        let token = raw
+            .trim()
+            .strip_prefix("DISP")
+            .unwrap_or(raw.trim())
+            .trim()
+            .split([',', ' ', '\t'])
+            .next()
+            .unwrap_or("");
+        let code = token
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.round() as i32)
+            .ok_or_else(|| {
+                MeterError::Parse(format!("Unexpected DISP? response `{}`", raw.trim()))
+            })?;
+        let state = crate::Hp3458ADisplayState::from_disp_code(code).ok_or_else(|| {
+            MeterError::Parse(format!(
+                "Out-of-range DISP? code `{code}` from `{}`",
+                raw.trim()
+            ))
+        })?;
+        self.live_state.display_state = Some(state);
+        self.live_state.updated_at = Utc::now();
+        Ok(state)
+    }
+
+    /// Leaves the HP 3458A with its VFD restored (`DISP ON`) and free-running (`TARM AUTO`) for
+    /// normal front-panel observation when a session finishes cleanly; skipped if the link is
+    /// desynchronized or unresponsive.
     pub fn release_to_free_run(&mut self) {
+        if !self.session.is_desync_suspected() {
+            let t = self.io_timeout.max(Duration::from_secs(15));
+            if self.session.write("DISP ON", t).is_ok() {
+                self.live_state.display_state = Some(crate::Hp3458ADisplayState::On);
+                self.live_state.updated_at = Utc::now();
+            }
+            let _ = self.session.write("TARM AUTO", t);
+        }
+        self.bus_prepared = false;
+    }
+
+    /// Leaves the HP 3458A free-running (`TARM AUTO`) between unattended monitoring cycles without
+    /// altering its front-panel VFD blanking state (`DISP OFF,' '`).
+    pub fn release_to_free_run_keeping_display(&mut self) {
         if !self.session.is_desync_suspected() {
             let _ = self
                 .session
@@ -2173,5 +2254,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_display_blank_query_and_restore_on_disconnect_local() {
+        use cal5700_transport::{BusDirection, BusMonitor, EndpointConfig, SimBench, SimSession};
+        use parking_lot::Mutex;
+        let bench = Arc::new(Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let rx = monitor.subscribe();
+        let sess = SimSession::with_monitor(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".to_string(),
+                pad: 22,
+            },
+            WriteGateMode::ReadOnly,
+            bench.clone(),
+            22,
+            Some(monitor),
+        );
+        let mut dmm = Hp3458ADriver::new(Box::new(sess));
+
+        // Power-on default is ON (`DISP?` -> 1)
+        assert_eq!(
+            dmm.query_display_state().unwrap(),
+            crate::Hp3458ADisplayState::On
+        );
+        assert_eq!(
+            dmm.live_state().display_state,
+            Some(crate::Hp3458ADisplayState::On)
+        );
+
+        // Blank VFD (`DISP OFF,' '`)
+        assert_eq!(
+            dmm.set_display_blank(true).unwrap(),
+            crate::Hp3458ADisplayState::Off
+        );
+        assert_eq!(bench.lock().meter.display_mode, 0);
+        assert_eq!(
+            dmm.query_display_state().unwrap(),
+            crate::Hp3458ADisplayState::Off
+        );
+
+        // disconnect_local() must restore `DISP ON` before `TARM AUTO` + `GTL`
+        dmm.disconnect_local().unwrap();
+        assert_eq!(bench.lock().meter.display_mode, 1);
+        assert_eq!(
+            dmm.live_state().display_state,
+            Some(crate::Hp3458ADisplayState::On)
+        );
+
+        let mut tx = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.direction == BusDirection::Tx {
+                tx.push(ev.payload);
+            }
+        }
+        assert!(tx.iter().any(|c| c == "DISP OFF,' '"));
+        assert!(tx.iter().any(|c| c == "DISP ON"));
     }
 }

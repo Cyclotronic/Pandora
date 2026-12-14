@@ -1124,6 +1124,9 @@ impl Cal72AnalyzerPanel {
                         (LegendGlyph::OpenCircle(raw_col), "Uncorrected Raw".into()),
                         (LegendGlyph::FilledTriangle(green_tri), corr_leg),
                     ];
+                    if deep.points.iter().any(|p| p.is_iso_matched) {
+                        tl_leg.push((LegendGlyph::OpenCircle(gold_iso), "Same-TEMP? Match".into()));
+                    }
                     let has_ltz_trace = show_ltz_on_tl
                         && (deep
                             .points

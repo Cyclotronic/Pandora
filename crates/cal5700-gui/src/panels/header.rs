@@ -1950,6 +1950,18 @@ impl HeaderPanel {
                                                     pal.accent_soft_bg,
                                                 );
                                             }
+                                            if let Some(disp) = ms.display_state {
+                                                if disp
+                                                    == cal5700_instruments::Hp3458ADisplayState::Off
+                                                {
+                                                    draw_pill(
+                                                        ui,
+                                                        "VFD BLANKED",
+                                                        pal.weak,
+                                                        pal.card_alt_bg,
+                                                    );
+                                                }
+                                            }
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {

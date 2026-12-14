@@ -5,7 +5,7 @@ use crate::{
     EndpointConfig, GpibSession, TransportError, WriteGateMode,
 };
 use chrono::Utc;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -64,11 +64,16 @@ fn target_uses_linefeed_framing(target_name: &str) -> bool {
 }
 
 type PfnViOpenDefaultRM = unsafe extern "system" fn(*mut ViSession) -> ViStatus;
-type PfnViFindRsrc =
-    unsafe extern "system" fn(ViSession, *const i8, *mut ViFindList, *mut u32, *mut i8) -> ViStatus;
-type PfnViFindNext = unsafe extern "system" fn(ViFindList, *mut i8) -> ViStatus;
+type PfnViFindRsrc = unsafe extern "system" fn(
+    ViSession,
+    *const c_char,
+    *mut ViFindList,
+    *mut u32,
+    *mut c_char,
+) -> ViStatus;
+type PfnViFindNext = unsafe extern "system" fn(ViFindList, *mut c_char) -> ViStatus;
 type PfnViOpen =
-    unsafe extern "system" fn(ViSession, *const i8, u32, u32, *mut ViSession) -> ViStatus;
+    unsafe extern "system" fn(ViSession, *const c_char, u32, u32, *mut ViSession) -> ViStatus;
 type PfnViClose = unsafe extern "system" fn(ViObject) -> ViStatus;
 type PfnViWrite = unsafe extern "system" fn(ViSession, *const u8, u32, *mut u32) -> ViStatus;
 type PfnViRead = unsafe extern "system" fn(ViSession, *mut u8, u32, *mut u32) -> ViStatus;
@@ -76,7 +81,7 @@ type PfnViReadSTB = unsafe extern "system" fn(ViSession, *mut u16) -> ViStatus;
 type PfnViClear = unsafe extern "system" fn(ViSession) -> ViStatus;
 type PfnViGpibControlREN = unsafe extern "system" fn(ViSession, u16) -> ViStatus;
 type PfnViSetAttribute = unsafe extern "system" fn(ViSession, ViAttr, ViAttrState) -> ViStatus;
-type PfnViStatusDesc = unsafe extern "system" fn(ViObject, ViStatus, *mut i8) -> ViStatus;
+type PfnViStatusDesc = unsafe extern "system" fn(ViObject, ViStatus, *mut c_char) -> ViStatus;
 
 /// Low-level FFI abstraction over a loaded VISA runtime (`visa64.dll` / `libvisa`).
 #[allow(clippy::missing_safety_doc)]
@@ -85,16 +90,16 @@ pub trait VisaBackend: Send + Sync {
     unsafe fn viFindRsrc(
         &self,
         sesn: ViSession,
-        expr: *const i8,
+        expr: *const c_char,
         vi: *mut ViFindList,
         retCnt: *mut u32,
-        desc: *mut i8,
+        desc: *mut c_char,
     ) -> ViStatus;
-    unsafe fn viFindNext(&self, vi: ViFindList, desc: *mut i8) -> ViStatus;
+    unsafe fn viFindNext(&self, vi: ViFindList, desc: *mut c_char) -> ViStatus;
     unsafe fn viOpen(
         &self,
         sesn: ViSession,
-        name: *const i8,
+        name: *const c_char,
         mode: u32,
         timeout: u32,
         vi: *mut ViSession,
@@ -158,6 +163,7 @@ impl VisaLibrary {
                 "libvisa.so",
                 "libvisa.so.24",
                 "/usr/lib/x86_64-linux-gnu/libvisa.so",
+                "/usr/lib/aarch64-linux-gnu/libvisa.so",
             ]
         };
 
@@ -237,20 +243,20 @@ impl VisaBackend for VisaLibrary {
     unsafe fn viFindRsrc(
         &self,
         sesn: ViSession,
-        expr: *const i8,
+        expr: *const c_char,
         vi: *mut ViFindList,
         retCnt: *mut u32,
-        desc: *mut i8,
+        desc: *mut c_char,
     ) -> ViStatus {
         (self.p_viFindRsrc)(sesn, expr, vi, retCnt, desc)
     }
-    unsafe fn viFindNext(&self, vi: ViFindList, desc: *mut i8) -> ViStatus {
+    unsafe fn viFindNext(&self, vi: ViFindList, desc: *mut c_char) -> ViStatus {
         (self.p_viFindNext)(vi, desc)
     }
     unsafe fn viOpen(
         &self,
         sesn: ViSession,
-        name: *const i8,
+        name: *const c_char,
         mode: u32,
         timeout: u32,
         vi: *mut ViSession,
@@ -293,7 +299,7 @@ impl VisaBackend for VisaLibrary {
         (self.p_viSetAttribute)(vi, attrName, attrValue)
     }
     fn describe_status(&self, vi: ViObject, status: ViStatus) -> String {
-        let mut desc = [0i8; 256];
+        let mut desc = [0 as c_char; 256];
         let rc = unsafe { (self.p_viStatusDesc)(vi, status, desc.as_mut_ptr()) };
         if rc >= 0 {
             if let Ok(text) = unsafe { CStr::from_ptr(desc.as_ptr()) }.to_str() {
@@ -336,12 +342,12 @@ pub fn scan_visa_resources() -> Result<Vec<DiscoveredResource>, TransportError> 
 
     let mut vi = 0;
     let mut ret_cnt = 0;
-    let mut desc = [0i8; 256];
+    let mut desc = [0 as c_char; 256];
     let expr = b"?*::INSTR\0";
     let status = unsafe {
         backend.viFindRsrc(
             rm,
-            expr.as_ptr() as *const i8,
+            expr.as_ptr() as *const c_char,
             &mut vi,
             &mut ret_cnt,
             desc.as_mut_ptr(),
@@ -815,10 +821,10 @@ mod tests {
         unsafe fn viFindRsrc(
             &self,
             _sesn: ViSession,
-            _expr: *const i8,
+            _expr: *const c_char,
             vi: *mut ViFindList,
             retCnt: *mut u32,
-            desc: *mut i8,
+            desc: *mut c_char,
         ) -> ViStatus {
             *retCnt = 1;
             *vi = 1;
@@ -826,13 +832,13 @@ mod tests {
             std::ptr::copy_nonoverlapping(s.as_ptr(), desc as *mut u8, s.len());
             VI_SUCCESS
         }
-        unsafe fn viFindNext(&self, _vi: ViFindList, _desc: *mut i8) -> ViStatus {
+        unsafe fn viFindNext(&self, _vi: ViFindList, _desc: *mut c_char) -> ViStatus {
             VI_ERROR_RSRC_NFOUND
         }
         unsafe fn viOpen(
             &self,
             _sesn: ViSession,
-            _name: *const i8,
+            _name: *const c_char,
             _mode: u32,
             _timeout: u32,
             _vi: *mut ViSession,
