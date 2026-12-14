@@ -1,43 +1,44 @@
 # Architecture and Design (`Pandora`)
 
-## 1. Design goals
+## 1. Design goals and architectural principles
 
-1. Zero UI stalls while GPIB instruments perform multi-second settling, 100-NPLC
-   integrations, `ACAL ALL` (~11–14 min hardware execution; `1200 s` / `20 min`
-   driver timeout), or 62-step internal `CAL_ADJ` sweeps.
-2. Complete bus visibility with microsecond timing in the live monitor and
-   optional append-only `.jsonl` disk logs.
-3. Hardware safety enforced at the transport gate: read-only allowlists by
-   default, `OUT?` / `RANGE?` / `ISR?` readback before `OPER`, `> 100 V`
-   high-voltage confirmation, mandatory pre-write backups, and automatic `STBY`
-   on abort, error, or scope drop.
-4. Hardware-free offline testing via an in-memory `SimBench` modeling the
-   5700/5720/5730A (A/B EEPROM banks, `TW1`..`TW60` multipliers, settling, and
-   ppm errors) and the HP 3458A (`TARM SGL`, `NPLC` noise scaling, `TEMP?`, and
-   `ACAL`).
+Pandora is a suite of **independent, bench-focused metrology applications** built from a shared Rust workspace:
+
+- **`Pandora-57xx`** (`Pandora - 5700A / 5720A / 5730A Metrology`) and **`Pandora-Datron`** (`Pandora - Datron 4708 / 4808 Metrology`) are independently packaged members of the **Calibration** family.
+- **`Pandora-3458A`** (`Pandora - 3458A Stability Lab`) is a standalone **Stability** application that shares the platform, instrument drivers, and selected procedures without taking on a calibrator workflow.
+
+Core architectural invariants:
+
+1. **Independent ownership per application**: Each executable owns its runner, connections, settings, records, and bundled offline help. No central engine, daemon discovery, or mandatory background service is required.
+2. **Zero UI stalls**: `eframe` / `egui` never blocks on instrument I/O while GPIB instruments perform multi-second settling, 100-NPLC integrations, `ACAL ALL` (~11–14 min hardware execution; `1200 s` driver timeout), or 62-step internal `CAL_ADJ` sweeps.
+3. **Complete, uncapped bus visibility**: Microsecond-timed bus traces and session activity logs retain full session history without arbitrary row cutoffs, backed by durable per-session `.jsonl` flight logs and explicit storage-error reporting.
+4. **Hardware safety at the transport and engine boundary**: Read-only allowlists by default, `OUT?` / `RANGE?` / `ISR?` readback before `OPER`, `> 100 V` high-voltage confirmation, mandatory pre-write backups, explicit operator reauthorization for persistent writes, and automatic `STBY` / `1000 V` reference parking on abort, error, or scope drop.
+5. **Strict separation of saved connections, requested tests, and active reservations**: A saved endpoint is only an address-book entry; an unused instrument receives zero traffic.
+6. **Common measurement record**: Display readouts, interactive plots, uncertainty calculations, tables, CSV/JSON exports, and PDF certificates all consume the same structured measurement record so planned nominals, observed readbacks, units, and verdicts never diverge.
+7. **Hardware-free offline verification**: Deterministic in-memory `SimBench` models (`Fluke 5700A/5720A/5730A`, `Datron 4708/4808`, `HP 3458A`, `Fluke 5790A`) plus transcript-driven regression tests.
 
 ## 2. Concurrency and data flow
 
 ```mermaid
 flowchart LR
-    subgraph UI["UI Thread (eframe / egui)"]
-        Header["Top Readout Deck\n(5720A State + 3458A Live Digits)"]
-        NavRail["Left Workspace Rail\n(Connect | Workflow | Graph | Vault | GPIB)"]
-        PlotPane["Interactive Graph (egui_plot)\nBurst | % Spec | Constant Shift"]
-        GpibPane["GPIB Bus Monitor\n& Read-Only Console"]
-        VaultPane["Cal Data Vault\nBackup | Diff | Restore"]
+    subgraph UI["UI Thread (eframe / egui) + Optional Opt-In Web View"]
+        Header["Command Bar & Matched Readout Deck\n(Source Confirmed State + Reference Digits)"]
+        NavRail["Single-Toggle Left Workspace Rail"]
+        PlotPane["Interactive Graph & Table Split\n(pandora-datavisualization)"]
+        GpibPane["Uncapped I/O Stream & Activity Drawer"]
+        VaultPane["Cal Data Vault & Service\n(Backup | Diff | Protected Restore)"]
     end
 
-    subgraph Engine["Worker Thread (cal5700-core)"]
-        SM["Phase & Step State Machine"]
-        Stats["Live Burst Stats\n(Mean, Sigma, Drift, Outliers, TUR)"]
+    subgraph Engine["Per-App Worker Thread (core / calibration / stability)"]
+        SM["Phase, Plan & Gate State Machine"]
+        Rec["Common Measurement Record\n(Burst Stats, GUM/SunCAL, Verdicts)"]
         Vault["Backup / Diff / Restore\n& SHA-256 Verifier"]
     end
 
-    subgraph Transport["Transport & Safety Gate (cal5700-transport)"]
-        Gate["WriteGate + HV Lock\n+ Drop->STBY Guard"]
+    subgraph Transport["Transport, Ownership & Safety Gate"]
+        Gate["WriteGate + HV Lock + Local Lock\n+ Drop->STBY Guard"]
         Backends["Host VISA | VXI-11 LAN\nPrologix TCP/USB | SimBench"]
-        Journal[".jsonl Bus Journal"]
+        Journal["Per-Session .jsonl Bus Journal"]
     end
 
     NavRail --> SM
@@ -45,159 +46,223 @@ flowchart LR
     Gate -.-> GpibPane
     Gate -.-> Journal
     SM -.-> Header
-    SM --> Stats -.-> PlotPane
+    SM --> Rec -.-> PlotPane
     Vault -.-> VaultPane
 ```
 
-`eframe` / `egui` owns the main thread and never blocks on I/O. The calibration
-worker owns the GPIB sessions on a dedicated background thread and checks an
-`AtomicBool` (`emergency_stby`) and command channel between every sub-step and
-before/between every `TARM SGL` sample via a `std::ops::ControlFlow<()>`
-callback that breaks out of `read_burst_streaming` immediately on `Break`.
-In addition, an out-of-band safety path monitors `emergency_stby` and asserts
-`STBY` on the calibrator directly without waiting for the worker thread to
-unwind a stalled read or remaining burst. `Context::request_repaint()` wakes the
-UI only when events arrive or a phase is running.
+`eframe` / `egui` owns the main thread and never blocks on I/O. Each application's worker thread owns its GPIB sessions and checks an `AtomicBool` (`emergency_stby`) and command channel between every sub-step and before/between every `TARM SGL` sample via a `std::ops::ControlFlow<()>` callback that breaks out of `read_burst_streaming` immediately on `Break`. An out-of-band safety path monitors `emergency_stby` and asserts `STBY` (and `5790A` `RANGE 1000` park) directly without waiting for a stalled read to unwind. `Context::request_repaint()` wakes the UI only when events arrive or a phase is running.
 
-## 3. Workspace layout
+## 3. Target crate structure and shared libraries
 
-`crates/cal5700-gui` builds three standalone executables: `Pandora-57xx` (`Pandora-57xx.local.json`, default web bind `127.0.0.1:6380`) for `Pandora - 5700A / 5720A / 5730A Metrology`; `Pandora-Datron` (`Pandora-Datron.local.json`, default web bind `127.0.0.1:6380`) for `Pandora - Datron 4708 / 4808 Metrology`; and `Pandora-3458A` (`Pandora-3458A.local.json`, default web bind `127.0.0.1:6380`, automatically stepping to `6381..=6389` if `6380` is already bound by a sibling tool) for `Pandora - 3458A Stability Lab`. Because state files are separate and the web server steps across `6380..=6389`, all three tools can run concurrently on the same host.
+All three applications compile from one Rust workspace and statically link only the libraries they need into each standalone executable.
 
-On startup, each tool provides explicit Resume and New Fresh Session controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
+### 3.1 Crate naming migration (`cal5700-*` → `pandora-*`)
 
-The following deck and workflow belong to `Pandora-57xx`:
+First-party Cargo packages and directories standardize on the `pandora-` prefix (underscores in Rust imports), while preserving executable names (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`) and backward compatibility with existing local settings, CSV/DSV logs, `.cal5700.json` backups, and `.pps` procedure files:
 
-- Persistent Top Deck: displays grouped engineering readouts for both
-  instruments, status badges (`STANDBY`, `OPERATE`, `HV >100 V`, `ACAL OK`),
-  `ENG` / `SCI` digit formatting, Light/Dark theme selection, `90%` to `125%`
-  zoom, and Emergency Standby (`Esc`).
-- Left Navigation Rail: switches between five full-screen workspaces (Bench
-  Connection, Calibrate & Verify, Graph & Results, Cal Data Vault, and GPIB Bus
-  Monitor) while keeping campaign progress visible at the bottom of the rail.
-- Operator Safety Modals: custom `egui::Painter` binding-post diagrams confirm
-  physical lead changes while the calibrator is verified in `STBY`.
+| Current package | Target package | Rust import | Responsibility |
+| :--- | :--- | :--- | :--- |
+| `cal5700-transport` | `pandora-transport` | `pandora_transport` | Transports (VISA, VXI-11, Prologix TCP/USB, SimBench), write/HV safety gate, cooperative local device locks, per-session `.jsonl` journal. |
+| `cal5700-instruments` | `pandora-instruments` | `pandora_instruments` | Per-family instrument drivers, capabilities, specs, readback/recovery, service routines, and co-located offline reference docs. |
+| `cal5700-core` | `pandora-core` | `pandora_core` | Measurement records, metrology/uncertainty math, calibration & stability engines, PPS, vault, diagnostics, and PDF/CSV/JSON reports. |
+| `cal5700-gui` | `pandora-gui` | `pandora_gui` | Desktop shell, panels, theme, opt-in web server, and the three standalone binaries. |
+| *(planned extraction)* | `pandora-datavisualization` | `pandora_datavisualization` | Shared virtualized tables, selection/clipboard rules, scientific plots, and linked graph ↔ table selection (formatting & selection rules independent of `egui`). |
 
-### Electrical metrology UX directives
+Future domain crates follow the same `pandora-` convention (`pandora-metrology`, `pandora-calibration`, `pandora-stability`, `pandora-web`) only where dependency or test isolation genuinely benefits — starting as clean modules before extracting crates.
 
-All three applications (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) follow a unified Instrument-Centric State and Telemetry UX model designed for electrical engineers and metrology scientists:
+### 3.2 Instrument family library layout (`pandora-instruments`)
 
-1. Explicit hardware state-machine truthfulness (`HardwareStateCertainty`):
+Each instrument family owns a dedicated folder keeping driver code, capability metadata, tests, and operator documentation together so offline help embeds directly into every binary with **zero HTTP listener** and **zero instrument traffic** on help browsing:
+
+```text
+crates/pandora-instruments/src/<family>/   # e.g. hp3458a/, fluke5700/, datron4708/, fluke5790a/, keithley2002/
+    mod.rs                  Public typed operations and model identity
+    capabilities.rs         Ranges, options, limits, and firmware differences
+    protocol.rs             Commands, replies, framing, and completion rules
+    operations.rs           Normal measurement / sourcing operations
+    service.rs              Diagnostics, read-only backup, and protected writes
+    docs/
+        operation.md        Normal use, state changes, and return to local control
+        communication.md    Interfaces, SCPI/native dialect, timing, error handling -> typed Rust calls
+        service.md          Preconditions, connections, fault codes, persistent-write flags, recovery
+    tests.rs                Simulated responses, transcripts, and failure fixtures
+```
+
+Responsibility boundaries stay strictly layered:
+
+| Layer | Owns |
+| :--- | :--- |
+| **Transport** | Delivering a complete request/reply frame on the selected bus, timeouts, desync flags, and local locks. |
+| **Instrument** | Validating modes/ranges against model capabilities, command sequencing, reply parsing, and recovery. |
+| **Calibration / Stability family** | Common point plans, capture stages, reference routing, operator prompts, PPS, and measurement records. |
+| **Functional binary** | Default procedures, tuning profiles, settings schema, migration, and visible workspaces. |
+| **Operator** | Allowed run overrides, wiring confirmations, and explicit authorization for protected writes. |
+
+Capabilities distinguish **diagnostic reads**, **disruptive self-tests**, **read-only backups**, and **persistent writes**. An application may show a service reference page without enabling disruptive or write operations; missing or unverified capabilities stay unavailable.
+
+### 3.3 Data visualization (`pandora-datavisualization`)
+
+Tables and scientific plots share a single visualization boundary (originating from `grid.rs` and shared plot helpers):
+
+- **Tables**: Virtualized row rendering (memory and frame time independent of total rows), typed cells preserving raw numeric values and units, column resizing, sorting without altering approved procedure execution order, and explicit distinction between missing values and zero.
+- **Selection & clipboard**: Clean, unobtrusive single-cell, row, rectangular-range, and disjoint-row mouse/keyboard selection without unsolicited toolbar chrome or outer viewport outlines. Supports `Ctrl+C` (displayed text), `Ctrl+Shift+H` (with headers), `Ctrl+Shift+D` (full-precision IEEE-754 numeric data with unit headers or companion unit columns and formula-injection defense), `Ctrl+A`, `Escape`, and `F2` / double-click substring inspection.
+- **Linked views**: Selections route by stable record identity (run, stage, point, attempt, sample) so clicking a result row selects its point for analysis, dragging selects cells for copying, and clicking a graph point reveals its corresponding record. Incoming live samples update the live readout deck without hijacking a pinned historical selection; returning to live is explicit.
+- **Renderer independence**: Selection, unit formatting, precision, and export rules stay decoupled from `egui` so desktop views, web views, and PDF reports obey identical semantics.
+
+## 4. Operator workspace and electrical metrology UX
+
+`crates/cal5700-gui` builds three standalone executables with independent state files (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, `Pandora-3458A.local.json`) and opt-in web interfaces (off by default; stepping ports `6380..=6389` when enabled so all three tools can run concurrently).
+
+On startup, each tool provides explicit **Resume** and **New Fresh Session** controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
+
+### 4.1 Operator shell layout
+
+```text
+ Panels   57xx   Local / Controlling   Running  8 of 24   Pause   Stop
+ Source   Programmed / Confirmed       Reference   Reading / Last stats
+ ----------------------------------------------------------------------
+ Bench           | Calibration   Graph   Table   Split       As found
+ Procedure       |
+ Protocol        |     Plot with selected point and limits
+ Results         | ---------------------------------------------------
+ Adjustment      |     Selection follows the same point in the table
+ More tools      |
+ ----------------------------------------------------------------------
+ Activity        | Last event                       I/O stream   Expand
+```
+
+- **Command bar**: Reserve room for `Start`, `Pause / Resume`, `Stop`, and Emergency Standby in stable positions with plain labels before laying out secondary controls. Move optional commands to overflow or a second row at narrow widths; alerts and status pills must never overlap buttons.
+- **Matched readout deck**: Source and reference cards match heights, keep digits and units together, and distinguish `Requested`, `Confirmed`, `Measured`, `Stale`, and `STATE UNKNOWN`. Support compact, expanded, and collapsed views while keeping live output/interlock state visible.
+- **One visible home per action**: Provide a single `Panels` toggle in the header (no duplicate hide buttons or duplicate header/Options controls). Place ambient conditions and environmental sensors with **Bench Connection**, consolidate **Web & OS Service** and global preferences into **Options**, and show only controls applicable to the selected tests and active references.
+- **Guided / Novice mode**: Both calibrator tools offer a **Novice mode** that hides advanced workspaces (Protocol Editor, Adjustments, AC Flatness, Service & Backups, I/O Stream Log, Web & OS Service) while preserving the underlying plan and displaying active effects before `Start`. Visibility changes never grant write permissions or hide faults.
+- **Activity & I/O drawer**: Keep summary progress in the header and detailed messages, diagnostics, and full uncapped I/O history in an expandable area. Faults remain visible until acknowledged and name the failed step and log file location.
+
+### 4.2 Electrical metrology UX directives
+
+All three applications follow an Instrument-Centric State and Telemetry UX model for electrical engineers and metrology scientists:
+
+1. **Explicit hardware state-machine truthfulness (`HardwareStateCertainty`)**:
    - Every instrument bezel reflects its verified hardware state (`STANDBY`, `ARMED`, `MEASURING`, `OPERATE`, `HV >100 V`, `COMPLIANCE / LIMIT`, `ABORTED`).
-   - Whenever hardware state is unverified (after a transport timeout, failed `ISR?` / `STBY` readback, bus desync, release to front-panel `LOCAL` via `GTL`, or editing an endpoint address before polling), the UI displays `STATE UNKNOWN` or `LOCAL CONTROL (STATE UNKNOWN)` instead of showing the last cached reading. Unread optional parameters render as `UNKNOWN`, never as synthetic `0.0` defaults.
-2. Deterministic readout hierarchy and standardized IEEE/SCPI terminology:
+   - Whenever hardware state is unverified (after a transport timeout, failed `ISR?` / `STBY` readback, bus desync, release to front-panel `LOCAL` via `GTL`, or editing an endpoint address before polling), the UI displays `STATE UNKNOWN` or `LOCAL CONTROL (STATE UNKNOWN)` instead of the last cached reading. Unread optional parameters render as `UNKNOWN`, never synthetic `0.0` defaults.
+2. **Deterministic readout hierarchy and standardized IEEE/SCPI terminology**:
    - Instantaneous raw readings are visually separated from processed statistics (`Rolling Mean`, `REL` offset, `±σ ppm`, temperature-normalized drift).
-   - Menus follow IEEE/EE conventions (`File`, `Instrument / Bus`, `Acquire / Sequence`, `Math & Analysis`, `View`, `Help`), and controls use exact metrology terms (`Integration Time (NPLC)` paired with effective aperture in `ms`, sample rate in `Sa/s`, and `NMRR`; `Compliance Limit (V-Limit / I-Limit)`; `Input Impedance (>10 GΩ High-Z vs 10 MΩ)`; `4-Wire Remote Sense`; `External Guard`).
-3. Dark-mode precision, typography, and unified pane/chart ergonomics:
+   - Controls use exact metrology terms (`Integration Time (NPLC)` paired with effective aperture in `ms`, sample rate in `Sa/s`, and `NMRR`; `Compliance Limit (V-Limit / I-Limit)`; `Input Impedance (>10 GΩ High-Z vs 10 MΩ)`; `4-Wire Remote Sense`; `External Guard`).
+3. **Dark-mode precision, typography, and unified pane/chart ergonomics**:
    - Deep non-halation charcoal surfaces (`#121417` base canvas, `#1A1D23` elevated panels, `#242932` active controls, `#2E3440` 1px borders) paired with semantic instrumentation colors (`#38BDF8` cyan primary/voltage, `#FBBF24` amber source/compliance, `#34D399` emerald locked/in-spec, `#F87171` crimson fault/HV/aborted).
-   - Minimum `12.0 pt` font size at `100%` zoom across all panels, tabular monospace numerals on all readouts and tables, user-resizable left rails and top readout decks, and solid `14 px` non-autohiding scrollbars.
-   - Unified chart interaction across all three apps: plain mouse-wheel rescales the vertical (Y) axis only, elapsed-time X axes hard-clamp at `>= 0.0` with no negative drag, cursor hover snaps to actual datapoints, and interactive `A/B` delta cursors report `ΔY`, `Δt`, `dY/dt`, `σ`, and peak-to-peak span.
-4. Built-in bench diagnostics, session recording, and automation export:
-   - Always-on background `.jsonl` flight recording, top-bar `REC` session recording, automatic `.diag.json` + `.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible bottom SCPI / Python (`PyVISA`) snippet drawer.
+   - Minimum `12.0 pt` font size at `100%` zoom, tabular monospace numerals on all readouts and tables, user-resizable rails/decks, and solid `14 px` non-autohiding scrollbars.
+   - Unified chart interaction: plain mouse-wheel rescales the vertical (Y) axis only, elapsed-time X axes hard-clamp at `>= 0.0`, cursor hover snaps to actual datapoints, and interactive `A/B` delta cursors report `ΔY`, `Δt`, `dY/dt`, `σ`, and peak-to-peak span.
+4. **Built-in bench diagnostics, session recording, and automation export**:
+   - Always-on per-session `.jsonl` flight recording, top-bar `REC` session recording, automatic `.diag.json` + `.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible SCPI / Python (`PyVISA`) snippet drawer.
 
-Design each screen around the decision the operator came to make. On a
-connection screen, put the source, reference and connection action together.
-On a results screen, put the setpoint, signed error, unit and applicable limit
-in the first reading group. Put acquisition settings and secondary analysis
-near the plots or actions they affect.
+Design each screen around the decision the operator came to make:
 
 | Screen | What the operator should see first | How to inspect further |
-| --- | --- | --- |
-| Calibration overview | Before- and after-trim means on one ppm scale, with zero and the specification band visible | Select a verification row to see the individual readings |
-| Sample detail | The selected point, acquisition phase and sample spread on a labeled sample scale | Choose another point in the rail or open burst analysis for overlays |
-| Meter stability | The meter with the largest absolute endpoint drift, its signed rate in ppm/day and its verdict | Inspect the meter or align drift, temperature and noise using the shared time cursor |
-| Empty monitor | Meter setup and log import | Show the measured trend once readings exist |
+| :--- | :--- | :--- |
+| Calibration overview | Before- and after-trim means on one ppm scale, with zero and the specification band visible | Select a verification row to inspect individual readings in the unified Sample Chart |
+| Sample detail | The selected point, acquisition phase, and sample spread on a labeled sample scale | Choose another point, pin a historical point during live runs, or return to live |
+| Meter stability | The meter with the largest absolute endpoint drift, its signed rate in ppm/day, and its verdict | Click a graph point to inspect its table row or align drift, temperature, THP, and noise with the shared cursor |
+| Empty monitor | Meter setup, log import, and explicit blank-plot guidance | Show the measured trend from the first captured sample onward |
 
-#### Measurement graphics
+### 4.3 Measurement graphics and `Pandora-3458A` workspaces
 
-Use a common scale for magnitude comparisons. Give sample detail its own scale so residual scatter stays legible. Label each axis with its quantity and unit. Use sparse horizontal guides and give the primary trace more height than the supporting plots. Keep a meter's color consistent across synchronized plots. Use line style to distinguish raw readings, fitted traces and specification limits. Reserve prominent markers for discrete samples and events an operator can inspect. Keep an isolated reading visible.
+- Use a common scale for magnitude comparisons; give sample detail its own scale so residual scatter stays legible without jumping/rescaling on every sample.
+- Label each axis with quantity and unit, keep meter colors consistent across synchronized plots, and list every plotted symbol in the chart legend so no marker is unexplained.
+- Use **one unified Sample Chart** for both live acquisition and historical point inspection, with explicit pinning and return-to-live.
+- In `Pandora-3458A`:
+  - Keep **Stacked Monitor**, **Meters & Schedule**, **Tempco & Tables**, and per-unit **Deep Analyzers** (overlapping Allan deviation with 95% chi-squared bars and `-1/2` / `+1/2` guides, 95% confidence/prediction ribbons, OLS residuals, and time-colored thermal hysteresis loops).
+  - Add dedicated **Adjustment** and **Service** workspaces (read-only self-test, condition history, and NVRAM backup separated from explicitly password-authorized calibration writes).
+  - Plot synchronized ambient temperature, humidity, and pressure (THP) alongside readings, distinguish scheduled **`Idle, pending`** from thermal/health states, support live schedule interval updates, allow hovered mouse-wheel stepping on analysis selectors (never on active run safety controls), and support optional HP 3458A front-panel VFD blanking (`DISP OFF,' '` with guaranteed `DISP ON` on stop/local release).
 
-In `Pandora-3458A`, scientific plots include:
+### 4.4 Type, surfaces, and color
 
-- Log-log overlapping Allan deviation (`ADEV`) plots with chi-squared 95% confidence bars and `-1/2` (white noise) and `+1/2` (random walk) slope guides.
-- Shaded 95% confidence and prediction ribbons around linear and quadratic drift projections.
-- Ordinary least squares (OLS) residual diagnostic plots for checking non-linearity, outliers, and autocorrelation.
-- Time-colored thermal hysteresis loops (`drift` vs `TEMP?`) to separate reversible temperature-coefficient tracking from permanent thermal hysteresis.
+Use proportional type for navigation and labels, and monospace for readings where signs and decimal places matter. Make the primary measurement larger than its supporting statistics. Group related controls with alignment, spacing, and flat surfaces with crisp card borders. Use one highlight across selected rows/cells without painting an outer viewport outline around the entire table. Preserve amber source and cyan reference readouts in both themes, pair verdict colors with text, keep `Good` emerald distinct from `Pass` sapphire blue, and keep Emergency Standby visually distinct from routine actions. Exact tokens live in [`theme.rs`](crates/cal5700-gui/src/theme.rs).
 
-#### Type, surfaces and color
+## 5. Connections, measurement records, remote operation, and fault policy
 
-Use proportional type for navigation and labels, and monospace for readings where signs and decimal places matter. Make the primary measurement larger than its supporting statistics. Group related controls with alignment, spacing and flat surfaces with crisp card borders. Use one highlight across the selected table row. Preserve the amber source and cyan reference readouts in both themes. Pair verdict colors with text, keep `Good` emerald distinct from `Pass` sapphire blue, and keep Emergency Standby visually distinct from routine actions.
+### 5.1 Connections, reference routing, and ownership
 
-The desktop theme defines the exact fonts, spacing and palette in
-[`theme.rs`](crates/cal5700-gui/src/theme.rs). When reviewing a new screen,
-inspect both themes with an empty session and with measured data. On the
-10 V demo point, the overview should make the change from +22.10 to +0.07 ppm
-legible against the ±3.30 ppm limit. Sample detail should let the operator see
-the eight individual readings without adjusting the zoom.
+- **Address book vs active roles**: Saved endpoints never trigger automatic connections. Selecting tests creates required instrument roles, and the pre-run preview lists exact instruments, routes, wiring, and options before `Start`. A saved but unselected reference (e.g., a configured `5790A` during a `4808 + 3458A` DCV run) receives zero traffic.
+- **Per-test reference routing**: Each test point carries its own reference route so normal (`HP 3458A`) and alternate (`Fluke 5790A`) ACV/ACI suites can coexist in the same campaign with distinct ranges, timing, and wiring.
+- **Cooperative local ownership**: Each running application holds a local cross-process lock keyed to the resolved physical device for the duration of an active job, reporting conflicts cleanly rather than stealing an occupied instrument or clearing a shared bus underneath another job.
 
-## 4. Transport backends and shared-gateway multiplexing
+### 5.2 Protocol and common measurement record
+
+- **PPS and protocol editor**: Preserve PPS v1 import/export and extend versioned protocol steps for explicit operator gates, bounded loop/macro expansion, and coordinated triggering. The editor supports drag-reordering and inserting below the selected row; the engine revalidates every edited or imported plan and stores the immutable resolved plan with the run.
+- **Common measurement record**: Every point record stores: run ID, point ID, attempt number, capture stage (`AsFound` / `AsReturned`), instrument roles, planned nominal, programmed value, observed readback (with source and timestamp), raw samples, rejection flags, explicit dimensional or relative units (`µV`/`mΩ`/`nA` at zero, `ppm` or `%` labeled per value), environmental readings with age, uncertainty inputs, and verdict.
+- **Actual resistance readback**: Fixed-artifact calibrators (`Fluke 57xx`, `Datron 4708/4808`) use the actual measured/characterized resistance readback in tables, GUM charts, and certificates while retaining nominal values for labeling. Reruns append new records rather than overwriting prior data.
+- **Settings and limits inventory**: Document every configurable parameter's unit, default, valid bounds, rationale, and applicable models — distinguishing hardware limits from implementation safeguards.
+
+### 5.3 Opt-in remote operation and fault / retry policy
+
+- **Opt-in web server**: Disabled by default on launch (`auto_start = false`). Desktop and web actions enter the same local command handler; monotonic sequence IDs and unique gate IDs reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. Browser disconnects never interrupt unattended monitoring or trigger instrument commands.
+- **Fault and disconnect response**:
+  - Stop normal campaign execution immediately on fault or out-of-band transport error.
+  - Execute approved shutdown (`STBY`, `5790A` `RANGE 1000` park, optional interface clear) only while control of that device is trustworthy; if communication is lost, mark hardware `STATE UNKNOWN`, isolate the resource, and require operator reconciliation without issuing blindly queued commands or clearing a shared bus held by another job.
+  - Engine restarts never automatically replay outputs or persistent writes.
+- **Bounded read retries (`Maximum attempts`)**: Support a configurable per-point **Maximum attempts** limit (default `2` total attempts) strictly for eligible transient measurement reads, recording every attempt. Never automatically retry persistent writes, output changes, protection faults, or commands of unknown outcome.
+
+## 6. Transport backends and shared-gateway multiplexing
 
 | Backend | Default / Option | Implementation notes |
 | :--- | :--- | :--- |
-| Host VISA (`Visa`) | Default (`GPIB0::4::INSTR`, `GPIB0::22::INSTR`) | Loads system `visa64.dll` (Windows, with worker-thread COM initialization) or `libvisa` (Linux/macOS) at runtime. Uses strict `EOI`-only reads on the 5700A/5720A/5730A for multi-line blocks (`CAL_CLST?`, `FATALITY?`), and enables `LF` (`0x0A`) plus `EOI` termination on the HP 3458A so cold power-on replies (`END OFF`) never stall waiting for `EOI`. |
+| Host VISA (`Visa`) | Default (`GPIB0::4::INSTR`, `GPIB0::22::INSTR`) | Loads system `visa64.dll` (Windows, with worker-thread COM initialization) or `libvisa` (Linux/macOS) at runtime using portable `std::ffi::c_char` FFI boundaries. Uses strict `EOI`-only reads on the 5700A/5720A/5730A for multi-line blocks (`CAL_CLST?`, `FATALITY?`), and enables `LF` (`0x0A`) plus `EOI` termination on the HP 3458A so cold power-on replies (`END OFF`) never stall waiting for `EOI`. |
 | Prologix Ethernet (`PrologixEthernet`) | TCP option (`host:1234`, `pad`, optional `sad`) | Direct TCP client for Prologix GPIB-ETHERNET controllers. Enforces `++mode 1`, `++auto 0`, `++eoi 1`, `++eos 3`, `++eot_enable 1`, `++eot_char 4`, and `++spoll`. |
 | Prologix USB (`PrologixUsb`) | Serial option (`COMx`, baud, `pad`, optional `sad`) | Direct serial client (`serialport`) using the same `++auto 0` and EOI framing for Prologix GPIB-USB and AR488 adapters. |
 | VXI-11 LAN (`Vxi11Lan`) | LAN option (`host`, `gpib0`, `pad`) | Pure-Rust ONC-RPC / VXI-11 client for Keysight E5810A/B and HP E2050A gateways without local VISA registration; checks `reason & 0x04` (EOI). |
-| Virtual Bench (`Simulated`) | Offline option | Built-in Rust behavioral model (`Sim5720A` + `Sim3458A`) with pre-trim range offsets, `1/sqrt(NPLC)` 3458A noise, configurable drift/outliers, A/B constant banks, and `TW1`..`TW60` multipliers. |
+| Virtual Bench (`Simulated`) | Offline option | Built-in Rust behavioral model (`Sim5720A`, `SimDatron`, `Sim3458A`, `Sim5790A`) with pre-trim range offsets, `1/sqrt(NPLC)` 3458A noise, configurable drift/outliers, A/B constant banks, and `TW1`..`TW60` multipliers. |
 
-Physical Prologix Ethernet controllers accept one TCP client at a time, and USB
-serial ports allow one open handle. `SharedPrologixPool` multiplexes both
-instruments over a single connection behind a mutex when they share the same
-`(host, port)` or serial port, logging `BusDirection::AddrSwitch` (`++addr`) on
-target transitions.
+Physical Prologix Ethernet controllers accept one TCP client at a time, and USB serial ports allow one open handle. `SharedPrologixPool` multiplexes instruments over a single connection behind a mutex when they share `(host, port)` or serial port, logging `BusDirection::AddrSwitch` (`++addr`) on target transitions. If any query times out, the session sets `desync_suspected = true` and refuses subsequent reads until `device_clear()` resynchronizes the bus.
 
-If any query times out, the session sets `desync_suspected = true` and refuses
-subsequent reads until `device_clear()` resynchronizes the bus.
+### 6.1 HP 3458A startup and HPL bus quirks
 
-### 4.1 HP 3458A startup and HPL bus quirks
+Unlike IEEE-488.2 SCPI instruments, the HP 3458A speaks HPL (`ID?` rather than `*IDN?`), powers on with `END OFF` (`CR LF` without `EOI`), and immediately free-runs continuous `DCV` conversions (`TARM AUTO`, `TRIG AUTO`, `NPLC 10`). Before issuing any query, `Hp3458ADriver` sends a Selected Device Clear (`viClear` / `++clr`), enables `END ALWAYS`, holds the trigger arm (`TARM HOLD`), and sets `OFORMAT ASCII` and `QFORMAT NORM`. During `ID?`, the driver skips up to three completed numeric readings that finished integrating just before `TARM HOLD` took effect, and restores `TARM AUTO` (and `DISP ON` if display blanking was enabled) when closing healthy sessions. `PRESET NORM` resets `END` and arms `TRIG SYN`, so metrology initialization re-applies `END ALWAYS` and `TARM HOLD` immediately after `PRESET NORM`.
 
-Unlike IEEE-488.2 SCPI instruments, the HP 3458A speaks HPL (`ID?` rather than
-`*IDN?`), powers on with `END OFF` (`CR LF` without `EOI`), and immediately
-free-runs continuous `DCV` conversions (`TARM AUTO`, `TRIG AUTO`, `NPLC 10`).
-Before issuing any query, `Hp3458ADriver` sends a Selected Device Clear
-(`viClear` / `++clr`), enables `END ALWAYS`, holds the trigger arm (`TARM HOLD`),
-and sets `OFORMAT ASCII` and `QFORMAT NORM`. During `ID?`, the driver skips up
-to three completed numeric readings that finished integrating just before
-`TARM HOLD` took effect, and restores `TARM AUTO` when closing healthy sessions
-so the front-panel display stays live. `PRESET NORM` resets `END` and arms
-`TRIG SYN`, so metrology initialization re-applies `END ALWAYS` and `TARM HOLD`
-immediately after `PRESET NORM`.
+## 7. Calibration backup, diff, and restore model
 
-## 5. Calibration backup, diff, and restore model
+### 7.1 Fluke 5700A / 5720A / 5730A constant organization
 
-### 5.1 Fluke 5700A / 5720A / 5730A constant organization
+- Setup parameters and calibration dates: `ZERO_DATE`, `ALL_DATE`, `WB_FLAT_DATE`, `5725_DATE`, `CAL_INTV`, and configuration flags.
+- Mainframe, Wideband, and 5725A constants: stored in atomic A/B EEPROM bank pairs (`CAL` active bank and `PREVIOUS` prior bank, swapped by `CAL_STORE`). External artifact references are stored in `A6FJ` (`10 V`), `A6FK` (`10 kΩ`), and `A6FL` (`1 Ω`).
+- Per-range multipliers (`TW1`..`TW60`): 60 range-adjustment multipliers (nominal `1.0`) updated in place by `CAL_RNG ... STORE`. Because both `CAL_STORE` and `FORMAT RNG` reset `TW1`..`TW60` to `1.0`, Pandora captures a verified backup before any adjustment or bank commit.
 
-- Setup parameters and calibration dates: `ZERO_DATE`, `ALL_DATE`,
-  `WB_FLAT_DATE`, `5725_DATE`, `CAL_INTV`, and configuration flags.
-- Mainframe, Wideband, and 5725A constants: stored in atomic A/B EEPROM bank
-  pairs (`CAL` active bank and `PREVIOUS` prior bank, swapped by `CAL_STORE`).
-  External artifact references are stored in `A6FJ` (`10 V`), `A6FK` (`10 kΩ`),
-  and `A6FL` (`1 Ω`).
-- Per-range multipliers (`TW1`..`TW60`): 60 range-adjustment multipliers
-  (nominal `1.0`) updated in place by `CAL_RNG ... STORE`. Because both
-  `CAL_STORE` and `FORMAT RNG` reset `TW1`..`TW60` to `1.0`, `cal5700` captures
-  a verified backup before any adjustment or bank commit.
+### 7.2 Backup and restore tiers
 
-### 5.2 Backup and restore tiers
+1. **Standard GPIB backup (`.cal5700.json`)**: Reads `CAL_CLST? CAL`, `CAL_CLST? PREV`, `CAL_SLST? CAL`, `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_TEMP? CAL`, `CAL_INTV?`, `CAL_CONF?`, `*OPT?`, and `*IDN?`, and records a canonical SHA-256 digest.
+2. **Guarded `SETCCO` restore**: Verifies the manifest SHA-256 digest, refuses simulator manifests (`serial == "0"`) on physical hardware, checks model and serial match unless cross-serial override is explicitly armed, verifies rear `CALIBRATION` switch `ENABLE`, captures a pre-restore backup, writes `SETCCO <name>, <val>`, reads back `EEPROM` via `GETCCO`, and relocks with `WIZARD X` on scope exit.
+3. **HP 3458A backup (`.3458a.json` and optional `.u132.bin`)**: Reads all 253 `CAL?` constants, `CALNUM?`, `TEMP?`, and `OPT?`, plus an optional read-only 2 KB `MREAD` dump of `U132` calibration NVRAM (extracting the 68000 upper data byte `(word >> 8) & 0xFF`). Any future CalRAM write capability requires separate bench qualification, readback verification, and explicit operator password authorization.
 
-1. Standard GPIB backup (`.cal5700.json`): reads `CAL_CLST? CAL`,
-   `CAL_CLST? PREV`, `CAL_SLST? CAL`, `CAL_DATE? CAL`, `CAL_DATE? ZERO`,
-   `CAL_TEMP? CAL`, `CAL_INTV?`, `CAL_CONF?`, `*OPT?`, and `*IDN?`, and records
-   a canonical SHA-256 digest.
-2. Guarded `SETCCO` restore: verifies the manifest SHA-256 digest, refuses
-   simulator manifests (`serial == "0"`) on physical hardware, checks model and
-   serial match unless cross-serial override is explicitly armed, verifies rear
-   `CALIBRATION` switch `ENABLE`, captures a pre-restore backup, writes
-   `SETCCO <name>, <val>`, reads back `EEPROM` via `GETCCO`, and relocks with
-   `WIZARD X` on scope exit.
-3. HP 3458A backup (`.3458a.json` and optional `.u132.bin`): reads all `CAL?`
-   constants, `CALNUM?`, `TEMP?`, and `OPT?`, plus an optional read-only 2 KB
-   `MREAD` dump of `U132` calibration NVRAM.
-
-## 6. Metrology safeguards
+## 8. Metrology safeguards and platform qualification
 
 | Safeguard | Implementation |
 | :--- | :--- |
 | Full `1.0x` settling | Enforces full published settling times (up to 20 s on high-voltage and high-resistance ranges) with live UI countdowns. |
-| Lead-wiring and `ACAL` gates | Verifies `STBY` and waits for operator confirmation at every `WiringGroup` change; flags 3458A `ACAL` when `\|ΔT\| >= 1.0 °C`. |
+| Lead-wiring and `ACAL` gates | Verifies `STBY` and waits for unique-ID operator confirmation at every `WiringGroup` change; flags 3458A `ACAL` when `\|ΔT\| >= 1.0 °C`. |
 | Surgical range trimming | Never sends `FORMAT RNG` implicitly; per-function or per-range runs update only the selected `TW` constants after saving a backup. |
 | 3458A `1.05 A` terminal protection | Enforces the HP 3458A `1.05 A` direct-input ceiling and scales external current-shunt voltage readings (`V / R_shunt`) above `1 A`. |
+
+### 8.1 Portability and release targets
+
+Release qualification records build, simulator, desktop UI, headless web, and physical transport status separately per platform:
+
+| Platform | Rust target | Release status / plan |
+| :--- | :--- | :--- |
+| Windows x64 | `x86_64-pc-windows-msvc` | **Shipped** — static MSVC CRT, optional VISA runtime. |
+| Linux x64 | `x86_64-unknown-linux-gnu` | **Shipped** — base glibc linkage verified; document minimum distribution baseline. |
+| macOS Apple Silicon | `aarch64-apple-darwin` | **Shipped** — system frameworks only, ad-hoc signed (`CODE_SIGNING_POLICY.md`). |
+| Linux ARM64 (incl. Raspberry Pi OS 64-bit Desktop & Lite) | `aarch64-unknown-linux-gnu` | **Priority addition** — requires portable `c_char` VISA FFI, updater asset mapping, and Pi 4/5 Ethernet + headless web validation. |
+| Intel macOS | `x86_64-apple-darwin` | **Optional** — add native asset & updater mapping when requested and verified. |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | **Optional** — add native build & static CRT target config; qualify vendor VISA separately. |
+| 32-bit Raspberry Pi OS | Board/ABI-specific | **Deferred** unless an active bench requires 32-bit OS support. |
+
+### 8.2 Engineering alignment sequence
+
+Architectural alignment proceeds in verifiable stages:
+
+| Stage | Goal & acceptance evidence |
+| :--- | :--- |
+| **A. Preserve current behavior** | Document parameter limits; add regression reproductions for narrow-header overlap, inactive reference connection, and interrupted runs. |
+| **B. Local ownership & isolation** | Prove two OS processes against one simulator share cooperative locking cleanly, unused endpoints receive zero traffic, and aliases detect conflicts. |
+| **C. Data integrity & records** | Unify the common measurement record (planned vs observed resistance, per-row units, uncapped per-session journal, clean reconnect/gap handling). |
+| **D. Operator shell, instrument reuse & visualization** | Single `Panels` toggle, reserved command bar, Novice mode, clean buttonless table selection, linked graph ↔ table selection, embedded offline per-family instrument docs, and `3458A` `Adjustment` / `Service` workspaces. |
+| **E. Deployment & portability** | Opt-in web server off by default, offline help without HTTP listener, `cal5700-*` → `pandora-*` crate rename, Linux ARM64 `c_char` fix, and full platform/updater qualification. |
+| **F. Model-specific hardware qualification** | Reproduce and qualify model-specific protocol items (`Datron` `FxRx=` + `RS1`/`RS3` wiring, `57xx` `1100 V` zero, `10 MΩ`/`19 MΩ` 4W, `DIAGFLT CONT` + `5725A`, `5790A` `1 mV @ 700 kHz` & keep-alive policy) against references and bench evidence. |
