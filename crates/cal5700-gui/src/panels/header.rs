@@ -1122,17 +1122,14 @@ impl HeaderPanel {
         };
 
         let clean_msg = Self::clean_single_line(&full_msg);
-        let (x_offset, max_chars, max_toast_w) = if let Some((lx, rx)) = toast_gap_x {
-            let avail_gap = (rx - lx - 14.0).max(110.0);
-            let chars = (((avail_gap - 52.0).max(60.0)) / 7.1) as usize;
+        let (x_offset, toast_w) = if let Some((lx, rx)) = toast_gap_x {
+            let avail_gap = (rx - lx - 12.0).max(110.0);
             let gap_mid_x = 0.5 * (lx + rx);
             let screen_mid_x = ui.ctx().screen_rect().center().x;
-            (gap_mid_x - screen_mid_x, chars.clamp(12, 80), avail_gap)
+            (gap_mid_x - screen_mid_x, avail_gap)
         } else {
-            let chars = (((bar_rect.width() * 0.40) / 7.2) as usize).clamp(24, 70);
-            (0.0, chars, (bar_rect.width() * 0.46).max(200.0))
+            (0.0, (bar_rect.width() * 0.55).max(220.0))
         };
-        let display_msg = Self::truncate_bar_text(&clean_msg, max_chars);
         let y_offset = (bar_rect.center().y - 12.5).max(2.0);
         let mut dismiss_clicked = false;
 
@@ -1141,35 +1138,53 @@ impl HeaderPanel {
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(x_offset, y_offset))
             .interactable(true)
             .show(ui.ctx(), |ui| {
-                ui.set_max_width(max_toast_w);
+                ui.set_min_width(toast_w);
+                ui.set_max_width(toast_w);
                 Frame::NONE
                     .fill(bg)
                     .stroke(Stroke::new(1.25_f32, border))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 3))
                     .show(ui, |ui| {
+                        let inner_w = (toast_w - 20.0).max(80.0);
+                        ui.set_min_width(inner_w);
+                        ui.set_max_width(inner_w);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(RichText::new(icon).size(12.2).strong().color(fg));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&display_msg).size(12.0).strong().color(fg),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&full_msg);
-                            let close_btn =
-                                egui::Button::new(RichText::new("×").size(13.5).strong().color(fg))
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let close_btn = egui::Button::new(
+                                        RichText::new("×").size(13.5).strong().color(fg),
+                                    )
                                     .fill(Color32::TRANSPARENT)
                                     .stroke(Stroke::NONE)
                                     .min_size(egui::vec2(18.0, 18.0));
-                            if ui
-                                .add(close_btn)
-                                .on_hover_text("Dismiss notification")
-                                .clicked()
-                            {
-                                dismiss_clicked = true;
-                            }
+                                    if ui
+                                        .add(close_btn)
+                                        .on_hover_text("Dismiss notification")
+                                        .clicked()
+                                    {
+                                        dismiss_clicked = true;
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&clean_msg)
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(fg),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(&full_msg);
+                                        },
+                                    );
+                                },
+                            );
                         });
                     });
             });

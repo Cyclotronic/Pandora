@@ -4,6 +4,28 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.11] - 2026-12-13
+
+### Added
+- **Per-Point Measurement Retries (`Test Point Protocol`)**:
+  - Added a configurable `Retries` column (default `2`, range `0..=10`) to each test point row in `3. Test Point Protocol` so transient measurement faults retry cleanly before aborting or recording a fault.
+- **Alternate `Fluke 5790A` Source Keep-Alive (`"Do not turn off source"`)**:
+  - Added `"Do not turn off source (0.1 mV keep-alive between 5790A AC points)"` under `2. Calibration Settings` for Alternate 5790A ACV/ACI runs to hold a `0.1 mV` low-potential output between points instead of dropping to `STBY`, avoiding floating cables during range and frequency transitions.
+
+### Changed
+- **Simplified Desktop Table Chrome**:
+  - Removed the extra `Copy`, `Copy with Headers`, `Copy Data`, and `Copy Table with Headers` toolbar buttons, the white focus outline around tables, and extra right-click context-menu chrome so desktop tables retain the clean `v0.6.9` appearance while preserving mouse click-and-drag multi-row/cell selection and `Ctrl+C` (`Cmd+C`) keyboard copy.
+- **Global Session-Only Diagnostics Mode (`"Don't stop with faults or errors"`)**:
+  - Made `dont_stop_on_faults` strictly session-only (`#[serde(skip)]`, always **OFF** on application launch) and wired it globally across **Performance Verification**, **DUT AC Flatness**, and **DUT Linearity** sweeps in both `Pandora-57xx` and `Pandora-Datron`.
+- **Explicit Units in CalCheck Shift Reports & Tables**:
+  - Formatted every shift entry in both the CalCheck PDF report and the `Service & Backups` CalCheck History table with explicit `ppm` or `%` units.
+
+### Fixed
+- **Full-Width Header Notification Banner**:
+  - Removed the 80-character text cap on the top header notification box so messages fill the full available horizontal space between `Help & Wiring` and `Web Off`, ellipsizing only when text genuinely exceeds the available pixel width.
+- **`Fluke 5790A` Transient Low-Level `Underrange` (`status = 5`) Recovery**:
+  - Added automatic transient `status = 5` (`Underrange`) retries in `Fluke5790ADriver::measure_settled()` when the commanded nominal voltage is above the `600 µV` thermal RMS floor, absorbed transient underrange conversions during `reject_first` settling discards, and skipped redundant `INPUT`/`RANGE`/`DFILT` bus re-writes when staying on the same locked range across adjacent frequencies.
+
 ## [0.6.10] - 2026-12-13
 
 ### Added

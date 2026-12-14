@@ -1775,6 +1775,11 @@ pub fn write_calcheck_pdf_report(
                     &entry.constant_or_range,
                 );
                 l.set_fill_color(rgb(0.08, 0.10, 0.14));
+                let shift_formatted = if entry.shift_ppm_or_val.abs() >= 1_000.0 {
+                    format!("{:+.4} %", entry.shift_ppm_or_val / 10_000.0)
+                } else {
+                    format!("{:+.4} ppm", entry.shift_ppm_or_val)
+                };
                 table_line_aligned(
                     &l,
                     &font_mono,
@@ -1786,7 +1791,7 @@ pub fn write_calcheck_pdf_report(
                     &[
                         &(start + r_off + 1).to_string(),
                         &name,
-                        &format!("{:+.4}", entry.shift_ppm_or_val),
+                        &shift_formatted,
                         &entry.raw_line,
                     ],
                 );

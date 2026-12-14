@@ -552,47 +552,9 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         }
     }
 
-    /// Renders the toolbar containing search, quick copy actions, selection statistics, and reset.
-    pub fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let (nr,nc)=match self.state.mode{
-                Some(SelectionMode::Row)=>(self.state.selected_rows.len(),self.headers.len()),
-                Some(SelectionMode::Column)=>(self.ids.len(),self.state.selected_cols.len()),
-                Some(SelectionMode::Range)=>match (self.state.range_start,self.state.range_end){
-                    (Some(a),Some(b))=>(a.0.abs_diff(b.0)+1,a.1.abs_diff(b.1)+1),
-                    _=>(0,0)
-                },
-                None=>(0,0)
-            };
-            let active=nr>0&&nc>0;
-            let summary=if !active {"Select cells".into()}else if nr==1 && nc==1{"1 cell".into()}else{format!("{nr} × {nc}")};
-            ui.add_sized([92.,18.],egui::Label::new(summary).selectable(false)).on_hover_text("Drag for cells, use the first column for rows, Ctrl/Cmd-click for disjoint rows. Shift extends the selection.");
-            ui.add_enabled_ui(active, |ui| {
-                for (label, h, m) in [
-                    ("Copy", false, false),
-                    ("Copy with Headers", true, false),
-                    ("Copy Data", true, true),
-                ] {
-                    if ui.small_button(label).on_hover_text(if m{"Numeric data with units in headers or adjacent columns (Ctrl/Cmd+Shift+D)"}else if h{"As displayed with column names (Ctrl/Cmd+Shift+H)"}else{"As displayed without headers (Ctrl/Cmd+C)"}).clicked() {
-                        self.copy_to_clipboard(ui, h, m);
-                    }
-                }
-            });
-            if ui.add_enabled(!self.ids.is_empty(),egui::Button::new("Copy Table with Headers").small()).clicked() {
-                self.copy_table(ui);
-            }
-        });
-    }
-
-    fn copy_table(&self, ui: &Ui) {
-        ui.ctx().copy_text(serialize_tsv_display(
-            &(0..self.ids.len()).collect::<Vec<_>>(),
-            &(0..self.headers.len()).collect::<Vec<_>>(),
-            true,
-            &self.headers,
-            &self.cell_fn,
-        ));
-    }
+    /// Kept as a lightweight no-op so tables retain the clean `v0.6.9` layout without extra
+    /// copy toolbar buttons while mouse drag selection and keyboard copy shortcuts remain active.
+    pub fn toolbar(&mut self, _ui: &mut Ui) {}
     fn acquire(&mut self, ctx: &egui::Context) {
         let mut labels = egui::text_selection::LabelSelectionState::load(ctx);
         labels.clear_selection();
@@ -692,76 +654,6 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.state.editing_cell = Some((r, c));
             self.state.edit_buffer = (self.cell_fn)(r, c).display;
         }
-
-        resp.context_menu(|ui| {
-            let cell = (self.cell_fn)(r, c);
-            if ui.button("Copy Cell").clicked() {
-                ui.ctx().copy_text(cell.display.clone());
-                ui.close_menu();
-            }
-
-            if let CellKind::Number { raw, .. } = cell.kind {
-                if ui.button("Copy Numeric Value Only").clicked() {
-                    ui.ctx().copy_text(format_raw_numeric(raw));
-                    ui.close_menu();
-                }
-            }
-            if ui.button("Copy Row").clicked() {
-                ui.ctx().copy_text(serialize_tsv_display(
-                    &[r],
-                    &(0..self.headers.len()).collect::<Vec<_>>(),
-                    false,
-                    &self.headers,
-                    &self.cell_fn,
-                ));
-                ui.close_menu();
-            }
-            if ui.button("Copy Table with Headers").clicked() {
-                self.copy_table(ui);
-                ui.close_menu();
-            }
-            if ui.button("Copy Selected (Display)").clicked() {
-                self.copy_to_clipboard(ui, false, false);
-                ui.close_menu();
-            }
-
-            if ui.button("Copy Selected with Headers").clicked() {
-                self.copy_to_clipboard(ui, true, false);
-                ui.close_menu();
-            }
-
-            if ui.button("Copy Machine Raw (TSV)").clicked() {
-                self.copy_to_clipboard(ui, true, true);
-                ui.close_menu();
-            }
-
-            ui.separator();
-
-            if ui.button("Inspect Substring (F2)").clicked() {
-                self.state.editing_cell = Some((r, c));
-                self.state.edit_buffer = cell.display.clone();
-                ui.close_menu();
-            }
-
-            if ui.button("Select Row").clicked() {
-                self.state.mode = Some(SelectionMode::Row);
-                self.state.selected_rows.clear();
-                self.state.selected_rows.insert(r);
-                ui.close_menu();
-            }
-
-            if ui.button("Select Column").clicked() {
-                self.state.mode = Some(SelectionMode::Column);
-                self.state.selected_cols.clear();
-                self.state.selected_cols.insert(c);
-                ui.close_menu();
-            }
-
-            if ui.button("Select All (Ctrl+A)").clicked() {
-                self.select_all();
-                ui.close_menu();
-            }
-        });
 
         self.paint_cell_highlights(resp, r, c);
     }
@@ -943,12 +835,6 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
                     },
                 )
             });
-            ui.painter().rect_stroke(
-                inner_rect,
-                0.,
-                Stroke::new(1_f32, ui.visuals().selection.stroke.color),
-                egui::StrokeKind::Inside,
-            );
             self.handle_keyboard_navigation(ui);
         }
         if self.state.dragging && self.state.is_focused {

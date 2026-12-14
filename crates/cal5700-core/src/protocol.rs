@@ -389,6 +389,10 @@ impl PointDetectorChoice {
     }
 }
 
+pub fn default_point_retries() -> usize {
+    2
+}
+
 /// User-editable test point row for [`VerificationPointProfile::CustomTable`] and UI protocol previews.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EditableTestPoint {
@@ -416,6 +420,9 @@ pub struct EditableTestPoint {
     pub soak_delay_secs: Option<f64>,
     #[serde(default)]
     pub detector_override: PointDetectorChoice,
+    /// Per-point retry count before aborting or recording a fault (default `2`).
+    #[serde(default = "default_point_retries")]
+    pub max_retries: usize,
 }
 
 /// Default thermal/relay/dielectric soak time (seconds) for a test point before sampling begins.
@@ -505,6 +512,7 @@ pub fn default_editable_points_for_profile(
         nplc_override: None,
         soak_delay_secs: None,
         detector_override: PointDetectorChoice::Auto,
+        max_retries: default_point_retries(),
     };
     match profile {
         VerificationPointProfile::Fluke5790AAcv => {
@@ -550,6 +558,7 @@ pub fn default_editable_points_for_profile(
                     nplc_override: None,
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
+                    max_retries: default_point_retries(),
                 });
             }
             out.extend(
@@ -573,6 +582,7 @@ pub fn default_editable_points_for_profile(
                     nplc_override: None,
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
+                    max_retries: default_point_retries(),
                 });
             }
             out.extend(
@@ -596,6 +606,7 @@ pub fn default_editable_points_for_profile(
                     nplc_override: None,
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
+                    max_retries: default_point_retries(),
                 });
             }
             for r in ACV_3_23 {
@@ -614,6 +625,7 @@ pub fn default_editable_points_for_profile(
                     nplc_override: None,
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
+                    max_retries: default_point_retries(),
                 });
             }
             let dci_zeroes = crate::manual_specs::zero_verify_points_for_function("DCI");
@@ -640,6 +652,7 @@ pub fn default_editable_points_for_profile(
                     nplc_override: None,
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
+                    max_retries: default_point_retries(),
                 });
             }
             for r in ACI_VERIFY {
@@ -658,6 +671,7 @@ pub fn default_editable_points_for_profile(
                     nplc_override: None,
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
+                    max_retries: default_point_retries(),
                 });
             }
             out
@@ -973,7 +987,10 @@ pub struct RunConfiguration {
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
     pub lab_env_summary: Option<LabEnvSummary>,
-    #[serde(default)]
+    /// Session-only diagnostics mode: always OFF by default on launch (`#[serde(skip)]`) and
+    /// active globally across all operations (Verification, AC Flatness, Linearity, Diagnostics)
+    /// until the application is closed.
+    #[serde(skip)]
     pub dont_stop_on_faults: bool,
     #[serde(default)]
     pub adjustments_unlocked: bool,
@@ -983,6 +1000,10 @@ pub struct RunConfiguration {
     pub use_5790a_for_acv: bool,
     #[serde(default)]
     pub use_5790a_for_aci: bool,
+    /// For Alternate 5790A ACV/ACI modes: suppress dropping the calibrator to `STBY` between
+    /// points/frequencies; hold a `0.1 mV` low-potential keep-alive output during reconfigurations.
+    #[serde(default)]
+    pub keep_source_alive_5790a: bool,
     #[serde(default)]
     pub a40b_shunt_resistance_override_ohms: Option<f64>,
     #[serde(default)]
@@ -1070,6 +1091,7 @@ impl Default for RunConfiguration {
             meter_5790a_endpoint: None,
             use_5790a_for_acv: false,
             use_5790a_for_aci: false,
+            keep_source_alive_5790a: false,
             a40b_shunt_resistance_override_ohms: None,
             meter_5790a_input: Meter5790AInputChoice::Input1,
             meter_5790a_ext_guard: false,
@@ -1305,6 +1327,7 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             nplc_override,
             soak_delay_secs,
             detector_override,
+            max_retries: default_point_retries(),
         });
     }
     Ok(pts)
@@ -3232,6 +3255,7 @@ pub fn default_editable_points_for_datron_profile(
             nplc_override: None,
             soak_delay_secs: None,
             detector_override: PointDetectorChoice::Auto,
+            max_retries: default_point_retries(),
         })
         .collect()
 }
@@ -3370,6 +3394,7 @@ pub fn fluke_5790a_alternate_acv_points(
                 nplc_override: None,
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Fluke5790A,
+                max_retries: default_point_retries(),
             });
         }
     }
@@ -3584,6 +3609,7 @@ pub fn fluke_5790a_granular_acv_points(
                 nplc_override: None,
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Fluke5790A,
+                max_retries: default_point_retries(),
             });
         }
     }
@@ -3649,6 +3675,7 @@ pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint
                 nplc_override: None,
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Fluke5790A,
+                max_retries: default_point_retries(),
             });
         }
     }
@@ -4373,6 +4400,7 @@ mod tests {
             nplc_override: Some(50.0),
             soak_delay_secs: Some(8.5),
             detector_override: PointDetectorChoice::Fluke5790A,
+            max_retries: default_point_retries(),
         }];
 
         let path = std::env::temp_dir().join("cal5700_test_editable_points_v066.csv");
@@ -4554,6 +4582,7 @@ mod tests {
             nplc_override: None,
             soak_delay_secs: None,
             detector_override: PointDetectorChoice::Auto,
+            max_retries: default_point_retries(),
         }];
         backfill_missing_custom_point_functions(
             &mut partial,
@@ -4777,5 +4806,36 @@ mod tests {
         assert!(!datron_pts
             .iter()
             .any(|p| p.value >= 200.0 && p.freq_hz > 30e3));
+    }
+
+    #[test]
+    fn dont_stop_on_faults_is_session_only_and_max_retries_defaults_to_two() {
+        let mut cfg = RunConfiguration::default();
+        assert!(!cfg.dont_stop_on_faults);
+        cfg.dont_stop_on_faults = true;
+        let json = serde_json::to_string(&cfg).expect("serialize RunConfiguration");
+        assert!(
+            !json.contains("dont_stop_on_faults"),
+            "dont_stop_on_faults must be skipped during serialization"
+        );
+        let reloaded: RunConfiguration =
+            serde_json::from_str(&json).expect("deserialize RunConfiguration");
+        assert!(
+            !reloaded.dont_stop_on_faults,
+            "dont_stop_on_faults must always default to false on launch"
+        );
+
+        // Legacy EditableTestPoint JSON without `max_retries` must default to 2 retries.
+        let legacy_pt_json = r#"{
+            "enabled": true,
+            "function": "ACV",
+            "range_token": "AC2.2mV",
+            "value": 0.001,
+            "unit": "V",
+            "freq_hz": 700000.0
+        }"#;
+        let pt: EditableTestPoint =
+            serde_json::from_str(legacy_pt_json).expect("deserialize legacy EditableTestPoint");
+        assert_eq!(pt.max_retries, 2);
     }
 }

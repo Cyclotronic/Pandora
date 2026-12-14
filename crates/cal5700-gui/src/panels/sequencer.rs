@@ -1416,6 +1416,14 @@ impl SequencerPanel {
                         }
                         if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
                             ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut app.config.keep_source_alive_5790a,
+                                "Do not turn off source (0.1 mV keep-alive between 5790A AC points)",
+                            )
+                            .on_hover_text(
+                                "Suppresses dropping the calibrator to STBY between Alternate 5790A ACV/ACI points; holds a 0.1 mV low-potential output during range/frequency transitions so cables do not float.",
+                            );
+                            ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new(
@@ -1584,6 +1592,9 @@ impl SequencerPanel {
                                     &mut app.config.dont_stop_on_faults,
                                     RichText::new("Don't stop with faults or errors (Diagnostics mode)")
                                         .color(pal.text_secondary),
+                                )
+                                .on_hover_text(
+                                    "Session-only (OFF by default on launch). Applies globally to Verification, DUT AC Flatness, DUT Linearity, and Diagnostics until the app is closed.",
                                 );
                             });
                     });
@@ -2345,6 +2356,7 @@ impl SequencerPanel {
                                     nplc_override: None,
                                     soak_delay_secs: None,
                                     detector_override: PointDetectorChoice::Auto,
+                                    max_retries: cal5700_core::protocol::default_point_retries(),
                                 });
                             }
                             if ui.button("Enable All").clicked() {
@@ -2620,6 +2632,7 @@ impl SequencerPanel {
                             "DMM Range",
                             "Samples",
                             "Reject",
+                            "Retries",
                             "Action",
                         ];
                         let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
@@ -2719,7 +2732,12 @@ impl SequencerPanel {
                                         crate::grid::Cell::empty("default")
                                     }
                                 }
-                                13 => crate::grid::Cell::text("Delete"),
+                                13 => crate::grid::Cell::number(
+                                    pt.max_retries.to_string(),
+                                    pt.max_retries as f64,
+                                    "",
+                                ),
+                                14 => crate::grid::Cell::text("Delete"),
                                 _ => crate::grid::Cell::empty(""),
                             }
                         };
@@ -2751,6 +2769,7 @@ impl SequencerPanel {
                             .column(Column::initial(76.0))
                             .column(Column::initial(72.0))
                             .column(Column::initial(68.0))
+                            .column(Column::initial(62.0))
                             .column(Column::remainder());
 
                         if let Some(target) = grid.scroll_target() {
@@ -3034,11 +3053,22 @@ impl SequencerPanel {
                                     grid.cell(&resp, i, 12);
 
                                     let resp = grid.column(&mut row, false, |ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pt.max_retries)
+                                                .range(0..=10),
+                                        )
+                                        .on_hover_text(
+                                            "Number of retries on a failed measurement before aborting (default: 2)",
+                                        );
+                                    });
+                                    grid.cell(&resp, i, 13);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
                                         if ui.small_button("Delete").clicked() {
                                             remove_idx = Some(i);
                                         }
                                     });
-                                    grid.cell(&resp, i, 13);
+                                    grid.cell(&resp, i, 14);
                                 });
                             });
                         grid.finish(ui, out.inner_rect);

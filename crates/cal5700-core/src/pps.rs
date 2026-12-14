@@ -336,6 +336,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             nplc_override,
             soak_delay_secs,
             detector_override,
+            max_retries: crate::protocol::default_point_retries(),
         });
     }
 
@@ -448,6 +449,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         nplc_override,
         soak_delay_secs,
         detector_override,
+        max_retries: crate::protocol::default_point_retries(),
     })
 }
 
@@ -743,6 +745,7 @@ mod tests {
                 nplc_override: Some(100.0),
                 soak_delay_secs: Some(8.25),
                 detector_override: PointDetectorChoice::Hp3458ADcv,
+                max_retries: crate::protocol::default_point_retries(),
             },
             EditableTestPoint {
                 enabled: false,
@@ -759,6 +762,7 @@ mod tests {
                 nplc_override: None,
                 soak_delay_secs: Some(15.0),
                 detector_override: PointDetectorChoice::Fluke5790A,
+                max_retries: crate::protocol::default_point_retries(),
             },
         ];
 

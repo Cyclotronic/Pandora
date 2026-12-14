@@ -206,6 +206,7 @@ pub struct Fluke5790ADriver {
     link: Box<dyn GpibSession>,
     pub live_state: Option<Fluke5790ALiveState>,
     io_timeout: Duration,
+    last_commanded_nominal_v: Option<f64>,
 }
 
 impl Fluke5790ADriver {
@@ -214,6 +215,7 @@ impl Fluke5790ADriver {
             link,
             live_state: None,
             io_timeout: Duration::from_secs(10),
+            last_commanded_nominal_v: None,
         }
     }
 
@@ -534,9 +536,27 @@ impl Fluke5790ADriver {
             _ => "MEDIUM",
         };
 
+        self.last_commanded_nominal_v = Some(nominal_volts.abs());
+
         let prev_range_v = self.live_state.as_ref().map(|s| s.active_range_v);
         let crossed_from_le_220v_into_hv =
             best_r >= 700.0 * 0.98 && prev_range_v.map(|pr| pr <= 220.0 * 1.02).unwrap_or(true);
+
+        // Skip redundant RANGE/DFILT/EXTGUARD bus re-writes when staying on the exact same
+        // verified input, range, filter, HIRES, and guard settings across adjacent frequencies.
+        let already_configured = self.live_state.as_ref().is_some_and(|st| {
+            matches!(st.state_certainty, HardwareStateCertainty::Verified)
+                && st.range_locked
+                && st.active_input.eq_ignore_ascii_case(input.as_str())
+                && (st.active_range_v - best_r).abs() <= best_r * 1e-6
+                && st.ext_guard == ext_guard
+                && st.filter_mode.eq_ignore_ascii_case(dfilt)
+                && st.hires == hires
+                && st.extrig
+        });
+        if already_configured && !crossed_from_le_220v_into_hv {
+            return Ok(best_r);
+        }
 
         let t = self.io_timeout.max(Duration::from_secs(4));
         self.link
@@ -639,6 +659,7 @@ impl Fluke5790ADriver {
     ) -> Result<Fluke5790AReading, Fluke5790AError> {
         let query_t = timeout.max(self.io_timeout).max(Duration::from_secs(10));
         let start = Instant::now();
+        let mut underrange_retries: u8 = 0;
         loop {
             let reply = self.link.query("MEAS?", query_t).map_err(|e| {
                 self.mark_state_unknown(format!("MEAS? transport error: {e}"));
@@ -738,6 +759,19 @@ impl Fluke5790ADriver {
             }
 
             if status == 5 {
+                let nominal_above_floor = self
+                    .last_commanded_nominal_v
+                    .is_some_and(|nom| nom >= FLUKE_5790A_MIN_MEASURABLE_V);
+                if nominal_above_floor && underrange_retries < 3 && start.elapsed() < query_t {
+                    underrange_retries += 1;
+                    let delay = if self.is_simulated_endpoint() {
+                        Duration::from_millis(5)
+                    } else {
+                        Duration::from_millis(500)
+                    };
+                    std::thread::sleep(delay);
+                    continue;
+                }
                 let range_v = self
                     .live_state
                     .as_ref()

@@ -976,8 +976,17 @@ impl ServiceFunctionsPanel {
                 r.constant_or_range.clone(),
             ),
             2 => {
-                let shift_s = format!("{:+.4}", r.shift_ppm_or_val);
-                (Cell::number(&shift_s, r.shift_ppm_or_val, "ppm"), shift_s)
+                let (shift_s, unit) = if r.shift_ppm_or_val.abs() >= 1_000.0 {
+                    (format!("{:+.4} %", r.shift_ppm_or_val / 10_000.0), "%")
+                } else {
+                    (format!("{:+.4} ppm", r.shift_ppm_or_val), "ppm")
+                };
+                let raw_val = if unit == "%" {
+                    r.shift_ppm_or_val / 10_000.0
+                } else {
+                    r.shift_ppm_or_val
+                };
+                (Cell::number(&shift_s, raw_val, unit), shift_s)
             }
             3 => {
                 let temp_s = if r.cal_temp_c.is_finite() {
@@ -2878,7 +2887,7 @@ mod linearity_grid_regression_tests {
         assert_eq!(c1, "DC10V");
 
         let (_, c2) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 2);
-        assert_eq!(c2, "+0.8500");
+        assert_eq!(c2, "+0.8500 ppm");
 
         let (_, c3) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 3);
         assert_eq!(c3, "22.80");
