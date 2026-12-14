@@ -66,6 +66,61 @@ impl CurrentPostSelection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlukeDiagScope {
+    /// Full calibrator self-test (`*TST?` + `DIAG D5700` or `DIAG ALL` when 5725A is attached).
+    FullMainframe { include_5725a: bool },
+    /// Fluke 5725A Amplifier High-Voltage Diagnostics (`DIAG DV5725`).
+    Amp5725Voltage,
+    /// Fluke 5725A Amplifier High-Current Diagnostics (`DIAG DI5725`).
+    Amp5725Current,
+}
+
+impl FlukeDiagScope {
+    pub const fn diag_scpi_cmd(self) -> &'static str {
+        match self {
+            Self::FullMainframe {
+                include_5725a: true,
+            } => "DIAG ALL",
+            Self::FullMainframe {
+                include_5725a: false,
+            } => "DIAG D5700",
+            Self::Amp5725Voltage => "DIAG DV5725",
+            Self::Amp5725Current => "DIAG DI5725",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::FullMainframe {
+                include_5725a: true,
+            } => "Analog & 5725A Module Self-Diagnostics (DIAG ALL)",
+            Self::FullMainframe {
+                include_5725a: false,
+            } => "Analog Module Self-Diagnostics (DIAG D5700)",
+            Self::Amp5725Voltage => "Fluke 5725A High-Voltage Diagnostics (DIAG DV5725)",
+            Self::Amp5725Current => "Fluke 5725A High-Current Diagnostics (DIAG DI5725)",
+        }
+    }
+
+    pub const fn estimated_total_secs(self) -> u64 {
+        match self {
+            Self::FullMainframe {
+                include_5725a: true,
+            } => 1200,
+            Self::FullMainframe {
+                include_5725a: false,
+            } => 720,
+            Self::Amp5725Voltage | Self::Amp5725Current => 420,
+        }
+    }
+
+    pub const fn runs_digital_tst(self) -> bool {
+        matches!(self, Self::FullMainframe { .. })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CalCheckShiftEntry {
     pub constant_or_range: String,
@@ -1134,10 +1189,16 @@ impl Fluke5700Driver {
             CalFunction::Resistance2W | CalFunction::Resistance4W => "OHM",
         };
         let is_res = matches!(func, CalFunction::Resistance2W | CalFunction::Resistance4W);
+        let is_ac = matches!(
+            func,
+            CalFunction::AcVolts | CalFunction::AcCurrent | CalFunction::WidebandAc
+        );
         self.validate_output_for_mode(unit, value, freq_hz)?;
         self.standby()?;
 
-        self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
+        if !is_ac {
+            self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
+        }
 
         // Always clear `RCOMP OFF` and `EXTSENSE OFF` BEFORE changing function/range so stepping
         // from a `<= 19 kOhm` 2W-compensated range into `>= 100 kOhm` never triggers Fault 836
@@ -1178,7 +1239,7 @@ impl Fluke5700Driver {
             self.sess_mut()?.write(eg_cmd, t)?;
         }
 
-        if range_lock {
+        if range_lock && !is_ac {
             self.sess_mut()?.write("RANGELCK ON; *WAI", t)?;
         }
 
@@ -1348,14 +1409,12 @@ impl Fluke5700Driver {
         loop {
             if should_abort() {
                 let _ = self.sess_mut()?.clear();
-                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
                 return Err(FlukeError::Cancelled);
             }
 
             let elapsed = start.elapsed().as_secs();
             if elapsed > max_secs {
                 let _ = self.sess_mut()?.clear();
-                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
                 return Err(FlukeError::Transport(
                     cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
                 ));
@@ -1365,7 +1424,13 @@ impl Fluke5700Driver {
             // Out-of-band IEEE-488.1 Serial Poll (`SPOLL`): never interrupts `CAL_CHK`.
             // Wait specifically for `ESB` (`0x20`, latched by `*OPC` -> `ESR` bit 0 via `*ESE 1`)
             // so mid-run range shift faults (`EAV` `0x08`) do not terminate polling prematurely.
-            let stb = self.sess_mut()?.read_stb()?;
+            let stb = match self.sess_mut()?.read_stb() {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(e));
+                }
+            };
             if (stb & 0x20) != 0 {
                 break;
             }
@@ -1670,21 +1735,25 @@ impl Fluke5700Driver {
         loop {
             if should_abort() {
                 let _ = self.sess_mut()?.clear();
-                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
                 return Err(FlukeError::Cancelled);
             }
 
             let elapsed = start.elapsed().as_secs();
             if elapsed > max_secs {
                 let _ = self.sess_mut()?.clear();
-                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
                 return Err(FlukeError::Transport(
                     cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
                 ));
             }
             on_progress(elapsed, max_secs);
 
-            let stb = self.sess_mut()?.read_stb()?;
+            let stb = match self.sess_mut()?.read_stb() {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(e));
+                }
+            };
             if (stb & 0x10) != 0 {
                 break;
             }
@@ -1697,15 +1766,35 @@ impl Fluke5700Driver {
         Ok((status_code, faults))
     }
 
-    /// Executes both the digital CPU/ROM self-test (`*TST?`) and full analog module diagnostics
-    /// (`DIAGFLT HALT` + `*ESE 1` + `DIAG ALL; *OPC` or `DIAG D5700; *OPC`), polling hardware
-    /// IEEE-488.1 `SPOLL` (`read_stb()`) non-invasively every `1000 ms` (`10 ms` in simulation)
-    /// up to `900 s` without blocking the 5700A/5720A message unit on mid-run `STATE?` queries,
-    /// and querying `STATE?` + `FAULT?` when `EAV` (`0x08`) indicates a `DIAGFLT HALT` pause
-    /// (`on_fault_halt`: `true` -> `DIAG CONT; *OPC`, `false` -> `DIAG ABORT`).
+    /// Executes self-diagnostics (`*TST?` + `DIAG D5700` / `DIAG ALL`, or dedicated 5725A
+    /// `DIAG DV5725` / `DIAG DI5725`) with `DIAGFLT CONT` so all faults are captured without
+    /// halting mid-run, polling hardware IEEE-488.1 `SPOLL` (`read_stb()`) non-invasively every
+    /// `1000 ms` (`10 ms` in simulation). On any out-of-band transport error or timeout, clears
+    /// the interface (e.g. VXI-11 DCL/clear) and returns immediately without issuing further
+    /// commands that could stall the bus.
     pub fn execute_full_diagnostics_monitored<S, P, H>(
         &mut self,
         include_5725a: bool,
+        should_abort: S,
+        on_progress: P,
+        on_fault_halt: H,
+    ) -> Result<(i32, Vec<(u16, String)>), FlukeError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(u64, u64, &str),
+        H: FnMut(&[(u16, String)], &str) -> bool,
+    {
+        self.execute_diagnostics_monitored(
+            FlukeDiagScope::FullMainframe { include_5725a },
+            should_abort,
+            on_progress,
+            on_fault_halt,
+        )
+    }
+
+    pub fn execute_diagnostics_monitored<S, P, H>(
+        &mut self,
+        scope: FlukeDiagScope,
         mut should_abort: S,
         mut on_progress: P,
         mut on_fault_halt: H,
@@ -1722,52 +1811,72 @@ impl Fluke5700Driver {
         } else {
             Duration::from_millis(1000)
         };
-        let est_total_secs: u64 = if include_5725a { 240 } else { 150 };
-        let max_secs: u64 = 900;
+        let est_total_secs: u64 = scope.estimated_total_secs();
+        let max_secs: u64 = 2400;
         let tst_max_secs: u64 = 300;
         let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
 
         let start = std::time::Instant::now();
-        on_progress(0, est_total_secs, "Digital CPU/ROM Self-Test (*TST?)");
-        self.sess_mut()?.write("*CLS", t)?;
-        self.sess_mut()?.write("*TST?", t)?;
+        let mut tst_code: i32 = 0;
+        let mut all_faults: Vec<(u16, String)> = Vec::new();
 
-        loop {
-            if should_abort() {
-                let _ = self.sess_mut()?.clear();
-                let _ = self.standby();
-                return Err(FlukeError::Cancelled);
-            }
-            let elapsed = start.elapsed().as_secs();
-            if elapsed > tst_max_secs {
-                let _ = self.sess_mut()?.clear();
-                let _ = self.standby();
-                return Err(FlukeError::Transport(
-                    cal5700_transport::TransportError::Timeout(Duration::from_secs(tst_max_secs)),
-                ));
-            }
-            on_progress(elapsed, est_total_secs, "Digital CPU/ROM Self-Test (*TST?)");
+        if scope.runs_digital_tst() {
+            on_progress(0, est_total_secs, "Digital CPU/ROM Self-Test (*TST?)");
+            self.sess_mut()?.write("*CLS", t)?;
+            self.sess_mut()?.write("*TST?", t)?;
 
-            let stb = self.sess_mut()?.read_stb()?;
-            if (stb & 0x10) != 0 {
-                break;
+            loop {
+                if should_abort() {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Cancelled);
+                }
+                let elapsed = start.elapsed().as_secs();
+                if elapsed > tst_max_secs {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(
+                        cal5700_transport::TransportError::Timeout(Duration::from_secs(
+                            tst_max_secs,
+                        )),
+                    ));
+                }
+                on_progress(elapsed, est_total_secs, "Digital CPU/ROM Self-Test (*TST?)");
+
+                let stb = match self.sess_mut()?.read_stb() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = self.sess_mut()?.clear();
+                        return Err(FlukeError::Transport(e));
+                    }
+                };
+                if (stb & 0x10) != 0 {
+                    break;
+                }
+                std::thread::sleep(poll_interval);
             }
-            std::thread::sleep(poll_interval);
+
+            let tst_reply = match self.sess_mut()?.read_to_eoi(t_sw) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(e));
+                }
+            };
+            tst_code = tst_reply.trim().parse::<i32>().unwrap_or(0);
+            all_faults.extend(self.drain_faults()?);
         }
 
-        let tst_reply = self.sess_mut()?.read_to_eoi(t_sw)?;
-        let tst_code = tst_reply.trim().parse::<i32>().unwrap_or(0);
-        let mut all_faults = self.drain_faults()?;
-
+        let diag_cmd = scope.diag_scpi_cmd();
+        let running_desc = scope.description();
         on_progress(
             start.elapsed().as_secs(),
             est_total_secs,
-            "Starting Analog Module Self-Diagnostics (DIAG)...",
+            &format!("Starting {running_desc}..."),
         );
 
-        // Save prior DIAGFLT setting, arm DIAGFLT HALT, and start DIAG with *ESE 1 + *OPC
-        // so we monitor completion via out-of-band IEEE-488.1 SPOLL instead of blocking on STATE?.
+        // Save prior DIAGFLT setting, arm DIAGFLT CONT so all faults are captured across the full
+        // diagnostic run, and start DIAG with *ESE 1 + *OPC so we monitor completion via
+        // out-of-band IEEE-488.1 SPOLL without blocking on STATE?.
         let saved_diagflt = self
             .sess_mut()?
             .query("DIAGFLT?", t)
@@ -1776,40 +1885,20 @@ impl Fluke5700Driver {
             .filter(|s| matches!(s.as_str(), "HALT" | "ABORT" | "CONT"))
             .unwrap_or_else(|| "ABORT".to_string());
 
-        self.sess_mut()?.write("DIAGFLT HALT", t)?;
+        self.sess_mut()?.write("DIAGFLT CONT", t)?;
         self.sess_mut()?.write("*CLS", t)?;
         self.sess_mut()?.write("*ESE 1", t)?;
-        let diag_cmd = if include_5725a {
-            "DIAG ALL"
-        } else {
-            "DIAG D5700"
-        };
-        let running_desc = if include_5725a {
-            "Analog & 5725A Module Self-Diagnostics (DIAG ALL)"
-        } else {
-            "Analog Module Self-Diagnostics (DIAG D5700)"
-        };
         self.sess_mut()?.write(&format!("{diag_cmd}; *OPC"), t)?;
 
         loop {
             if should_abort() {
                 let _ = self.sess_mut()?.clear();
-                let _ = self.sess_mut()?.write("DIAG ABORT", t);
-                let _ = self
-                    .sess_mut()?
-                    .write(&format!("DIAGFLT {saved_diagflt}"), t);
-                let _ = self.standby();
                 return Err(FlukeError::Cancelled);
             }
 
             let elapsed = start.elapsed().as_secs();
             if elapsed > max_secs {
                 let _ = self.sess_mut()?.clear();
-                let _ = self.sess_mut()?.write("DIAG ABORT", t);
-                let _ = self
-                    .sess_mut()?
-                    .write(&format!("DIAGFLT {saved_diagflt}"), t);
-                let _ = self.standby();
                 return Err(FlukeError::Transport(
                     cal5700_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
                 ));
@@ -1817,38 +1906,47 @@ impl Fluke5700Driver {
 
             on_progress(elapsed, est_total_secs, running_desc);
 
-            let stb = self.sess_mut()?.read_stb()?;
+            let stb = match self.sess_mut()?.read_stb() {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(e));
+                }
+            };
             if (stb & 0x20) != 0 {
                 let _ = self.sess_mut()?.query("*ESR?", t);
                 break;
             }
             if (stb & 0x08) != 0 {
-                let state_raw = self.sess_mut()?.query("STATE?", t_sw)?;
-                let (gross, substate) = parse_state_reply(&state_raw);
-                let step_faults = self.drain_faults()?;
-                all_faults.extend(step_faults.iter().cloned());
-                let step_desc = if substate.is_empty() {
-                    "Self-diagnostics halted on fault"
-                } else {
-                    substate.as_str()
+                let step_faults = match self.drain_faults() {
+                    Ok(f) => f,
+                    Err(FlukeError::Transport(e)) => {
+                        let _ = self.sess_mut()?.clear();
+                        return Err(FlukeError::Transport(e));
+                    }
+                    Err(e) => return Err(e),
                 };
-                on_progress(elapsed, est_total_secs, step_desc);
-
-                if gross == 2 {
-                    if on_fault_halt(&step_faults, step_desc) {
-                        self.sess_mut()?.write("*CLS", t)?;
-                        self.sess_mut()?.write("*ESE 1", t)?;
-                        self.sess_mut()?.write("DIAG CONT; *OPC", t)?;
-                    } else {
-                        let _ = self.sess_mut()?.write("DIAG ABORT", t);
-                        if let Ok(extra) = self.drain_faults() {
-                            all_faults.extend(extra);
+                if !step_faults.is_empty() {
+                    all_faults.extend(step_faults.iter().cloned());
+                }
+                // Check STATE? only if the instrument somehow halted despite DIAGFLT CONT.
+                if let Ok(state_raw) = self.sess_mut()?.query("STATE?", t_sw) {
+                    let (gross, substate) = parse_state_reply(&state_raw);
+                    if gross == 2 {
+                        let step_desc = if substate.is_empty() {
+                            "Self-diagnostics paused on fault"
+                        } else {
+                            substate.as_str()
+                        };
+                        on_progress(elapsed, est_total_secs, step_desc);
+                        if on_fault_halt(&step_faults, step_desc) {
+                            self.sess_mut()?.write("*CLS", t)?;
+                            self.sess_mut()?.write("*ESE 1", t)?;
+                            self.sess_mut()?.write("DIAG CONT; *OPC", t)?;
+                        } else {
+                            let _ = self.sess_mut()?.clear();
+                            return Ok((1, all_faults));
                         }
-                        let _ = self
-                            .sess_mut()?
-                            .write(&format!("DIAGFLT {saved_diagflt}"), t);
-                        self.standby()?;
-                        return Ok((1, all_faults));
                     }
                 }
             }
@@ -1862,7 +1960,7 @@ impl Fluke5700Driver {
         let _ = self
             .sess_mut()?
             .write(&format!("DIAGFLT {saved_diagflt}"), t);
-        self.standby()?;
+        let _ = self.standby();
         on_progress(
             start.elapsed().as_secs(),
             est_total_secs,
@@ -3398,7 +3496,7 @@ mod tests {
             .any(|s| s.contains("Digital CPU/ROM Self-Test (*TST?)")));
         assert!(steps
             .iter()
-            .any(|s| s.contains("Starting Analog Module Self-Diagnostics (DIAG)...")));
+            .any(|s| s.contains("Starting Analog Module Self-Diagnostics (DIAG D5700)...")));
         assert!(steps
             .iter()
             .any(|s| s.contains("Analog Module Self-Diagnostics (DIAG D5700)")));
@@ -3428,8 +3526,8 @@ mod tests {
         assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
         assert!(!bench.lock().calibrator.operate);
 
-        // 2. Fault halt (`EAV` `0x08` -> `STATE? == 2`) with `on_fault_halt` returning `true` ->
-        //    queries `STATE?`, drains fault, sends `DIAG CONT; *OPC`, and completes remaining 5725A steps!
+        // 2. Under `DIAGFLT CONT`, an injected mid-run fault (`201`) is captured without halting the
+        //    calibrator mid-run, completes remaining `DIAG ALL` steps, restores prior `DIAGFLT`, and returns STBY!
         bench.lock().calibrator.diag_inject_fault_at_step = Some((1, 201));
         while rx.try_recv().is_ok() {}
         let mut halted_calls = Vec::new();
@@ -3441,29 +3539,27 @@ mod tests {
                 |_el, _tot, desc| steps_cont.push(desc.to_string()),
                 |flts, step| {
                     halted_calls.push((flts.to_vec(), step.to_string()));
-                    true // send DIAG CONT; *OPC
+                    true
                 },
             )
             .unwrap();
         assert_eq!(code_cont, 1);
         assert_eq!(faults_cont.len(), 1);
         assert_eq!(faults_cont[0].0, 201);
-        assert_eq!(halted_calls.len(), 1);
-        assert_eq!(halted_calls[0].1, "DC Volt Module");
+        assert!(
+            halted_calls.is_empty(),
+            "DIAGFLT CONT must continue without halting on fault: {halted_calls:?}"
+        );
         let mut cont_tx = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             if ev.direction == BusDirection::Tx {
                 cont_tx.push(ev.payload);
             }
         }
-        assert_eq!(
-            cont_tx.iter().filter(|c| c.as_str() == "STATE?").count(),
-            1,
-            "STATE? should be queried exactly once when EAV indicates a fault halt: {cont_tx:?}"
-        );
         assert!(
-            cont_tx.contains(&"DIAG CONT; *OPC".to_string()),
-            "expected DIAG CONT; *OPC after user Continue: {cont_tx:?}"
+            cont_tx.contains(&"DIAGFLT CONT".to_string())
+                && cont_tx.contains(&"DIAG ALL; *OPC".to_string()),
+            "expected DIAGFLT CONT and DIAG ALL; *OPC: {cont_tx:?}"
         );
         assert!(
             steps_cont
@@ -3472,36 +3568,36 @@ mod tests {
             "DIAG ALL progress label expected: {steps_cont:?}"
         );
         assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
-
-        // 3. Fault halt (`STATE? == 2`) with `on_fault_halt` returning `false` -> `DIAG ABORT` stops early, restores DIAGFLT & STBY
-        bench.lock().calibrator.diag_inject_fault_at_step = Some((1, 202));
-        while rx.try_recv().is_ok() {}
-        let mut abort_halted = Vec::new();
-        let (code_abort, faults_abort) = drv
-            .execute_full_diagnostics_monitored(
-                true,
-                || false,
-                |_el, _tot, _desc| {},
-                |_flts, step| {
-                    abort_halted.push(step.to_string());
-                    false // send DIAG ABORT
-                },
-            )
-            .unwrap();
-        assert_eq!(code_abort, 1);
-        assert_eq!(faults_abort.len(), 1);
-        assert_eq!(faults_abort[0].0, 202);
-        assert_eq!(abort_halted, vec!["DC Volt Module".to_string()]);
-        let mut abort_tx = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            if ev.direction == BusDirection::Tx {
-                abort_tx.push(ev.payload);
-            }
-        }
-        assert!(abort_tx.contains(&"DIAG ABORT".to_string()));
-        assert!(!abort_tx.contains(&"DIAG CONT; *OPC".to_string()));
-        assert_eq!(bench.lock().calibrator.diagflt_mode, "CONT");
         assert!(!bench.lock().calibrator.operate);
+
+        // 3. Dedicated 5725A Voltage (`DIAG DV5725`) and Current (`DIAG DI5725`) scopes execute cleanly
+        for (scope, expected_cmd) in [
+            (FlukeDiagScope::Amp5725Voltage, "DIAG DV5725; *OPC"),
+            (FlukeDiagScope::Amp5725Current, "DIAG DI5725; *OPC"),
+        ] {
+            while rx.try_recv().is_ok() {}
+            let (code_amp, faults_amp) = drv
+                .execute_diagnostics_monitored(
+                    scope,
+                    || false,
+                    |_el, _tot, _desc| {},
+                    |_f, _s| true,
+                )
+                .unwrap();
+            assert_eq!(code_amp, 0);
+            assert!(faults_amp.is_empty());
+            let mut amp_tx = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if ev.direction == BusDirection::Tx {
+                    amp_tx.push(ev.payload);
+                }
+            }
+            assert!(
+                amp_tx.contains(&expected_cmd.to_string()),
+                "expected {expected_cmd} in {amp_tx:?}"
+            );
+            assert!(!bench.lock().calibrator.operate);
+        }
     }
 
     #[test]

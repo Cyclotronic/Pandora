@@ -384,12 +384,50 @@ impl ServiceFunctionsPanel {
                 if ui
                     .add_enabled(!is_busy, tst_btn)
                     .on_hover_text(
-                        "Places calibrator in STBY, runs digital *TST? plus non-invasive analog DIAG steps, reports live step progress via STATE?, and prompts Continue / Abort if any step halts on a fault",
+                        "Places calibrator in STBY, sets DIAGFLT CONT so all faults are captured, runs digital *TST? plus analog DIAG (~12 min without 5725A, ~20 min with 5725A), and logs faults per calibrator",
                     )
                     .clicked()
                 {
                     let _ = channels.cmd_tx.send(EngineCommand::RunSelfTest {
                         config: config.clone(),
+                    });
+                }
+
+                let dv5725_btn = egui::Button::new(
+                    RichText::new("5725A Voltage Diag (DV5725)")
+                        .size(12.8)
+                        .strong(),
+                )
+                .min_size(egui::vec2(210.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, dv5725_btn)
+                    .on_hover_text(
+                        "Runs Fluke 5725A High-Voltage Amplifier diagnostics (`DIAGFLT CONT` + `DIAG DV5725`, ~7 min) in STBY and logs any faults",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunFlukeDiagnostics {
+                        config: config.clone(),
+                        scope: cal5700_instruments::FlukeDiagScope::Amp5725Voltage,
+                    });
+                }
+
+                let di5725_btn = egui::Button::new(
+                    RichText::new("5725A Current Diag (DI5725)")
+                        .size(12.8)
+                        .strong(),
+                )
+                .min_size(egui::vec2(205.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, di5725_btn)
+                    .on_hover_text(
+                        "Runs Fluke 5725A High-Current Amplifier diagnostics (`DIAGFLT CONT` + `DIAG DI5725`, ~7 min) in STBY and logs any faults",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunFlukeDiagnostics {
+                        config: config.clone(),
+                        scope: cal5700_instruments::FlukeDiagScope::Amp5725Current,
                     });
                 }
 
@@ -771,196 +809,197 @@ impl ServiceFunctionsPanel {
 
         ui.add_space(10.0);
 
-        // 3. History Table + Fault Queue Viewer
-        ui.columns(2, |cols| {
-            card_frame(pal).show(&mut cols[0], |ui| {
-                ui.set_width(ui.available_width());
+        // 3. CalCheck History Records (full-width) + Instrument Fault Queue Viewer below it
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!(
+                    "CalCheck History Records ({})",
+                    self.history_rows.len()
+                ))
+                .size(15.0)
+                .strong(),
+            );
+            ui.add_space(4.0);
+            let filt = self.constant_filter.trim().to_ascii_uppercase();
+            let filtered: Vec<&CalCheckHistoryRow> = self
+                .history_rows
+                .iter()
+                .filter(|r| {
+                    filt.is_empty() || r.constant_or_range.to_ascii_uppercase().contains(&filt)
+                })
+                .collect();
+
+            use crate::grid::Grid;
+            use std::hash::{Hash, Hasher};
+
+            let ids: Vec<u64> = filtered
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    r.captured_at_utc.hash(&mut hasher);
+                    r.constant_or_range.hash(&mut hasher);
+                    (i as u64).hash(&mut hasher);
+                    hasher.finish()
+                })
+                .collect();
+
+            let mut grid = Grid::new(
+                ui,
+                "calcheck_history_grid",
+                &CALCHECK_HISTORY_HEADERS,
+                ids,
+                |r, c| Self::build_calcheck_history_cell(filtered[r], c).0,
+            );
+            grid.toolbar(ui);
+            ui.add_space(2.0);
+
+            let avail_w = ui.available_width().max(500.0);
+            let mut table = TableBuilder::new(ui)
+                .id_salt("calcheck_history_records_tbl")
+                .striped(true)
+                .resizable(true)
+                .max_scroll_height(240.0)
+                .column(Column::initial((avail_w * 0.22).max(150.0)))
+                .column(Column::initial((avail_w * 0.16).max(110.0)))
+                .column(Column::initial((avail_w * 0.14).max(96.0)))
+                .column(Column::initial((avail_w * 0.12).max(84.0)))
+                .column(Column::remainder());
+
+            if let Some(target) = grid.scroll_target() {
+                table = table.scroll_to_row(target, None);
+            }
+
+            let out = table
+                .header(22.0, |mut h| {
+                    for (c, title) in CALCHECK_HISTORY_HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*title).strong());
+                        });
+                        grid.header(&resp, c);
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, filtered.len(), |mut row| {
+                        let r = row.index();
+                        row.set_selected(grid.selected_row(r));
+                        for c in 0..CALCHECK_HISTORY_HEADERS.len() {
+                            let resp = grid.column(&mut row, false, |ui| {
+                                let (_, text) = Self::build_calcheck_history_cell(filtered[r], c);
+                                ui.label(RichText::new(text).monospace());
+                            });
+                            grid.cell(&resp, r, c);
+                        }
+                    });
+                });
+
+            let _ = grid.finish(ui, out.inner_rect);
+        });
+
+        ui.add_space(10.0);
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "CalCheck History Records ({})",
-                        self.history_rows.len()
+                        "Instrument Fault Queue Viewer ({})",
+                        self.fault_queue_log.len()
                     ))
                     .size(15.0)
                     .strong(),
                 );
-                ui.add_space(4.0);
-                let filt = self.constant_filter.trim().to_ascii_uppercase();
-                let filtered: Vec<&CalCheckHistoryRow> = self
-                    .history_rows
-                    .iter()
-                    .filter(|r| {
-                        filt.is_empty() || r.constant_or_range.to_ascii_uppercase().contains(&filt)
-                    })
-                    .collect();
+                if let Some((code, ref f)) = self.last_self_test {
+                    draw_pill(
+                        ui,
+                        &format!("*TST? / DIAG = {code} ({} faults)", f.len()),
+                        Color32::WHITE,
+                        if code == 0 && f.is_empty() {
+                            pal.good
+                        } else {
+                            pal.bad
+                        },
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !self.fault_queue_log.is_empty() && ui.small_button("Clear").clicked() {
+                        self.fault_queue_log.clear();
+                    }
+                });
+            });
+            ui.add_space(4.0);
 
-                use crate::grid::Grid;
-                use std::hash::{Hash, Hasher};
-
-                let ids: Vec<u64> = filtered
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| {
-                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        r.captured_at_utc.hash(&mut hasher);
-                        r.constant_or_range.hash(&mut hasher);
-                        (i as u64).hash(&mut hasher);
-                        hasher.finish()
-                    })
-                    .collect();
-
-                let mut grid = Grid::new(
-                    ui,
-                    "calcheck_history_grid",
-                    &CALCHECK_HISTORY_HEADERS,
-                    ids,
-                    |r, c| Self::build_calcheck_history_cell(filtered[r], c).0,
+            if self.fault_queue_log.is_empty() {
+                ui.label(
+                    RichText::new("No faults queued (`FAULT?` returned `0`).")
+                        .color(pal.text_muted),
                 );
-                grid.toolbar(ui);
-                ui.add_space(2.0);
-
-                let mut table = TableBuilder::new(ui)
-                    .id_salt("calcheck_history_records_tbl")
+            } else {
+                let avail_w = ui.available_width().max(500.0);
+                TableBuilder::new(ui)
                     .striped(true)
                     .resizable(true)
-                    .max_scroll_height(220.0)
-                    .column(Column::initial(138.0))
-                    .column(Column::initial(95.0))
-                    .column(Column::initial(82.0))
-                    .column(Column::initial(72.0))
-                    .column(Column::remainder());
-
-                if let Some(target) = grid.scroll_target() {
-                    table = table.scroll_to_row(target, None);
-                }
-
-                let out = table
+                    .max_scroll_height(200.0)
+                    .column(Column::initial((avail_w * 0.20).max(145.0)))
+                    .column(Column::initial((avail_w * 0.10).max(72.0)))
+                    .column(Column::remainder())
                     .header(22.0, |mut h| {
-                        for (c, title) in CALCHECK_HISTORY_HEADERS.iter().enumerate() {
-                            let resp = grid.column(&mut h, true, |ui| {
-                                ui.label(RichText::new(*title).strong());
+                        for c in ["Timestamp", "Code", "EXPLAIN? Description"] {
+                            h.col(|ui| {
+                                ui.label(RichText::new(c).strong());
                             });
-                            grid.header(&resp, c);
                         }
                     })
                     .body(|body| {
-                        body.rows(22.0, filtered.len(), |mut row| {
-                            let r = row.index();
-                            row.set_selected(grid.selected_row(r));
-                            for c in 0..CALCHECK_HISTORY_HEADERS.len() {
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let (_, text) =
-                                        Self::build_calcheck_history_cell(filtered[r], c);
-                                    ui.label(RichText::new(text).monospace());
-                                });
-                                grid.cell(&resp, r, c);
-                            }
-                        });
-                    });
-
-                let _ = grid.finish(ui, out.inner_rect);
-            });
-
-            card_frame(pal).show(&mut cols[1], |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Instrument Fault Queue Viewer ({})",
-                            self.fault_queue_log.len()
-                        ))
-                        .size(15.0)
-                        .strong(),
-                    );
-                    if let Some((code, ref f)) = self.last_self_test {
-                        draw_pill(
-                            ui,
-                            &format!("*TST? = {code} ({} faults)", f.len()),
-                            Color32::WHITE,
-                            if code == 0 && f.is_empty() {
-                                pal.good
-                            } else {
-                                pal.bad
-                            },
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !self.fault_queue_log.is_empty() && ui.small_button("Clear").clicked() {
-                            self.fault_queue_log.clear();
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-
-                if self.fault_queue_log.is_empty() {
-                    ui.label(
-                        RichText::new("No faults queued (`FAULT?` returned `0`).")
-                            .color(pal.text_muted),
-                    );
-                } else {
-                    TableBuilder::new(ui)
-                        .striped(true)
-                        .resizable(true)
-                        .max_scroll_height(165.0)
-                        .column(Column::initial(125.0))
-                        .column(Column::initial(58.0))
-                        .column(Column::remainder())
-                        .header(22.0, |mut h| {
-                            for c in ["Timestamp", "Code", "EXPLAIN? Description"] {
-                                h.col(|ui| {
-                                    ui.label(RichText::new(c).strong());
-                                });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, self.fault_queue_log.len(), |mut row| {
-                                let (ts, code, expl) = &self.fault_queue_log[row.index()];
-                                row.col(|ui| {
-                                    ui.monospace(ts);
-                                });
-                                row.col(|ui| {
-                                    ui.label(
-                                        RichText::new(code.to_string())
-                                            .monospace()
-                                            .strong()
-                                            .color(pal.bad),
-                                    );
-                                });
-                                row.col(|ui| {
-                                    ui.label(expl);
-                                });
+                        body.rows(22.0, self.fault_queue_log.len(), |mut row| {
+                            let (ts, code, expl) = &self.fault_queue_log[row.index()];
+                            row.col(|ui| {
+                                ui.monospace(ts);
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(code.to_string())
+                                        .monospace()
+                                        .strong()
+                                        .color(pal.bad),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(expl);
                             });
                         });
-                }
+                    });
+            }
 
-                if let Some(ref cc) = self.last_calcheck {
-                    if !cc.raw_report.trim().is_empty() {
-                        ui.add_space(6.0);
-                        let hdr = if cc.report_title.trim().is_empty() {
-                            "Raw CAL_RPT? Output".to_string()
-                        } else {
-                            format!("Raw Output — {}", cc.report_title.trim())
-                        };
-                        egui::CollapsingHeader::new(hdr)
-                            .id_salt("svc_raw_cal_rpt")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                if let Some(ref tp) = cc.report_txt_path {
-                                    ui.horizontal(|ui| {
-                                        ui.monospace(tp.display().to_string());
-                                        if tp.exists() && ui.small_button("Open .txt").clicked() {
-                                            open_file_in_os(tp);
-                                        }
-                                    });
-                                }
-                                egui::ScrollArea::vertical()
-                                    .max_height(140.0)
-                                    .show(ui, |ui| {
-                                        ui.monospace(&cc.raw_report);
-                                    });
-                            });
-                    }
+            if let Some(ref cc) = self.last_calcheck {
+                if !cc.raw_report.trim().is_empty() {
+                    ui.add_space(6.0);
+                    let hdr = if cc.report_title.trim().is_empty() {
+                        "Raw CAL_RPT? Output".to_string()
+                    } else {
+                        format!("Raw Output — {}", cc.report_title.trim())
+                    };
+                    egui::CollapsingHeader::new(hdr)
+                        .id_salt("svc_raw_cal_rpt")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            if let Some(ref tp) = cc.report_txt_path {
+                                ui.horizontal(|ui| {
+                                    ui.monospace(tp.display().to_string());
+                                    if tp.exists() && ui.small_button("Open .txt").clicked() {
+                                        open_file_in_os(tp);
+                                    }
+                                });
+                            }
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    ui.monospace(&cc.raw_report);
+                                });
+                        });
                 }
-            });
+            }
         });
     }
 

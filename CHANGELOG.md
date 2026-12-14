@@ -4,6 +4,58 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.12] - 2026-12-14
+
+### Added
+- **Novice Mode & Cleaner Header (`Pandora-57xx` & `Pandora-Datron`)**:
+  - Added a **`Novice Mode`** toggle button in the top header that hides advanced workspace sections (`Test Point Protocol`, `Adjustments`, `DUT AC Flatness`, `Service & Backups`, `I/O Stream Log`, and `Web & OS Service`) for simplified beginner operation without altering underlying functionality.
+  - Removed duplicated settings controls from the top header (Zoom, Dark/Light, Display Bezel, ENG/SCI, and Enter Full Screen) since they are already managed inside the `Options` drawer.
+- **PPS Loops, Macros, Parallel Triggers & Explicit Protocol Gates**:
+  - Added `@macro` / `@call` and `@for` (`in` list, linear `step`, and logarithmic `log`) expansion to the Pandora Protocol Script (`.pps`) parser.
+  - Added `PARALLEL <dev1> <dev2>` / `parallel=...` multi-device trigger directives in `.pps` scripts and `EditableTestPoint`.
+  - Added `GATE "<prompt>"` / `gate=...` operator confirmation gates in `.pps` scripts AND an explicit **`Gate`** column in `3. Test Point Protocol` so operators can insert STBY pause/confirmation gates directly inside any verification protocol.
+- **Protocol Editor Drag-Reorder & Contextual Row Insertion (`Pandora-57xx` & `Pandora-Datron`)**:
+  - Added a `≡` drag handle in the `Action` column of `3. Test Point Protocol` to reorder test points by dragging.
+  - Clicking **`+ Add Point`** now inserts the new row directly beneath the currently selected row.
+- **Fluke 5725A Amplifier Self-Diagnostics & Per-Calibrator Fault History**:
+  - Added dedicated **`5725A Voltage Diag (DV5725)`** and **`5725A Current Diag (DI5725)`** buttons in `Service & Backups`.
+  - Switched self-diagnostics to **`DIAGFLT CONT`** with realistic duration estimates (`~12 min` for mainframe, `~20 min` with `5725A`, `~7 min` for dedicated `5725A` tests), automatic `5725A` detection from `*OPT?`, and per-calibrator fault history CSV logging (`<model>_<serial>_diag_history.csv`).
+- **`I/O Stream Log` Command & Fault Highlighting**:
+  - Color-highlighted `OPER` (green), `STBY` (amber), and `OUT` / `OUT?` (cyan) commands in `I/O Stream Log`, and colored error and fault rows in light red across both the Bus Trace and Activity Log tables.
+
+### Changed
+- **GPIB I/O Timeout in Floating-Point Seconds**:
+  - Changed `GPIB I/O Timeout` in `1. Bench Connection` and `2. Calibration Settings` from milliseconds back to floating-point seconds (`s`).
+- **Lab Ambient Temp Moved to `1. Bench Connection`**:
+  - Moved the manual `Lab Ambient Temp` setting out of `Reference Measurements & Bus Timing` into the `LAN THP Environmental Sensor` card in `1. Bench Connection`.
+- **Unified `Sample Chart` Tab**:
+  - Combined `Live / Strip Chart` and `Sample Detail` into a single unified **`Sample Chart`** tab in `Results & Plots`.
+- **Embedded Web Server Auto-Start Off by Default**:
+  - Changed `WebSecurityConfig::default().enabled` to `false` so the embedded Web UI server does not start automatically on launch unless enabled by the user.
+- **Full-Width Stacked `Service & Backups` Layout**:
+  - Repositioned `Instrument Fault Queue Viewer` below `CalCheck History Records` as stacked full-width cards with horizontally auto-scaling columns.
+- **5790A Keep-Alive Amplitude (`1 mV`)**:
+  - Updated the Alternate `5790A` ACV keep-alive output from `0.1 mV` to **`1 mV`** (`OUT 0.001 V, <freq> HZ; *WAI`).
+- **Removed Duplicated `5790A Pre-Run Cmds` Field**:
+  - Removed the redundant single-line `5790A Pre-Run Cmds:` control in `2. Calibration Settings` (retained in `Pre-Run Custom SCPI / GPIB Commands`).
+
+### Fixed
+- **Header Notification Box Clipping & Auto-Dismiss**:
+  - Anchored and clipped the top header notification banner strictly inside the empty horizontal gap between existing header buttons so it never overlaps controls, and added automatic dismissal timeouts for all live messages.
+- **DMM Range Significant Digits in Test Point Protocol**:
+  - Fixed the `DMM Range` editor in `3. Test Point Protocol` to display full significant digits (e.g. `0.0022` instead of `0.00`).
+- **Opaque, Consistent-Width GUM Histogram Bins**:
+  - Enforced opaque (`alpha = 255`) histogram bars with a consistent minimum width floor relative to the X-axis span so bins never collapse into thin vertical lines on tight distributions.
+- **Captured Resistance Points Display Calibrator `OUT?` Readback**:
+  - Fixed `compute_point_gum_mc` for `OHM` / `OHM2W` points to use the actual calibrator `OUT?` resistance readback (`point.nominal`) instead of the rounded nominal setpoint when inspecting captured points in SI units.
+- **No `RANGELCK ON/OFF` During ACV / ACI Tests**:
+  - Suppressed `RANGELCK ON` and `RANGELCK OFF` commands on AC voltage and AC current functions where calibrators do not support range locking.
+- **Default 57xx Protocol `DC1100V` Minimum Voltage & `10 MΩ` / `19 MΩ` 4-Wire Support**:
+  - Removed the invalid `0 V` locked-range zero point on `DC1100V` (minimum output on the `1100 V` range is `±100 V`, preventing Fault `804`).
+  - Raised the `OHM` 2-wire guarded wiring threshold from `10 MΩ` to `50 MΩ` so `10 MΩ` and `19 MΩ` run in 4-wire `EXTSENSE ON` (`OHMF`) configuration while `100 MΩ` remains 2-wire guarded.
+- **Out-of-Band Transport Error Recovery**:
+  - On out-of-band transport/timeout errors during long operations (`CAL_CHK`, `*TST?`, `DIAG`, or verification points), Pandora now clears the interface (e.g. VXI-11 `DEVICE_ABORT` + `DEVICE_CLEAR`) and returns immediately to idle with the error message instead of issuing follow-up `STBY`/`ISR?` commands that stall the bus.
+
 ## [0.6.11] - 2026-12-13
 
 ### Added

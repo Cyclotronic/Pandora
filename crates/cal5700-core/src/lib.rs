@@ -881,7 +881,7 @@ pub struct WebSecurityConfig {
 impl Default for WebSecurityConfig {
     fn default() -> Self {
         let mut cfg = Self {
-            enabled: true,
+            enabled: false,
             bind_addr: format!("127.0.0.1:{DEFAULT_WEB_PORT}"),
             pin_salt_hex: "63616c353730302d7765622d73616c74".to_string(),
             pin_sha256_hex: None,

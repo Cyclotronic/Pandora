@@ -337,6 +337,8 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             soak_delay_secs,
             detector_override,
             max_retries: crate::protocol::default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         });
     }
 
@@ -353,6 +355,9 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
     let mut reject_override: Option<usize> = None;
     let mut nplc_override: Option<f64> = None;
     let mut soak_delay_secs: Option<f64> = None;
+    let mut max_retries: usize = crate::protocol::default_point_retries();
+    let mut gate_before: Option<String> = None;
+    let mut parallel_triggers: Vec<String> = Vec::new();
     let mut detector_override = PointDetectorChoice::Auto;
 
     for tok in tokens {
@@ -420,6 +425,28 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             "lock_from" | "range_lock_from" => {
                 range_lock_from = parse_opt_f64_field(raw_v, line_no, "lock_from")?;
             }
+            "retries" | "max_retries" => {
+                if let Some(n) = parse_opt_usize_field(raw_v, line_no, "retries")? {
+                    max_retries = n.min(10);
+                }
+            }
+            "gate" | "gate_before" => {
+                let g = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                let g = g.trim().to_string();
+                gate_before = if g.is_empty() || g.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(g)
+                };
+            }
+            "parallel" | "parallel_triggers" => {
+                let p = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                parallel_triggers = p
+                    .split([',', ';', '+'])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                    .collect();
+            }
             other => {
                 return Err(format!(
                     "Line {line_no}: unknown STEP/POINT attribute `{other}`"
@@ -449,7 +476,9 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         nplc_override,
         soak_delay_secs,
         detector_override,
-        max_retries: crate::protocol::default_point_retries(),
+        max_retries,
+        gate_before,
+        parallel_triggers,
     })
 }
 
@@ -548,10 +577,253 @@ pub fn export_pps_spell(
         if let Some(ru) = p.custom_ref_uncert_ppm {
             let _ = write!(out, " ref_uncert_ppm={ru}");
         }
+        if p.max_retries != crate::protocol::default_point_retries() {
+            let _ = write!(out, " retries={}", p.max_retries);
+        }
+        if let Some(ref gate_msg) = p.gate_before {
+            if !gate_msg.trim().is_empty() {
+                let _ = write!(out, " gate={}", quote_pps_str(gate_msg.trim()));
+            }
+        }
+        if !p.parallel_triggers.is_empty() {
+            let joined = p.parallel_triggers.join(",");
+            let _ = write!(out, " parallel={}", quote_pps_str(&joined));
+        }
         let _ = writeln!(out);
     }
 
     out
+}
+
+/// Expands `@macro`/`@call` and `@for`/`@endfor` loop blocks in a `.pps` script into plain
+/// line-oriented directives (`(original_line_no, expanded_line)`).
+fn expand_pps_macros_and_loops(clean: &str) -> Result<Vec<(usize, String)>, String> {
+    use std::collections::HashMap;
+    let raw_lines: Vec<(usize, String)> = clean
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.to_string()))
+        .collect();
+
+    fn subst_vars(line: &str, vars: &HashMap<String, String>) -> String {
+        let mut out = line.to_string();
+        for (k, v) in vars {
+            out = out.replace(&format!("${{{k}}}"), v);
+            out = out.replace(&format!("${k}"), v);
+        }
+        out
+    }
+
+    type PpsMacroDef = (Vec<String>, Vec<(usize, String)>);
+
+    fn expand_block(
+        lines: &[(usize, String)],
+        macros: &mut HashMap<String, PpsMacroDef>,
+        vars: &HashMap<String, String>,
+        depth: usize,
+    ) -> Result<Vec<(usize, String)>, String> {
+        if depth > 16 {
+            return Err("PPS macro/loop expansion exceeded maximum nesting depth (16)".to_string());
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            let (line_no, ref raw) = lines[i];
+            let sub_line = subst_vars(raw, vars);
+            let trimmed = strip_inline_comment(&sub_line).trim();
+            let lower = trimmed.to_ascii_lowercase();
+
+            if lower.starts_with("@macro ") {
+                let header = trimmed[7..].trim();
+                let (m_name, params) = if let Some(lp) = header.find('(') {
+                    let rp = header
+                        .rfind(')')
+                        .ok_or_else(|| format!("Line {line_no}: unclosed `(` in `@macro`"))?;
+                    let nm = header[..lp].trim().to_ascii_lowercase();
+                    let ps: Vec<String> = header[lp + 1..rp]
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    (nm, ps)
+                } else {
+                    (header.to_ascii_lowercase(), Vec::new())
+                };
+                if m_name.is_empty() {
+                    return Err(format!("Line {line_no}: empty `@macro` name"));
+                }
+                i += 1;
+                let mut body = Vec::new();
+                let mut found_end = false;
+                while i < lines.len() {
+                    let (bln, ref braw) = lines[i];
+                    let btrim = strip_inline_comment(braw).trim().to_ascii_lowercase();
+                    if btrim == "@endmacro" {
+                        found_end = true;
+                        i += 1;
+                        break;
+                    }
+                    body.push((bln, braw.clone()));
+                    i += 1;
+                }
+                if !found_end {
+                    return Err(format!(
+                        "Line {line_no}: `@macro {m_name}` missing matching `@endmacro`"
+                    ));
+                }
+                macros.insert(m_name, (params, body));
+                continue;
+            }
+
+            if lower.starts_with("@call ") {
+                let call_expr = trimmed[6..].trim();
+                let (c_name, args) = if let Some(lp) = call_expr.find('(') {
+                    let rp = call_expr
+                        .rfind(')')
+                        .ok_or_else(|| format!("Line {line_no}: unclosed `(` in `@call`"))?;
+                    let nm = call_expr[..lp].trim().to_ascii_lowercase();
+                    let ags: Vec<String> = call_expr[lp + 1..rp]
+                        .split(',')
+                        .map(|s| s.trim().trim_matches('"').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    (nm, ags)
+                } else {
+                    (call_expr.to_ascii_lowercase(), Vec::new())
+                };
+                let Some((params, body)) = macros.get(&c_name).cloned() else {
+                    return Err(format!("Line {line_no}: unknown PPS macro `{c_name}`"));
+                };
+                if params.len() != args.len() {
+                    return Err(format!(
+                        "Line {line_no}: macro `{c_name}` expects {} arg(s), got {}",
+                        params.len(),
+                        args.len()
+                    ));
+                }
+                let mut child_vars = vars.clone();
+                for (p, a) in params.iter().zip(args.iter()) {
+                    child_vars.insert(p.clone(), a.clone());
+                }
+                out.extend(expand_block(&body, macros, &child_vars, depth + 1)?);
+                i += 1;
+                continue;
+            }
+
+            if lower.starts_with("@for ") {
+                let spec = trimmed[5..].trim();
+                let (var_name, iter_vals): (String, Vec<String>) = if let Some((lhs, rhs)) =
+                    spec.split_once(" in ")
+                {
+                    let vn = lhs.trim().to_string();
+                    let vals: Vec<String> = rhs
+                        .split([',', ';'])
+                        .map(|s| s.trim().trim_matches('"').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    (vn, vals)
+                } else if let Some((lhs, rhs)) = spec.split_once('=') {
+                    let vn = lhs.trim().to_string();
+                    let rhs_t = rhs.trim();
+                    let (range_part, step_part) = if let Some((rp, sp)) = rhs_t.split_once(" step ")
+                    {
+                        (rp.trim(), ("step", sp.trim()))
+                    } else if let Some((rp, sp)) = rhs_t.split_once(" log ") {
+                        (rp.trim(), ("log", sp.trim()))
+                    } else {
+                        return Err(format!(
+                            "Line {line_no}: `@for` range requires `step <N>` or `log <COUNT>`"
+                        ));
+                    };
+                    let (s0, s1) = range_part.split_once("..").ok_or_else(|| {
+                        format!("Line {line_no}: `@for` range requires `start..stop`")
+                    })?;
+                    let start: f64 = s0
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Line {line_no}: invalid `@for` start `{s0}`"))?;
+                    let stop: f64 = s1
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Line {line_no}: invalid `@for` stop `{s1}`"))?;
+                    let mut vals = Vec::new();
+                    if step_part.0 == "log" {
+                        let cnt: usize = step_part.1.parse().map_err(|_| {
+                            format!("Line {line_no}: invalid `@for` log count `{}`", step_part.1)
+                        })?;
+                        for v in crate::protocol::generate_logarithmic_axis(
+                            start,
+                            stop,
+                            cnt.clamp(1, 500),
+                        ) {
+                            vals.push(format!("{v}"));
+                        }
+                    } else {
+                        let step: f64 = step_part.1.parse().map_err(|_| {
+                            format!("Line {line_no}: invalid `@for` step `{}`", step_part.1)
+                        })?;
+                        if !step.is_finite() || step == 0.0 {
+                            return Err(format!("Line {line_no}: `@for` step must be non-zero"));
+                        }
+                        let mut cur = start;
+                        for _ in 0..500 {
+                            if (step > 0.0 && cur > stop + step.abs() * 1e-9)
+                                || (step < 0.0 && cur < stop - step.abs() * 1e-9)
+                            {
+                                break;
+                            }
+                            vals.push(format!("{cur}"));
+                            cur += step;
+                        }
+                    }
+                    (vn, vals)
+                } else {
+                    return Err(format!(
+                            "Line {line_no}: invalid `@for` syntax `{trimmed}` (use `@for x in 1,2,3` or `@for x = 1..10 step 1`)"
+                        ));
+                };
+
+                i += 1;
+                let mut body = Vec::new();
+                let mut nest = 0usize;
+                let mut found_end = false;
+                while i < lines.len() {
+                    let (bln, ref braw) = lines[i];
+                    let btrim = strip_inline_comment(braw).trim().to_ascii_lowercase();
+                    if btrim.starts_with("@for ") {
+                        nest += 1;
+                    } else if btrim == "@endfor" {
+                        if nest == 0 {
+                            found_end = true;
+                            i += 1;
+                            break;
+                        }
+                        nest -= 1;
+                    }
+                    body.push((bln, braw.clone()));
+                    i += 1;
+                }
+                if !found_end {
+                    return Err(format!(
+                        "Line {line_no}: `@for {var_name}` missing matching `@endfor`"
+                    ));
+                }
+                for val in iter_vals {
+                    let mut child_vars = vars.clone();
+                    child_vars.insert(var_name.clone(), val);
+                    out.extend(expand_block(&body, macros, &child_vars, depth + 1)?);
+                }
+                continue;
+            }
+
+            out.push((line_no, sub_line));
+            i += 1;
+        }
+        Ok(out)
+    }
+
+    let mut macros = HashMap::new();
+    expand_block(&raw_lines, &mut macros, &HashMap::new(), 0)
 }
 
 /// Parses either a `.pps` text script or a JSON spell object (`{ ... }`) into a [`ParsedPpsSpell`].
@@ -612,10 +884,12 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
     let mut global_soak_delay_secs: Option<f64> = None;
     let mut points = Vec::new();
     let mut saw_directive = false;
+    let mut pending_gate: Option<String> = None;
+    let mut active_parallel: Vec<String> = Vec::new();
 
-    for (idx, raw_line) in clean.lines().enumerate() {
-        let line_no = idx + 1;
-        let without_comment = strip_inline_comment(raw_line).trim();
+    let expanded_lines = expand_pps_macros_and_loops(clean)?;
+    for (line_no, raw_line) in expanded_lines {
+        let without_comment = strip_inline_comment(&raw_line).trim();
         if without_comment.is_empty() || without_comment.starts_with("//") {
             continue;
         }
@@ -639,15 +913,49 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
             continue;
         }
 
-        // Check for STEP / POINT directive first before header `key = value`
+        // Check for GATE / PARALLEL / STEP / POINT directives before header `key = value`
         let first_word_end = without_comment
             .find(|c: char| c.is_whitespace() || c == ',')
             .unwrap_or(without_comment.len());
         let first_word = &without_comment[..first_word_end];
+        if first_word.eq_ignore_ascii_case("GATE") {
+            let rest = without_comment[first_word_end..].trim();
+            let msg = if rest.is_empty() {
+                "Operator confirmation gate".to_string()
+            } else {
+                unquote_pps_str(rest).map_err(|e| format!("Line {line_no}: {e}"))?
+            };
+            pending_gate = Some(msg);
+            continue;
+        }
+        if first_word.eq_ignore_ascii_case("PARALLEL") {
+            let rest = without_comment[first_word_end..].trim();
+            if rest.is_empty()
+                || rest.eq_ignore_ascii_case("OFF")
+                || rest.eq_ignore_ascii_case("NONE")
+            {
+                active_parallel.clear();
+            } else {
+                active_parallel = rest
+                    .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                    .map(|s| s.trim().trim_matches('"').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            continue;
+        }
         if first_word.eq_ignore_ascii_case("STEP") || first_word.eq_ignore_ascii_case("POINT") {
             let rest = without_comment[first_word_end..].trim();
             let tokens = tokenize_step_fields(rest).map_err(|e| format!("Line {line_no}: {e}"))?;
-            let pt = parse_step_tokens(&tokens, line_no)?;
+            let mut pt = parse_step_tokens(&tokens, line_no)?;
+            if pt.gate_before.is_none() {
+                pt.gate_before = pending_gate.take();
+            } else {
+                pending_gate = None;
+            }
+            if pt.parallel_triggers.is_empty() && !active_parallel.is_empty() {
+                pt.parallel_triggers = active_parallel.clone();
+            }
             points.push(pt);
             continue;
         }
@@ -746,6 +1054,8 @@ mod tests {
                 soak_delay_secs: Some(8.25),
                 detector_override: PointDetectorChoice::Hp3458ADcv,
                 max_retries: crate::protocol::default_point_retries(),
+                gate_before: Some("Verify 4-wire leads before zero".to_string()),
+                parallel_triggers: vec!["3458A".to_string(), "5790A".to_string()],
             },
             EditableTestPoint {
                 enabled: false,
@@ -763,6 +1073,8 @@ mod tests {
                 soak_delay_secs: Some(15.0),
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: crate::protocol::default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             },
         ];
 
@@ -825,5 +1137,45 @@ mod tests {
         assert_eq!(from_json.name, p.name);
         assert_eq!(from_json.calibrator_family, p.calibrator_family);
         assert_eq!(from_json.points, p.points);
+    }
+
+    #[test]
+    fn pps_supports_macros_loops_parallel_and_gate_directives() {
+        let script = r#"
+@spell "Macro Loop Parallel Gate Test"
+family = fluke_5720a
+
+@macro ac_pt(amp, freq)
+STEP enabled=true func=ACV cal_range=AC2_2V value=${amp} unit=V freq_hz=${freq} detector=5790A
+@endmacro
+
+GATE "Connect 5790A INPUT 1 and 3458A in parallel"
+PARALLEL 3458A 5790A
+@for f in 1000, 10000, 100000
+@call ac_pt(1.0, ${f})
+@endfor
+PARALLEL OFF
+
+@for v = 2..6 step 2
+STEP enabled=true func=DCV cal_range=DC11V value=${v} unit=V freq_hz=0 detector=3458A_DCV
+@endfor
+"#;
+        let parsed =
+            parse_pps_spell(script).expect("PPS with macros/loops/parallel/gate must parse");
+        assert_eq!(parsed.points.len(), 6);
+        assert_eq!(
+            parsed.points[0].gate_before.as_deref(),
+            Some("Connect 5790A INPUT 1 and 3458A in parallel")
+        );
+        assert!(parsed.points[1].gate_before.is_none());
+        assert_eq!(
+            parsed.points[0].parallel_triggers,
+            vec!["3458A".to_string(), "5790A".to_string()]
+        );
+        assert_eq!(parsed.points[2].freq_hz, 100_000.0);
+        assert!(parsed.points[3].parallel_triggers.is_empty());
+        assert_eq!(parsed.points[3].value, 2.0);
+        assert_eq!(parsed.points[4].value, 4.0);
+        assert_eq!(parsed.points[5].value, 6.0);
     }
 }

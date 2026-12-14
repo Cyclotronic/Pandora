@@ -2931,6 +2931,98 @@ impl Modals {
                         }
                     });
                 }
+                OperatorGate::ProtocolStepGate {
+                    point_label,
+                    message,
+                } => {
+                    let gate_ctx = app.pending_gate_context;
+                    ui.horizontal(|ui| {
+                        draw_pill(
+                            ui,
+                            "PROTOCOL OPERATOR GATE",
+                            Color32::WHITE,
+                            pal.accent,
+                        );
+                        draw_pill(
+                            ui,
+                            gate_ctx.standby_label(),
+                            Color32::WHITE,
+                            if gate_ctx.standby_confirmed {
+                                pal.good
+                            } else {
+                                pal.hv_danger
+                            },
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Paused before step: {point_label}"))
+                            .strong()
+                            .size(18.0),
+                    );
+                    ui.add_space(6.0);
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.2_f32, pal.accent))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(message)
+                                    .size(14.0)
+                                    .color(pal.text_primary),
+                            );
+                        });
+                    ui.add_space(14.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let proceed_btn = egui::Button::new(
+                            RichText::new("PROCEED")
+                                .size(14.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.good)
+                        .min_size(egui::vec2(160.0, 40.0));
+                        if ui.add(proceed_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::Proceed,
+                            });
+                            app.pending_gate = None;
+                        }
+
+                        let skip_btn = egui::Button::new(
+                            RichText::new("Skip Step")
+                                .size(14.0)
+                                .strong(),
+                        )
+                        .min_size(egui::vec2(130.0, 40.0));
+                        if ui.add(skip_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::SkipStep,
+                            });
+                            app.pending_gate = None;
+                        }
+
+                        let abort_btn = egui::Button::new(
+                            RichText::new("ABORT (STBY)")
+                                .size(14.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.hv_danger)
+                        .min_size(egui::vec2(140.0, 40.0));
+                        if ui.add(abort_btn).clicked() {
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
+                                gate_id,
+                                decision: GateDecision::AbortToStandby,
+                            });
+                            app.pending_gate = None;
+                        }
+                    });
+                }
             }
             });
         if let Some(r) = gate_resp {

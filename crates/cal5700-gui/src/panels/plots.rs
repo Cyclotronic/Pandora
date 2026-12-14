@@ -382,9 +382,10 @@ impl PlotsPanel {
                 }
                 ui.separator();
                 ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
-                ui.selectable_value(&mut app.plot_tab, Self::SAMPLES, "Sample Detail");
-                ui.separator();
-                ui.selectable_value(&mut app.plot_tab, 0, "Live / Strip Chart");
+                if app.plot_tab == Self::SAMPLES {
+                    app.plot_tab = 0;
+                }
+                ui.selectable_value(&mut app.plot_tab, 0, "Sample Chart");
                 ui.selectable_value(
                     &mut app.plot_tab,
                     1,
@@ -518,7 +519,7 @@ impl PlotsPanel {
 
             ui.add_space(4.0);
             match app.plot_tab {
-                0 => Self::show_strip_chart(app, ui, pal),
+                0 | Self::SAMPLES => Self::show_strip_chart(app, ui, pal),
                 1 => Self::show_pct_spec_bars(app, ui, pal),
                 2 => Self::show_vault_shift_plot(app, ui, pal),
                 Self::THP_ENV => Self::show_thp_env_plot(app, ui, pal),
@@ -2587,22 +2588,24 @@ impl PlotsPanel {
             format!("Measured Value ({})", dist.unit_label)
         };
 
-        // Non-overlapping (`0.86 * bin_width`), solid opaque (`alpha = 255`) vertical histogram bars
-        // with a crisp 1 px darker stroke (no transparency).
-        let bar_w = if dist.bin_width.abs() > 0.0 {
-            dist.bin_width.abs() * 0.86
+        // Consistent, opaque (`alpha = 255`) vertical histogram bars with a crisp 1 px darker
+        // stroke. Enforce a floor relative to `x_span` so bins never collapse to thin hairlines
+        // when `±UUT Spec` is much wider than the sample spread.
+        let raw_bar_w = if dist.bin_width.abs() > 0.0 {
+            dist.bin_width.abs() * 0.88
         } else {
-            (x_span * 0.02) * 0.86
+            (x_span * 0.02) * 0.88
         };
+        let bar_w = raw_bar_w.max(x_span * 0.015);
         let bar_fill = if pal.is_dark {
-            Color32::from_rgb(43, 128, 188)
+            Color32::from_rgba_unmultiplied(43, 128, 188, 255)
         } else {
-            Color32::from_rgb(33, 113, 181)
+            Color32::from_rgba_unmultiplied(33, 113, 181, 255)
         };
         let bar_stroke_col = if pal.is_dark {
-            Color32::from_rgb(24, 88, 136)
+            Color32::from_rgba_unmultiplied(24, 88, 136, 255)
         } else {
-            Color32::from_rgb(20, 76, 126)
+            Color32::from_rgba_unmultiplied(20, 76, 126, 255)
         };
         let bars: Vec<Bar> = dist
             .bin_centers

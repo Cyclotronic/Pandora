@@ -600,6 +600,23 @@ impl ConnectionPanel {
                     }
                 });
                 ui.add_space(10.0);
+                ui.label(RichText::new("Lab Ambient Temp:").size(12.5).strong());
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut app.config.ambient_temp_c)
+                            .speed(0.1)
+                            .range(15.0..=35.0)
+                            .fixed_decimals(1)
+                            .suffix(" °C"),
+                    )
+                    .on_hover_text(
+                        "Manual laboratory ambient temperature used when the LAN THP sensor is disabled or offline (15.0 .. 35.0 °C)",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(10.0);
                 ui.label(RichText::new("User tag:").size(12.5).strong());
                 let t_resp = ui.add(
                     egui::TextEdit::singleline(&mut app.config.user_tags.thp_sensor)
@@ -1067,27 +1084,28 @@ impl ConnectionPanel {
                             }
                         } else {
                             ui.label(RichText::new("GPIB I/O Timeout:").strong());
-                            let mut tmo_ms: u32 = app.config.effective_io_timeout_ms();
+                            let mut tmo_s: f64 =
+                                (app.config.effective_io_timeout_ms() as f64) / 1000.0;
                             if ui
                                 .add(
-                                    egui::DragValue::new(&mut tmo_ms)
-                                        .speed(500.0)
-                                        .range(1_000..=u32::MAX)
-                                        .suffix(" ms"),
+                                    egui::DragValue::new(&mut tmo_s)
+                                        .speed(0.5)
+                                        .range(1.0..=4_294_967.0)
+                                        .max_decimals(3)
+                                        .suffix(" s"),
                                 )
                                 .on_hover_text(
-                                    "32-bit GPIB I/O timeout (1,000 .. 4,294,967,295 ms = u32::MAX)",
+                                    "Per-command GPIB I/O timeout in seconds (1.0 .. 4,294,967.0 s)",
                                 )
                                 .changed()
                             {
+                                let tmo_ms = (tmo_s * 1000.0)
+                                    .round()
+                                    .clamp(1_000.0, u32::MAX as f64)
+                                    as u32;
                                 app.config.io_timeout_ms = Some(tmo_ms);
                                 app.config.io_timeout_secs = ((tmo_ms as u64) / 1_000).max(1);
                             }
-                            ui.label(
-                                RichText::new(format!("({:.1} s)", tmo_ms as f64 / 1000.0))
-                                    .size(12.0)
-                                    .color(pal.text_muted),
-                            );
                             ui.label(
                                 RichText::new(if is_datron {
                                     "Read-only check (K0L0Q2=, V3=, V2=, X8=, ID?, FUNC?, TEMP?)."

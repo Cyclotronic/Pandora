@@ -984,44 +984,87 @@ impl GpibMonitor {
                     row.set_selected(grid.selected_row(r));
                     let ev = &app.bus_events[filtered[r]];
                     let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
+                    let payload_up = ev.payload.to_ascii_uppercase();
+                    let is_err_row = matches!(
+                        ev.direction,
+                        BusDirection::Error | BusDirection::GateRefused
+                    ) || payload_up.contains("FAULT")
+                        || payload_up.contains("ERROR")
+                        || payload_up.contains("TIMEOUT");
+                    let err_row_col = if pal.is_dark {
+                        Color32::from_rgb(255, 138, 138)
+                    } else {
+                        Color32::from_rgb(200, 38, 38)
+                    };
 
                     let resp0 = grid.column(&mut row, false, |ui| {
-                        ui.monospace(format!("#{}", ev.seq));
+                        let txt = RichText::new(format!("#{}", ev.seq)).monospace();
+                        ui.label(if is_err_row {
+                            txt.color(err_row_col)
+                        } else {
+                            txt
+                        });
                     });
                     grid.cell(&resp0, r, 0);
 
                     let resp1 = grid.column(&mut row, false, |ui| {
-                        ui.monospace(ev.timestamp.format("%H:%M:%S%.3f").to_string());
+                        let txt = RichText::new(ev.timestamp.format("%H:%M:%S%.3f").to_string())
+                            .monospace();
+                        ui.label(if is_err_row {
+                            txt.color(err_row_col)
+                        } else {
+                            txt
+                        });
                     });
                     grid.cell(&resp1, r, 1);
 
                     let resp2 = grid.column(&mut row, false, |ui| {
-                        ui.label(RichText::new(inst_lbl).strong().size(12.2));
+                        let txt = RichText::new(inst_lbl).strong().size(12.2);
+                        ui.label(if is_err_row {
+                            txt.color(err_row_col)
+                        } else {
+                            txt
+                        });
                     });
                     grid.cell(&resp2, r, 2);
 
                     let resp3 = grid.column(&mut row, false, |ui| {
-                        ui.monospace(gw_lbl);
+                        let txt = RichText::new(gw_lbl).monospace();
+                        ui.label(if is_err_row {
+                            txt.color(err_row_col)
+                        } else {
+                            txt
+                        });
                     });
                     grid.cell(&resp3, r, 3);
 
                     let resp4 = grid.column(&mut row, false, |ui| {
-                        ui.monospace(bus_lbl);
+                        let txt = RichText::new(bus_lbl).monospace();
+                        ui.label(if is_err_row {
+                            txt.color(err_row_col)
+                        } else {
+                            txt
+                        });
                     });
                     grid.cell(&resp4, r, 4);
 
                     let resp5 = grid.column(&mut row, false, |ui| {
-                        ui.label(
-                            RichText::new(pad_lbl)
-                                .monospace()
-                                .strong()
-                                .color(pal.accent_fg()),
-                        );
+                        ui.label(RichText::new(pad_lbl).monospace().strong().color(
+                            if is_err_row {
+                                err_row_col
+                            } else {
+                                pal.accent_fg()
+                            },
+                        ));
                     });
                     grid.cell(&resp5, r, 5);
 
                     let resp6 = grid.column(&mut row, false, |ui| {
-                        let col = pal.bus_dir_color(ev.direction);
+                        let col = if is_err_row {
+                            err_row_col
+                        } else {
+                            pal.bus_dir_color(ev.direction)
+                        };
                         ui.label(
                             RichText::new(format!("{:?}", ev.direction))
                                 .monospace()
@@ -1032,17 +1075,55 @@ impl GpibMonitor {
                     grid.cell(&resp6, r, 6);
 
                     let resp7 = grid.column(&mut row, false, |ui| {
-                        ui.monospace(format_elapsed_us(ev.elapsed_us));
+                        let txt = RichText::new(format_elapsed_us(ev.elapsed_us)).monospace();
+                        ui.label(if is_err_row {
+                            txt.color(err_row_col)
+                        } else {
+                            txt
+                        });
                     });
                     grid.cell(&resp7, r, 7);
 
                     let resp8 = grid.column(&mut row, false, |ui| {
                         let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
-                        ui.monospace(if ev.eoi {
+                        let text = if ev.eoi {
                             format!("{clean}   [EOI]")
                         } else {
                             clean
-                        });
+                        };
+                        let cmd_trim = payload_up.trim();
+                        let highlight_col = if is_err_row {
+                            Some(err_row_col)
+                        } else if cmd_trim.starts_with("OPER") || cmd_trim.contains("; OPER") {
+                            Some(if pal.is_dark {
+                                Color32::from_rgb(74, 222, 128)
+                            } else {
+                                Color32::from_rgb(21, 128, 61)
+                            })
+                        } else if cmd_trim.starts_with("STBY") || cmd_trim.contains("; STBY") {
+                            Some(if pal.is_dark {
+                                Color32::from_rgb(251, 191, 36)
+                            } else {
+                                Color32::from_rgb(180, 83, 9)
+                            })
+                        } else if cmd_trim.starts_with("OUT?")
+                            || cmd_trim.starts_with("OUT ")
+                            || cmd_trim.contains("; OUT?")
+                            || cmd_trim.contains("; OUT ")
+                        {
+                            Some(if pal.is_dark {
+                                Color32::from_rgb(56, 189, 248)
+                            } else {
+                                Color32::from_rgb(3, 105, 161)
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(col) = highlight_col {
+                            ui.label(RichText::new(text).monospace().strong().color(col));
+                        } else {
+                            ui.monospace(text);
+                        }
                     });
                     grid.cell(&resp8, r, 8);
                 });
@@ -1608,7 +1689,20 @@ impl GpibMonitor {
                     grid.cell(&resp1, r, 1);
 
                     let resp2 = grid.column(&mut row, false, |ui| {
-                        ui.label(msg);
+                        let msg_up = msg.to_ascii_uppercase();
+                        if *lvl == LogLevel::Error
+                            || msg_up.contains("FAULT")
+                            || msg_up.contains("ERROR")
+                        {
+                            let col = if pal.is_dark {
+                                Color32::from_rgb(255, 138, 138)
+                            } else {
+                                Color32::from_rgb(200, 38, 38)
+                            };
+                            ui.label(RichText::new(msg).color(col));
+                        } else {
+                            ui.label(msg);
+                        }
                     });
                     grid.cell(&resp2, r, 2);
                 });

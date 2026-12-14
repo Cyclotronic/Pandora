@@ -3859,20 +3859,8 @@ pub fn zero_verify_points_for_function(function: &str) -> Vec<AlignedVerifyPoint
                 requires_hv_unlock: false,
                 note: "0 V Zero (RANGELCK on 220 V, 3458A 100 mV)",
             },
-            AlignedVerifyPoint {
-                function: "DCV",
-                range_token: "DC1100V",
-                nominal: 0.0,
-                unit: "V",
-                freq_hz: 0.0,
-                range_lock_from: Some(1000.0),
-                meter_fixed_range: Some(0.1),
-                spec_90d_ppm: 0.40, // 400 uV / 1000.0 V
-                spec_1y_ppm: 0.40,
-                settle_secs: 15.0,
-                requires_hv_unlock: true,
-                note: "0 V Zero (RANGELCK on 1100 V, 3458A 100 mV)",
-            },
+            // Note: Fluke 57xx DC1100V range minimum output is ±100 V; 0 V cannot be locked on
+            // the 1100 V range (Fault 804: "Under Limits Of Locked Range").
         ],
         "OHM" => vec![AlignedVerifyPoint {
             function: "OHM",

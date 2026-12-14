@@ -1721,8 +1721,8 @@ mod tests {
     #[test]
     fn web_security_salted_sha256_pin_hash_verify_and_clear() {
         let mut sec = WebSecurityConfig::default();
-        // Default port 6380, enabled on launch, with factory-default PIN "901" (and "0901" alias)
-        assert!(sec.enabled);
+        // Default port 6380, auto-start OFF by default on launch, with factory-default PIN "901" (and "0901" alias)
+        assert!(!sec.enabled);
         assert_eq!(sec.bind_addr, "127.0.0.1:6380");
         assert!(sec.has_pin());
         assert!(sec.is_using_default_pin());

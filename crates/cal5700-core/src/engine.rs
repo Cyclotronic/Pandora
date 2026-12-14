@@ -261,7 +261,8 @@ fn required_dmm_wiring_group(
                 "DCV" | "ACV" => WiringGroup::DmmVoltageLeads,
                 "OHM2W" | "RES2W" if max_mag >= 10e6 => WiringGroup::DmmHighResistance2WGuarded,
                 "OHM2W" | "RES2W" => WiringGroup::DmmVoltageLeads,
-                "OHM" if max_mag >= 10e6 => WiringGroup::DmmHighResistance2WGuarded,
+                // Fluke 57xx supports 4-wire EXTSENSE for 10 MOhm and 19 MOhm, but not 100 MOhm.
+                "OHM" if max_mag >= 50e6 => WiringGroup::DmmHighResistance2WGuarded,
                 "OHM" => WiringGroup::DmmResistance4WLeads,
                 "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
                     external_shunt_ohms: None,
@@ -2090,251 +2091,10 @@ impl EngineWorker {
                 self.emit_phase(None, "Idle", 1.0, false);
             }
             EngineCommand::RunSelfTest { config } => {
-                self.emergency_stop.store(false, Ordering::SeqCst);
-                self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
-                self.last_config = config.clone();
-                let tmo = config.io_timeout();
-                let is_sim = matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. });
-                let cal_tgt = config
-                    .calibrator_endpoint
-                    .format_bus_target(config.calibrator_family.short_label(), false);
-                if !config.calibrator_family.is_fluke() {
-                    self.emit_phase(
-                        None,
-                        "Running Datron non-invasive Standby Option & Status Self-Diagnostics...",
-                        0.4,
-                        true,
-                    );
-                    match self.hub.open_session_with_timeout(
-                        &cal_tgt,
-                        config.calibrator_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
-                        },
-                        tmo,
-                    ) {
-                        Ok(mut sess) => {
-                            let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
-                            match datron.run_standby_self_diagnostics() {
-                                Ok((status_code, faults)) => {
-                                    if let Ok(id) = datron.identify() {
-                                        let _ = self.ev_tx.send(EngineEvent::CalibratorState(
-                                            datron_standby_state(id.model, &id.firmware_v3),
-                                        ));
-                                    }
-                                    self.log(
-                                        if status_code == 0 {
-                                            LogLevel::Success
-                                        } else {
-                                            LogLevel::Warn
-                                        },
-                                        format!(
-                                            "Completed Datron standby option & status diagnostics: code={status_code}, findings={} (Note: Stage 1 front-panel 'TEST' self-test requires local mode per Maintenance Handbook §2.3)",
-                                            faults.len()
-                                        ),
-                                    );
-                                    let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
-                                        status_code,
-                                        faults,
-                                    });
-                                }
-                                Err(e) => self.emit_error("Datron self-diagnostics", e.to_string()),
-                            }
-                        }
-                        Err(e) => {
-                            self.emit_error("Datron open for self-diagnostics", e.to_string())
-                        }
-                    }
-                    self.emit_phase(None, "Idle", 1.0, false);
-                    return;
-                }
-
-                let include_5725a = config.current_post == CurrentPostChoice::Boost5725A;
-                self.emit_phase(
-                    None,
-                    "Running full non-invasive Self-Diagnostics (*TST? + DIAG) in STANDBY...",
-                    0.05,
-                    true,
-                );
-                match self.hub.open_session_with_timeout(
-                    &cal_tgt,
-                    config.calibrator_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
-                    },
-                    tmo,
-                ) {
-                    Ok(sess) => {
-                        let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
-                        let _ = fluke.identify();
-                        let ev_tx_prog = self.ev_tx.clone();
-                        let ev_tx_halt = self.ev_tx.clone();
-                        let stop_abort = self.emergency_stop.clone();
-                        let stop_halt = self.emergency_stop.clone();
-                        let cmd_rx_halt = self.cmd_rx.clone();
-                        let auto_confirm = is_sim && config.auto_confirm_gates_in_sim;
-                        let mut last_logged_substate = String::new();
-                        let next_gate_id = &mut self.next_gate_id;
-
-                        let diag_res = fluke.execute_full_diagnostics_monitored(
-                            include_5725a,
-                            move || stop_abort.load(Ordering::SeqCst),
-                            move |elapsed_secs, _est_total, substate| {
-                                if substate != last_logged_substate {
-                                    last_logged_substate = substate.to_string();
-                                    let _ = ev_tx_prog.send(EngineEvent::Log {
-                                        timestamp: Utc::now(),
-                                        level: LogLevel::Info,
-                                        message: format!("Self-Diagnostics step: {substate}"),
-                                    });
-                                }
-                                let _ = ev_tx_prog.send(EngineEvent::ServiceOperationProgress {
-                                    operation: format!("Self-Diagnostics ({substate})"),
-                                    elapsed_secs,
-                                    estimated_total_secs: 180,
-                                    active: true,
-                                });
-                                let prog = ((elapsed_secs as f32) / 180.0).clamp(0.05, 0.95);
-                                let _ = ev_tx_prog.send(EngineEvent::PhaseStatus {
-                                    phase: None,
-                                    step_title: format!("Self-Diagnostics: {substate}"),
-                                    progress_0_to_1: prog,
-                                    running: true,
-                                });
-                            },
-                            |step_faults, substate| {
-                                let _ = ev_tx_halt.send(EngineEvent::Log {
-                                    timestamp: Utc::now(),
-                                    level: LogLevel::Warn,
-                                    message: format!(
-                                        "Self-Diagnostics fault halt at '{substate}': {step_faults:?}"
-                                    ),
-                                });
-                                if auto_confirm {
-                                    let _ = ev_tx_halt.send(EngineEvent::Log {
-                                        timestamp: Utc::now(),
-                                        level: LogLevel::Info,
-                                        message: "Auto-confirmed DiagnosticFaultHalt -> DIAG CONT (Simulated bench)".to_string(),
-                                    });
-                                    return true;
-                                }
-                                while let Ok(stale) = cmd_rx_halt.try_recv() {
-                                    if matches!(
-                                        stale,
-                                        EngineCommand::EmergencyStandby | EngineCommand::Shutdown
-                                    ) {
-                                        stop_halt.store(true, Ordering::SeqCst);
-                                        return false;
-                                    }
-                                }
-                                *next_gate_id = next_gate_id.wrapping_add(1).max(1);
-                                let expected_gate_id = *next_gate_id;
-                                let _ = ev_tx_halt.send(EngineEvent::GatePending {
-                                    gate_id: expected_gate_id,
-                                    gate: OperatorGate::DiagnosticFaultHalt {
-                                        substate: substate.to_string(),
-                                        faults: step_faults.to_vec(),
-                                    },
-                                    context: GateContext {
-                                        calibrator: GateCalibrator::Fluke57xx,
-                                        standby_confirmed: true,
-                                        simulated: is_sim,
-                                    },
-                                });
-                                loop {
-                                    if stop_halt.load(Ordering::SeqCst) {
-                                        return false;
-                                    }
-                                    if let Ok(cmd) =
-                                        cmd_rx_halt.recv_timeout(Duration::from_millis(100))
-                                    {
-                                        match cmd {
-                                            EngineCommand::ResolveGate { gate_id, decision }
-                                                if gate_id == expected_gate_id =>
-                                            {
-                                                return match decision {
-                                                    GateDecision::Proceed
-                                                    | GateDecision::ProceedWithHarness(_)
-                                                    | GateDecision::RunAcalThenProceed => {
-                                                        let _ = ev_tx_halt.send(EngineEvent::Log {
-                                                            timestamp: Utc::now(),
-                                                            level: LogLevel::Info,
-                                                            message: format!(
-                                                                "Operator selected Continue (DIAG CONT) after fault at '{substate}'"
-                                                            ),
-                                                        });
-                                                        true
-                                                    }
-                                                    GateDecision::AbortToStandby
-                                                    | GateDecision::SkipStep => {
-                                                        let _ = ev_tx_halt.send(EngineEvent::Log {
-                                                            timestamp: Utc::now(),
-                                                            level: LogLevel::Warn,
-                                                            message: format!(
-                                                                "Operator selected Abort (DIAG ABORT) at '{substate}'"
-                                                            ),
-                                                        });
-                                                        false
-                                                    }
-                                                };
-                                            }
-                                            EngineCommand::EmergencyStandby
-                                            | EngineCommand::Shutdown => {
-                                                stop_halt.store(true, Ordering::SeqCst);
-                                                return false;
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                            },
-                        );
-
-                        match diag_res {
-                            Ok((status_code, faults)) => {
-                                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
-                                    operation: "Self-Diagnostics".to_string(),
-                                    elapsed_secs: 0,
-                                    estimated_total_secs: 0,
-                                    active: false,
-                                });
-                                let _ = fluke.snapshot_metadata();
-                                if let Some(st) = fluke.live_state() {
-                                    let _ =
-                                        self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
-                                }
-                                self.log(
-                                    if status_code == 0 && faults.is_empty() {
-                                        LogLevel::Success
-                                    } else {
-                                        LogLevel::Warn
-                                    },
-                                    format!(
-                                        "Completed full Self-Diagnostics (*TST? + {}): code={status_code}, faults={faults:?}",
-                                        if include_5725a { "DIAG ALL" } else { "DIAG D5700" }
-                                    ),
-                                );
-                                let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
-                                    status_code,
-                                    faults,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
-                                    operation: "Self-Diagnostics".to_string(),
-                                    elapsed_secs: 0,
-                                    estimated_total_secs: 0,
-                                    active: false,
-                                });
-                                self.emit_error("Self-Diagnostics (*TST? + DIAG)", e.to_string());
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        self.emit_error("Calibrator open for Self-Diagnostics", e.to_string())
-                    }
-                }
-                self.emit_phase(None, "Idle", 1.0, false);
+                self.run_self_diagnostics_cmd(config, None);
+            }
+            EngineCommand::RunFlukeDiagnostics { config, scope } => {
+                self.run_self_diagnostics_cmd(config, Some(scope));
             }
             EngineCommand::StartLinearitySweep { config, sweep } => {
                 self.emergency_stop.store(false, Ordering::SeqCst);
@@ -3207,6 +2967,288 @@ impl EngineWorker {
         }
 
         Ok(drv5790)
+    }
+
+    fn run_self_diagnostics_cmd(
+        &mut self,
+        config: RunConfiguration,
+        explicit_scope: Option<cal5700_instruments::FlukeDiagScope>,
+    ) {
+        self.emergency_stop.store(false, Ordering::SeqCst);
+        self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
+        self.last_config = config.clone();
+        let tmo = config.io_timeout();
+        let is_sim = matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. });
+        let cal_tgt = config
+            .calibrator_endpoint
+            .format_bus_target(config.calibrator_family.short_label(), false);
+        if !config.calibrator_family.is_fluke() {
+            self.emit_phase(
+                None,
+                "Running Datron non-invasive Standby Option & Status Self-Diagnostics...",
+                0.4,
+                true,
+            );
+            match self.hub.open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            ) {
+                Ok(mut sess) => {
+                    let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
+                    match datron.run_standby_self_diagnostics() {
+                        Ok((status_code, faults)) => {
+                            if let Ok(id) = datron.identify() {
+                                let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                    datron_standby_state(id.model, &id.firmware_v3),
+                                ));
+                            }
+                            self.log(
+                                if status_code == 0 {
+                                    LogLevel::Success
+                                } else {
+                                    LogLevel::Warn
+                                },
+                                format!(
+                                    "Completed Datron standby option & status diagnostics: code={status_code}, findings={} (Note: Stage 1 front-panel 'TEST' self-test requires local mode per Maintenance Handbook §2.3)",
+                                    faults.len()
+                                ),
+                            );
+                            let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
+                                status_code,
+                                faults,
+                            });
+                        }
+                        Err(e) => self.emit_error("Datron self-diagnostics", e.to_string()),
+                    }
+                }
+                Err(e) => self.emit_error("Datron open for self-diagnostics", e.to_string()),
+            }
+            self.emit_phase(None, "Idle", 1.0, false);
+            return;
+        }
+
+        self.emit_phase(
+            None,
+            "Running non-invasive Self-Diagnostics (DIAGFLT CONT) in STANDBY...",
+            0.05,
+            true,
+        );
+        match self.hub.open_session_with_timeout(
+            &cal_tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            tmo,
+        ) {
+            Ok(sess) => {
+                let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                let _ = fluke.identify();
+                let (cal_model_tag, cal_serial_tag, detected_5725a) = fluke
+                    .live_state()
+                    .map(|st| {
+                        (
+                            format!("{:?}", st.model),
+                            if st.serial.trim().is_empty() {
+                                "UNKNOWN".to_string()
+                            } else {
+                                st.serial.trim().to_string()
+                            },
+                            st.boost_5725a,
+                        )
+                    })
+                    .unwrap_or_else(|| ("Fluke57xx".to_string(), "UNKNOWN".to_string(), false));
+                let scope =
+                    explicit_scope.unwrap_or(cal5700_instruments::FlukeDiagScope::FullMainframe {
+                        include_5725a: detected_5725a
+                            || config.current_post == CurrentPostChoice::Boost5725A,
+                    });
+                let ev_tx_prog = self.ev_tx.clone();
+                let ev_tx_halt = self.ev_tx.clone();
+                let stop_abort = self.emergency_stop.clone();
+                let stop_halt = self.emergency_stop.clone();
+                let cmd_rx_halt = self.cmd_rx.clone();
+                let auto_confirm = is_sim && config.auto_confirm_gates_in_sim;
+                let mut last_logged_substate = String::new();
+                let next_gate_id = &mut self.next_gate_id;
+
+                let diag_res = fluke.execute_diagnostics_monitored(
+                    scope,
+                    move || stop_abort.load(Ordering::SeqCst),
+                    move |elapsed_secs, est_total, substate| {
+                        if substate != last_logged_substate {
+                            last_logged_substate = substate.to_string();
+                            let _ = ev_tx_prog.send(EngineEvent::Log {
+                                timestamp: Utc::now(),
+                                level: LogLevel::Info,
+                                message: format!("Self-Diagnostics step: {substate}"),
+                            });
+                        }
+                        let est = est_total.max(1);
+                        let _ = ev_tx_prog.send(EngineEvent::ServiceOperationProgress {
+                            operation: format!("Self-Diagnostics ({substate})"),
+                            elapsed_secs,
+                            estimated_total_secs: est,
+                            active: true,
+                        });
+                        let prog = ((elapsed_secs as f32) / (est as f32)).clamp(0.05, 0.95);
+                        let _ = ev_tx_prog.send(EngineEvent::PhaseStatus {
+                            phase: None,
+                            step_title: format!("Self-Diagnostics: {substate}"),
+                            progress_0_to_1: prog,
+                            running: true,
+                        });
+                    },
+                    |step_faults, substate| {
+                        let _ = ev_tx_halt.send(EngineEvent::Log {
+                            timestamp: Utc::now(),
+                            level: LogLevel::Warn,
+                            message: format!(
+                                "Self-Diagnostics fault pause at '{substate}': {step_faults:?}"
+                            ),
+                        });
+                        if auto_confirm {
+                            return true;
+                        }
+                        while let Ok(stale) = cmd_rx_halt.try_recv() {
+                            if matches!(
+                                stale,
+                                EngineCommand::EmergencyStandby | EngineCommand::Shutdown
+                            ) {
+                                stop_halt.store(true, Ordering::SeqCst);
+                                return false;
+                            }
+                        }
+                        *next_gate_id = next_gate_id.wrapping_add(1).max(1);
+                        let expected_gate_id = *next_gate_id;
+                        let _ = ev_tx_halt.send(EngineEvent::GatePending {
+                            gate_id: expected_gate_id,
+                            gate: OperatorGate::DiagnosticFaultHalt {
+                                substate: substate.to_string(),
+                                faults: step_faults.to_vec(),
+                            },
+                            context: GateContext {
+                                calibrator: GateCalibrator::Fluke57xx,
+                                standby_confirmed: true,
+                                simulated: is_sim,
+                            },
+                        });
+                        loop {
+                            if stop_halt.load(Ordering::SeqCst) {
+                                return false;
+                            }
+                            if let Ok(cmd) = cmd_rx_halt.recv_timeout(Duration::from_millis(100)) {
+                                match cmd {
+                                    EngineCommand::ResolveGate { gate_id, decision }
+                                        if gate_id == expected_gate_id =>
+                                    {
+                                        return matches!(
+                                            decision,
+                                            GateDecision::Proceed
+                                                | GateDecision::ProceedWithHarness(_)
+                                                | GateDecision::RunAcalThenProceed
+                                        );
+                                    }
+                                    EngineCommand::EmergencyStandby | EngineCommand::Shutdown => {
+                                        stop_halt.store(true, Ordering::SeqCst);
+                                        return false;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    },
+                );
+
+                match diag_res {
+                    Ok((status_code, faults)) => {
+                        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: "Self-Diagnostics".to_string(),
+                            elapsed_secs: 0,
+                            estimated_total_secs: 0,
+                            active: false,
+                        });
+                        let _ = fluke.snapshot_metadata();
+                        if let Some(st) = fluke.live_state() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+                        }
+                        // Persist per-calibrator self-diagnostics history CSV
+                        let diag_dir = config.output_dir.clone();
+                        if std::fs::create_dir_all(&diag_dir).is_ok() {
+                            let safe_model: String = cal_model_tag
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                .collect();
+                            let safe_ser: String = cal_serial_tag
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                .collect();
+                            let csv_path =
+                                diag_dir.join(format!("{safe_model}_{safe_ser}_diag_history.csv"));
+                            let need_hdr = !csv_path.exists();
+                            if let Ok(mut f) = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&csv_path)
+                            {
+                                use std::io::Write;
+                                if need_hdr {
+                                    let _ = writeln!(
+                                        f,
+                                        "timestamp_utc,scope,status_code,fault_code,fault_message"
+                                    );
+                                }
+                                let ts = Utc::now().to_rfc3339();
+                                let sc = scope.diag_scpi_cmd();
+                                if faults.is_empty() {
+                                    let _ =
+                                        writeln!(f, "{ts},{sc},{status_code},0,PASS (No faults)");
+                                } else {
+                                    for (fc, fm) in &faults {
+                                        let esc = fm.replace('"', "\"\"");
+                                        let _ =
+                                            writeln!(f, "{ts},{sc},{status_code},{fc},\"{esc}\"");
+                                    }
+                                }
+                            }
+                        }
+                        self.log(
+                            if status_code == 0 && faults.is_empty() {
+                                LogLevel::Success
+                            } else {
+                                LogLevel::Warn
+                            },
+                            format!(
+                                "Completed Self-Diagnostics ({}, DIAGFLT CONT): code={status_code}, faults={faults:?}",
+                                scope.diag_scpi_cmd()
+                            ),
+                        );
+                        let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
+                            status_code,
+                            faults,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: "Self-Diagnostics".to_string(),
+                            elapsed_secs: 0,
+                            estimated_total_secs: 0,
+                            active: false,
+                        });
+                        self.emit_error(
+                            &format!("Self-Diagnostics ({})", scope.diag_scpi_cmd()),
+                            e.to_string(),
+                        );
+                    }
+                }
+            }
+            Err(e) => self.emit_error("Calibrator open for Self-Diagnostics", e.to_string()),
+        }
+        self.emit_phase(None, "Idle", 1.0, false);
     }
 
     fn run_campaign(
@@ -4396,6 +4438,8 @@ impl EngineWorker {
             soak_override_secs: Option<f64>,
             detector_override: PointDetectorChoice,
             max_retries: usize,
+            gate_before: Option<String>,
+            parallel_triggers: Vec<String>,
             settle_secs: Option<f64>,
             note: Option<String>,
             errata_note: Option<String>,
@@ -4472,6 +4516,8 @@ impl EngineWorker {
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
+                            gate_before: None,
+                            parallel_triggers: Vec::new(),
                             settle_secs: Some(zp.settle_secs),
                             note: (!zp.note.is_empty()).then(|| zp.note.to_string()),
                             errata_note: None,
@@ -4528,6 +4574,8 @@ impl EngineWorker {
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
+                            gate_before: None,
+                            parallel_triggers: Vec::new(),
                             settle_secs: None,
                             note: r.manual_note.map(str::to_string),
                             errata_note: r.manual_errata_note.map(str::to_string),
@@ -4571,6 +4619,8 @@ impl EngineWorker {
                                 soak_override_secs: cp.soak_delay_secs,
                                 detector_override: cp.detector_override,
                                 max_retries: cp.max_retries,
+                                gate_before: cp.gate_before.clone(),
+                                parallel_triggers: cp.parallel_triggers.clone(),
                                 settle_secs: None,
                                 note: Some("Fluke 5790A granular AC standard point".to_string()),
                                 errata_note: None,
@@ -4601,6 +4651,8 @@ impl EngineWorker {
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
+                            gate_before: None,
+                            parallel_triggers: Vec::new(),
                             settle_secs: Some(ap.settle_secs),
                             note: (!ap.note.is_empty()).then(|| ap.note.to_string()),
                             errata_note: None,
@@ -4653,6 +4705,8 @@ impl EngineWorker {
                             soak_override_secs: cp.soak_delay_secs,
                             detector_override: PointDetectorChoice::Fluke5790A,
                             max_retries: crate::protocol::default_point_retries(),
+                            gate_before: None,
+                            parallel_triggers: Vec::new(),
                             settle_secs: None,
                             note: Some("Fluke 5790A ACV matrix point".to_string()),
                             errata_note: None,
@@ -4685,6 +4739,8 @@ impl EngineWorker {
                             soak_override_secs: cp.soak_delay_secs,
                             detector_override: PointDetectorChoice::Fluke5790A,
                             max_retries: crate::protocol::default_point_retries(),
+                            gate_before: None,
+                            parallel_triggers: Vec::new(),
                             settle_secs: None,
                             note: Some("Fluke 5790A + A40B ACI point".to_string()),
                             errata_note: None,
@@ -4737,6 +4793,8 @@ impl EngineWorker {
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: cp.detector_override,
                         max_retries: cp.max_retries,
+                        gate_before: cp.gate_before.clone(),
+                        parallel_triggers: cp.parallel_triggers.clone(),
                         settle_secs: None,
                         note: None,
                         errata_note: None,
@@ -4898,6 +4956,48 @@ impl EngineWorker {
                         continue;
                     }
                 }
+                if let Some(ref gate_msg) = row.gate_before {
+                    if !gate_msg.trim().is_empty() {
+                        let stby_ok = fluke.standby().is_ok();
+                        if let Some(st) = fluke.live_state() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+                        }
+                        match self.await_meter_only_gate(
+                            OperatorGate::ProtocolStepGate {
+                                point_label: point_label.clone(),
+                                message: gate_msg.clone(),
+                            },
+                            auto_gate,
+                            self.gate_context(GateCalibrator::Fluke57xx, stby_ok),
+                        )? {
+                            GateDecision::AbortToStandby => {
+                                let _ = fluke.standby();
+                                return Err(CampaignAbort::GateAborted);
+                            }
+                            GateDecision::SkipStep => {
+                                emit_skipped(
+                                    self,
+                                    point_counter,
+                                    format!("Skipped at protocol gate: {gate_msg}"),
+                                    None,
+                                );
+                                continue;
+                            }
+                            GateDecision::Proceed
+                            | GateDecision::ProceedWithHarness(_)
+                            | GateDecision::RunAcalThenProceed => {}
+                        }
+                    }
+                }
+                if !row.parallel_triggers.is_empty() {
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Parallel trigger targets active for {point_label}: {}",
+                            row.parallel_triggers.join(", ")
+                        ),
+                    );
+                }
                 let max_row_mag = row
                     .nominal
                     .abs()
@@ -4960,8 +5060,17 @@ impl EngineWorker {
                                         pc: &mut usize,
                                         err_msg: String|
                  -> Result<(), CampaignAbort> {
-                    let _ = fluke_drv.standby();
-                    let _ = fluke_drv.drain_faults();
+                    let is_transport_oob = err_msg.contains("Transport")
+                        || err_msg.contains("timeout")
+                        || err_msg.contains("Timeout")
+                        || err_msg.contains("VXI-11")
+                        || err_msg.contains("broken");
+                    if is_transport_oob {
+                        let _ = fluke_drv.session_mut().clear();
+                    } else {
+                        let _ = fluke_drv.standby();
+                        let _ = fluke_drv.drain_faults();
+                    }
                     if config.dont_stop_on_faults {
                         this.log(
                                 LogLevel::Warn,
@@ -5147,8 +5256,9 @@ impl EngineWorker {
                             let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
                         }
 
+                        let is_ac_func = matches!(func_code, "ACV" | "ACI");
                         let prog_5790_res: Result<(), String> =
-                            if let Some(lock_val) = row.range_lock_from {
+                            if let Some(lock_val) = row.range_lock_from.filter(|_| !is_ac_func) {
                                 (|| -> Result<(), String> {
                                     let _ = fluke
                                         .program_and_verify_output(
@@ -5349,7 +5459,7 @@ impl EngineWorker {
                     }
 
                     // Keep-alive mode ("Do not turn off source"): for Alternate 5790A ACV, drop to
-                    // 0.1 mV low-potential keep-alive between points instead of STBY so cables do
+                    // 1 mV low-potential keep-alive between points instead of STBY so cables do
                     // not float. Always drop to STBY on error, range-lock exit, or non-ACV modes.
                     if final_err.is_none()
                         && config.keep_source_alive_5790a
@@ -5362,7 +5472,7 @@ impl EngineWorker {
                             1000.0
                         };
                         let _ = fluke.session_mut().write(
-                            &format!("OUT 0.0001 V, {keep_freq} HZ; *WAI"),
+                            &format!("OUT 0.001 V, {keep_freq} HZ; *WAI"),
                             config.io_timeout().max(Duration::from_secs(15)),
                         );
                         let _ = fluke.snapshot_metadata();
@@ -5371,7 +5481,7 @@ impl EngineWorker {
                             .standby()
                             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
                     }
-                    if row.range_lock_from.is_some() {
+                    if row.range_lock_from.is_some() && !matches!(func_code, "ACV" | "ACI") {
                         let _ = fluke
                             .session_mut()
                             .write("RANGELCK OFF; *WAI", config.io_timeout());
@@ -5735,7 +5845,10 @@ impl EngineWorker {
                     }
                 };
 
-                let prog_res: Result<f64, String> = if let Some(lock_val) = row.range_lock_from {
+                let is_ac_func = matches!(func_code, "ACV" | "ACI");
+                let prog_res: Result<f64, String> = if let Some(lock_val) =
+                    row.range_lock_from.filter(|_| !is_ac_func)
+                {
                     (|| -> Result<f64, String> {
                         let _ = fluke
                             .program_and_verify_output(
@@ -5938,7 +6051,7 @@ impl EngineWorker {
                     Ok(r) => r,
                     Err(CampaignAbort::Error(msg)) => {
                         let _ = fluke.standby();
-                        if row.range_lock_from.is_some() {
+                        if row.range_lock_from.is_some() && !is_ac_func {
                             let _ = fluke
                                 .session_mut()
                                 .write("RANGELCK OFF; *WAI", config.io_timeout());
@@ -5952,7 +6065,7 @@ impl EngineWorker {
                 fluke
                     .standby()
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                if row.range_lock_from.is_some() {
+                if row.range_lock_from.is_some() && !is_ac_func {
                     let _ = fluke
                         .session_mut()
                         .write("RANGELCK OFF; *WAI", config.io_timeout());
@@ -12213,7 +12326,7 @@ mod tests {
         assert!(saw_pre_sample && saw_post_sample);
         assert!(!last_cal_operate, "Calibrator must end in STBY");
         assert_eq!(adj_pts, 23); // 6 DCV + 17 OHM
-        assert_eq!(ver_pts, 34); // 6 DCV zeros + 10 DCV_3_18 + 1 OHM zero + 17 OHM_3_16
+        assert_eq!(ver_pts, 33); // 5 DCV zeros (DC1100V has no 0 V) + 10 DCV_3_18 + 1 OHM zero + 17 OHM_3_16
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
     }
 
@@ -13806,6 +13919,8 @@ mod tests {
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: crate::protocol::default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             },
             crate::protocol::EditableTestPoint {
                 enabled: true,
@@ -13823,6 +13938,8 @@ mod tests {
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: crate::protocol::default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             },
             crate::protocol::EditableTestPoint {
                 enabled: true,
@@ -13840,6 +13957,8 @@ mod tests {
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: crate::protocol::default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             },
         ];
         cfg.enabled_functions = vec!["DCV".into(), "ACV".into()];
@@ -13929,6 +14048,8 @@ mod tests {
             soak_delay_secs: None,
             detector_override: PointDetectorChoice::Auto,
             max_retries: crate::protocol::default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         }];
         cfg.enabled_functions = vec!["OHM2W".into()];
 
@@ -14250,6 +14371,8 @@ mod tests {
             soak_delay_secs: None,
             detector_override: PointDetectorChoice::Fluke5790A,
             max_retries: crate::protocol::default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         }];
 
         ch.cmd_tx

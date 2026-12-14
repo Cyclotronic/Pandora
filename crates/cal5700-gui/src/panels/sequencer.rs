@@ -1418,10 +1418,10 @@ impl SequencerPanel {
                             ui.add_space(4.0);
                             ui.checkbox(
                                 &mut app.config.keep_source_alive_5790a,
-                                "Do not turn off source (0.1 mV keep-alive between 5790A AC points)",
+                                "Do not turn off source (1 mV keep-alive between 5790A AC points)",
                             )
                             .on_hover_text(
-                                "Suppresses dropping the calibrator to STBY between Alternate 5790A ACV/ACI points; holds a 0.1 mV low-potential output during range/frequency transitions so cables do not float.",
+                                "Suppresses dropping the calibrator to STBY between Alternate 5790A ACV/ACI points; holds a 1 mV low-potential output during range/frequency transitions so cables do not float.",
                             );
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -1700,30 +1700,31 @@ impl SequencerPanel {
 
                                 ui.label("GPIB I/O Timeout:");
                                 ui.horizontal_wrapped(|ui| {
-                                    let mut tmo_ms: u32 = app.config.effective_io_timeout_ms();
+                                    let mut tmo_s: f64 =
+                                        (app.config.effective_io_timeout_ms() as f64) / 1000.0;
                                     if ui
                                         .add(
-                                            egui::DragValue::new(&mut tmo_ms)
-                                                .speed(500.0)
-                                                .range(1_000..=u32::MAX)
-                                                .suffix(" ms"),
+                                            egui::DragValue::new(&mut tmo_s)
+                                                .speed(0.5)
+                                                .range(1.0..=4_294_967.0)
+                                                .max_decimals(3)
+                                                .suffix(" s"),
                                         )
                                         .on_hover_text(if is_datron {
-                                            "Per-command GPIB read timeout up to 4,294,967,295 ms (u32::MAX)"
+                                            "Per-command GPIB read timeout in seconds (1.0 .. 4,294,967.0 s)"
                                         } else {
-                                            "Per-command GPIB read timeout up to 4,294,967,295 ms (u32::MAX; post-relay switch steps allow >= 15 s)"
+                                            "Per-command GPIB read timeout in seconds (1.0 .. 4,294,967.0 s; post-relay switch steps allow >= 15 s)"
                                         })
                                         .changed()
                                     {
+                                        let tmo_ms = (tmo_s * 1000.0)
+                                            .round()
+                                            .clamp(1_000.0, u32::MAX as f64)
+                                            as u32;
                                         app.config.io_timeout_ms = Some(tmo_ms);
                                         app.config.io_timeout_secs =
                                             ((tmo_ms as u64) / 1_000).max(1);
                                     }
-                                    ui.label(
-                                        RichText::new(format!("({:.1} s)", tmo_ms as f64 / 1000.0))
-                                            .size(12.0)
-                                            .color(pal.text_muted),
-                                    );
                                 });
                                 ui.end_row();
 
@@ -1749,35 +1750,6 @@ impl SequencerPanel {
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("Lab Ambient Temp:");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.ambient_temp_c)
-                                            .speed(0.1)
-                                            .range(15.0..=35.0)
-                                            .fixed_decimals(1)
-                                            .suffix(" °C"),
-                                    );
-                                    let thp_status = if app.config.env_sensor.enabled {
-                                        format!(
-                                            "LAN THP On ({}:{})",
-                                            app.config.env_sensor.host, app.config.env_sensor.port
-                                        )
-                                    } else {
-                                        "LAN THP Off (1. Bench Connection)".to_string()
-                                    };
-                                    if ui
-                                        .small_button(thp_status)
-                                        .on_hover_text(
-                                            "Configure LAN THP Environmental Sensor in '1. Bench Connection'",
-                                        )
-                                        .clicked()
-                                    {
-                                        app.active_workspace = WorkspaceTab::Connect;
                                     }
                                 });
                                 ui.end_row();
@@ -1919,19 +1891,6 @@ impl SequencerPanel {
                                             "Fluke 5790A digital filter restart window (DFILT <mode>,<FINE|MEDIUM|COARSE>)",
                                         );
                                 });
-                                ui.end_row();
-
-                                ui.label("5790A Pre-Run Cmds:");
-                                ui.add(
-                                    egui::TextEdit::singleline(
-                                        &mut app.config.pre_run_5790a_cmds,
-                                    )
-                                    .desired_width(290.0)
-                                    .hint_text("e.g. *CLS; DFILT MEDIUM,MEDIUM; HIRES ON"),
-                                )
-                                .on_hover_text(
-                                    "Optional setup SCPI commands sent to the Fluke 5790A before a calibration run starts (semicolon or newline separated)",
-                                );
                                 ui.end_row();
 
                                 ui.label("Custom Ref Uncert:");
@@ -2337,7 +2296,7 @@ impl SequencerPanel {
                         }
                         if app.config.point_profile == VerificationPointProfile::CustomTable {
                             if ui.button("+ Add Point").clicked() {
-                                app.config.custom_points.push(EditableTestPoint {
+                                let new_pt = EditableTestPoint {
                                     enabled: true,
                                     function: "DCV".to_string(),
                                     range_token: if is_datron {
@@ -2357,7 +2316,19 @@ impl SequencerPanel {
                                     soak_delay_secs: None,
                                     detector_override: PointDetectorChoice::Auto,
                                     max_retries: cal5700_core::protocol::default_point_retries(),
-                                });
+                                    gate_before: None,
+                                    parallel_triggers: Vec::new(),
+                                };
+                                let sel_id = egui::Id::new("proto_custom_last_selected_row");
+                                let sel_row: Option<usize> =
+                                    ui.ctx().data(|d| d.get_temp(sel_id));
+                                if let Some(idx) = sel_row.filter(|&i| i < app.config.custom_points.len()) {
+                                    let insert_at = idx + 1;
+                                    app.config.custom_points.insert(insert_at, new_pt);
+                                    ui.ctx().data_mut(|d| d.insert_temp(sel_id, insert_at));
+                                } else {
+                                    app.config.custom_points.push(new_pt);
+                                }
                             }
                             if ui.button("Enable All").clicked() {
                                 for p in &mut app.config.custom_points {
@@ -2633,6 +2604,7 @@ impl SequencerPanel {
                             "Samples",
                             "Reject",
                             "Retries",
+                            "Gate",
                             "Action",
                         ];
                         let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
@@ -2737,7 +2709,10 @@ impl SequencerPanel {
                                     pt.max_retries as f64,
                                     "",
                                 ),
-                                14 => crate::grid::Cell::text("Delete"),
+                                14 => crate::grid::Cell::text(
+                                    pt.gate_before.as_deref().unwrap_or(""),
+                                ),
+                                15 => crate::grid::Cell::text("Delete"),
                                 _ => crate::grid::Cell::empty(""),
                             }
                         };
@@ -2749,6 +2724,13 @@ impl SequencerPanel {
                             cell_at,
                         );
                         grid.toolbar(ui);
+
+                        let drag_src_id = egui::Id::new("proto_custom_drag_src_row");
+                        let sel_row_id = egui::Id::new("proto_custom_last_selected_row");
+                        let mut drag_src: Option<usize> =
+                            ui.ctx().data(|d| d.get_temp(drag_src_id));
+                        let mut drop_target: Option<usize> = None;
+                        let mut last_sel_row: Option<usize> = None;
 
                         let mut builder = TableBuilder::new(ui)
                             .id_salt("proto_custom_tbl")
@@ -2770,6 +2752,7 @@ impl SequencerPanel {
                             .column(Column::initial(72.0))
                             .column(Column::initial(68.0))
                             .column(Column::initial(62.0))
+                            .column(Column::initial(128.0))
                             .column(Column::remainder());
 
                         if let Some(target) = grid.scroll_target() {
@@ -2788,7 +2771,11 @@ impl SequencerPanel {
                             .body(|body| {
                                 body.rows(24.0, n_rows, |mut row| {
                                     let i = row.index();
-                                    row.set_selected(grid.selected_row(i));
+                                    let is_sel = grid.selected_row(i);
+                                    if is_sel {
+                                        last_sel_row = Some(i);
+                                    }
+                                    row.set_selected(is_sel);
                                     let pt = &mut app.config.custom_points[i];
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.checkbox(&mut pt.enabled, "");
@@ -3012,7 +2999,19 @@ impl SequencerPanel {
                                                     if has_dmm { Some(pt.value) } else { None };
                                             }
                                             if let Some(ref mut r) = pt.dmm_range_override {
-                                                ui.add(egui::DragValue::new(r));
+                                                ui.add(
+                                                    egui::DragValue::new(r)
+                                                        .speed(0.001)
+                                                        .max_decimals(8)
+                                                        .custom_formatter(|n, _| {
+                                                            if !n.is_finite() {
+                                                                return "0".to_string();
+                                                            }
+                                                            let s = format!("{n:.8}");
+                                                            let s = s.trim_end_matches('0');
+                                                            s.trim_end_matches('.').to_string()
+                                                        }),
+                                                );
                                             } else {
                                                 ui.weak("default");
                                             }
@@ -3064,14 +3063,97 @@ impl SequencerPanel {
                                     grid.cell(&resp, i, 13);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        if ui.small_button("Delete").clicked() {
-                                            remove_idx = Some(i);
-                                        }
+                                        let mut has_gate = pt.gate_before.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .checkbox(&mut has_gate, "")
+                                                .on_hover_text(
+                                                    "Insert an explicit operator confirmation gate (STBY pause) before this test point",
+                                                )
+                                                .changed()
+                                            {
+                                                pt.gate_before = if has_gate {
+                                                    Some("Confirm setup & proceed".to_string())
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut gmsg) = pt.gate_before {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(gmsg)
+                                                        .desired_width(92.0)
+                                                        .hint_text("Gate prompt"),
+                                                );
+                                            } else {
+                                                ui.weak("—");
+                                            }
+                                        });
                                     });
                                     grid.cell(&resp, i, 14);
+
+                                    let resp = grid.column(&mut row, false, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            let handle = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("≡").strong().size(13.0),
+                                                    )
+                                                    .small()
+                                                    .sense(egui::Sense::click_and_drag()),
+                                                )
+                                                .on_hover_text(
+                                                    "Drag up or down to reorder this test point",
+                                                );
+                                            if handle.drag_started() {
+                                                drag_src = Some(i);
+                                                ui.ctx().data_mut(|d| d.insert_temp(drag_src_id, i));
+                                            }
+                                            if let Some(src) = drag_src {
+                                                if let Some(ptr) = ui.ctx().pointer_interact_pos() {
+                                                    let row_rect = ui.max_rect();
+                                                    if ptr.y >= row_rect.top()
+                                                        && ptr.y <= row_rect.bottom()
+                                                        && src != i
+                                                    {
+                                                        drop_target = Some(i);
+                                                        ui.painter().hline(
+                                                            row_rect.x_range(),
+                                                            if src < i {
+                                                                row_rect.bottom()
+                                                            } else {
+                                                                row_rect.top()
+                                                            },
+                                                            egui::Stroke::new(2.0_f32, pal.accent),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            if ui.small_button("Delete").clicked() {
+                                                remove_idx = Some(i);
+                                            }
+                                        });
+                                    });
+                                    grid.cell(&resp, i, 15);
                                 });
                             });
                         grid.finish(ui, out.inner_rect);
+                        if let Some(sel) = last_sel_row {
+                            ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, sel));
+                        }
+                        if ui.input(|i| i.pointer.any_released()) {
+                            if let (Some(src), Some(dst)) = (drag_src, drop_target) {
+                                if src < app.config.custom_points.len()
+                                    && dst < app.config.custom_points.len()
+                                    && src != dst
+                                {
+                                    let moved = app.config.custom_points.remove(src);
+                                    app.config.custom_points.insert(dst, moved);
+                                    ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, dst));
+                                }
+                            }
+                            ui.ctx().data_mut(|d| d.remove::<usize>(drag_src_id));
+                        }
                         if let Some(idx) = remove_idx {
                             if idx < app.config.custom_points.len() {
                                 app.config.custom_points.remove(idx);

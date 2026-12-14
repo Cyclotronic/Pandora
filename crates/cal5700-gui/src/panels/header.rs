@@ -8,11 +8,11 @@
 
 use crate::app::{Cal5700App, DriftLabSubView};
 use crate::formatting::{format_frequency, format_metrology_reading, format_setpoint};
-use crate::panels::options_drawer::OptionsDrawerPanel;
 use crate::service_manager::OsServiceState;
 use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode, VfdPalette};
 use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::AppFlavor;
+use crate::WorkspaceTab;
 use cal5700_core::{model_display_str, EngineCommand, ExternalLogFormat};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
@@ -820,87 +820,62 @@ impl HeaderPanel {
                         let ctx = ui.ctx().clone();
                         app.set_fullscreen(&ctx, false);
                     }
-                } else if app.flavor.is_calibrator_suite() {
-                    let enter_fs_btn = egui::Button::new(
-                        RichText::new("Full")
-                            .size(12.0)
-                            .color(top_fg),
-                    )
-                    .fill(inactive_tab_bg)
-                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                    let fs_r = ui
-                        .add(enter_fs_btn)
-                        .on_hover_text(
-                            "Enter Full Screen for Windows Tablet / Bench Display (F11 — press Esc or tap 'Exit Full Screen (Esc)' to exit)",
-                        );
-                    leftmost_right_x = leftmost_right_x.min(fs_r.rect.left());
-                    if fs_r.clicked() {
-                        let ctx = ui.ctx().clone();
-                        app.set_fullscreen(&ctx, true);
-                    }
                 }
 
-                // 3. On Calibrator flavors, keep quick segmented Dark/Light, Display Bezel & ENG/SCI controls
-                //    (using unambiguous segmented buttons so clicking 'Dark' sets Dark and 'Light' sets Light!).
+                // 3. Novice Mode toggle on Calibrator flavors (hides advanced GUI sections; display-only).
+                //    Appearance, Zoom, Theme, Display Bezel, ENG/SCI, and Full Screen live in Options to avoid duplication.
                 if app.flavor.is_calibrator_suite() {
-                    let zoom_btn = egui::Button::new(
-                        RichText::new(format!("{:.0}%", app.ui_zoom * 100.0))
-                            .size(12.2)
-                            .color(top_fg),
-                    )
-                    .fill(inactive_tab_bg)
-                    .stroke(Stroke::new(1.0_f32, inactive_tab_border));
-                    let zr = ui
-                        .add(zoom_btn)
-                        .on_hover_text("Click to cycle presets or hold Ctrl + Mouse Wheel anywhere to scale UI (75%..225%)");
-                    leftmost_right_x = leftmost_right_x.min(zr.rect.left());
-                    if zr.clicked() {
-                        app.ui_zoom = if (app.ui_zoom - 0.75).abs() < 0.03 {
-                            1.00
-                        } else if (app.ui_zoom - 1.00).abs() < 0.03 {
-                            1.15
-                        } else if (app.ui_zoom - 1.15).abs() < 0.03 {
-                            1.25
-                        } else if (app.ui_zoom - 1.25).abs() < 0.03 {
-                            1.50
+                    let novice_fill = if app.novice_mode {
+                        if pal.is_dark {
+                            Color32::from_rgb(12, 74, 110)
                         } else {
-                            0.75
-                        };
-                        app.style_dirty = true;
-                        app.persist_local_state();
-                    }
-
-                    OptionsDrawerPanel::show_theme_segmented(app, ui, pal);
-
-                    ui.menu_button(
-                        RichText::new(format!("{} v", app.display_theme.short_label()))
-                            .size(12.0)
-                            .strong()
-                            .color(top_fg),
-                        |ui| {
-                            *ui.style_mut() = base_style.clone();
-                            ui.set_min_width(300.0);
-                            ui.label(
-                                RichText::new("Instrument Live Display Theme")
-                                    .size(12.0)
-                                    .color(pal.text_muted),
-                            );
-                            ui.separator();
-                            for dt in DisplayTheme::ALL {
-                                if ui
-                                    .selectable_label(app.display_theme == dt, dt.menu_label())
-                                    .clicked()
-                                {
-                                    app.display_theme = dt;
-                                    app.persist_local_state();
-                                    ui.close_menu();
-                                }
-                            }
-                        },
+                            Color32::from_rgb(224, 242, 254)
+                        }
+                    } else {
+                        inactive_tab_bg
+                    };
+                    let novice_stroke = if app.novice_mode {
+                        Stroke::new(1.2_f32, pal.accent)
+                    } else {
+                        Stroke::new(1.0_f32, inactive_tab_border)
+                    };
+                    let novice_fg = if app.novice_mode {
+                        pal.accent_fg()
+                    } else {
+                        top_fg
+                    };
+                    let novice_btn = egui::Button::new(
+                        RichText::new(if app.novice_mode {
+                            "Novice Mode: ON"
+                        } else {
+                            "Novice Mode"
+                        })
+                        .size(12.0)
+                        .strong()
+                        .color(novice_fg),
+                    )
+                    .fill(novice_fill)
+                    .stroke(novice_stroke);
+                    let nr = ui.add(novice_btn).on_hover_text(
+                        "Toggle Novice Mode to hide advanced sections (Test Point Protocol, Adjustments, DUT AC Flatness, Service & Backups, I/O Stream Log, Web & OS Service). Functionality is unchanged.",
                     );
-
-                    OptionsDrawerPanel::show_notation_segmented(app, ui, pal);
-                    leftmost_right_x = leftmost_right_x.min(ui.cursor().min.x);
+                    leftmost_right_x = leftmost_right_x.min(nr.rect.left());
+                    if nr.clicked() {
+                        app.novice_mode = !app.novice_mode;
+                        if app.novice_mode
+                            && matches!(
+                                app.active_workspace,
+                                WorkspaceTab::TestPointProtocol
+                                    | WorkspaceTab::Adjustments
+                                    | WorkspaceTab::AcFlatness
+                                    | WorkspaceTab::Vault
+                                    | WorkspaceTab::GpibMonitor
+                                    | WorkspaceTab::WebAndService
+                            )
+                        {
+                            app.active_workspace = WorkspaceTab::Workflow;
+                        }
+                    }
                 }
 
                 // 4. Explicit Web Console Status Indicator
@@ -1052,16 +1027,21 @@ impl HeaderPanel {
             if toast.dismissed {
                 return None;
             }
-            if toast.level == cal5700_core::LogLevel::Success {
-                let elapsed = now.saturating_duration_since(toast.created_at);
-                let ttl = std::time::Duration::from_secs(8);
-                if elapsed >= ttl {
-                    toast.dismissed = true;
-                    return None;
+            // Auto-close all live header messages after a short timeout so they never stay stuck.
+            let ttl = match toast.level {
+                cal5700_core::LogLevel::Success => std::time::Duration::from_secs(6),
+                cal5700_core::LogLevel::Info | cal5700_core::LogLevel::Warn => {
+                    std::time::Duration::from_secs(8)
                 }
-                let rem = (ttl - elapsed).max(std::time::Duration::from_millis(250));
-                ui.ctx().request_repaint_after(rem);
+                cal5700_core::LogLevel::Error => std::time::Duration::from_secs(12),
+            };
+            let elapsed = now.saturating_duration_since(toast.created_at);
+            if elapsed >= ttl {
+                toast.dismissed = true;
+                return None;
             }
+            let rem = (ttl - elapsed).max(std::time::Duration::from_millis(250));
+            ui.ctx().request_repaint_after(rem);
             Some((toast.level, toast.message.clone()))
         }) else {
             return;
@@ -1121,37 +1101,47 @@ impl HeaderPanel {
             }
         };
 
-        let clean_msg = Self::clean_single_line(&full_msg);
-        let (x_offset, toast_w) = if let Some((lx, rx)) = toast_gap_x {
-            let avail_gap = (rx - lx - 12.0).max(110.0);
-            let gap_mid_x = 0.5 * (lx + rx);
-            let screen_mid_x = ui.ctx().screen_rect().center().x;
-            (gap_mid_x - screen_mid_x, avail_gap)
-        } else {
-            (0.0, (bar_rect.width() * 0.55).max(220.0))
+        // Strictly stay inside the empty horizontal gap between existing header buttons;
+        // never overlap buttons when the window is too narrow.
+        let Some((lx, rx)) = toast_gap_x else {
+            return;
         };
-        let y_offset = (bar_rect.center().y - 12.5).max(2.0);
+        let pad_x = 10.0;
+        let box_left = (lx + pad_x).max(bar_rect.left() + 4.0);
+        let box_right = (rx - pad_x).min(bar_rect.right() - 4.0);
+        let toast_w = box_right - box_left;
+        if toast_w < 110.0 {
+            return;
+        }
+        let clean_msg = Self::clean_single_line(&full_msg);
+        let box_h = (bar_rect.height() - 6.0).clamp(22.0, 28.0);
+        let box_top = bar_rect.center().y - box_h * 0.5;
+        let clip_rect = egui::Rect::from_min_size(
+            egui::pos2(box_left, bar_rect.top()),
+            egui::vec2(toast_w, bar_rect.height()),
+        );
         let mut dismiss_clicked = false;
 
         egui::Area::new(egui::Id::new("top_header_toast_banner"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(x_offset, y_offset))
+            .fixed_pos(egui::pos2(box_left, box_top))
             .interactable(true)
             .show(ui.ctx(), |ui| {
+                ui.set_clip_rect(clip_rect);
                 ui.set_min_width(toast_w);
                 ui.set_max_width(toast_w);
                 Frame::NONE
                     .fill(bg)
                     .stroke(Stroke::new(1.25_f32, border))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 3))
+                    .inner_margin(Margin::symmetric(8, 2))
                     .show(ui, |ui| {
-                        let inner_w = (toast_w - 20.0).max(80.0);
+                        let inner_w = (toast_w - 16.0).max(70.0);
                         ui.set_min_width(inner_w);
                         ui.set_max_width(inner_w);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new(icon).size(12.2).strong().color(fg));
+                            ui.label(RichText::new(icon).size(12.0).strong().color(fg));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -1174,7 +1164,7 @@ impl HeaderPanel {
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&clean_msg)
-                                                        .size(12.0)
+                                                        .size(11.8)
                                                         .strong()
                                                         .color(fg),
                                                 )

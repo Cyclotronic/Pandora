@@ -549,6 +549,8 @@ pub struct Cal5700App {
     // Global Panel & Drawer Layout State
     pub left_panel_collapsed: bool,
     pub options_drawer_open: bool,
+    /// Simplified display mode hiding advanced workspace sections for beginners (functionality unchanged).
+    pub novice_mode: bool,
 
     // Embedded Web Interface, Salted SHA-256 PIN Security & Configuration Menu State
     pub web_security: WebSecurityConfig,
@@ -1100,6 +1102,7 @@ impl Cal5700App {
             cal72_deep_cache: None,
             left_panel_collapsed: false,
             options_drawer_open: false,
+            novice_mode: false,
             web_security,
             shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim))),
             web_server_handle: None,
@@ -4250,6 +4253,19 @@ impl Cal5700App {
         ];
 
         for (tab, label, badge) in nav_items {
+            if self.novice_mode
+                && matches!(
+                    tab,
+                    WorkspaceTab::TestPointProtocol
+                        | WorkspaceTab::Adjustments
+                        | WorkspaceTab::AcFlatness
+                        | WorkspaceTab::Vault
+                        | WorkspaceTab::GpibMonitor
+                        | WorkspaceTab::WebAndService
+                )
+            {
+                continue;
+            }
             if Self::draw_rail_item(
                 ui,
                 pal,

@@ -423,6 +423,12 @@ pub struct EditableTestPoint {
     /// Per-point retry count before aborting or recording a fault (default `2`).
     #[serde(default = "default_point_retries")]
     pub max_retries: usize,
+    /// Optional explicit operator confirmation gate message shown in STBY before this test point executes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_before: Option<String>,
+    /// Optional list of device identifiers to trigger in parallel during this step (e.g. `["3458A", "5790A"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parallel_triggers: Vec<String>,
 }
 
 /// Default thermal/relay/dielectric soak time (seconds) for a test point before sampling begins.
@@ -513,6 +519,8 @@ pub fn default_editable_points_for_profile(
         soak_delay_secs: None,
         detector_override: PointDetectorChoice::Auto,
         max_retries: default_point_retries(),
+        gate_before: None,
+        parallel_triggers: Vec::new(),
     };
     match profile {
         VerificationPointProfile::Fluke5790AAcv => {
@@ -559,6 +567,8 @@ pub fn default_editable_points_for_profile(
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
+                    gate_before: None,
+                    parallel_triggers: Vec::new(),
                 });
             }
             out.extend(
@@ -583,6 +593,8 @@ pub fn default_editable_points_for_profile(
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
+                    gate_before: None,
+                    parallel_triggers: Vec::new(),
                 });
             }
             out.extend(
@@ -607,6 +619,8 @@ pub fn default_editable_points_for_profile(
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
+                    gate_before: None,
+                    parallel_triggers: Vec::new(),
                 });
             }
             for r in ACV_3_23 {
@@ -626,6 +640,8 @@ pub fn default_editable_points_for_profile(
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
+                    gate_before: None,
+                    parallel_triggers: Vec::new(),
                 });
             }
             let dci_zeroes = crate::manual_specs::zero_verify_points_for_function("DCI");
@@ -653,6 +669,8 @@ pub fn default_editable_points_for_profile(
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
+                    gate_before: None,
+                    parallel_triggers: Vec::new(),
                 });
             }
             for r in ACI_VERIFY {
@@ -672,6 +690,8 @@ pub fn default_editable_points_for_profile(
                     soak_delay_secs: None,
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
+                    gate_before: None,
+                    parallel_triggers: Vec::new(),
                 });
             }
             out
@@ -1001,7 +1021,7 @@ pub struct RunConfiguration {
     #[serde(default)]
     pub use_5790a_for_aci: bool,
     /// For Alternate 5790A ACV/ACI modes: suppress dropping the calibrator to `STBY` between
-    /// points/frequencies; hold a `0.1 mV` low-potential keep-alive output during reconfigurations.
+    /// points/frequencies; hold a `1 mV` low-potential keep-alive output during reconfigurations.
     #[serde(default)]
     pub keep_source_alive_5790a: bool,
     #[serde(default)]
@@ -1328,6 +1348,8 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             soak_delay_secs,
             detector_override,
             max_retries: default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         });
     }
     Ok(pts)
@@ -1363,6 +1385,11 @@ pub enum OperatorGate {
     ConfirmHighVoltage {
         max_voltage_v: f64,
         function: String,
+    },
+    /// Explicit operator pause/confirmation gate programmed directly into a Test Point Protocol or PPS script.
+    ProtocolStepGate {
+        point_label: String,
+        message: String,
     },
 }
 
@@ -2505,7 +2532,7 @@ fn generate_linear_axis(start: f64, stop: f64, step: f64, max_steps: usize) -> V
     vals
 }
 
-fn generate_logarithmic_axis(start: f64, stop: f64, points: usize) -> Vec<f64> {
+pub(crate) fn generate_logarithmic_axis(start: f64, stop: f64, points: usize) -> Vec<f64> {
     let f0 = start.max(1.0);
     let f1 = stop.max(1.0);
     if !f0.is_finite() || !f1.is_finite() {
@@ -2936,9 +2963,14 @@ pub enum EngineCommand {
     RunCalCheck {
         config: RunConfiguration,
     },
-    /// Execute internal `*TST?` self-diagnostics on the calibrator in `STBY` and drain `FAULT?` + `EXPLAIN?`.
+    /// Execute internal `*TST?` + `DIAG` self-diagnostics on the calibrator in `STBY` (`DIAGFLT CONT`).
     RunSelfTest {
         config: RunConfiguration,
+    },
+    /// Execute targeted Fluke 57xx / 5725A self-diagnostics (`DIAG D5700`, `DIAG ALL`, `DIAG DV5725`, `DIAG DI5725`).
+    RunFlukeDiagnostics {
+        config: RunConfiguration,
+        scope: cal5700_instruments::FlukeDiagScope,
     },
     /// Execute an automated DAC / Amplifier INL Linearity sweep.
     StartLinearitySweep {
@@ -3256,6 +3288,8 @@ pub fn default_editable_points_for_datron_profile(
             soak_delay_secs: None,
             detector_override: PointDetectorChoice::Auto,
             max_retries: default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         })
         .collect()
 }
@@ -3395,6 +3429,8 @@ pub fn fluke_5790a_alternate_acv_points(
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             });
         }
     }
@@ -3610,6 +3646,8 @@ pub fn fluke_5790a_granular_acv_points(
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             });
         }
     }
@@ -3676,6 +3714,8 @@ pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint
                 soak_delay_secs: None,
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
             });
         }
     }
@@ -4401,6 +4441,8 @@ mod tests {
             soak_delay_secs: Some(8.5),
             detector_override: PointDetectorChoice::Fluke5790A,
             max_retries: default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         }];
 
         let path = std::env::temp_dir().join("cal5700_test_editable_points_v066.csv");
@@ -4583,6 +4625,8 @@ mod tests {
             soak_delay_secs: None,
             detector_override: PointDetectorChoice::Auto,
             max_retries: default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
         }];
         backfill_missing_custom_point_functions(
             &mut partial,

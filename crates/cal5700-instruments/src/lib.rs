@@ -15,7 +15,7 @@ pub mod units;
 pub use cal5700_transport::rom_tables;
 pub use cal5700_transport::TransportError;
 pub use datron4708::{format_datron_m_for_range, DatronModel};
-pub use fluke5700::parse_state_reply;
+pub use fluke5700::{parse_state_reply, FlukeDiagScope};
 pub use fluke5790a::{
     covering_5790a_range, covering_5790a_range_v, default_a40b_shunt_ohms_for_current,
     format_5790a_range_label, Fluke5790ADriver, Fluke5790AError, Fluke5790AInput,

@@ -233,7 +233,18 @@ pub fn compute_point_gum_mc(
 
     let sample_count = stats.readings.len();
     let sufficient_samples = sample_count >= MIN_GUM_HISTOGRAM_SAMPLES;
-    let raw_nom = point.nominal_setpoint.unwrap_or(point.nominal);
+    let is_resistance = matches!(
+        point.function.trim().to_ascii_uppercase().as_str(),
+        "OHM" | "OHM2W" | "OHMF" | "RES2W" | "RES4W"
+    );
+    // For synthesized resistance points on Fluke 57xx / Datron 4708/4808, use the actual
+    // calibrator OUT? readback (`point.nominal`) rather than the rounded nominal setpoint
+    // so captured points display the exact resistance value in SI mode (matching live charts).
+    let raw_nom = if is_resistance && point.nominal.is_finite() && point.nominal > 0.0 {
+        point.nominal
+    } else {
+        point.nominal_setpoint.unwrap_or(point.nominal)
+    };
     let ref_scale_si = if raw_nom.abs() > 1e-15 {
         raw_nom.abs()
     } else {
