@@ -82,15 +82,19 @@ pub struct OsServiceAsyncResult {
 }
 
 /// Build a `Command` that suppresses console window flashes on Windows (`CREATE_NO_WINDOW`).
+#[cfg(windows)]
 fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+/// Build a `Command` on non-Windows platforms where `CREATE_NO_WINDOW` does not apply.
+#[cfg(not(windows))]
+fn hidden_command(program: &str) -> Command {
+    Command::new(program)
 }
 
 #[derive(Debug, Clone)]
@@ -1224,5 +1228,8 @@ mod tests {
 
         // UTF-16LE Base64 encoding check
         assert_eq!(encode_powershell_utf16le_base64("hi"), "aABpAA==");
+
+        // Cross-platform command builder preserves requested executable name
+        assert_eq!(hidden_command("sc.exe").get_program(), "sc.exe");
     }
 }

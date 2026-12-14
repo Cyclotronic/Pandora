@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.15] - 2026-12-14
+
+### Fixed
+- **Cross-Platform Linux/macOS Compilation (`cal5700-gui`)**:
+  - Split `hidden_command` in `service_manager.rs` into explicit `#[cfg(windows)]` and `#[cfg(not(windows))]` implementations so non-Windows builds with `-D warnings` no longer fail on an unused `mut` binding when `CREATE_NO_WINDOW` is omitted.
+
 ## [0.6.14] - 2026-12-14
 
 ### Added
