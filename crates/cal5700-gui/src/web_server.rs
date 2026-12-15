@@ -697,6 +697,8 @@ struct DeepReq {
     iso_target_c: Option<f64>,
     #[serde(default = "default_iso_tol")]
     iso_tol_c: f64,
+    #[serde(default)]
+    epoch_origin_idx: Option<usize>,
 }
 
 fn default_const_key() -> String {
@@ -1005,7 +1007,9 @@ fn handle_http_connection(
                 drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
                 ..AnalysisWindowSpec::default()
             };
-            let deep = analyze_slot_deep(&slot.slot_id, &slot.samples, &spec);
+            let eff_samples =
+                cal5700_core::reanchor_samples_at_epoch(&slot.samples, req.epoch_origin_idx);
+            let deep = analyze_slot_deep(&slot.slot_id, &eff_samples, &spec);
             let js = serde_json::to_string(&deep).unwrap_or_else(|_| "{}".into());
             write_json(&mut stream, 200, &js)
         }

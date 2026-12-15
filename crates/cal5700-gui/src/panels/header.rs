@@ -119,24 +119,24 @@ impl HeaderPanel {
                 // When left panel is hidden on Study3458a, display a quick view indicator & switcher right beside it!
                 if app.left_panel_collapsed && app.flavor == AppFlavor::Study3458a {
                     let cur_view_lbl = match app.drift_subview {
-                        DriftLabSubView::StackedMonitor => "View: 1. Stacked Monitor".to_string(),
+                        DriftLabSubView::StackedMonitor => "View: Stacked Monitor".to_string(),
                         DriftLabSubView::SetupAndSchedule => {
-                            "View: 2. Meters & Schedule".to_string()
+                            "View: Meters & Schedule".to_string()
                         }
                         DriftLabSubView::TempcoAndTables => {
-                            "View: 3. Tempco & CSV Logs".to_string()
+                            "View: Tempco & CSV Logs".to_string()
                         }
                         DriftLabSubView::GpibBusMonitor => {
-                            "View: 4. I/O Stream Log".to_string()
+                            "View: I/O Stream Log".to_string()
                         }
                         DriftLabSubView::WebAndService => {
                             "View: Web & OS Service".to_string()
                         }
                         DriftLabSubView::SessionAndImport => {
-                            "View: 5. Session & Data Import".to_string()
+                            "View: Session & Data Import".to_string()
                         }
-                        DriftLabSubView::Adjustment => "View: 6. Adjustment".to_string(),
-                        DriftLabSubView::Service => "View: 7. Service".to_string(),
+                        DriftLabSubView::Adjustment => "View: Adjustment".to_string(),
+                        DriftLabSubView::Service => "View: Service".to_string(),
                         DriftLabSubView::UnitAnalyzer(idx) => {
                             let name = app
                                 .cal72_slots
@@ -155,16 +155,16 @@ impl HeaderPanel {
                             *ui.style_mut() = base_style.clone();
                             ui.set_min_width(240.0);
                             for (sv, lbl) in [
-                                (DriftLabSubView::StackedMonitor, "1. Stacked Monitor"),
-                                (DriftLabSubView::SetupAndSchedule, "2. Meters & Schedule"),
-                                (DriftLabSubView::TempcoAndTables, "3. Tempco & CSV Logs"),
-                                (DriftLabSubView::GpibBusMonitor, "4. I/O Stream Log"),
+                                (DriftLabSubView::StackedMonitor, "Stacked Monitor"),
+                                (DriftLabSubView::SetupAndSchedule, "Meters & Schedule"),
+                                (DriftLabSubView::TempcoAndTables, "Tempco & CSV Logs"),
+                                (DriftLabSubView::GpibBusMonitor, "I/O Stream Log"),
                                 (
                                     DriftLabSubView::SessionAndImport,
-                                    "5. Session & Data Import",
+                                    "Session & Data Import",
                                 ),
-                                (DriftLabSubView::Adjustment, "6. Adjustment"),
-                                (DriftLabSubView::Service, "7. Service"),
+                                (DriftLabSubView::Adjustment, "Adjustment"),
+                                (DriftLabSubView::Service, "Service"),
                             ] {
                                 if ui
                                     .selectable_label(app.drift_subview == sv, lbl)
@@ -227,7 +227,7 @@ impl HeaderPanel {
             );
             ui.separator();
 
-            // On Pandora-3458A, Session & Import actions live in "6. Session & Data Import"
+            // On Pandora-3458A, Session & Import actions live in "Session & Data Import"
             // and Diagnostics live in Options; display the live Next cycle countdown on the left (#593, #596).
             if app.flavor == AppFlavor::Study3458a {
                 let (cycle_text, cycle_color) = if app.cal72_polling_now {

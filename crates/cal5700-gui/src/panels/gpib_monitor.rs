@@ -400,7 +400,7 @@ impl GpibMonitor {
                         if app.console_study_slot_idx < app.cal72_slots.len()
                             && ui
                                 .small_button("Edit Addresses")
-                                .on_hover_text("Open '2. Meters & Schedule' to edit slot gateways and PADs")
+                                .on_hover_text("Open 'Meters & Schedule' to edit slot gateways and PADs")
                                 .clicked()
                         {
                             app.drift_subview = DriftLabSubView::SetupAndSchedule;
@@ -1437,6 +1437,7 @@ impl GpibMonitor {
                                             blank_display: false,
                                             display_state: None,
                                             display_pending: false,
+                                            epoch_origin_idx: None,
                                         };
                                         app.cal72_slots.push(s);
                                     }

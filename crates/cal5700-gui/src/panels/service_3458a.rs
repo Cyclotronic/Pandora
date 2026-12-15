@@ -1,6 +1,6 @@
 //! HP/Agilent/Keysight 3458A Adjustment & Service Workspaces (`Pandora-3458A`):
-//! - `6. Adjustment`: Password-locked external artifact adjustment (`CAL 0`, `CAL 10`, `CAL 10E3`, `ACAL ALL`, `CALSTR`).
-//! - `7. Service`: Instrument footprint & condition readout, built-in `TEST` self-test + `AUXERR?`/`ERRSTR?`
+//! - `Adjustment`: Password-locked external artifact adjustment (`CAL 0`, `CAL 10`, `CAL 10E3`, `ACAL ALL`, `CALSTR`).
+//! - `Service`: Instrument footprint & condition readout, built-in `TEST` self-test + `AUXERR?`/`ERRSTR?`
 //!   fault history, service manual diagnostic actions (`SETACV SYNC`, `ACAL`, `RESET`, 253-constant dump),
 //!   and `U132` (`DS1220Y`, 2048 B) CalRAM Read/Backup (open) & Write/Verify (password-protected).
 
@@ -363,7 +363,7 @@ impl Service3458aPanel {
         id_salt: &str,
     ) -> Option<(String, String, EndpointConfig)> {
         if app.cal72_slots.is_empty() {
-            ui.label("No 3458A meters configured in '2. Meters & Schedule'.");
+            ui.label("No 3458A meters configured in 'Meters & Schedule'.");
             return None;
         }
         if app.service_3458a.selected_slot_idx >= app.cal72_slots.len() {
@@ -402,7 +402,7 @@ impl Service3458aPanel {
         Some((s.slot_id.clone(), s.label.clone(), s.ep_form.to_endpoint()))
     }
 
-    /// `6. Adjustment` workspace for `Pandora-3458A` (external artifact adjustment ported from 5700A app).
+    /// `Adjustment` workspace for `Pandora-3458A` (external artifact adjustment ported from 5700A app).
     pub fn show_adjustment(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -421,7 +421,7 @@ impl Service3458aPanel {
             });
             ui.label(
                 RichText::new(
-                    "HP 3458A Calibration Manual external standards adjustment: 4-wire low-thermal zero short (CAL 0), 10 V DC reference (CAL 10), 10 kΩ standard (CAL 10E3), post-cal ACAL ALL, and CALSTR stamp. Always back up CalRAM in '7. Service' before adjusting.",
+                    "HP 3458A Calibration Manual external standards adjustment: 4-wire low-thermal zero short (CAL 0), 10 V DC reference (CAL 10), 10 kΩ standard (CAL 10E3), post-cal ACAL ALL, and CALSTR stamp. Always back up CalRAM in 'Service' before adjusting.",
                 )
                 .size(12.2)
                 .color(pal.text_muted),
@@ -637,7 +637,7 @@ impl Service3458aPanel {
         });
     }
 
-    /// `7. Service` workspace for `Pandora-3458A`:
+    /// `Service` workspace for `Pandora-3458A`:
     /// Self-Test, Fault/Condition History, Service Manual Diagnostics, and CalRAM Read & Write.
     pub fn show_service(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         Self::poll_worker(app);

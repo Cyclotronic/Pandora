@@ -2329,7 +2329,7 @@ impl Modals {
                         0 => &[
                             "• PARALLEL ACAL BROADCAST: When monitoring multiple 3458As, 3458aStudy sends 'INBUF ON; ACAL DCV' (or 'ACAL ALL') to ALL enabled meters first, waits the configured ACAL duration once in parallel, polls IEEE-488 STB bit 4 (Ready), and only then reads ERRSTR?, TEMP?, and all CAL? constants.",
                             "• FULL 253-CONSTANT CAPTURE: Every cycle records all 253 internal constants (CAL? 1,1 through CAL? 253,1) unconditionally to timestamped and rolling history .dsv files alongside the primary stability CSV.",
-                            "• I/O TIMEOUT & CLEAR ABORTS: Configure 'I/O Timeout (s)' (default 10 s) in '2. Meters & Schedule'. If any VXI-11, Prologix, or VISA gateway stops responding, monitoring aborts cleanly and names the exact device, gateway, GPIB bus, and PAD.",
+                            "• I/O TIMEOUT & CLEAR ABORTS: Configure 'I/O Timeout (s)' (default 10 s) in 'Meters & Schedule'. If any VXI-11, Prologix, or VISA gateway stops responding, monitoring aborts cleanly and names the exact device, gateway, GPIB bus, and PAD.",
                             "• INSTANT STOP: Clicking 'STOP ALL (Esc)' aborts any active ACAL wait within < 250 ms and returns meters to LOCAL.",
                         ],
                         1 => &[
@@ -2344,11 +2344,11 @@ impl Modals {
                         ],
                         3 => &[
                             "• SUPPORTED LOG FORMATS: Use 'Import 3458A Log v' in the top bar to load Ian Johnston WinGPIB CSVs, tin-/3458a_diag CSVs, xDevs X18 semicolon DSVs, 'xDevs legacy (do not use)' pipe-delimited DSVs, or TestController logs.",
-                            "• FORMAT TEMPLATES: Click 'Import 3458A Log v -> Save Example Import Template' (or in '2. Meters & Schedule') to generate a ready-to-fill sample file in your CSV folder.",
+                            "• FORMAT TEMPLATES: Click 'Session & Data Import -> Save Example Import Template' (or in 'Meters & Schedule') to generate a ready-to-fill sample file in your CSV folder.",
                         ],
                         4 => &[
-                            "• CLICKABLE WEB CONSOLE: By default the embedded Web UI listens on port 6380 with Control PIN '901' (0901 also accepted). Click the URL pill in the top bar or open '5. Web & OS Service' to switch between Localhost (127.0.0.1) and All IPs / LAN (0.0.0.0).",
-                            "• WINDOWS SERVICE & LINUX SYSTEMD: Open '5. Web & OS Service' in the left rail to install, start, stop, or uninstall the 3458A Stability Lab as a native Windows Service or Linux systemd unit.",
+                            "• CLICKABLE WEB CONSOLE: By default the embedded Web UI listens on port 6380 with Control PIN '901' (0901 also accepted). Click the URL pill in the top bar or open 'Options -> Web & OS Service' to switch between Localhost (127.0.0.1) and All IPs / LAN (0.0.0.0).",
+                            "• WINDOWS SERVICE & LINUX SYSTEMD: Open 'Options -> Web & OS Service' to install, start, stop, or uninstall the 3458A Stability Lab as a native Windows Service or Linux systemd unit.",
                         ],
                         _ => &[
                             "• 3458A REFERENCE TIERS: Supports Standard A9 (8 ppm/yr), Option 002 (4 ppm/yr), and Fluke 3458A/HFL (PN 1281487, 2 ppm/yr; 2.1 ppm + 0.05 ppm 90-day / 3.0 ppm + 0.05 ppm 1-year at 10 V DC).",

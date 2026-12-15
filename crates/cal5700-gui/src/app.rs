@@ -301,6 +301,42 @@ pub struct Cal72SlotUiState {
     pub blank_display: bool,
     pub display_state: Option<cal5700_instruments::Hp3458ADisplayState>,
     pub display_pending: bool,
+    /// Non-destructive custom Epoch / Origin sample index into `samples` (`None` = session start).
+    pub epoch_origin_idx: Option<usize>,
+}
+
+impl Cal72SlotUiState {
+    /// Returns the effective origin sample index clamped to `samples` (`0` = original start).
+    pub fn effective_epoch_idx(&self) -> usize {
+        self.epoch_origin_idx
+            .filter(|&i| i > 0 && i < self.samples.len())
+            .unwrap_or(0)
+    }
+
+    /// True when a custom non-zero Epoch / Origin is active for this slot.
+    pub fn has_custom_epoch(&self) -> bool {
+        self.effective_epoch_idx() > 0
+    }
+
+    /// Returns a non-destructive derived slice starting at the active Epoch / Origin,
+    /// re-anchored to `elapsed_hours = 0.0` (`Day 0.000`) and `cal72_ppm = 0.000`.
+    pub fn epoch_samples(&self) -> Vec<Cal72Sample> {
+        cal5700_core::reanchor_samples_at_epoch(&self.samples, self.epoch_origin_idx)
+    }
+
+    /// Returns a concise human-readable indicator of the active custom Epoch / Origin, if any.
+    pub fn epoch_indicator_label(&self) -> Option<String> {
+        let idx = self.effective_epoch_idx();
+        if idx == 0 {
+            return None;
+        }
+        let s = self.samples.get(idx)?;
+        Some(format!(
+            "Sample #{} ({})",
+            idx + 1,
+            s.timestamp_utc.format("%Y-%m-%d %H:%M:%S UTC")
+        ))
+    }
 }
 
 /// Optional automated screenshot-tour state (`--capture-screenshots <dir>`).
@@ -889,6 +925,7 @@ impl Cal5700App {
                 blank_display: sc.blank_display,
                 display_state: None,
                 display_pending: false,
+                epoch_origin_idx: None,
             })
             .collect();
 
@@ -1194,6 +1231,74 @@ impl Cal5700App {
         self.cal72_scroll_to_highlight = true;
     }
 
+    /// Non-destructively sets `sample_idx` as the Epoch / Origin (`t = 0`, `Δ = 0.000 ppm`)
+    /// for `slot_idx` and recalculates all derived analyses and plots from that point forward.
+    pub fn set_cal72_epoch_origin(&mut self, slot_idx: usize, sample_idx: usize) {
+        let limit = self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0);
+        let Some(slot) = self.cal72_slots.get_mut(slot_idx) else {
+            return;
+        };
+        if slot.samples.is_empty() {
+            return;
+        }
+        let clamped_idx = sample_idx.min(slot.samples.len() - 1);
+        let ts_str = slot.samples[clamped_idx]
+            .timestamp_utc
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string();
+        let slot_label = slot.label.clone();
+        slot.epoch_origin_idx = (clamped_idx > 0).then_some(clamped_idx);
+        let eff = slot.epoch_samples();
+        slot.analysis = analyze_slot_with_limit(&slot.slot_id, &eff, limit);
+        self.cal72_deep_cache = None;
+        self.reset_plot_zoom();
+        if clamped_idx == 0 {
+            self.push_log(
+                LogLevel::Info,
+                format!("{slot_label}: Epoch / Origin set to session start (Sample #1, {ts_str})"),
+            );
+        } else {
+            self.push_log(
+                LogLevel::Info,
+                format!(
+                    "{slot_label}: Set Epoch / Origin to Sample #{} ({ts_str}) — recalculated {} samples from t = 0, Δ = 0.000 ppm",
+                    clamped_idx + 1,
+                    eff.len()
+                ),
+            );
+        }
+    }
+
+    /// Restores the Epoch / Origin back to the original first recorded sample (`index 0`).
+    /// Pass `Some(slot_idx)` to reset one slot, or `None` to reset all slots with a custom epoch.
+    pub fn reset_cal72_epoch_origin(&mut self, slot_idx: Option<usize>) {
+        let limit = self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0);
+        let mut reset_labels: Vec<String> = Vec::new();
+        for (i, slot) in self.cal72_slots.iter_mut().enumerate() {
+            if let Some(target) = slot_idx {
+                if i != target {
+                    continue;
+                }
+            }
+            if slot.epoch_origin_idx.is_some() {
+                slot.epoch_origin_idx = None;
+                slot.analysis = analyze_slot_with_limit(&slot.slot_id, &slot.samples, limit);
+                reset_labels.push(slot.label.clone());
+            }
+        }
+        if !reset_labels.is_empty() {
+            self.cal72_deep_cache = None;
+            self.reset_plot_zoom();
+            self.push_log(
+                LogLevel::Info,
+                format!(
+                    "Reset Epoch / Origin to session start for: {}",
+                    reset_labels.join(", ")
+                ),
+            );
+        }
+    }
+
     pub fn poll_service_op_results(&mut self) {
         let result = match self.service_op_rx.as_ref() {
             Some(rx) => match rx.try_recv() {
@@ -1323,7 +1428,8 @@ impl Cal5700App {
         self.cal72_analyzer_spec.drift_limit_ppm_per_day = limit;
         self.cal72_deep_cache = None;
         for s in &mut self.cal72_slots {
-            s.analysis = analyze_slot_with_limit(&s.slot_id, &s.samples, limit);
+            let eff = s.epoch_samples();
+            s.analysis = analyze_slot_with_limit(&s.slot_id, &eff, limit);
         }
     }
 
@@ -1665,6 +1771,7 @@ impl Cal5700App {
                             blank_display: sc.blank_display,
                             display_state: None,
                             display_pending: false,
+                            epoch_origin_idx: None,
                         })
                         .collect();
                 }
@@ -4485,7 +4592,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::StackedMonitor,
-            "1. Stacked Monitor",
+            "Stacked Monitor",
             stack_badge.as_deref(),
             None,
         ) {
@@ -4498,7 +4605,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::SetupAndSchedule,
-            "2. Meters & Schedule",
+            "Meters & Schedule",
             Some(&setup_badge),
             None,
         ) {
@@ -4509,7 +4616,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::TempcoAndTables,
-            "3. Tempco & CSV Logs",
+            "Tempco & CSV Logs",
             None,
             None,
         ) {
@@ -4521,7 +4628,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::GpibBusMonitor,
-            "4. I/O Stream Log",
+            "I/O Stream Log",
             bus_badge.as_deref(),
             None,
         ) {
@@ -4532,7 +4639,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::SessionAndImport,
-            "5. Session & Data Import",
+            "Session & Data Import",
             None,
             None,
         ) {
@@ -4548,7 +4655,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::Adjustment,
-            "6. Adjustment",
+            "Adjustment",
             Some(adj_badge),
             None,
         ) {
@@ -4564,7 +4671,7 @@ impl Cal5700App {
             ui,
             pal,
             self.drift_subview == DriftLabSubView::Service,
-            "7. Service",
+            "Service",
             Some(svc_badge),
             None,
         ) {
@@ -5560,6 +5667,7 @@ impl Cal5700App {
                             blank_display: sc.blank_display,
                             display_state: None,
                             display_pending: false,
+                            epoch_origin_idx: None,
                         })
                         .collect();
                 }
@@ -5571,6 +5679,7 @@ impl Cal5700App {
                     if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
                         s.csv_path = Some(csv_path);
                         s.samples = samples;
+                        s.epoch_origin_idx = None;
                         s.analysis = analysis;
                     }
                 }
@@ -5601,7 +5710,22 @@ impl Cal5700App {
                 if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
                     s.csv_path = Some(csv_path);
                     s.samples = samples;
-                    s.analysis = analysis;
+                    if s.epoch_origin_idx
+                        .is_some_and(|idx| idx == 0 || idx >= s.samples.len())
+                    {
+                        s.epoch_origin_idx = None;
+                    }
+                    if s.has_custom_epoch() {
+                        let eff = s.epoch_samples();
+                        s.analysis = analyze_slot_with_limit(
+                            &s.slot_id,
+                            &eff,
+                            self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0),
+                        );
+                    } else {
+                        s.analysis = analysis;
+                    }
+                    self.cal72_deep_cache = None;
                 }
             }
             EngineEvent::Cal72Status {
@@ -7528,5 +7652,85 @@ mod tests {
             assert_eq!(frames[total_bus - 1], "5199");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cal72_set_and_reset_epoch_origin_recalculates_non_destructively() {
+        let mut app =
+            Cal5700App::new_for_flavor(AppFlavor::Study3458a, cal5700_core::spawn_engine(), true);
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut samples: Vec<Cal72Sample> = (0..6i64)
+            .map(|day| {
+                let cal72 = if day < 2 {
+                    1.000_000_00 + (day as f64) * 0.000_005_00
+                } else {
+                    1.000_010_00
+                };
+                Cal72Sample {
+                    timestamp_utc: t0 + chrono::Duration::days(day),
+                    elapsed_hours: (day as f64) * 24.0,
+                    slot_id: app.cal72_slots[0].slot_id.clone(),
+                    meter_id: "HP3458A".into(),
+                    event_kind: "ACAL_DCV".into(),
+                    temp_c: 35.0,
+                    temp_imputed: false,
+                    cal72,
+                    cal72_ppm: 0.0,
+                    cal73: None,
+                    dcv_mean_v: None,
+                    cal_40k_ohm: Some(40_000.0),
+                    cal_7v_ref: Some(7.0),
+                    calnum: Some(12),
+                    rms_noise_ppm: Some(0.015),
+                    allan_dev_ppm: Some(0.010),
+                    nplc1_vs_100_ppm: Some(0.02),
+                    err_codes: String::new(),
+                    extra_constants: std::collections::BTreeMap::new(),
+                    env_temp_c: None,
+                    env_rh_pct: None,
+                    env_pressure_hpa: None,
+                    calstr: String::new(),
+                }
+            })
+            .collect();
+        renormalize_samples(&mut samples);
+        app.cal72_slots[0].samples = samples;
+        app.recompute_all_slot_verdicts();
+
+        let full_rate = app.cal72_slots[0].analysis.raw_ols_ppm_per_day.unwrap();
+        assert!(full_rate > 1.0);
+        assert!(!app.cal72_slots[0].has_custom_epoch());
+
+        // Set Epoch / Origin at Sample #3 (index 2, Day 2)
+        app.set_cal72_epoch_origin(0, 2);
+        assert!(app.cal72_slots[0].has_custom_epoch());
+        assert_eq!(app.cal72_slots[0].effective_epoch_idx(), 2);
+        assert!(app.cal72_slots[0]
+            .epoch_indicator_label()
+            .unwrap()
+            .contains("Sample #3"));
+        assert_eq!(app.cal72_slots[0].samples.len(), 6); // Non-destructive!
+        assert!(
+            app.cal72_slots[0]
+                .analysis
+                .raw_ols_ppm_per_day
+                .unwrap()
+                .abs()
+                < 1e-6
+        );
+
+        let deep = crate::panels::cal72_analyzer_ui::compute_deep_for_slot(&app, 0);
+        assert_eq!(deep.points.len(), 4);
+        assert!((deep.points[0].hours - 0.0).abs() < 1e-9);
+        assert!((deep.points[0].raw_ppm - 0.0).abs() < 1e-9);
+
+        // Reset Epoch / Origin to Start restores original full-session drift
+        app.reset_cal72_epoch_origin(Some(0));
+        assert!(!app.cal72_slots[0].has_custom_epoch());
+        assert!(
+            (app.cal72_slots[0].analysis.raw_ols_ppm_per_day.unwrap() - full_rate).abs() < 1e-9
+        );
     }
 }

@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.20] - 2026-12-15
+
+### Added
+- **Non-Destructive `Set as Epoch / Origin` & `Reset Epoch / Origin to Start` (`Pandora-3458A`, `cal5700-core`, Web UI)**:
+  - Added **`Set as Epoch / Origin`** to the graph-point right-click context menu across all `Pandora-3458A` Stacked Monitor and Unit Deep Analyzer plots (both desktop and embedded Web UI).
+  - Non-destructively re-anchors elapsed time (`Day 0.000` / `0.0 h`) and baseline constant `c0` (`Δ = 0.000 ppm`) to the selected sample, recalculating all drift regressions (`ppm/day`, `ppm/yr`), SN18A verdicts, confidence bands, residuals, projections, Allan deviation, 253-constant deltas, and Raw Log / Sample Log table `Δ ppm` from that origin forward while keeping underlying CSV logs completely untouched.
+  - Added a discoverable **`Reset Epoch / Origin to Start`** control in both the plot right-click menu and the analysis toolbars (alongside `Full Session` / `Reset Zoom` in `Stacked Monitor`, `Unit Deep Analyzers`, Raw CSV Log, and Web UI), paired with an unmistakable active origin badge displaying the exact origin sample number and UTC timestamp whenever a custom epoch is active.
+
+### Changed
+- **Unnumbered Peer Navigation Labels (`Pandora-3458A`, Web UI)**:
+  - Removed sequential numeric prefixes (`1.`, `2.`, ..., `7.`) from `Pandora-3458A` left-rail navigation items (`Stacked Monitor`, `Meters & Schedule`, `Tempco & CSV Logs`, `I/O Stream Log`, `Session & Data Import`, `Adjustment`, `Service`), collapsed header view selector, section headings, inline help cross-references, and the embedded Web UI rail.
+
 ## [0.6.19] - 2026-12-15
 
 ### Added

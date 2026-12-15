@@ -1406,6 +1406,33 @@ pub fn renormalize_samples(samples: &mut [Cal72Sample]) {
     }
 }
 
+/// Returns a non-destructive derived slice of `samples` starting at `origin_idx`,
+/// re-anchoring `elapsed_hours` (`0.0 h` / `Day 0.000`) and `cal72_ppm` (`0.000 ppm`)
+/// to `samples[origin_idx]`.
+///
+/// When `origin_idx` is `None`, `Some(0)`, or out of bounds, returns `samples.to_vec()` unchanged.
+pub fn reanchor_samples_at_epoch(
+    samples: &[Cal72Sample],
+    origin_idx: Option<usize>,
+) -> Vec<Cal72Sample> {
+    let Some(idx) = origin_idx.filter(|&i| i > 0 && i < samples.len()) else {
+        return samples.to_vec();
+    };
+    let mut out = samples[idx..].to_vec();
+    let t0 = out[0].timestamp_utc;
+    let c0 = if out[0].cal72.abs() > 1e-12 {
+        out[0].cal72
+    } else {
+        1.0
+    };
+    for s in out.iter_mut() {
+        let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
+        s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
+        s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlashDateOrder {
     MonthDayYear,
@@ -4635,5 +4662,72 @@ CAL? 176 = 39.56
         assert!(
             constant_kpi_stability_title("CAL176_ACAL_OHMS_TEMP").contains("176 ACAL Ohms Temp")
         );
+    }
+
+    #[test]
+    fn reanchor_samples_at_epoch_recalculates_time_baseline_and_drift() {
+        let t0 = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mk = |day: i64, cal72: f64| Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::days(day),
+            elapsed_hours: (day as f64) * 24.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 35.0,
+            temp_imputed: false,
+            cal72,
+            cal72_ppm: 0.0,
+            cal73: None,
+            dcv_mean_v: None,
+            cal_40k_ohm: Some(40_000.0),
+            cal_7v_ref: Some(7.0),
+            calnum: Some(10),
+            rms_noise_ppm: Some(0.015),
+            allan_dev_ppm: Some(0.010),
+            nplc1_vs_100_ppm: Some(0.02),
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+        };
+
+        // Initial warm-up jump of +10 ppm between Day 0 and Day 2, followed by flat 0.000 ppm/day from Day 2..Day 5
+        let mut samples = vec![
+            mk(0, 1.000_000_00),
+            mk(1, 1.000_005_00),
+            mk(2, 1.000_010_00),
+            mk(3, 1.000_010_00),
+            mk(4, 1.000_010_00),
+            mk(5, 1.000_010_00),
+        ];
+        renormalize_samples(&mut samples);
+
+        // None / Some(0) / out-of-bounds return unchanged copy
+        assert_eq!(reanchor_samples_at_epoch(&samples, None).len(), 6);
+        assert_eq!(reanchor_samples_at_epoch(&samples, Some(0)).len(), 6);
+        assert_eq!(reanchor_samples_at_epoch(&samples, Some(99)).len(), 6);
+
+        // Re-anchoring at index 2 (Day 2) yields 4 samples starting at t = 0.0 h, Δ = 0.000 ppm, ~0.0 ppm/day drift
+        let re = reanchor_samples_at_epoch(&samples, Some(2));
+        assert_eq!(re.len(), 4);
+        assert!((re[0].elapsed_hours - 0.0).abs() < 1e-9);
+        assert!((re[0].cal72_ppm - 0.0).abs() < 1e-9);
+        assert!((re[3].elapsed_hours - 72.0).abs() < 1e-9);
+        assert!((re[3].cal72_ppm - 0.0).abs() < 1e-9);
+
+        // Full session had positive drift from warm-up; post-epoch analysis is flat (~0 ppm/day)
+        let full_a = analyze_slot("slot_1", &samples);
+        let ep_a = analyze_slot("slot_1", &re);
+        assert!(full_a.raw_ols_ppm_per_day.unwrap() > 1.0);
+        assert!(ep_a.raw_ols_ppm_per_day.unwrap().abs() < 1e-6);
+
+        // Original raw samples remain completely untouched
+        assert_eq!(samples.len(), 6);
+        assert!((samples[2].elapsed_hours - 48.0).abs() < 1e-9);
+        assert!((samples[2].cal72_ppm - 10.0).abs() < 1e-3);
     }
 }

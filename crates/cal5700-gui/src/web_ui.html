@@ -345,8 +345,84 @@ let S = {
   activityLogFull: [],
   activityLogSeq: null,
   deep: null,
-  deepKey: ''
+  deepKey: '',
+  epochOrigin: {}
 };
+
+function getSlotEpochIdx(slotIdx) {
+  const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[slotIdx];
+  if (!sl || !sl.samples || !sl.samples.length) return 0;
+  const idx = S.epochOrigin[slotIdx];
+  return (typeof idx === 'number' && idx > 0 && idx < sl.samples.length) ? idx : 0;
+}
+
+function getSlotEpochLabel(slotIdx) {
+  const idx = getSlotEpochIdx(slotIdx);
+  if (idx <= 0) return null;
+  const s = S.state.cal72_slots[slotIdx].samples[idx];
+  const ts = (s.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
+  return `Sample #${idx + 1} (${ts})`;
+}
+
+function getEpochSamples(sl, slotIdx) {
+  const ep = getSlotEpochIdx(slotIdx);
+  if (ep <= 0) {
+    return sl.samples.map((p, si) => ({
+      origIdx: si,
+      p,
+      elapsed_hours: p.elapsed_hours,
+      cal72_ppm: p.cal72_ppm
+    }));
+  }
+  const orig = sl.samples[ep];
+  const t0Ms = Date.parse(orig.timestamp_utc || '') || 0;
+  const c0 = (orig.cal72_value != null && Math.abs(orig.cal72_value) > 1e-12) ? orig.cal72_value : null;
+  const baseH = orig.elapsed_hours || 0;
+  const basePpm = orig.cal72_ppm || 0;
+  return sl.samples.slice(ep).map((p, k) => {
+    const tMs = Date.parse(p.timestamp_utc || '') || 0;
+    const eh = (t0Ms && tMs) ? Math.max(0, (tMs - t0Ms) / 3600000) : Math.max(0, (p.elapsed_hours || 0) - baseH);
+    const ppm = (c0 != null && p.cal72_value != null)
+      ? ((p.cal72_value - c0) / c0) * 1e6
+      : ((p.cal72_ppm || 0) - basePpm);
+    return { origIdx: ep + k, p, elapsed_hours: eh, cal72_ppm: ppm };
+  });
+}
+
+function setSlotEpochOrigin(slotIdx, sampleIdx) {
+  const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[slotIdx];
+  if (!sl || !sl.samples || !sl.samples.length) return;
+  const clamped = Math.max(0, Math.min(sampleIdx, sl.samples.length - 1));
+  if (clamped === 0) {
+    delete S.epochOrigin[slotIdx];
+  } else {
+    S.epochOrigin[slotIdx] = clamped;
+  }
+  S.deepKey = '';
+  if (typeof S.driftSub === 'number') {
+    fetchDeepAndRender();
+  } else {
+    const stackCard = document.getElementById('cv-stack-1');
+    if (stackCard) stackCard.closest('.card').remove();
+    render();
+  }
+}
+
+function resetSlotEpochOrigin(slotIdx) {
+  if (slotIdx == null) {
+    S.epochOrigin = {};
+  } else {
+    delete S.epochOrigin[slotIdx];
+  }
+  S.deepKey = '';
+  if (typeof S.driftSub === 'number') {
+    fetchDeepAndRender();
+  } else {
+    const stackCard = document.getElementById('cv-stack-1');
+    if (stackCard) stackCard.closest('.card').remove();
+    render();
+  }
+}
 
 document.documentElement.setAttribute('data-theme', S.theme);
 document.getElementById('btn-theme').textContent = S.theme === 'dark' ? 'Light Mode' : 'Dark Mode';
@@ -658,7 +734,8 @@ async function fetchDeepAndRender() {
     rezero: S.rezero,
     ref_temp_c: null,
     iso_target_c: S.isoTarget,
-    iso_tol_c: S.isoTol
+    iso_tol_c: S.isoTol,
+    epoch_origin_idx: getSlotEpochIdx(S.driftSub) || null
   };
   const key = JSON.stringify(req) + ':' + ((S.state && S.state.cal72_slots[S.driftSub]) ? S.state.cal72_slots[S.driftSub].samples.length : 0);
   if (key !== S.deepKey) {
@@ -777,7 +854,7 @@ function renderRail() {
     let html = `<div class="rail-sec">3458A DRIFT &amp; U180 LAB</div>`;
     const totPts = st.cal72_slots.reduce((a, s) => a + s.samples.length, 0);
     html += `<button class="rail-item ${S.driftSub==='stack'?'sel':''}" onclick="S.driftSub='stack';render()">
-      <span>1. Stacked Monitor</span><span class="chip chip-muted">${st.cal72_active?'LIVE':totPts+' pts'}</span>
+      <span>Stacked Monitor</span><span class="chip chip-muted">${st.cal72_active?'LIVE':totPts+' pts'}</span>
     </button>`;
     html += `<div class="rail-sec">UNIT DEEP ANALYZERS</div>`;
     st.cal72_slots.forEach((sl, i) => {
@@ -894,6 +971,13 @@ function renderStackedMonitor(main, st) {
         <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
           <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
           <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
+          ${(() => {
+            const activeEps = st.cal72_slots.map((sl, i) => {
+              const lbl = getSlotEpochLabel(i);
+              return lbl ? `${esc(sl.label)}: ${esc(lbl)}` : null;
+            }).filter(Boolean);
+            return activeEps.length ? `<span class="chip chip-warn">Custom Epoch / Origin — ${activeEps.join(' | ')}</span> <button class="pill-btn btn-warn" onclick="resetSlotEpochOrigin(null)">Reset Epoch / Origin to Start</button>` : '';
+          })()}
         </div>
         <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. Multi-Meter CAL? 72 Drift from Baseline (ppm)</div>
         <canvas id="cv-stack-1" class="plot" height="135"></canvas>
@@ -1111,6 +1195,10 @@ function renderDeepAnalyzer(main, st, idx) {
         <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===168?'sel':''}" onclick="S.winMode='trail_h';S.winA=168;fetchDeepAndRender()">Last 7d</button>
         <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===240?'sel':''}" onclick="S.winMode='trail_h';S.winA=240;fetchDeepAndRender()">Last 10d</button>
         <label style="margin-left:6px"><input type="checkbox" ${S.rezero?'checked':''} onchange="S.rezero=this.checked;fetchDeepAndRender()" /> Re-zero Δppm</label>
+        ${(() => {
+          const epLbl = getSlotEpochLabel(idx);
+          return epLbl ? `<span class="chip chip-warn" style="margin-left:6px">Custom Epoch / Origin: ${esc(epLbl)}</span> <button class="pill-btn btn-warn" onclick="resetSlotEpochOrigin(${idx})">Reset Epoch / Origin to Start</button>` : '';
+        })()}
       </div>
       <div class="toolbar">
         <strong>Match Same TEMP?:</strong>
@@ -1569,15 +1657,16 @@ function drawStackedPlots() {
   st.cal72_slots.forEach((sl, i) => {
     if (!S.vis[i] || !sl.samples.length) return;
     const c = slotColor(i);
-    const metaAll = sl.samples.map((p, si) => ({ ts: (p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: p.elapsed_hours / 24, slotIdx: i, sampleIdx: si, seriesName: sl.label }));
-    const p1 = sl.samples.map(p => { const d = p.elapsed_hours/24; if (d > maxD) maxD = d; return [d, p.cal72_ppm]; });
+    const epSamples = getEpochSamples(sl, i);
+    const metaAll = epSamples.map(item => ({ ts: (item.p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: item.elapsed_hours / 24, slotIdx: i, sampleIdx: item.origIdx, seriesName: sl.label }));
+    const p1 = epSamples.map(item => { const d = item.elapsed_hours/24; if (d > maxD) maxD = d; return [d, item.cal72_ppm]; });
     s1.push({ name: sl.label, pts: p1, meta: metaAll, color: c, width: 2, dots: p1.length <= 60, radius: 2.6 });
-    if (S.showTempComp && sl.analysis.temp_compensated_trace.length >= 2) {
+    if (S.showTempComp && getSlotEpochIdx(i) === 0 && sl.analysis.temp_compensated_trace.length >= 2) {
       s1.push({ pts: sl.analysis.temp_compensated_trace.map(t => [t[0]/24, t[1]]), color: c, width: 1.7, dash: [6,4] });
     }
-    s2.push({ name: sl.label + ' TEMP?', pts: sl.samples.map(p => [p.elapsed_hours/24, p.temp_c]), meta: metaAll, color: c, width: 1.8 });
+    s2.push({ name: sl.label + ' TEMP?', pts: epSamples.map(item => [item.elapsed_hours/24, item.p.temp_c]), meta: metaAll, color: c, width: 1.8 });
     const p3 = [], m3 = [];
-    sl.samples.forEach((p, si) => { if (p.rms_noise_ppm != null) { p3.push([p.elapsed_hours/24, p.rms_noise_ppm]); m3.push(metaAll[si]); } });
+    epSamples.forEach((item, k) => { if (item.p.rms_noise_ppm != null) { p3.push([item.elapsed_hours/24, item.p.rms_noise_ppm]); m3.push(metaAll[k]); } });
     if (p3.length) s3.push({ name: sl.label + ' Noise', pts: p3, meta: m3, color: c, width: 1.8, dots: true, radius: 2.5 });
   });
   if (S.showCone && maxD > 0) {
@@ -1596,8 +1685,10 @@ function drawDeepPlots(idx) {
   const c = slotColor(idx);
   const sl = (S.state && S.state.cal72_slots && S.state.cal72_slots[idx]) || null;
   const slName = sl ? sl.label : ('Slot ' + (idx + 1));
+  const epOffset = getSlotEpochIdx(idx);
   const deepMeta = d.points.map((p, k) => {
-    const si = p.original_index != null ? p.original_index : k;
+    const localIdx = p.original_index != null ? p.original_index : k;
+    const si = epOffset + localIdx;
     const rawSample = sl && sl.samples && sl.samples[si];
     const tsRaw = (p.timestamp_utc || (rawSample && rawSample.timestamp_utc) || '');
     return { ts: tsRaw.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: p.hours / 24, slotIdx: idx, sampleIdx: si, seriesName: slName };
@@ -2014,18 +2105,31 @@ function showSampleInWebTable(slotIdx, sampleIdx) {
   if (!card || !tbody) return;
   card.style.display = 'block';
   if (title) title.textContent = `${sl.label} — Sample Log (${sl.samples.length} rows, newest first)`;
+  const ep = getSlotEpochIdx(slotIdx);
+  const origSample = ep > 0 ? sl.samples[ep] : null;
+  const origT0Ms = origSample ? (Date.parse(origSample.timestamp_utc || '') || 0) : 0;
+  const origC0 = (origSample && origSample.cal72_value != null && Math.abs(origSample.cal72_value) > 1e-12) ? origSample.cal72_value : null;
   const n = sl.samples.length;
   tbody.innerHTML = sl.samples.slice().reverse().map((p, revIdx) => {
     const origIdx = n - 1 - revIdx;
     const hl = origIdx === sampleIdx ? ' class="row-highlight"' : '';
-    const ts = (p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
-    return `<tr${hl} data-sample-idx="${origIdx}">
+    const isEp = ep > 0 && origIdx === ep;
+    const isPre = ep > 0 && origIdx < ep;
+    const rowStyle = isEp ? ' style="color:var(--warn);font-weight:700"' : (isPre ? ' style="opacity:0.55"' : '');
+    const ts = (p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC') + (isEp ? ' [EPOCH]' : '');
+    const dispHours = origSample
+      ? ((origT0Ms && Date.parse(p.timestamp_utc || '')) ? ((Date.parse(p.timestamp_utc) - origT0Ms) / 3600000) : (p.elapsed_hours - origSample.elapsed_hours))
+      : p.elapsed_hours;
+    const dispPpm = origSample
+      ? ((origC0 != null && p.cal72_value != null) ? ((p.cal72_value - origC0) / origC0) * 1e6 : (p.cal72_ppm - origSample.cal72_ppm))
+      : p.cal72_ppm;
+    return `<tr${hl}${rowStyle} data-sample-idx="${origIdx}">
       <td class="mono">${origIdx + 1}</td>
       <td class="mono">${esc(ts)}</td>
-      <td class="mono">${(p.elapsed_hours / 24).toFixed(3)} d</td>
+      <td class="mono">${(dispHours / 24).toFixed(3)} d</td>
       <td class="mono">${p.temp_c.toFixed(2)} °C</td>
       <td class="mono">${p.cal72_value != null ? p.cal72_value.toFixed(8) : '—'}</td>
-      <td class="mono">${fmtSigned(p.cal72_ppm, 4)}</td>
+      <td class="mono">${fmtSigned(dispPpm, 4)}</td>
       <td class="mono">${p.rms_noise_ppm != null ? p.rms_noise_ppm.toFixed(4) : '—'}</td>
     </tr>`;
   }).join('');
@@ -2055,13 +2159,16 @@ function showSampleInWebTable(slotIdx, sampleIdx) {
     if (!best) { hideMenu(); return; }
     e.preventDefault();
     const tsText = best.ts || `Day ${best.day.toFixed(3)}`;
+    const hasCustomEp = getSlotEpochIdx(best.slotIdx) > 0;
     menu.innerHTML = `
       <div class="ctx-hdr"><span class="dot" style="background:${esc(best.color)}"></span>${esc(best.seriesName)}</div>
       <button id="ctx-copy-ts" class="mono">Time Stamp: ${esc(tsText)} (Day ${best.day.toFixed(3)})</button>
       <button id="ctx-show-tbl"><strong>Show in table</strong></button>
+      <button id="ctx-set-epoch" style="color:var(--good)"><strong>Set as Epoch / Origin</strong></button>
+      ${hasCustomEp ? `<button id="ctx-reset-epoch" style="color:var(--warn)"><strong>Reset Epoch / Origin to Start</strong></button>` : ''}
     `;
     menu.style.left = Math.min(e.clientX + 4, window.innerWidth - 260) + 'px';
-    menu.style.top = Math.min(e.clientY + 4, window.innerHeight - 120) + 'px';
+    menu.style.top = Math.min(e.clientY + 4, window.innerHeight - 170) + 'px';
     menu.style.display = 'block';
     document.getElementById('ctx-copy-ts').onclick = () => {
       if (navigator.clipboard) navigator.clipboard.writeText(tsText).catch(() => {});
@@ -2071,6 +2178,17 @@ function showSampleInWebTable(slotIdx, sampleIdx) {
       hideMenu();
       showSampleInWebTable(best.slotIdx, best.sampleIdx);
     };
+    document.getElementById('ctx-set-epoch').onclick = () => {
+      hideMenu();
+      setSlotEpochOrigin(best.slotIdx, best.sampleIdx);
+    };
+    const resetBtn = document.getElementById('ctx-reset-epoch');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        hideMenu();
+        resetSlotEpochOrigin(best.slotIdx);
+      };
+    }
   });
 })();
 

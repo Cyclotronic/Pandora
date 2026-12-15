@@ -366,7 +366,7 @@ impl Cal72AnalyzerPanel {
         app: &mut Cal5700App,
         ui: &mut egui::Ui,
         pal: &Palette,
-        _slot_idx: usize,
+        slot_idx: usize,
         deep: &DeepSlotAnalysis,
     ) {
         let max_days = (deep.total_session_span_hours / 24.0).max(0.1);
@@ -509,6 +509,34 @@ impl Cal72AnalyzerPanel {
                 if ui.selectable_label(is_full, "Full Session").clicked() {
                     app.cal72_analyzer_spec.mode = AnalysisWindowMode::FullSession;
                     app.reset_plot_zoom();
+                }
+
+                if let Some(ep_lbl) = app
+                    .cal72_slots
+                    .get(slot_idx)
+                    .and_then(|s| s.epoch_indicator_label())
+                {
+                    ui.separator();
+                    draw_pill(
+                        ui,
+                        &format!("Custom Epoch / Origin: {ep_lbl}"),
+                        pal.weak,
+                        pal.card_alt_bg,
+                    );
+                    if ui
+                        .button(
+                            RichText::new("Reset Epoch / Origin to Start")
+                                .size(11.8)
+                                .strong()
+                                .color(pal.weak),
+                        )
+                        .on_hover_text(
+                            "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the original first recorded sample (raw CSV untouched)",
+                        )
+                        .clicked()
+                    {
+                        app.reset_cal72_epoch_origin(Some(slot_idx));
+                    }
                 }
 
                 for (lbl, skip_h) in [
@@ -771,6 +799,18 @@ impl Cal72AnalyzerPanel {
                 if ui.small_button("Reset Zoom").clicked() {
                     y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
+                }
+                if app
+                    .cal72_slots
+                    .get(slot_idx)
+                    .is_some_and(|s| s.has_custom_epoch())
+                    && ui
+                        .small_button(
+                            RichText::new("Reset Epoch / Origin to Start").color(pal.weak),
+                        )
+                        .clicked()
+                {
+                    app.reset_cal72_epoch_origin(Some(slot_idx));
                 }
                 ui.label(
                     RichText::new(
@@ -2150,7 +2190,7 @@ impl Cal72AnalyzerPanel {
                                 ui.add_space(12.0);
                                 ui.label(
                                     RichText::new(
-                                        "No LAN THP environmental readings recorded in this window. Enable the LAN THP Sensor in '2. Meters & Schedule' to correlate lab °C / %RH / hPa with DMM stability.",
+                                        "No LAN THP environmental readings recorded in this window. Enable the LAN THP Sensor in 'Meters & Schedule' to correlate lab °C / %RH / hPa with DMM stability.",
                                     )
                                     .size(12.0)
                                     .color(pal.text_muted),
@@ -3679,7 +3719,8 @@ impl Cal72AnalyzerPanel {
             let mut cnt = 0usize;
             let mut base = None;
             let mut latest = None;
-            for s in &slot.samples {
+            let epoch_start = slot.effective_epoch_idx();
+            for s in &slot.samples[epoch_start..] {
                 if let Some(v) = s.constant_value(&canon_key) {
                     cnt += 1;
                     if base.is_none() {
@@ -3828,5 +3869,6 @@ impl Cal72AnalyzerPanel {
 
 pub fn compute_deep_for_slot(app: &Cal5700App, slot_idx: usize) -> DeepSlotAnalysis {
     let slot = &app.cal72_slots[slot_idx];
-    analyze_slot_deep(&slot.slot_id, &slot.samples, &app.cal72_analyzer_spec)
+    let eff = slot.epoch_samples();
+    analyze_slot_deep(&slot.slot_id, &eff, &app.cal72_analyzer_spec)
 }

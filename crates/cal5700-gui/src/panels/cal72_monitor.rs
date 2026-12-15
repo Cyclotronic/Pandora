@@ -59,20 +59,35 @@ pub(crate) fn resolve_cal72_context_target(
     };
 
     let slot = &slots[slot_idx];
+    let origin_idx = slot.effective_epoch_idx();
+    let origin_t0 = slot.samples.get(origin_idx).map(|s| s.timestamp_utc);
     let target_hours = if x_is_days { snap.x * 24.0 } else { snap.x };
-    let (sample_idx, sample) = slot.samples.iter().enumerate().min_by(|(_, a), (_, b)| {
-        let da = if x_is_temp {
-            (a.temp_c - snap.x).abs()
-        } else {
-            (a.elapsed_hours - target_hours).abs()
-        };
-        let db = if x_is_temp {
-            (b.temp_c - snap.x).abs()
-        } else {
-            (b.elapsed_hours - target_hours).abs()
-        };
-        da.total_cmp(&db)
-    })?;
+    let rel_hours = |s: &cal5700_core::Cal72Sample| -> f64 {
+        if let Some(t0) = origin_t0 {
+            if origin_idx > 0 {
+                return ((s.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0).max(0.0);
+            }
+        }
+        s.elapsed_hours
+    };
+    let (local_idx, sample) =
+        slot.samples[origin_idx..]
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = if x_is_temp {
+                    (a.temp_c - snap.x).abs()
+                } else {
+                    (rel_hours(a) - target_hours).abs()
+                };
+                let db = if x_is_temp {
+                    (b.temp_c - snap.x).abs()
+                } else {
+                    (rel_hours(b) - target_hours).abs()
+                };
+                da.total_cmp(&db)
+            })?;
+    let sample_idx = origin_idx + local_idx;
 
     Some(GraphPointContextTarget {
         series_name: snap.series_name.clone(),
@@ -81,13 +96,14 @@ pub(crate) fn resolve_cal72_context_target(
             .timestamp_utc
             .format("%Y-%m-%d %H:%M:%S UTC")
             .to_string(),
-        elapsed_label: format!("Day {:.3}", sample.elapsed_hours / 24.0),
+        elapsed_label: format!("Day {:.3}", rel_hours(sample) / 24.0),
         slot_idx,
         sample_idx,
+        has_custom_epoch: slot.has_custom_epoch(),
     })
 }
 
-/// Applies the user's chosen right-click graph point context menu action (#591).
+/// Applies the user's chosen right-click graph point context menu action.
 pub(crate) fn apply_graph_point_action(
     app: &mut Cal5700App,
     action: Option<GraphPointContextAction>,
@@ -104,6 +120,15 @@ pub(crate) fn apply_graph_point_action(
             sample_idx,
         }) => {
             app.jump_to_cal72_table_sample(slot_idx, sample_idx);
+        }
+        Some(GraphPointContextAction::SetEpochOrigin {
+            slot_idx,
+            sample_idx,
+        }) => {
+            app.set_cal72_epoch_origin(slot_idx, sample_idx);
+        }
+        Some(GraphPointContextAction::ResetEpochOrigin { slot_idx }) => {
+            app.reset_cal72_epoch_origin(Some(slot_idx));
         }
         None => {}
     }
@@ -327,7 +352,7 @@ impl Cal72MonitorPanel {
             app.cal72_log_dir_text.trim(),
         ));
 
-        ui.heading("6. Session & Data Import");
+        ui.heading("Session & Data Import");
         ui.label(
             RichText::new(
                 "Reload saved 3458A stability CSV histories, archive and start a fresh Day-0 session, or import external DMM logs for analysis.",
@@ -867,6 +892,7 @@ impl Cal72MonitorPanel {
                         blank_display: false,
                         display_state: None,
                         display_pending: false,
+                        epoch_origin_idx: None,
                     });
                 }
                 if ui.small_button("Scan VISA").clicked() {
@@ -1696,6 +1722,38 @@ impl Cal72MonitorPanel {
                     y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
+
+                let active_epochs: Vec<String> = app
+                    .cal72_slots
+                    .iter()
+                    .filter_map(|s| {
+                        s.epoch_indicator_label()
+                            .map(|lbl| format!("{}: {lbl}", s.label))
+                    })
+                    .collect();
+                if !active_epochs.is_empty() {
+                    draw_pill(
+                        ui,
+                        &format!("Custom Epoch / Origin — {}", active_epochs.join(" | ")),
+                        pal.weak,
+                        pal.card_alt_bg,
+                    );
+                    if ui
+                        .button(
+                            RichText::new("Reset Epoch / Origin to Start")
+                                .size(11.8)
+                                .strong()
+                                .color(pal.weak),
+                        )
+                        .on_hover_text(
+                            "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the first recorded sample for all units (raw CSV untouched)",
+                        )
+                        .clicked()
+                    {
+                        app.reset_cal72_epoch_origin(None);
+                    }
+                }
+
                 ui.label(
                     RichText::new(
                         "Wheel: Y Zoom • Shift+Wheel: X Zoom • Drag: Pan (t >= 0) • Right-Drag: Box",
@@ -1732,7 +1790,11 @@ impl Cal72MonitorPanel {
                 .cal72_slots
                 .iter()
                 .filter(|s| s.visible_on_plot)
-                .flat_map(|s| s.samples.iter().map(|p| (p.elapsed_hours * x_scale).max(0.0)))
+                .flat_map(|s| {
+                    s.epoch_samples()
+                        .into_iter()
+                        .map(|p| (p.elapsed_hours * x_scale).max(0.0))
+                })
                 .fold(0.0_f64, f64::max)
                 .max(0.1);
             let max_x_padded = max_x * 1.02;
@@ -1759,11 +1821,12 @@ impl Cal72MonitorPanel {
                 if !slot.visible_on_plot || slot.samples.is_empty() {
                     continue;
                 }
+                let eff_samples = slot.epoch_samples();
                 let col = Self::slot_color(i, pal.is_dark);
                 let rate_s = if let Some(r) = slot.analysis.temp_decoupled_ppm_per_day {
                     format!(" ({r:+.3} ppm/d)")
-                } else if slot.samples.len() == 1 {
-                    let s0 = &slot.samples[0];
+                } else if eff_samples.len() == 1 {
+                    let s0 = &eff_samples[0];
                     if let Some(cv) = s0.constant_value(&app.cal72_monitor_constant_key) {
                         format!(
                             " (Day-0 baseline: {}, {:.1} °C, n=1)",
@@ -1774,19 +1837,18 @@ impl Cal72MonitorPanel {
                         format!(" (Day-0 baseline: {:.1} °C, n=1)", s0.temp_c)
                     }
                 } else {
-                    format!(" (n={})", slot.samples.len())
+                    format!(" (n={})", eff_samples.len())
                 };
                 ext_legend_owned.push((
                     LegendGlyph::SolidLine(col),
                     format!("{}{}", slot.label, rate_s),
                 ));
-                if let Some(c0) = slot
-                    .samples
+                if let Some(c0) = eff_samples
                     .iter()
                     .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
                     .filter(|v| v.abs() > 1e-15)
                 {
-                    for s in &slot.samples {
+                    for s in &eff_samples {
                         min_temp_obs = min_temp_obs.min(s.temp_c);
                         max_temp_obs = max_temp_obs.max(s.temp_c);
                         if let Some(cv) = s.constant_value(&app.cal72_monitor_constant_key) {
@@ -1968,8 +2030,8 @@ impl Cal72MonitorPanel {
                 if !slot.visible_on_plot || slot.samples.is_empty() {
                     continue;
                 }
-                let Some(c0) = slot
-                    .samples
+                let eff_samples = slot.epoch_samples();
+                let Some(c0) = eff_samples
                     .iter()
                     .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
                     .filter(|v| v.abs() > 1e-15)
@@ -1977,8 +2039,7 @@ impl Cal72MonitorPanel {
                     continue;
                 };
                 let col = Self::slot_color(i, pal.is_dark);
-                let raw_pts: Vec<[f64; 2]> = slot
-                    .samples
+                let raw_pts: Vec<[f64; 2]> = eff_samples
                     .iter()
                     .filter_map(|s| {
                         let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
@@ -2219,8 +2280,8 @@ impl Cal72MonitorPanel {
                     continue;
                 }
                 let col = Self::slot_color(i, pal.is_dark);
-                let t_pts: Vec<[f64; 2]> = slot
-                    .samples
+                let eff_samples = slot.epoch_samples();
+                let t_pts: Vec<[f64; 2]> = eff_samples
                     .iter()
                     .map(|s| [(s.elapsed_hours * x_scale).max(0.0), s.temp_c])
                     .collect();
@@ -2380,8 +2441,8 @@ impl Cal72MonitorPanel {
                         continue;
                     }
                     let col = Self::slot_color(i, pal.is_dark);
-                    let pts: Vec<[f64; 2]> = slot
-                        .samples
+                    let eff_samples = slot.epoch_samples();
+                    let pts: Vec<[f64; 2]> = eff_samples
                         .iter()
                         .filter_map(|s| {
                             let y = match thp_submode {
@@ -2517,8 +2578,8 @@ impl Cal72MonitorPanel {
                         continue;
                     }
                     let col = Self::slot_color(i, pal.is_dark);
-                    let pts: Vec<[f64; 2]> = slot
-                        .samples
+                    let eff_samples = slot.epoch_samples();
+                    let pts: Vec<[f64; 2]> = eff_samples
                         .iter()
                         .filter_map(|s| {
                             let y = match app.cal72_noise_submode {
@@ -2646,8 +2707,8 @@ impl Cal72MonitorPanel {
                     }
                     let col = Self::slot_color(i, pal.is_dark);
                     let alpha = slot.analysis.temp_decoupled_ppm_per_day.unwrap_or(0.0);
-                    let scatter: Vec<[f64; 2]> = slot
-                        .samples
+                    let eff_samples = slot.epoch_samples();
+                    let scatter: Vec<[f64; 2]> = eff_samples
                         .iter()
                         .map(|s| {
                             let detrended = s.cal72_ppm - alpha * (s.elapsed_hours / 24.0);
@@ -2766,18 +2827,26 @@ impl Cal72MonitorPanel {
             } else if !slot.visible_on_plot && slot.samples.is_empty() {
                 continue;
             }
-            let c0 = slot
-                .samples
+            let origin_idx = slot.effective_epoch_idx();
+            let origin_t0 = slot.samples.get(origin_idx).map(|p| p.timestamp_utc);
+            let c0 = slot.samples[origin_idx..]
                 .iter()
                 .find_map(|p| p.constant_value(&const_key))
                 .filter(|v| v.abs() > 1e-15);
             for (samp_idx, samp) in slot.samples.iter().enumerate() {
+                let rel_h = if origin_idx > 0 {
+                    origin_t0.map_or(samp.elapsed_hours, |t0| {
+                        (samp.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0
+                    })
+                } else {
+                    samp.elapsed_hours
+                };
                 collected.push(RecentReadingRow {
                     slot_idx,
                     seq_no: samp_idx + 1,
                     meter_name: slot.label.clone(),
                     timestamp_utc: samp.timestamp_utc,
-                    elapsed_hours: samp.elapsed_hours,
+                    elapsed_hours: rel_h,
                     event_kind: samp.event_kind.clone(),
                     const_val: samp.constant_value(&const_key),
                     baseline_c0: c0,
@@ -3195,14 +3264,13 @@ impl Cal72MonitorPanel {
                         });
                     });
 
-                    let c0 = slot
-                        .samples
+                    let eff_samples = slot.epoch_samples();
+                    let c0 = eff_samples
                         .iter()
                         .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
                         .filter(|v| v.abs() > 1e-15)
                         .unwrap_or(1.0);
-                    let raw_pts: Vec<[f64; 2]> = slot
-                        .samples
+                    let raw_pts: Vec<[f64; 2]> = eff_samples
                         .iter()
                         .filter_map(|s| {
                             let cv = s.constant_value(&app.cal72_monitor_constant_key)?;
@@ -3985,6 +4053,45 @@ impl Cal72MonitorPanel {
 
         let n = slot.samples.len();
         let selected_slot_idx = app.cal72_selected_slot_idx;
+        let origin_idx = slot.effective_epoch_idx();
+        let has_custom_epoch = origin_idx > 0;
+        let epoch_t0 = has_custom_epoch
+            .then(|| slot.samples.get(origin_idx).map(|s| s.timestamp_utc))
+            .flatten();
+        let epoch_c0 = has_custom_epoch
+            .then(|| {
+                slot.samples
+                    .get(origin_idx)
+                    .map(|s| s.cal72)
+                    .filter(|v| v.abs() > 1e-12)
+            })
+            .flatten();
+        let mut reset_table_epoch = false;
+        if let Some(ep_lbl) = slot.epoch_indicator_label() {
+            ui.horizontal_wrapped(|ui| {
+                draw_pill(
+                    ui,
+                    &format!("Custom Epoch / Origin: {ep_lbl}"),
+                    pal.weak,
+                    pal.card_alt_bg,
+                );
+                if ui
+                    .button(
+                        RichText::new("Reset Epoch / Origin to Start")
+                            .size(11.8)
+                            .strong()
+                            .color(pal.weak),
+                    )
+                    .on_hover_text(
+                        "Restore Hours and Δ (ppm) to the original first recorded sample (raw CSV untouched)",
+                    )
+                    .clicked()
+                {
+                    reset_table_epoch = true;
+                }
+            });
+            ui.add_space(4.0);
+        }
         let highlight_sample_idx = app
             .cal72_highlight_row
             .and_then(|(sl, si)| (sl == selected_slot_idx && si < n).then_some(si));
@@ -4048,17 +4155,49 @@ impl Cal72MonitorPanel {
                     row.set_selected(true);
                 }
                 let s = &slot.samples[sample_idx];
+                let is_epoch_row = has_custom_epoch && sample_idx == origin_idx;
+                let is_pre_epoch = has_custom_epoch && sample_idx < origin_idx;
+                let disp_hours = if let Some(t0) = epoch_t0 {
+                    (s.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0
+                } else {
+                    s.elapsed_hours
+                };
+                let disp_ppm = if let Some(c0) = epoch_c0 {
+                    ((s.cal72 - c0) / c0) * 1e6
+                } else {
+                    s.cal72_ppm
+                };
+                let row_col = if is_epoch_row {
+                    pal.weak
+                } else if is_pre_epoch {
+                    pal.text_muted
+                } else {
+                    pal.text_primary
+                };
                 row.col(|ui| {
-                    ui.monospace(s.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string());
+                    let ts_txt = if is_epoch_row {
+                        format!("{} [EPOCH]", s.timestamp_utc.format("%Y-%m-%d %H:%M:%S"))
+                    } else {
+                        s.timestamp_utc.format("%Y-%m-%d %H:%M:%S").to_string()
+                    };
+                    ui.label(RichText::new(ts_txt).monospace().color(row_col));
                 });
                 row.col(|ui| {
-                    ui.monospace(format!("{:.2}", s.elapsed_hours));
+                    ui.label(
+                        RichText::new(format!("{disp_hours:.2}"))
+                            .monospace()
+                            .color(row_col),
+                    );
                 });
                 row.col(|ui| {
-                    ui.monospace(&s.event_kind);
+                    ui.label(RichText::new(&s.event_kind).monospace().color(row_col));
                 });
                 row.col(|ui| {
-                    ui.monospace(format!("{:.2} °C", s.temp_c));
+                    ui.label(
+                        RichText::new(format!("{:.2} °C", s.temp_c))
+                            .monospace()
+                            .color(row_col),
+                    );
                 });
                 row.col(|ui| {
                     let thp_txt = match (s.env_temp_c, s.env_rh_pct, s.env_pressure_hpa) {
@@ -4069,13 +4208,21 @@ impl Cal72MonitorPanel {
                         (Some(t), None, _) => format!("{t:.2}°C"),
                         _ => "—".to_string(),
                     };
-                    ui.monospace(thp_txt);
+                    ui.label(RichText::new(thp_txt).monospace().color(row_col));
                 });
                 row.col(|ui| {
-                    ui.monospace(format!("{:.8}", s.cal72));
+                    ui.label(
+                        RichText::new(format!("{:.8}", s.cal72))
+                            .monospace()
+                            .color(row_col),
+                    );
                 });
                 row.col(|ui| {
-                    ui.monospace(format!("{:+.3}", s.cal72_ppm));
+                    ui.label(
+                        RichText::new(format!("{disp_ppm:+.3}"))
+                            .monospace()
+                            .color(row_col),
+                    );
                 });
                 row.col(|ui| {
                     ui.monospace(
@@ -4123,6 +4270,9 @@ impl Cal72MonitorPanel {
         });
         if scroll_to_tbl_row.is_some() {
             app.cal72_scroll_to_highlight = false;
+        }
+        if reset_table_epoch {
+            app.reset_cal72_epoch_origin(Some(selected_slot_idx));
         }
     }
 

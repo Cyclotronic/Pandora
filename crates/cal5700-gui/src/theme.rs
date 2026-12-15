@@ -1310,13 +1310,16 @@ pub struct GraphPointContextTarget {
     pub elapsed_label: String,
     pub slot_idx: usize,
     pub sample_idx: usize,
+    pub has_custom_epoch: bool,
 }
 
-/// Action chosen from the graph-point right-click context menu (#591).
+/// Action chosen from the graph-point right-click context menu.
 #[derive(Debug, Clone)]
 pub enum GraphPointContextAction {
     CopyTimestamp(String),
     ShowInTable { slot_idx: usize, sample_idx: usize },
+    SetEpochOrigin { slot_idx: usize, sample_idx: usize },
+    ResetEpochOrigin { slot_idx: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -1442,6 +1445,46 @@ pub fn handle_graph_point_context_menu(
                             sample_idx: menu.target.sample_idx,
                         });
                         close_menu = true;
+                    }
+
+                    if ui
+                        .button(
+                            egui::RichText::new("Set as Epoch / Origin")
+                                .size(12.2)
+                                .strong()
+                                .color(pal.good),
+                        )
+                        .on_hover_text(
+                            "Non-destructively set this sample as t = 0 (Day 0.000, Δ = 0.000 ppm) and recalculate all drift regressions, statistics, and graphs from this point forward",
+                        )
+                        .clicked()
+                    {
+                        action = Some(GraphPointContextAction::SetEpochOrigin {
+                            slot_idx: menu.target.slot_idx,
+                            sample_idx: menu.target.sample_idx,
+                        });
+                        close_menu = true;
+                    }
+
+                    if menu.target.has_custom_epoch {
+                        ui.separator();
+                        if ui
+                            .button(
+                                egui::RichText::new("Reset Epoch / Origin to Start")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(pal.weak),
+                            )
+                            .on_hover_text(
+                                "Restore elapsed time and baseline Δ = 0.000 ppm to the original first recorded sample",
+                            )
+                            .clicked()
+                        {
+                            action = Some(GraphPointContextAction::ResetEpochOrigin {
+                                slot_idx: menu.target.slot_idx,
+                            });
+                            close_menu = true;
+                        }
                     }
                 });
         });
