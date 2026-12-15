@@ -4,6 +4,23 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.17] - 2026-12-14
+
+### Fixed
+- **Datron 4708 / 4808 Combined `FxRx=` Function & Range Switching (`cal5700-instruments`)**:
+  - Updated `Datron4708Driver` to emit atomic combined `FxRx=` R2D2 strings (e.g. `F2R1=` for `100 µA` DCI, `F3R1=` for `100 µA` ACI, `F0R6=` for `10 V` DCV, `F4R2=` for `10 Ω` Resistance) whenever switching function or range in `O0=` standby, preventing Option 40 DCI/ACI function-switch rejections when transitioning from higher-numbered voltage/resistance ranges (`R6..R9`), while preserving single-range linearity sweeps without redundant `FxRx=` writes.
+- **Datron `RS1` & `RS3` Wiring Diagrams and Operator Prompts (`Pandora-Datron`)**:
+  - Fixed `RS1` 4-Wire Kelvin DCV/ACV wiring diagram and help text so Datron `I+` and `I-` route to `INPUT HI` and `INPUT LO` on the 3458A for 4-wire Kelvin voltage sensing (while keeping `RS1-4W` resistance routing `I+`/`I-` to `HI SENSE`/`LO SENSE`).
+  - Fixed `RS3` Direct Current and `RS3` External Shunt (`A40B` / `4600`) wiring diagrams and help text so return current routes from Datron `I-` (not `Lo`) to `3458A INPUT LO` and `Shunt I-`.
+- **Fluke 5790A / 5790B Bench Connection & Independent Alternate ACV / ACI Suites (`Pandora-Datron`, `Pandora-57xx`)**:
+  - Restored the `Fluke 5790A / 5790B AC Measurement Standard` configuration card in `1. Bench Connection -> Optional Configurations` for `Pandora-Datron` alongside `Datron Model & Installed Options`.
+  - Prevented `Connect & Verify` from attempting to open a VISA/GPIB session to a Fluke 5790A/5790B when 5790A is not enabled or selected.
+  - Restored independent separation between standard HP 3458A `ACV`/`ACI` suites and `Alternate ACV via Fluke 5790A` / `Alternate ACI via Fluke 5790A` so operators can run standard 3458A ACV/ACI alone, Alternate 5790A ACV/ACI alone, or both in the same campaign.
+  - Hidden Fluke 5790A/5790B configuration rows (`5790A Input`, `5790A Guard`, `5790A Resolution`, `5790A Digital Filter`, and `Fluke 5790A pre-run commands`) inside `Reference Measurement & Timing` whenever 5790A is inactive.
+- **Top Header Narrow-Screen Wrapping & Deduplicated Controls (`Pandora-Datron`, `Pandora-57xx`)**:
+  - Switched the wrapped right-hand top-bar control cluster to `horizontal_wrapped` on narrow/tiny viewports so top-bar buttons wrap cleanly across rows without overlapping.
+  - Kept a single left-panel hide/show control on calibrator suites (`◀ Hide` in the left rail / `☰ Show Panels ▶` in the top bar) and removed duplicate `Config` / `Session` actions from `Options` and `Tools` on calibrator suites.
+
 ## [0.6.16] - 2026-12-14
 
 ### Added

@@ -914,9 +914,8 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     /// local guard `G0=`, output OFF `O0=`) using single unchained IEEE-488 R2D2 writes.
     pub fn restore_safe_idle_state(&mut self) -> Result<DatronStatusWord, DatronError> {
         let _ = self.write_single_r2d2("O0=");
-        let _ = self.write_single_r2d2("F0=");
-        let _ = self.write_single_r2d2("R5=");
         let _ = self.write_single_r2d2("S0=");
+        let _ = self.write_single_r2d2("F0R5=");
         let _ = self.write_single_r2d2("G0=");
         let _ = self.write_single_r2d2("M+0.0=");
         self.standby()
@@ -943,23 +942,60 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     ) -> Result<bool, DatronError> {
         let allow_s1 = Self::datron_s1_allowed(target_func, target_range);
         let eff_sense = remote_sense && allow_s1;
-        if !eff_sense {
-            // Always clear `S0=` BEFORE `R{target_range}=` while in `O0=` (4808 Maintenance Handbook p. 1-6).
-            self.write_single_r2d2("S0=")?;
-            self.write_single_r2d2(&format!("R{target_range}="))?;
-        } else if Self::datron_s1_allowed(cur_func, cur_range) {
-            self.write_single_r2d2("S1=")?;
-            self.write_single_r2d2(&format!("R{target_range}="))?;
+        let fxrx = format!("F{}R{}=", target_func.code(), target_range);
+        if cur_func != target_func {
+            // Combine `FxRx=` in one command string so the 4808/4708 transitions function and range
+            // atomically (sending bare `F2=` while on `R6..R8` DCV is rejected by 4808 firmware).
+            if !eff_sense {
+                self.write_single_r2d2("S0=")?;
+                self.write_single_r2d2(&fxrx)?;
+            } else {
+                self.write_single_r2d2(&fxrx)?;
+                self.write_single_r2d2("S1=")?;
+            }
+            if !self.is_simulated() {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let post_f = self.query_status_v2()?;
+            if post_f.function != target_func {
+                let _ = self.write_single_r2d2("O0=");
+                let opt_hint = match target_func {
+                    DatronFunction::DcCurrent | DatronFunction::AcCurrent => {
+                        " (Error 3: verify Option 40 Current Converter on 4808 / Option 30 on 4708 is installed)"
+                    }
+                    DatronFunction::AcVolts => " (Error 3: verify Option 20 AC Voltage is installed)",
+                    DatronFunction::Resistance => {
+                        " (Error 3: verify Option 50 Resistance on 4808 / Option 30 on 4708 is installed)"
+                    }
+                    DatronFunction::DcVolts => " (verify Option 10 DC Voltage is installed)",
+                };
+                return Err(DatronError::Protocol(format!(
+                    "Datron stayed in {:?} after {fxrx}{opt_hint}",
+                    post_f.function
+                )));
+            }
+        } else if cur_range != target_range {
+            if !eff_sense {
+                // Always clear `S0=` BEFORE `FxRx=` while in `O0=` (4808 Maintenance Handbook p. 1-6).
+                self.write_single_r2d2("S0=")?;
+                self.write_single_r2d2(&fxrx)?;
+            } else if Self::datron_s1_allowed(cur_func, cur_range) {
+                self.write_single_r2d2("S1=")?;
+                self.write_single_r2d2(&fxrx)?;
+            } else {
+                // Current range does not accept `S1=` (e.g. stepping up from `<= 100 mV` or down from `HV ACV`);
+                // select `FxRx=` first and then `S1=` immediately before `M...=` while still in `O0=`.
+                self.write_single_r2d2(&fxrx)?;
+                self.write_single_r2d2("S1=")?;
+            }
         } else {
-            // Current range does not accept `S1=` (e.g. stepping up from `<= 100 mV` or down from `HV ACV`);
-            // select `R{target_range}=` first and then `S1=` immediately before `M...=` while still in `O0=`.
-            self.write_single_r2d2(&format!("R{target_range}="))?;
-            self.write_single_r2d2("S1=")?;
+            // Same function and same range: only assert sense (`S0=` / `S1=`) without disturbing the range register.
+            self.write_single_r2d2(if eff_sense { "S1=" } else { "S0=" })?;
         }
         Ok(eff_sense)
     }
 
-    /// Safely in `O0` standby, selects `F4=`, `R2=` and queries `V0=` to detect whether
+    /// Safely in `O0` standby, selects `F4R2=` and queries `V0=` to detect whether
     /// `10 Ω..100 MΩ` map to `R2..R9` (`R2` ≈ `10 Ω`) or `R1..R8` (`R2` ≈ `100 Ω`).
     /// Never probes `R1` when `R2` already resolves the decade (avoiding timeouts on `R2..R9` 4808 units!).
     pub fn detect_resistance_range_base(
@@ -967,8 +1003,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     ) -> Result<DatronResistanceRangeBase, DatronError> {
         self.standby()?;
 
-        self.write_single_r2d2("F4=")?;
-        self.write_single_r2d2("R2=")?;
+        self.write_single_r2d2("F4R2=")?;
         let stb_r2 = self.serial_poll()?;
         let base = if !stb_r2.syntax_or_option_error && !stb_r2.error_mode {
             match self.session.query("V0=", self.timeout) {
@@ -991,11 +1026,10 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             DatronResistanceRangeBase::R2ToR9
         };
 
-        // Restore clean `O0` DCV `10 V` standby state using individual commands.
+        // Restore clean `O0` DCV `10 V` standby state using combined `F0R6=`.
         self.write_single_r2d2("O0=")?;
-        self.write_single_r2d2("F0=")?;
-        self.write_single_r2d2("R6=")?;
-        let _ = self.verify_stb_clean("restore O0=/F0=/R6= after F4 probe")?;
+        self.write_single_r2d2("F0R6=")?;
+        let _ = self.verify_stb_clean("restore O0=/F0R6= after F4 probe")?;
         self.resistance_base = Some(base);
         Ok(base)
     }
@@ -1057,41 +1091,12 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             self.write_single_r2d2("G0=")?;
         }
 
-        // 3. Only send `F{code}=` when changing function (avoids resetting the main register
-        //    on every step of a DCV Linearity sweep, and verifies the target option is installed).
-        let (active_func, active_range) = if pre_status.function != req.function {
-            self.write_single_r2d2(&format!("F{}=", req.function.code()))?;
-            if !self.is_simulated() {
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            let post_f = self.query_status_v2()?;
-            if post_f.function != req.function {
-                let _ = self.write_single_r2d2("O0=");
-                let opt_hint = match req.function {
-                    DatronFunction::DcCurrent | DatronFunction::AcCurrent => {
-                        " (Error 3: verify Option 40 Current Converter on 4808 / Option 30 on 4708 is installed)"
-                    }
-                    DatronFunction::AcVolts => " (Error 3: verify Option 20 AC Voltage is installed)",
-                    DatronFunction::Resistance => {
-                        " (Error 3: verify Option 50 Resistance on 4808 / Option 30 on 4708 is installed)"
-                    }
-                    DatronFunction::DcVolts => " (verify Option 10 DC Voltage is installed)",
-                };
-                return Err(DatronError::Protocol(format!(
-                    "Datron stayed in {:?} after F{}={opt_hint}",
-                    post_f.function,
-                    req.function.code()
-                )));
-            }
-            (post_f.function, post_f.range_code)
-        } else {
-            (pre_status.function, pre_status.range_code)
-        };
-
-        // 4. Local/Remote Sense (`S1=` / `S0=`) BEFORE `R{range_code}=` and `M...=` while in `O0=`
+        // 3. Combined `FxRx=` function+range selection + Local/Remote Sense (`S0=` / `S1=`) in `O0=`.
+        //    Skips redundant `FxRx=` on same-function same-range sweeps (e.g. DCV Linearity) so the
+        //    main register is not reset between steps.
         let _eff_sense = self.write_sense_and_range_in_o0(
-            active_func,
-            active_range,
+            pre_status.function,
+            pre_status.range_code,
             req.function,
             req.range_code,
             req.remote_sense,
@@ -1252,9 +1257,8 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         let mut entries = Vec::with_capacity(38);
         for &(func, ranges) in groups {
             self.write_single_r2d2("O0=")?;
-            self.write_single_r2d2(&format!("F{}=", func.code()))?;
             for &r in ranges {
-                let sel_cmd = format!("R{r}=");
+                let sel_cmd = format!("F{}R{r}=", func.code());
                 self.write_single_r2d2(&sel_cmd)?;
                 let stb = self.serial_poll()?;
                 if stb.syntax_or_option_error || stb.error_mode {
@@ -1262,7 +1266,6 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     self.session.clear()?;
                     let _ = self.init_framing_single_tokens();
                     self.write_single_r2d2("O0=")?;
-                    self.write_single_r2d2(&format!("F{}=", func.code()))?;
                     continue;
                 }
 
@@ -1288,11 +1291,10 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
         }
 
-        // Restore safe `O0` DCV `10 V` standby using individual commands.
+        // Restore safe `O0` DCV `10 V` standby using combined `F0R6=`.
         self.write_single_r2d2("O0=")?;
-        self.write_single_r2d2("F0=")?;
-        self.write_single_r2d2("R6=")?;
-        let _ = self.verify_stb_clean("restore O0=/F0=/R6= after cal store backup")?;
+        self.write_single_r2d2("F0R6=")?;
+        let _ = self.verify_stb_clean("restore O0=/F0R6= after cal store backup")?;
 
         let sha256_hex = DatronCalBackupManifest::compute_canonical_sha256(
             id.model,
@@ -1352,14 +1354,13 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             DatronAutocalStepRequest::MasterStandardTransfer { true_10v_reference } => {
                 self.ensure_w1_active()?;
                 let pre = self.standby()?;
-                if pre.function != DatronFunction::DcVolts {
-                    self.write_single_r2d2("F0=")?;
-                    if !self.is_simulated() {
-                        std::thread::sleep(Duration::from_millis(120));
-                    }
-                }
-                self.write_single_r2d2("R6=")?;
-                self.write_single_r2d2("S1=")?;
+                let _ = self.write_sense_and_range_in_o0(
+                    pre.function,
+                    pre.range_code,
+                    DatronFunction::DcVolts,
+                    6,
+                    true,
+                )?;
                 if let Some(ref_v) = *true_10v_reference {
                     let m_str = format_datron_m_for_range(DatronFunction::DcVolts, 6, ref_v);
                     self.write_single_r2d2(&format!("M{m_str}="))?;
@@ -1392,16 +1393,15 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             } => {
                 self.ensure_w1_active()?;
                 if *function == DatronFunction::DcVolts && *range_code == 6 {
-                    // 10 V `±0` polarity zero alignment: `F0=`, `R6=`, `M+0.0=`, `O1=`, `C3=`, `C0=`, `M-0.0=`, `C0=`, `O0=`
+                    // 10 V `±0` polarity zero alignment: `F0R6=`, `S..=`, `M+0.0=`, `O1=`, `C3=`, `C0=`, `M-0.0=`, `C0=`, `O0=`
                     let pre = self.standby()?;
-                    if pre.function != DatronFunction::DcVolts {
-                        self.write_single_r2d2("F0=")?;
-                        if !self.is_simulated() {
-                            std::thread::sleep(Duration::from_millis(120));
-                        }
-                    }
-                    self.write_single_r2d2("R6=")?;
-                    self.write_single_r2d2(if *remote_sense { "S1=" } else { "S0=" })?;
+                    let _ = self.write_sense_and_range_in_o0(
+                        pre.function,
+                        pre.range_code,
+                        DatronFunction::DcVolts,
+                        6,
+                        *remote_sense,
+                    )?;
                     self.write_single_r2d2("M+0.0=")?;
                     self.write_single_r2d2("O1=")?;
                     let _ = self.verify_stb_clean("O1= +0.0 polarity zero engage")?;
@@ -1425,21 +1425,11 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     })
                 } else {
                     // Routine Range Zero on other DCV (`100 uV..1000 V`), DCI (`R1..R6`), or 2W Resistance (`F4`, `S0=`, `A0=`):
-                    // `O0=`, `F..=`, `S..=`, `R..=`, `A0=` or `M+0.0=`, if `DcVolts && range_code <= 3` `C1=`, `O1=`, `C0=`, `O0=`
+                    // `O0=`, `FxRx=`, `S..=`, `A0=` or `M+0.0=`, if `DcVolts && range_code <= 3` `C1=`, `O1=`, `C0=`, `O0=`
                     let pre = self.standby()?;
-                    let (cur_f, cur_r) = if pre.function != *function {
-                        self.write_single_r2d2(&format!("F{}=", function.code()))?;
-                        if !self.is_simulated() {
-                            std::thread::sleep(Duration::from_millis(120));
-                        }
-                        let pf = self.query_status_v2()?;
-                        (pf.function, pf.range_code)
-                    } else {
-                        (pre.function, pre.range_code)
-                    };
                     let _ = self.write_sense_and_range_in_o0(
-                        cur_f,
-                        cur_r,
+                        pre.function,
+                        pre.range_code,
                         *function,
                         *range_code,
                         *remote_sense,
@@ -1759,7 +1749,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
         for (func, probe_r, opt_label) in probes {
             self.write_single_r2d2("O0=")?;
-            self.write_single_r2d2(&format!("F{}=", func.code()))?;
+            self.write_single_r2d2(&format!("F{}R{probe_r}=", func.code()))?;
             if !self.is_simulated() {
                 std::thread::sleep(Duration::from_millis(120));
             }
@@ -1781,7 +1771,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     findings.push((
                         err_c,
                         format!(
-                            "{opt_label} not installed (stayed in {:?} after F{}=)",
+                            "{opt_label} not installed (stayed in {:?} after F{}R{probe_r}=)",
                             v2_f.function,
                             func.code()
                         ),
@@ -1793,7 +1783,6 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 continue;
             }
 
-            self.write_single_r2d2(&format!("R{probe_r}="))?;
             let x0_res = self.session.query("X0=", self.timeout);
             let x1_res = self.session.query("X1=", self.timeout);
             let stb_x = self.serial_poll()?;
@@ -1816,10 +1805,9 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
         }
 
-        // Probe `F0 R8` (`1000 V` HV range) strictly in `O0=` standby
+        // Probe `F0R8=` (`1000 V` HV range) strictly in `O0=` standby
         self.write_single_r2d2("O0=")?;
-        self.write_single_r2d2("F0=")?;
-        self.write_single_r2d2("R8=")?;
+        self.write_single_r2d2("F0R8=")?;
         let stb_hv = self.serial_poll()?;
         let v2_hv = self.query_status_v2()?;
         let hv_label = if is_4708 {
@@ -1836,7 +1824,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 findings.push((
                     err_c,
                     format!(
-                        "{hv_label} not installed (stayed on R{} after F0=/R8= in O0)",
+                        "{hv_label} not installed (stayed on R{} after F0R8= in O0)",
                         v2_hv.range_code
                     ),
                 ));
@@ -1862,10 +1850,9 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
         }
 
-        // Restore safe `O0=`, `F0=`, `R6=` standby state
+        // Restore safe `O0=`, `F0R6=` standby state
         self.write_single_r2d2("O0=")?;
-        self.write_single_r2d2("F0=")?;
-        self.write_single_r2d2("R6=")?;
+        self.write_single_r2d2("F0R6=")?;
         let _ = self.standby()?;
 
         Ok((status_code, findings))
@@ -2600,10 +2587,13 @@ mod tests {
                 }
             }
             let s0_idx = tx.iter().position(|c| c == "S0=").expect("expected S0=");
-            let r7_idx = tx.iter().position(|c| c == "R7=").expect("expected R7=");
+            let r7_idx = tx
+                .iter()
+                .position(|c| c == "F1R7=")
+                .expect("expected F1R7=");
             assert!(
                 s0_idx < r7_idx && !tx.iter().any(|c| c == "S1="),
-                "S0= must precede R7= on HV ACV: {tx:?}"
+                "S0= must precede F1R7= on HV ACV: {tx:?}"
             );
 
             // 700 V ACV on F1 R8 also forces S0= and keeps R8
@@ -2612,20 +2602,38 @@ mod tests {
                 .expect("700 V ACV on F1 R8 must keep R8 with S0=");
             assert_eq!(ac700.status.range_code, 8);
             assert!(!ac700.status.remote_sense);
+
+            // Switching from F1 R8 (1000 V ACV) to F2 R1 (100 uA DCI) sends combined `F2R1=`
+            while rx.try_recv().is_ok() {}
+            let dci100u = drv
+                .program_and_verify_output(&DatronOutputRequest::dci(1, 100.0e-6, true))
+                .expect("100 uA DCI on F2 R1 must switch atomically via F2R1=");
+            assert_eq!(dci100u.status.function, DatronFunction::DcCurrent);
+            assert_eq!(dci100u.status.range_code, 1);
+            let mut dci_tx = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if ev.direction == BusDirection::Tx {
+                    dci_tx.push(ev.payload);
+                }
+            }
+            assert!(
+                dci_tx.iter().any(|c| c == "F2R1=") && !dci_tx.iter().any(|c| c == "F2="),
+                "expected combined F2R1= without bare F2=: {dci_tx:?}"
+            );
             let _ = drv.standby().unwrap();
         }
 
-        // Return to F0 DcVolts, remove Option 40 Current Converter, and verify F2 DCI returns clear Error 3 diagnostic
-        sess.write("O0=; F0=; R6=", Duration::from_secs(1)).unwrap();
+        // Return to F0 DcVolts, remove Option 40 Current Converter, and verify F2R2= DCI returns clear Error 3 diagnostic
+        sess.write("O0=; F0R6=", Duration::from_secs(1)).unwrap();
         bench.lock().datron.opt_current_installed = false;
         {
             let mut drv = Datron4708Driver::new(&mut sess);
             let err = drv
                 .program_and_verify_output(&DatronOutputRequest::dci(2, 1.0e-3, true))
-                .expect_err("expected missing Option 40 error on F2=");
+                .expect_err("expected missing Option 40 error on F2R2=");
             let msg = err.to_string();
             assert!(
-                msg.contains("Datron stayed in DcVolts after F2=") && msg.contains("Option 40"),
+                msg.contains("Datron stayed in DcVolts after F2R2=") && msg.contains("Option 40"),
                 "expected clear Option 40 diagnostic, got: {msg}"
             );
         }

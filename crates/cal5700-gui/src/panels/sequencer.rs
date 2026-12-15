@@ -1382,38 +1382,30 @@ impl SequencerPanel {
                         ui.add_space(8.0);
                         ui.separator();
                         ui.add_space(4.0);
-                        let c_acv = ui
+                        let _c_acv = ui
                             .checkbox(
                                 &mut app.config.use_5790a_for_acv,
                                 if is_datron {
-                                    "Use Fluke 5790A for ACV — 10 mV to 1000 V (10 Hz - 1 MHz)"
+                                    "Alternate ACV via Fluke 5790A — 10 mV to 1000 V (10 Hz - 1 MHz)"
                                 } else {
-                                    "Use Fluke 5790A for ACV — 2.2 mV to 1100 V (10 Hz - 1 MHz)"
+                                    "Alternate ACV via Fluke 5790A — 2.2 mV to 1100 V (10 Hz - 1 MHz)"
                                 },
                             )
                             .on_hover_text(
-                                "Automatically enables ACV and measures all ACV points on the Fluke 5790A instead of HP 3458A.",
+                                "Runs the Alternate ACV suite on the Fluke 5790A / 5790B independently of standard HP 3458A ACV (you can enable either or both).",
                             );
-                        if c_acv.changed() && app.config.use_5790a_for_acv {
-                            app.fn_acv = true;
-                            app.meter_5790a_enabled = true;
-                        }
-                        let c_aci = ui
+                        let _c_aci = ui
                             .checkbox(
                                 &mut app.config.use_5790a_for_aci,
                                 if is_datron {
-                                    "Use Fluke 5790A for ACI — 100 µA to 1 A (10 A Opt 60) via A40B"
+                                    "Alternate ACI via Fluke 5790A — 100 µA to 1 A (10 A Opt 60) via A40B"
                                 } else {
-                                    "Use Fluke 5790A for ACI — 220 µA to 2.2 A (11 A) via A40B"
+                                    "Alternate ACI via Fluke 5790A — 220 µA to 2.2 A (11 A) via A40B"
                                 },
                             )
                             .on_hover_text(
-                                "Automatically enables ACI and measures all ACI points across an A40B shunt on the Fluke 5790A.",
+                                "Runs the Alternate ACI suite across an A40B shunt on the Fluke 5790A / 5790B independently of standard HP 3458A ACI (you can enable either or both).",
                             );
-                        if c_aci.changed() && app.config.use_5790a_for_aci {
-                            app.fn_aci = true;
-                            app.meter_5790a_enabled = true;
-                        }
                         if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
                             ui.add_space(4.0);
                             ui.checkbox(
@@ -1825,88 +1817,94 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("5790A Input:");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.radio_value(
-                                        &mut app.config.meter_5790a_input,
-                                        Meter5790AInputChoice::Input1,
-                                        "INPUT 1 (Type-N)",
-                                    );
-                                    ui.radio_value(
-                                        &mut app.config.meter_5790a_input,
-                                        Meter5790AInputChoice::Input2,
-                                        "INPUT 2 (Binding Posts)",
-                                    );
-                                });
-                                ui.end_row();
-
-                                ui.label("5790A Guard:");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.radio_value(
-                                        &mut app.config.meter_5790a_ext_guard,
-                                        false,
-                                        "Internal (EXTGUARD OFF)",
-                                    );
-                                    ui.radio_value(
-                                        &mut app.config.meter_5790a_ext_guard,
-                                        true,
-                                        "External (EXTGUARD ON)",
-                                    );
-                                });
-                                ui.end_row();
-
-                                ui.label("5790A Resolution:");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.radio_value(
-                                        &mut app.config.meter_5790a_hires,
-                                        false,
-                                        "Standard (HIRES OFF)",
-                                    );
-                                    ui.radio_value(
-                                        &mut app.config.meter_5790a_hires,
-                                        true,
-                                        "High Res (HIRES ON)",
-                                    );
-                                });
-                                ui.end_row();
-
-                                ui.label("5790A Digital Filter:");
-                                ui.horizontal_wrapped(|ui| {
-                                    egui::ComboBox::from_id_salt("seq_5790a_dfilt_mode")
-                                        .selected_text(app.config.meter_5790a_dfilt_mode.label())
-                                        .width(142.0)
-                                        .show_ui(ui, |ui| {
-                                            for m in Meter5790ADfiltMode::ALL {
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_5790a_dfilt_mode,
-                                                    m,
-                                                    m.label(),
-                                                );
-                                            }
-                                        })
-                                        .response
-                                        .on_hover_text(
-                                            "Fluke 5790A digital filter speed (DFILT <OFF|FAST|MEDIUM|SLOW>, or Auto by frequency)",
+                                let show_5790a_params = app.meter_5790a_enabled
+                                    || app.config.use_5790a_for_acv
+                                    || app.config.use_5790a_for_aci
+                                    || !app.config.meter_3458a_enabled;
+                                if show_5790a_params {
+                                    ui.label("5790A Input:");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.radio_value(
+                                            &mut app.config.meter_5790a_input,
+                                            Meter5790AInputChoice::Input1,
+                                            "INPUT 1 (Type-N)",
                                         );
-                                    ui.label(RichText::new("Restart:").size(12.0));
-                                    egui::ComboBox::from_id_salt("seq_5790a_dfilt_restart")
-                                        .selected_text(app.config.meter_5790a_dfilt_restart.label())
-                                        .width(126.0)
-                                        .show_ui(ui, |ui| {
-                                            for r in Meter5790ADfiltRestart::ALL {
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_5790a_dfilt_restart,
-                                                    r,
-                                                    r.label(),
-                                                );
-                                            }
-                                        })
-                                        .response
-                                        .on_hover_text(
-                                            "Fluke 5790A digital filter restart window (DFILT <mode>,<FINE|MEDIUM|COARSE>)",
+                                        ui.radio_value(
+                                            &mut app.config.meter_5790a_input,
+                                            Meter5790AInputChoice::Input2,
+                                            "INPUT 2 (Binding Posts)",
                                         );
-                                });
-                                ui.end_row();
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("5790A Guard:");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.radio_value(
+                                            &mut app.config.meter_5790a_ext_guard,
+                                            false,
+                                            "Internal (EXTGUARD OFF)",
+                                        );
+                                        ui.radio_value(
+                                            &mut app.config.meter_5790a_ext_guard,
+                                            true,
+                                            "External (EXTGUARD ON)",
+                                        );
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("5790A Resolution:");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.radio_value(
+                                            &mut app.config.meter_5790a_hires,
+                                            false,
+                                            "Standard (HIRES OFF)",
+                                        );
+                                        ui.radio_value(
+                                            &mut app.config.meter_5790a_hires,
+                                            true,
+                                            "High Res (HIRES ON)",
+                                        );
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("5790A Digital Filter:");
+                                    ui.horizontal_wrapped(|ui| {
+                                        egui::ComboBox::from_id_salt("seq_5790a_dfilt_mode")
+                                            .selected_text(app.config.meter_5790a_dfilt_mode.label())
+                                            .width(142.0)
+                                            .show_ui(ui, |ui| {
+                                                for m in Meter5790ADfiltMode::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.meter_5790a_dfilt_mode,
+                                                        m,
+                                                        m.label(),
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "Fluke 5790A digital filter speed (DFILT <OFF|FAST|MEDIUM|SLOW>, or Auto by frequency)",
+                                            );
+                                        ui.label(RichText::new("Restart:").size(12.0));
+                                        egui::ComboBox::from_id_salt("seq_5790a_dfilt_restart")
+                                            .selected_text(app.config.meter_5790a_dfilt_restart.label())
+                                            .width(126.0)
+                                            .show_ui(ui, |ui| {
+                                                for r in Meter5790ADfiltRestart::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.meter_5790a_dfilt_restart,
+                                                        r,
+                                                        r.label(),
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "Fluke 5790A digital filter restart window (DFILT <mode>,<FINE|MEDIUM|COARSE>)",
+                                            );
+                                    });
+                                    ui.end_row();
+                                }
 
                                 ui.label("Custom Ref Uncert:");
                                 ui.horizontal_wrapped(|ui| {
@@ -1928,7 +1926,11 @@ impl SequencerPanel {
                                         );
                                     } else {
                                         ui.label(
-                                            RichText::new("Auto from 3458A / 5790A table")
+                                            RichText::new(if show_5790a_params {
+                                                "Auto from 3458A / 5790A table"
+                                            } else {
+                                                "Auto from 3458A table"
+                                            })
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );
@@ -2061,19 +2063,25 @@ impl SequencerPanel {
                                     .code_editor()
                                     .hint_text("e.g. AZERO ON; NDIG 8"),
                             );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new("Fluke 5790A pre-run commands:")
-                                    .size(12.0)
-                                    .color(pal.text_secondary),
-                            );
-                            ui.add(
-                                egui::TextEdit::multiline(&mut app.config.pre_run_5790a_cmds)
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY)
-                                    .code_editor()
-                                    .hint_text("e.g. DFILT MEDIUM,MEDIUM; HIRES ON"),
-                            );
+                            if app.meter_5790a_enabled
+                                || app.config.use_5790a_for_acv
+                                || app.config.use_5790a_for_aci
+                                || !app.config.meter_3458a_enabled
+                            {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Fluke 5790A pre-run commands:")
+                                        .size(12.0)
+                                        .color(pal.text_secondary),
+                                );
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut app.config.pre_run_5790a_cmds)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .code_editor()
+                                        .hint_text("e.g. DFILT MEDIUM,MEDIUM; HIRES ON"),
+                                );
+                            }
                         });
                     });
                 });

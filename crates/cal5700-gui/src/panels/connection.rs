@@ -727,7 +727,7 @@ impl ConnectionPanel {
                         );
                     });
                 });
-                if m3458a_en_before && !app.config.meter_3458a_enabled && !is_datron {
+                if m3458a_en_before && !app.config.meter_3458a_enabled {
                     app.meter_5790a_enabled = true;
                     app.active_meter_bezel_5790a = true;
                 }
@@ -741,9 +741,12 @@ impl ConnectionPanel {
 
                 ui.add_space(10.0);
 
-                // 2. Chevron Collapsible Optional Configurations (Fluke 5790A / Datron Options, LAN THP Sensor, HP 3458A Metrology Settings)
+                // 2. Chevron Collapsible Optional Configurations (Fluke 5790A/B, Datron Options, LAN THP Sensor, HP 3458A Metrology Settings)
                 let mut active_opt_tags = Vec::new();
-                if !is_datron && app.meter_5790a_enabled {
+                if app.meter_5790a_enabled
+                    || app.config.use_5790a_for_acv
+                    || app.config.use_5790a_for_aci
+                {
                     active_opt_tags.push("5790A Enabled");
                 }
                 if app.config.env_sensor.enabled {
@@ -751,9 +754,9 @@ impl ConnectionPanel {
                 }
                 let opt_header = if active_opt_tags.is_empty() {
                     if is_datron {
-                        "Optional Configurations (Datron Options, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
+                        "Optional Configurations (Fluke 5790A/B AC Standard, Datron Options, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
                     } else {
-                        "Optional Configurations (Fluke 5790A AC Standard, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
+                        "Optional Configurations (Fluke 5790A/B AC Standard, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
                     }
                 } else {
                     format!(
@@ -767,88 +770,94 @@ impl ConnectionPanel {
                     .default_open(false)
                     .show(ui, |ui| {
                         ui.add_space(6.0);
-                        if !is_datron {
-                            card_frame(pal).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui
-                                        .checkbox(
-                                            &mut app.meter_5790a_enabled,
-                                            RichText::new(
-                                                "Fluke 5790A / 5790B AC Measurement Standard (Optional / Standalone AC-DC Transfer)",
-                                            )
-                                            .size(15.0)
-                                            .strong(),
+                        card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .checkbox(
+                                        &mut app.meter_5790a_enabled,
+                                        RichText::new(
+                                            "Fluke 5790A / 5790B AC Measurement Standard (Optional / Alternate ACV & ACI)",
                                         )
-                                        .changed()
-                                    {
-                                        meta_changed = true;
-                                    }
-                                    if app.meter_5790a_enabled {
-                                        ui.add_space(8.0);
-                                        ui.label(RichText::new("Model:").strong());
-                                        egui::ComboBox::from_id_salt("conn_5790_model_sel")
-                                            .selected_text(app.config.fluke_5790_model.display_name())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for m in cal5700_instruments::Fluke5790Model::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.fluke_5790_model,
-                                                            m,
-                                                            m.display_name(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(
-                                        "Enable when a physical or simulated Fluke 5790A or 5790B is attached on the bus (auto-detected from *IDN? on connect).",
+                                        .size(15.0)
+                                        .strong(),
                                     )
-                                    .size(12.2)
-                                    .color(pal.text_muted),
-                                );
+                                    .changed()
+                                {
+                                    meta_changed = true;
+                                }
+                                if app.meter_5790a_enabled
+                                    || app.config.use_5790a_for_acv
+                                    || app.config.use_5790a_for_aci
+                                {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new("Model:").strong());
+                                    egui::ComboBox::from_id_salt("conn_5790_model_sel")
+                                        .selected_text(app.config.fluke_5790_model.display_name())
+                                        .width(120.0)
+                                        .show_ui(ui, |ui| {
+                                            for m in cal5700_instruments::Fluke5790Model::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut app.config.fluke_5790_model,
+                                                        m,
+                                                        m.display_name(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            }
+                                        });
+                                }
                             });
-                            if app.meter_5790a_enabled {
-                                ui.add_space(6.0);
-                                let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| {
-                                    if matches!(
-                                        s.state_certainty,
-                                        cal5700_instruments::HardwareStateCertainty::Unknown { .. }
-                                    ) {
-                                        "State Unknown".to_string()
-                                    } else {
-                                        format!("Connected • SN {}", s.serial)
-                                    }
-                                });
-                                let mut dummy_sim_dirty = false;
-                                meta_changed |= Self::show_endpoint_card(
-                                    ui,
-                                    pal,
-                                    "dmm_5790a",
-                                    "Fluke 5790A AC Measurement Standard",
-                                    "Fluke 5790A AC/DC Transfer Standard (ACV, ACI, & DCV >= 600 µV)",
-                                    "e.g. GPIB0::6::INSTR",
-                                    m5790a_badge,
-                                    None,
-                                    &mut app.config.user_tags.meter_5790a,
-                                    "e.g. Lab 5790A AC Standard",
-                                    &mut app.meter_5790a_form,
-                                    &app.discovered_visa,
-                                    InlineSimSection::Meter5790A,
-                                    &mut app.config.calibrator_family,
-                                    &mut app.sim_knobs,
-                                    &mut app.config.auto_confirm_gates_in_sim,
-                                    &mut dummy_sim_dirty,
-                                );
-                            }
-                            ui.add_space(8.0);
-                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "Enable when a physical or simulated Fluke 5790A or 5790B is attached on the bus (auto-detected from *IDN? on connect). Left unchecked, Pandora skips connecting to 5790A.",
+                                )
+                                .size(12.2)
+                                .color(pal.text_muted),
+                            );
+                        });
+                        if app.meter_5790a_enabled
+                            || app.config.use_5790a_for_acv
+                            || app.config.use_5790a_for_aci
+                            || !app.config.meter_3458a_enabled
+                        {
+                            ui.add_space(6.0);
+                            let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| {
+                                if matches!(
+                                    s.state_certainty,
+                                    cal5700_instruments::HardwareStateCertainty::Unknown { .. }
+                                ) {
+                                    "State Unknown".to_string()
+                                } else {
+                                    format!("Connected • SN {}", s.serial)
+                                }
+                            });
+                            let mut dummy_sim_dirty = false;
+                            meta_changed |= Self::show_endpoint_card(
+                                ui,
+                                pal,
+                                "dmm_5790a",
+                                "Fluke 5790A / 5790B AC Measurement Standard",
+                                "Fluke 5790A / 5790B AC/DC Transfer Standard (Alternate ACV, ACI, & DCV >= 600 µV)",
+                                "e.g. GPIB0::6::INSTR",
+                                m5790a_badge,
+                                None,
+                                &mut app.config.user_tags.meter_5790a,
+                                "e.g. Lab 5790A AC Standard",
+                                &mut app.meter_5790a_form,
+                                &app.discovered_visa,
+                                InlineSimSection::Meter5790A,
+                                &mut app.config.calibrator_family,
+                                &mut app.sim_knobs,
+                                &mut app.config.auto_confirm_gates_in_sim,
+                                &mut dummy_sim_dirty,
+                            );
+                        }
+                        ui.add_space(8.0);
+                        if is_datron {
                             card_frame(pal).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(

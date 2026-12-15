@@ -369,30 +369,33 @@ impl OptionsDrawerPanel {
 
             ui.add_space(6.0);
 
-            // Left Panel & Full Screen explicit state toggles
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Left Navigation:").strong());
-                if ui
-                    .selectable_label(!app.left_panel_collapsed, "● Shown")
-                    .on_hover_text("Keep the left navigation panel visible (Ctrl+B)")
-                    .clicked()
-                    && app.left_panel_collapsed
-                {
-                    app.left_panel_collapsed = false;
-                    app.persist_local_state();
-                }
-                if ui
-                    .selectable_label(app.left_panel_collapsed, "○ Hidden")
-                    .on_hover_text(
-                        "Hide the left navigation panel to maximize graph width (Ctrl+B)",
-                    )
-                    .clicked()
-                    && !app.left_panel_collapsed
-                {
-                    app.left_panel_collapsed = true;
-                    app.persist_local_state();
-                }
-            });
+            // Left Panel toggle lives in Options only for Study3458a; Calibrator suites keep a single
+            // hide/show button directly on the left rail / top bar (`◀ Hide` / `☰ Show Panels ▶`).
+            if !app.flavor.is_calibrator_suite() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Left Navigation:").strong());
+                    if ui
+                        .selectable_label(!app.left_panel_collapsed, "● Shown")
+                        .on_hover_text("Keep the left navigation panel visible (Ctrl+B)")
+                        .clicked()
+                        && app.left_panel_collapsed
+                    {
+                        app.left_panel_collapsed = false;
+                        app.persist_local_state();
+                    }
+                    if ui
+                        .selectable_label(app.left_panel_collapsed, "○ Hidden")
+                        .on_hover_text(
+                            "Hide the left navigation panel to maximize graph width (Ctrl+B)",
+                        )
+                        .clicked()
+                        && !app.left_panel_collapsed
+                    {
+                        app.left_panel_collapsed = true;
+                        app.persist_local_state();
+                    }
+                });
+            }
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -759,35 +762,40 @@ impl OptionsDrawerPanel {
                 ui.add_space(4.0);
             }
 
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(RichText::new("Save Config Now").strong())
-                    .clicked()
-                {
-                    app.persist_local_state();
-                    app.push_log(
-                        LogLevel::Success,
-                        "Saved configuration to local profile.".into(),
-                    );
-                }
-                if ui.button("Export Bundle (.json)...").clicked() {
-                    app.config_bundle_is_import = false;
-                    if app.config_bundle_path_text.trim().is_empty() {
-                        app.config_bundle_path_text = app.flavor.default_bundle_filename().into();
+            // Save/Export/Import/System Settings live in the top-bar `Config` menu on Calibrator suites;
+            // only render them inside Options on `Study3458a` (which has no top-bar `Config` menu).
+            if !app.flavor.is_calibrator_suite() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(RichText::new("Save Config Now").strong())
+                        .clicked()
+                    {
+                        app.persist_local_state();
+                        app.push_log(
+                            LogLevel::Success,
+                            "Saved configuration to local profile.".into(),
+                        );
                     }
-                    app.config_bundle_modal_open = true;
+                    if ui.button("Export Bundle (.json)...").clicked() {
+                        app.config_bundle_is_import = false;
+                        if app.config_bundle_path_text.trim().is_empty() {
+                            app.config_bundle_path_text =
+                                app.flavor.default_bundle_filename().into();
+                        }
+                        app.config_bundle_modal_open = true;
+                        *close_drawer = true;
+                    }
+                    if ui.button("Import Bundle (.json)...").clicked() {
+                        app.config_bundle_is_import = true;
+                        app.config_bundle_modal_open = true;
+                        *close_drawer = true;
+                    }
+                });
+                ui.add_space(4.0);
+                if ui.button("System & Security Settings Dialog...").clicked() {
+                    app.config_modal_open = true;
                     *close_drawer = true;
                 }
-                if ui.button("Import Bundle (.json)...").clicked() {
-                    app.config_bundle_is_import = true;
-                    app.config_bundle_modal_open = true;
-                    *close_drawer = true;
-                }
-            });
-            ui.add_space(4.0);
-            if ui.button("System & Security Settings Dialog...").clicked() {
-                app.config_modal_open = true;
-                *close_drawer = true;
             }
 
             ui.add_space(6.0);

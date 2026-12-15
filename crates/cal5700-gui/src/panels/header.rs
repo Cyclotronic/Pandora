@@ -372,11 +372,6 @@ impl HeaderPanel {
                         {
                             ui.close_menu();
                         }
-                        ui.separator();
-                        if ui.button("New Fresh Session...").clicked() {
-                            app.fresh_session_modal_open = true;
-                            ui.close_menu();
-                        }
                     },
                 );
             }
@@ -521,15 +516,8 @@ impl HeaderPanel {
                 toast_left_x = toast_left_x.max(ui.cursor().min.x);
             }
             let mut toast_right_x: Option<f32> = None;
-            // Right-aligned controls
-            if wrap_right_cluster {
-                ui.end_row();
-            }
-            let row = egui::vec2(
-                ui.available_size_before_wrap().x,
-                ui.spacing().interact_size.y,
-            );
-            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Right-aligned controls (on narrow/tiny screens, wrap cleanly onto rows so buttons never overlap)
+            let mut draw_right_cluster = |ui: &mut egui::Ui| {
                 // 1. Global Slide-Out Options Menu Toggle (replaces opaque 'Service' button; houses
                 //    Theme, ENG/SCI, Zoom, Config, OS Service install/uninstall, and Updates)
                 let has_update = {
@@ -809,7 +797,25 @@ impl HeaderPanel {
                     }
                 }
                 toast_right_x = Some(leftmost_right_x);
-            });
+            };
+            if wrap_right_cluster {
+                ui.end_row();
+                ui.horizontal_wrapped(|ui| {
+                    draw_right_cluster(ui);
+                });
+            } else {
+                let row = egui::vec2(
+                    ui.available_size_before_wrap().x,
+                    ui.spacing().interact_size.y,
+                );
+                ui.allocate_ui_with_layout(
+                    row,
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        draw_right_cluster(ui);
+                    },
+                );
+            }
             outer_toast_left_x = outer_toast_left_x.max(toast_left_x);
             outer_toast_right_x = toast_right_x;
             outer_wrap_right_cluster = wrap_right_cluster;

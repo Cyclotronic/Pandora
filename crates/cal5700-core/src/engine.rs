@@ -3630,30 +3630,16 @@ impl EngineWorker {
                 .any(|f| f.eq_ignore_ascii_case("ACV") || f.eq_ignore_ascii_case("ACI"))
         {
             eff_enabled_fns.push("ACV".to_string());
-        } else if eff_enabled_fns.is_empty()
-            && (config.use_5790a_for_acv || config.use_5790a_for_aci)
-        {
-            if config.use_5790a_for_acv {
-                eff_enabled_fns.push("ACV".to_string());
-            }
-            if config.use_5790a_for_aci {
-                eff_enabled_fns.push("ACI".to_string());
-            }
         }
+        // Normal ACV/ACI in `eff_enabled_fns` always runs on HP 3458A; Alternate 5790A ACV/ACI
+        // (`use_5790a_for_acv` / `use_5790a_for_aci`) is an independent suite so users can run
+        // 3458A ACV/ACI alone, Alternate 5790A ACV/ACI alone, or BOTH together.
         let needs_3458a = config.meter_3458a_enabled
             && (has_custom_3458a
                 || phases
                     .iter()
                     .any(|p| *p != CalibrationPhase::PerformanceVerification)
-                || (!is_5790a_acv_profile
-                    && eff_enabled_fns.iter().any(|f| {
-                        let fu = f.trim().to_ascii_uppercase();
-                        match fu.as_str() {
-                            "ACV" => !config.use_5790a_for_acv,
-                            "ACI" => !config.use_5790a_for_aci,
-                            _ => true,
-                        }
-                    })));
+                || (!is_5790a_acv_profile && !eff_enabled_fns.is_empty()));
 
         let mut meter = if needs_3458a {
             let mut m = Hp3458ADriver::new(
@@ -4666,15 +4652,6 @@ impl EngineWorker {
                 .any(|f| f.eq_ignore_ascii_case("ACV") || f.eq_ignore_ascii_case("ACI"))
         {
             eff_cfg.enabled_functions.push("ACV".to_string());
-        } else if eff_cfg.enabled_functions.is_empty()
-            && (eff_cfg.use_5790a_for_acv || eff_cfg.use_5790a_for_aci)
-        {
-            if eff_cfg.use_5790a_for_acv {
-                eff_cfg.enabled_functions.push("ACV".to_string());
-            }
-            if eff_cfg.use_5790a_for_aci {
-                eff_cfg.enabled_functions.push("ACI".to_string());
-            }
         }
         if !eff_cfg.meter_3458a_enabled {
             let before_len = eff_cfg.enabled_functions.len();
@@ -4793,48 +4770,6 @@ impl EngineWorker {
             VerificationPointProfile::Dmm3458AAligned => {
                 for f in &config.enabled_functions {
                     let fc = f.trim().to_ascii_uppercase();
-                    if (fc == "ACV" && config.use_5790a_for_acv)
-                        || (fc == "ACI" && config.use_5790a_for_aci)
-                    {
-                        let gran_pts = if fc == "ACV" {
-                            fluke_5790a_granular_acv_points(false, config.calibrator_family)
-                        } else {
-                            fluke_5790a_granular_aci_points(false)
-                        };
-                        for cp in gran_pts {
-                            let fallback = manual_specs::fluke_model_uut_spec_ppm(
-                                config.calibrator_family,
-                                &fc,
-                                cp.value,
-                                cp.freq_hz,
-                                config.ref_spec_interval,
-                            )
-                            .unwrap_or(100.0);
-                            dyn_rows.push(DynVerifyRow {
-                                func_code: fc.clone(),
-                                unit_str: cp.unit,
-                                range_token: cp.range_token,
-                                nominal: cp.value,
-                                freq_hz: cp.freq_hz,
-                                range_lock_from: cp.range_lock_from,
-                                spec_fallback_ppm: fallback,
-                                ref_override_ppm: cp.custom_ref_uncert_ppm,
-                                dmm_range_override: cp.dmm_range_override,
-                                samples_override: cp.samples_override,
-                                reject_override: cp.reject_override,
-                                nplc_override: cp.nplc_override,
-                                soak_override_secs: cp.soak_delay_secs,
-                                detector_override: cp.detector_override,
-                                max_retries: cp.max_retries,
-                                gate_before: cp.gate_before.clone(),
-                                parallel_triggers: cp.parallel_triggers.clone(),
-                                settle_secs: None,
-                                note: Some("Fluke 5790A granular AC standard point".to_string()),
-                                errata_note: None,
-                            });
-                        }
-                        continue;
-                    }
                     for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
                         let spec_fb = match config.ref_spec_interval {
                             manual_specs::CalInterval::Hours24
@@ -5028,6 +4963,81 @@ impl EngineWorker {
             SampleStage::Pre
         };
 
+        // Independently append Alternate Fluke 5790A ACV / ACI suites (can run alone or alongside standard 3458A ACV/ACI).
+        if matches!(
+            config.point_profile,
+            VerificationPointProfile::ServiceManual | VerificationPointProfile::Dmm3458AAligned
+        ) {
+            if config.use_5790a_for_acv {
+                for cp in fluke_5790a_granular_acv_points(false, config.calibrator_family) {
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                        config.calibrator_family,
+                        "ACV",
+                        cp.value,
+                        cp.freq_hz,
+                        config.ref_spec_interval,
+                    )
+                    .unwrap_or(100.0);
+                    dyn_rows.push(DynVerifyRow {
+                        func_code: "ACV".to_string(),
+                        unit_str: cp.unit,
+                        range_token: cp.range_token,
+                        nominal: cp.value,
+                        freq_hz: cp.freq_hz,
+                        range_lock_from: cp.range_lock_from,
+                        spec_fallback_ppm: fallback,
+                        ref_override_ppm: cp.custom_ref_uncert_ppm,
+                        dmm_range_override: cp.dmm_range_override,
+                        samples_override: cp.samples_override,
+                        reject_override: cp.reject_override,
+                        nplc_override: cp.nplc_override,
+                        soak_override_secs: cp.soak_delay_secs,
+                        detector_override: PointDetectorChoice::Fluke5790A,
+                        max_retries: cp.max_retries,
+                        gate_before: cp.gate_before.clone(),
+                        parallel_triggers: cp.parallel_triggers.clone(),
+                        settle_secs: None,
+                        note: Some("Alternate Fluke 5790A ACV point".to_string()),
+                        errata_note: None,
+                    });
+                }
+            }
+            if config.use_5790a_for_aci {
+                for cp in fluke_5790a_granular_aci_points(false) {
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                        config.calibrator_family,
+                        "ACI",
+                        cp.value,
+                        cp.freq_hz,
+                        config.ref_spec_interval,
+                    )
+                    .unwrap_or(100.0);
+                    dyn_rows.push(DynVerifyRow {
+                        func_code: "ACI".to_string(),
+                        unit_str: cp.unit,
+                        range_token: cp.range_token,
+                        nominal: cp.value,
+                        freq_hz: cp.freq_hz,
+                        range_lock_from: cp.range_lock_from,
+                        spec_fallback_ppm: fallback,
+                        ref_override_ppm: cp.custom_ref_uncert_ppm,
+                        dmm_range_override: cp.dmm_range_override,
+                        samples_override: cp.samples_override,
+                        reject_override: cp.reject_override,
+                        nplc_override: cp.nplc_override,
+                        soak_override_secs: cp.soak_delay_secs,
+                        detector_override: PointDetectorChoice::Fluke5790A,
+                        max_retries: cp.max_retries,
+                        gate_before: cp.gate_before.clone(),
+                        parallel_triggers: cp.parallel_triggers.clone(),
+                        settle_secs: None,
+                        note: Some("Alternate Fluke 5790A ACI point".to_string()),
+                        errata_note: None,
+                    });
+                }
+            }
+        }
+
         let is_extended = config.operation_mode == crate::OperationMode::ExtendedCalibration
             || config.point_profile == VerificationPointProfile::Fluke5790AAcv
             || config.use_5790a_for_acv
@@ -5051,11 +5061,7 @@ impl EngineWorker {
             let eff_soak_override = row.soak_override_secs.or(config.global_soak_delay_secs);
             let use_live_5790a = match row.detector_override {
                 PointDetectorChoice::Fluke5790A => true,
-                PointDetectorChoice::Auto => {
-                    !config.meter_3458a_enabled
-                        || (func_code == "ACV" && config.use_5790a_for_acv)
-                        || (func_code == "ACI" && config.use_5790a_for_aci)
-                }
+                PointDetectorChoice::Auto => !config.meter_3458a_enabled,
                 _ => false,
             };
             {
@@ -9682,15 +9688,6 @@ impl EngineWorker {
                 .any(|f| f.eq_ignore_ascii_case("ACV") || f.eq_ignore_ascii_case("ACI"))
         {
             eff_cfg.enabled_functions.push("ACV".to_string());
-        } else if eff_cfg.enabled_functions.is_empty()
-            && (eff_cfg.use_5790a_for_acv || eff_cfg.use_5790a_for_aci)
-        {
-            if eff_cfg.use_5790a_for_acv {
-                eff_cfg.enabled_functions.push("ACV".to_string());
-            }
-            if eff_cfg.use_5790a_for_aci {
-                eff_cfg.enabled_functions.push("ACI".to_string());
-            }
         }
         let config = &eff_cfg;
 
@@ -9707,15 +9704,7 @@ impl EngineWorker {
             || !config.meter_3458a_enabled;
         let needs_3458a = config.meter_3458a_enabled
             && (needs_unlock
-                || (!is_5790a_acv_profile
-                    && config.enabled_functions.iter().any(|f| {
-                        let fu = f.trim().to_ascii_uppercase();
-                        match fu.as_str() {
-                            "ACV" => !config.use_5790a_for_acv,
-                            "ACI" => !config.use_5790a_for_aci,
-                            _ => true,
-                        }
-                    }))
+                || (!is_5790a_acv_profile && !config.enabled_functions.is_empty())
                 || (config.point_profile == VerificationPointProfile::CustomTable
                     && config.custom_points.iter().any(|p| {
                         p.enabled
@@ -10334,37 +10323,23 @@ impl EngineWorker {
                     {
                         continue;
                     }
-                    if config.point_profile == VerificationPointProfile::Dmm3458AAligned
-                        && ((sc == "ACV" && config.use_5790a_for_acv)
-                            || (sc == "ACI" && config.use_5790a_for_aci))
-                    {
-                        continue;
-                    }
                     filtered.push((p, DatronRowOverrides::default()));
                 }
-                if config.point_profile == VerificationPointProfile::Dmm3458AAligned {
-                    if config.use_5790a_for_acv
-                        && config
-                            .enabled_functions
-                            .iter()
-                            .any(|ef| ef.trim().eq_ignore_ascii_case("ACV"))
-                    {
-                        for cp in fluke_5790a_granular_acv_points(true, config.calibrator_family) {
-                            if let Some(pair) = build_datron_point_from_editable(&cp) {
-                                filtered.push(pair);
-                            }
+                // Independently append Alternate Fluke 5790A ACV / ACI suites so users can run
+                // standard 3458A ACV/ACI alone, Alternate 5790A ACV/ACI alone, or BOTH together.
+                if config.use_5790a_for_acv {
+                    for cp in fluke_5790a_granular_acv_points(true, config.calibrator_family) {
+                        if let Some((pt, mut ovr)) = build_datron_point_from_editable(&cp) {
+                            ovr.detector_override = PointDetectorChoice::Fluke5790A;
+                            filtered.push((pt, ovr));
                         }
                     }
-                    if config.use_5790a_for_aci
-                        && config
-                            .enabled_functions
-                            .iter()
-                            .any(|ef| ef.trim().eq_ignore_ascii_case("ACI"))
-                    {
-                        for cp in fluke_5790a_granular_aci_points(true) {
-                            if let Some(pair) = build_datron_point_from_editable(&cp) {
-                                filtered.push(pair);
-                            }
+                }
+                if config.use_5790a_for_aci {
+                    for cp in fluke_5790a_granular_aci_points(true) {
+                        if let Some((pt, mut ovr)) = build_datron_point_from_editable(&cp) {
+                            ovr.detector_override = PointDetectorChoice::Fluke5790A;
+                            filtered.push((pt, ovr));
                         }
                     }
                 }
@@ -10405,11 +10380,7 @@ impl EngineWorker {
 
                 let use_live_5790a = match row_ovr.detector_override {
                     PointDetectorChoice::Fluke5790A => true,
-                    PointDetectorChoice::Auto => {
-                        !config.meter_3458a_enabled
-                            || (fc == "ACV" && config.use_5790a_for_acv)
-                            || (fc == "ACI" && config.use_5790a_for_aci)
-                    }
+                    PointDetectorChoice::Auto => !config.meter_3458a_enabled,
                     _ => false,
                 };
 
@@ -14247,9 +14218,12 @@ mod tests {
         assert!(blocked_nvm);
 
         // 4. OHM2W verification campaign runs 0 Ohm 2W short + 17 cardinal 2W points (= 18 points)
+        //    (disable independent Alternate 5790A ACV so only OHM2W executes in this step)
+        let mut ohm2w_cfg = cfg.clone();
+        ohm2w_cfg.use_5790a_for_acv = false;
         ch.cmd_tx
             .send(EngineCommand::StartCampaign {
-                config: cfg.clone(),
+                config: ohm2w_cfg,
                 phases: vec![CalibrationPhase::PerformanceVerification],
             })
             .unwrap();

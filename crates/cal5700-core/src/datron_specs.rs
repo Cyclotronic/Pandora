@@ -109,13 +109,13 @@ impl DatronLeadSetup {
     pub const fn operator_prompt(self) -> &'static str {
         match self {
             Self::Rs1KelvinSense => {
-                "RS1: Connect low-thermal 4-wire PTFE/copper Kelvin leads between Datron HI/LO + HI/LO SENSE and HP 3458A Front V/Ω + 4W SENSE."
+                "RS1: Connect low-thermal 4-wire PTFE/copper Kelvin leads: Datron Hi & I+ -> 3458A INPUT HI, Datron Lo & I- -> 3458A INPUT LO (for 4W Ohms, route I+/I- -> 3458A HI/LO SENSE), and Guard -> GUARD."
             }
             Self::Rs2HighVoltage => {
                 "RS2: Verify 1000 V rated leads between Datron HI/LO and HP 3458A HI/LO (or Fluke 5790A / 752A above 700 V AC); keep hands clear of binding posts."
             }
             Self::Rs3CurrentTerminals => {
-                "RS3: Move leads to Datron I+ / LO current binding posts and HP 3458A Front AMPS / LO (ascending 100 µA -> 1 A to minimize shunt self-heating)."
+                "RS3: Move leads to Datron I+ / I- current binding posts and HP 3458A Front AMPS / INPUT LO (ascending 100 µA -> 1 A to minimize shunt self-heating)."
             }
         }
     }

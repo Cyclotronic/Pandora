@@ -2067,13 +2067,12 @@ impl Cal5700App {
     pub fn sync_config_from_forms(&mut self) {
         self.config.calibrator_endpoint = self.cal_ep_form.to_endpoint();
         self.config.meter_endpoint = self.meter_ep_form.to_endpoint();
-        if self.config.use_5790a_for_acv || self.config.use_5790a_for_aci {
-            self.meter_5790a_enabled = true;
-        }
         if !self.config.meter_3458a_enabled {
             self.fn_ohm = false;
             self.fn_ohm_2w = false;
         }
+        // Only populate `meter_5790a_endpoint` when 5790A is explicitly enabled in Bench Connection,
+        // selected for Alternate ACV/ACI, or required because HP 3458A is disabled.
         self.config.meter_5790a_endpoint = (self.meter_5790a_enabled
             || self.config.use_5790a_for_acv
             || self.config.use_5790a_for_aci

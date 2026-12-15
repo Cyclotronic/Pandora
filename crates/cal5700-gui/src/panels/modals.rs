@@ -1246,7 +1246,7 @@ pub(crate) enum DatronDiagramSetup {
     Rs1Ohm4W,
     /// `RS2`: High-Voltage `100 V..1000 V` DCV & ACV (`R7..R8`, `S0=`, Two-Step `O1=`; `I+` & `I-` OPEN!).
     Rs2HighVoltage { use_5790a: bool },
-    /// `RS3`: Direct Current (`100 µA..1 A`, `F2`/`F3`, `S0=`: `I+ -> AMPS`, `Lo -> INPUT LO`) or Shunt / A40B / 4600.
+    /// `RS3`: Direct Current (`100 µA..1 A`, `F2`/`F3`, `S0=`: `I+ -> AMPS`, `I- -> INPUT LO`) or Shunt / A40B / 4600 (`I+ / I-`).
     Rs3Current { shunt_ohms: Option<f64> },
 }
 
@@ -1452,23 +1452,23 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
             act_ip = true;
             act_im = true;
             act_guard = true;
-            let (r_hi, r_lo, r_grd, r_shi, r_slo, _) = draw_dmm_3458a_posts(
-                &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+            let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                 false,
             );
-            route_upper(d_ip, 38.0, ch1, r_shi, col_shi);
-            route_upper(d_im, 26.0, ch2, r_slo, col_slo);
+            route_upper(d_ip, 38.0, ch1, r_hi, col_shi);
+            route_upper(d_im, 26.0, ch2, r_lo, col_slo);
             draw_lead_channel(&painter, d_guard, r_grd, ch3, col_grd);
             route_lower(d_hi, 34.0, ch4, r_hi, col_hi);
             route_lower(d_lo, 46.0, ch5, r_lo, col_lo);
             draw_dmm_3458a_posts(
-                &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                 false,
             );
             painter.text(
                 Pos2::new(rect.center().x, rect.bottom() - 20.0),
                 Align2::CENTER_CENTER,
-                "S1= G1= • DCV 1..200V & ACV 1..20V",
+                "S1= G1= • Hi/I+ -> IN HI • Lo/I- -> IN LO",
                 caption_font,
                 col_grd,
             );
@@ -1609,7 +1609,8 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
         }
         DatronDiagramSetup::Rs3Current { shunt_ohms } => {
             act_ip = true;
-            act_lo = true;
+            act_im = true;
+            act_lo = false;
             if let Some(ohms) = shunt_ohms {
                 let mid = rect.center();
                 let shunt_rect =
@@ -1628,7 +1629,7 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
                     false,
                 );
                 route_upper(d_ip, 36.0, ch_l1, s_ip, col_aux);
-                route_lower(d_lo, 40.0, ch_l2, s_im, col_lo);
+                route_upper(d_im, 24.0, ch_l2, s_im, col_lo);
                 draw_lead_channel(&painter, s_vp, r_hi, ch_r1, col_hi);
                 draw_lead_channel(&painter, s_vm, r_lo, ch_r2, col_lo);
 
@@ -1672,7 +1673,7 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
                     false, false,
                 );
                 route_upper(d_ip, 36.0, ch2, r_amps, col_aux);
-                route_lower(d_lo, 42.0, ch4, r_lo, col_lo);
+                route_upper(d_im, 24.0, ch4, r_lo, col_lo);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_dim, col_lo, col_dim, col_dim, col_dim, col_aux,
                     false, false,
@@ -1680,11 +1681,11 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 20.0),
                     Align2::CENTER_CENTER,
-                    "F2/F3 S0= • I+ -> AMPS • Lo -> LO",
+                    "F2/F3 S0= • I+ -> AMPS • I- -> LO",
                     caption_font,
                     col_aux,
                 );
-                "RS3 • DIRECT CURRENT (I+ / Lo)"
+                "RS3 • DIRECT CURRENT (I+ / I-)"
             }
         }
     };
@@ -1850,17 +1851,17 @@ fn show_datron_lead_help(
                         ),
                         5 => (
                             DatronDiagramSetup::Rs3Current { shunt_ohms: None },
-                            "RS3 Direct Current (100 µA..1 A, F2/F3, S0=): Connect Datron upper-left I+ -> 3458A AMPS (1A) and Datron lower-middle Lo -> 3458A INPUT LO (leave Hi and I- open).",
+                            "RS3 Direct Current (100 µA..1 A, F2/F3, S0=): Connect Datron upper-left I+ -> 3458A AMPS (1A) and Datron upper-middle I- -> 3458A INPUT LO (leave Hi and Lo open).",
                         ),
                         6 => (
                             DatronDiagramSetup::Rs3Current {
                                 shunt_ohms: Some(app.shunt_ohms_val),
                             },
-                            "RS3 External 4-Wire Shunt / Fluke A40B / Model 4600 (> 1 A or 5790A ACI): Route Datron I+ and Lo through the shunt I+/I- current posts and sense V+/V- across 3458A INPUT HI/LO (or 5790A SHUNT input).",
+                            "RS3 External 4-Wire Shunt / Fluke A40B / Model 4600 (> 1 A or 5790A ACI): Route Datron I+ -> Shunt I+ and Datron I- -> Shunt I-, and sense V+/V- across 3458A INPUT HI/LO (or 5790A SHUNT input).",
                         ),
                         _ => (
                             DatronDiagramSetup::Rs1Kelvin4W,
-                            "RS1 4-Wire Kelvin (S1= G1=): Connect Datron Hi -> 3458A INPUT HI, Lo -> INPUT LO, I+ -> HI SENSE, I- -> LO SENSE, and Guard -> GUARD. Used on F0 DCV 1 V..200 V (R5..R7) and F1 ACV 1 V & 10 V (R5..R6, <= 20 V).",
+                            "RS1 4-Wire Kelvin (S1= G1=): Connect Datron Hi & I+ -> 3458A INPUT HI, Datron Lo & I- -> 3458A INPUT LO (4-wire sense at meter terminals), and Guard -> GUARD. Used on F0 DCV 1 V..200 V (R5..R7) and F1 ACV 1 V & 10 V (R5..R6, <= 20 V).",
                         ),
                     };
                     draw_datron_wiring_diagram(ui, chosen_setup);
