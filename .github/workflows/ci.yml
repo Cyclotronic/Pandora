@@ -17,7 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macos-latest temporarily paused due to GitHub hosted macOS runner capacity timeouts
+        os: [windows-latest, ubuntu-latest]
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"

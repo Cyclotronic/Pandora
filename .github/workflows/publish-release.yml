@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -33,10 +33,11 @@ jobs:
             artifact_name: pandora-linux-amd64
             ext: ""
             platform_suffix: linux-amd64
-          - os: macos-latest
-            artifact_name: pandora-macos-arm64
-            ext: ""
-            platform_suffix: macos-arm64
+          # Temporarily paused due to GitHub hosted macOS runner capacity timeouts:
+          # - os: macos-latest
+          #   artifact_name: pandora-macos-arm64
+          #   ext: ""
+          #   platform_suffix: macos-arm64
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
