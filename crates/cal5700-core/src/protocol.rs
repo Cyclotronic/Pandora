@@ -3142,10 +3142,13 @@ pub enum EngineEvent {
     },
     CalibratorState(CalibratorLiveState),
     MeterState(Meter3458ALiveState),
-    /// Confirmed or queried front-panel VFD display state (`DISP?`) for a `Pandora-3458A` slot.
+    /// Confirmed or unverified (`None` = `UNKNOWN`) front-panel VFD state (`DISP?`) for the active
+    /// HP 3458A reference meter in `Pandora-57xx` / `Pandora-Datron`.
+    MeterDisplayState(Option<cal5700_instruments::Hp3458ADisplayState>),
+    /// Confirmed or unverified (`None` = `UNKNOWN`) front-panel VFD display state (`DISP?`) for a `Pandora-3458A` slot.
     Cal72SlotDisplayState {
         slot_id: String,
-        display_state: cal5700_instruments::Hp3458ADisplayState,
+        display_state: Option<cal5700_instruments::Hp3458ADisplayState>,
     },
     BenchDisconnected,
     PhaseStatus {

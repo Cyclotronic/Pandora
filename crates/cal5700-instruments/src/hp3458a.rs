@@ -406,10 +406,13 @@ impl Hp3458ADriver {
     /// Blanks (`DISP OFF,' '`) or restores (`DISP ON`) the HP 3458A front-panel VFD display.
     /// Passing a single space with `DISP OFF,' '` suppresses the default `----` dashes and disables
     /// all annunciators except `ERR` (HP 3458A User's Guide 03458-90014, pp. 171-172).
+    /// Ensures bus framing (`prepare_for_queries`) runs *before* the `DISP` command so a subsequent
+    /// `DISP?` verification never triggers IEEE-488 Selected Device Clear on top of the write.
     pub fn set_display_blank(
         &mut self,
         blank: bool,
     ) -> Result<crate::Hp3458ADisplayState, MeterError> {
+        self.prepare_for_queries()?;
         let t = self.io_timeout.max(Duration::from_secs(10));
         let (cmd, state) = if blank {
             ("DISP OFF,' '", crate::Hp3458ADisplayState::Off)
@@ -2313,5 +2316,67 @@ mod tests {
         }
         assert!(tx.iter().any(|c| c == "DISP OFF,' '"));
         assert!(tx.iter().any(|c| c == "DISP ON"));
+    }
+
+    #[test]
+    fn fresh_session_display_blank_prepares_before_disp_and_releases_tarm_auto() {
+        use cal5700_transport::{BusDirection, BusMonitor, EndpointConfig, SimBench, SimSession};
+        use parking_lot::Mutex;
+        let bench = Arc::new(Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let rx = monitor.subscribe();
+        let sess = SimSession::with_monitor(
+            "hp3458a",
+            EndpointConfig::Simulated {
+                profile: "3458A".to_string(),
+                pad: 22,
+            },
+            WriteGateMode::ReadOnly,
+            bench.clone(),
+            22,
+            Some(monitor),
+        );
+        // Fresh driver (`bus_prepared == false`): must prepare bus BEFORE writing `DISP OFF,' '`
+        // so the subsequent `DISP?` does not issue Device Clear on top of `DISP OFF,' '`.
+        let mut dmm = Hp3458ADriver::new(Box::new(sess));
+        assert_eq!(
+            dmm.set_display_blank(true).unwrap(),
+            crate::Hp3458ADisplayState::Off
+        );
+        assert_eq!(
+            dmm.query_display_state().unwrap(),
+            crate::Hp3458ADisplayState::Off
+        );
+        dmm.release_to_free_run_keeping_display();
+        assert_eq!(bench.lock().meter.display_mode, 0);
+
+        let mut tx = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.direction == BusDirection::Tx {
+                tx.push(ev.payload);
+            }
+        }
+        let tarm_hold_pos = tx.iter().position(|c| c == "TARM HOLD").unwrap();
+        let disp_off_pos = tx.iter().position(|c| c == "DISP OFF,' '").unwrap();
+        let disp_q_pos = tx.iter().position(|c| c == "DISP?").unwrap();
+        let tarm_auto_pos = tx.iter().position(|c| c == "TARM AUTO").unwrap();
+        assert!(
+            tarm_hold_pos < disp_off_pos,
+            "prepare_for_queries (TARM HOLD) must precede DISP OFF,' '; tx={tx:?}"
+        );
+        assert!(
+            disp_off_pos < disp_q_pos && disp_q_pos < tarm_auto_pos,
+            "expected DISP OFF,' ' -> DISP? -> TARM AUTO; tx={tx:?}"
+        );
+        // No second TARM HOLD / prepare_for_queries between DISP OFF and DISP?
+        assert_eq!(
+            tx.iter().filter(|c| c.as_str() == "TARM HOLD").count(),
+            1,
+            "bus must not be re-cleared between DISP OFF and DISP?; tx={tx:?}"
+        );
+        assert!(
+            !tx.iter().any(|c| c == "DISP ON"),
+            "release_to_free_run_keeping_display must not re-enable DISP ON; tx={tx:?}"
+        );
     }
 }

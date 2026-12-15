@@ -996,42 +996,36 @@ impl ConnectionPanel {
                                         });
                                         ui.end_row();
 
-                                        ui.label("Front-Panel VFD:");
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .checkbox(
-                                                    &mut app.config.meter_3458a_blank_display,
-                                                    "Blank VFD during runs (DISP OFF,' ')",
-                                                )
-                                                .on_hover_text(
-                                                    "Blanks the HP 3458A VFD phosphor during active remote runs (`DISP OFF,' '`) and automatically restores `DISP ON` on Stop, Abort, Disconnect, and Release Instruments to Local Control. Toggling applies live.",
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                                let _ = app.channels.cmd_tx.send(
-                                                    EngineCommand::SetMeter3458ADisplayBlank {
-                                                        endpoint: app.meter_ep_form.to_endpoint(),
-                                                        blank_display: app
-                                                            .config
-                                                            .meter_3458a_blank_display,
-                                                    },
-                                                );
-                                            }
-                                            if let Some(disp) = app
-                                                .meter_state
-                                                .as_ref()
-                                                .and_then(|m| m.display_state)
-                                            {
-                                                let (fg, bg) = match disp {
-                                                    cal5700_instruments::Hp3458ADisplayState::Off => {
-                                                        (pal.weak, pal.card_alt_bg)
-                                                    }
-                                                    _ => (pal.good, pal.card_alt_bg),
-                                                };
-                                                draw_pill(ui, disp.short_label(), fg, bg);
-                                            }
-                                        });
+                                        ui.label("Front Panel VFD:");
+                                        let hw_vfd = app
+                                            .meter_vfd_state
+                                            .or_else(|| {
+                                                app.meter_state
+                                                    .as_ref()
+                                                    .and_then(|m| m.display_state)
+                                            });
+                                        if crate::theme::draw_vfd_toggle(
+                                            ui,
+                                            pal,
+                                            &mut app.config.meter_3458a_blank_display,
+                                            hw_vfd,
+                                            app.meter_vfd_pending,
+                                            app.phase_status.3,
+                                            "Toggle the HP 3458A front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; automatically restores `DISP ON` on Stop, Abort, Disconnect, and Release to Local.",
+                                        )
+                                        .is_some()
+                                        {
+                                            meta_changed = true;
+                                            app.meter_vfd_pending = true;
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::SetMeter3458ADisplayBlank {
+                                                    endpoint: app.meter_ep_form.to_endpoint(),
+                                                    blank_display: app
+                                                        .config
+                                                        .meter_3458a_blank_display,
+                                                },
+                                            );
+                                        }
                                         ui.end_row();
                                     });
                             });

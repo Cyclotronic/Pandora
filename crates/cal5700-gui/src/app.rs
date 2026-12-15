@@ -298,6 +298,7 @@ pub struct Cal72SlotUiState {
     pub confirm_reset_armed: bool,
     pub blank_display: bool,
     pub display_state: Option<cal5700_instruments::Hp3458ADisplayState>,
+    pub display_pending: bool,
 }
 
 /// Optional automated screenshot-tour state (`--capture-screenshots <dir>`).
@@ -388,6 +389,8 @@ pub struct Cal5700App {
     // Live Instrument & Campaign Telemetry
     pub calibrator_state: Option<CalibratorLiveState>,
     pub meter_state: Option<Meter3458ALiveState>,
+    pub meter_vfd_state: Option<cal5700_instruments::Hp3458ADisplayState>,
+    pub meter_vfd_pending: bool,
     pub meter_5790a_state: Option<Fluke5790ALiveState>,
     pub detector_5790a_last_fault: Option<String>,
     pub active_meter_bezel_5790a: bool,
@@ -882,6 +885,7 @@ impl Cal5700App {
                 confirm_reset_armed: false,
                 blank_display: sc.blank_display,
                 display_state: None,
+                display_pending: false,
             })
             .collect();
 
@@ -958,6 +962,8 @@ impl Cal5700App {
             protocol_pps_path_text: String::new(),
             calibrator_state: None,
             meter_state: None,
+            meter_vfd_state: None,
+            meter_vfd_pending: false,
             meter_5790a_state: None,
             detector_5790a_last_fault: None,
             active_meter_bezel_5790a: false,
@@ -1654,6 +1660,7 @@ impl Cal5700App {
                             confirm_reset_armed: false,
                             blank_display: sc.blank_display,
                             display_state: None,
+                            display_pending: false,
                         })
                         .collect();
                 }
@@ -5271,7 +5278,18 @@ impl Cal5700App {
                 if self.phase_status.3 {
                     self.active_meter_bezel_5790a = false;
                 }
+                if s.display_state.is_some() {
+                    self.meter_vfd_state = s.display_state;
+                    self.meter_vfd_pending = false;
+                }
                 self.meter_state = Some(s);
+            }
+            EngineEvent::MeterDisplayState(state) => {
+                self.meter_vfd_state = state;
+                self.meter_vfd_pending = false;
+                if let Some(ref mut m) = self.meter_state {
+                    m.display_state = state;
+                }
             }
             EngineEvent::Meter5790AState(s) => {
                 self.config.fluke_5790_model =
@@ -5293,6 +5311,8 @@ impl Cal5700App {
             EngineEvent::BenchDisconnected => {
                 self.calibrator_state = None;
                 self.meter_state = None;
+                self.meter_vfd_state = None;
+                self.meter_vfd_pending = false;
                 self.meter_5790a_state = None;
                 self.detector_5790a_last_fault = None;
                 self.active_meter_bezel_5790a = false;
@@ -5539,6 +5559,7 @@ impl Cal5700App {
                             confirm_reset_armed: false,
                             blank_display: sc.blank_display,
                             display_state: None,
+                            display_pending: false,
                         })
                         .collect();
                 }
@@ -5564,7 +5585,8 @@ impl Cal5700App {
                 display_state,
             } => {
                 if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
-                    s.display_state = Some(display_state);
+                    s.display_state = display_state;
+                    s.display_pending = false;
                 }
             }
             EngineEvent::Cal72SlotUpdated {

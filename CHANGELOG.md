@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.18] - 2026-12-14
+
+### Changed
+- **Intuitive Front-Panel VFD `ON` / `OFF` Toggle (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Replaced the `"Blank VFD (DISP OFF,' ')"` checkbox and separate `"VFD ON"` badge with a unified segmented **`Front Panel VFD: [ ON | OFF ]`** toggle control across `Pandora-3458A` slot cards and the HP 3458A settings panel in `Pandora-57xx` / `Pandora-Datron`.
+  - Directly reflects confirmed hardware `DISP?` state and displays explicit **`Pending...`** / **`Pending (cycle)...`** or **`UNKNOWN`** status pills whenever a command is queued/in-flight or hardware state is unverified.
+
+### Fixed
+- **HP 3458A Front-Panel VFD Command Ordering, Error Visibility & Trigger Release (`cal5700-instruments`, `cal5700-core`, `Pandora-3458A`)**:
+  - Fixed a Device Clear ordering race where toggling VFD blanking on a fresh `Hp3458ADriver` session wrote `DISP OFF,' '` before `prepare_for_queries()`, causing the subsequent `DISP?` query to issue IEEE-488 Selected Device Clear right on top of `DISP OFF,' '` and read back `1` (`VFD ON`). `prepare_for_queries()` now runs strictly before `DISP OFF,' '` / `DISP ON`.
+  - Restored free-running trigger arm (`TARM AUTO`) after every live VFD toggle via `release_to_free_run_keeping_display()` (when blanked) or `release_to_free_run()` (when ON) so the 3458A is never left stuck in `TARM HOLD`.
+  - Eliminated silent swallowing of leased-meter, bus-lock timeout, connection, write, and `DISP?` verification failures: all failures now log explicit warnings and set hardware VFD state to `UNKNOWN` rather than leaving a stale `VFD ON` indicator.
+  - Persisted `Pandora-3458A` per-slot VFD preference via `persist_local_state()` on toggle and preserved a slot's `OFF` preference across one-shot `Capture Now` runs while still restoring `DISP ON` on Stop, Abort, Disconnect, and Release to Local.
+
 ## [0.6.17] - 2026-12-14
 
 ### Fixed

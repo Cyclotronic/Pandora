@@ -555,6 +555,130 @@ pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     }
 }
 
+/// Segmented Front-Panel VFD `ON` / `OFF` toggle control for HP 3458A meters.
+///
+/// Directly reflects confirmed hardware `DISP?` state and displays an explicit `Pending...` or
+/// `UNKNOWN` pill whenever an update is queued/in-flight or hardware state is unverified.
+/// Returns `Some(new_blank_display)` (`false` = VFD ON, `true` = VFD OFF) when clicked.
+pub fn draw_vfd_toggle(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    blank_display: &mut bool,
+    hardware_state: Option<cal5700_instruments::Hp3458ADisplayState>,
+    pending: bool,
+    cycle_active: bool,
+    hover_text: &str,
+) -> Option<bool> {
+    use cal5700_instruments::Hp3458ADisplayState;
+
+    let mut clicked_blank: Option<bool> = None;
+    let confirmed_on = !pending
+        && matches!(
+            hardware_state,
+            Some(Hp3458ADisplayState::On | Hp3458ADisplayState::Msg | Hp3458ADisplayState::Clr)
+        );
+    let confirmed_off = !pending && matches!(hardware_state, Some(Hp3458ADisplayState::Off));
+    let desired_off = *blank_display;
+
+    let (on_fill, on_fg, on_stroke) = if confirmed_on {
+        let fg = if pal.is_dark {
+            Color32::from_rgb(10, 24, 18)
+        } else {
+            Color32::WHITE
+        };
+        (pal.good, fg, Stroke::new(1.0_f32, pal.good))
+    } else if !desired_off {
+        let stroke_col = if pending { pal.weak } else { pal.border_strong };
+        (
+            pal.accent_soft_bg,
+            pal.text_primary,
+            Stroke::new(1.2_f32, stroke_col),
+        )
+    } else {
+        (
+            pal.card_alt_bg,
+            pal.text_muted,
+            Stroke::new(0.8_f32, pal.border),
+        )
+    };
+
+    let (off_fill, off_fg, off_stroke) = if confirmed_off {
+        let bg = if pal.is_dark {
+            Color32::from_rgb(71, 85, 105)
+        } else {
+            Color32::from_rgb(51, 65, 85)
+        };
+        (bg, Color32::WHITE, Stroke::new(1.0_f32, pal.border_strong))
+    } else if desired_off {
+        let stroke_col = if pending { pal.weak } else { pal.border_strong };
+        (
+            pal.accent_soft_bg,
+            pal.text_primary,
+            Stroke::new(1.2_f32, stroke_col),
+        )
+    } else {
+        (
+            pal.card_alt_bg,
+            pal.text_muted,
+            Stroke::new(0.8_f32, pal.border),
+        )
+    };
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let on_btn = egui::Button::new(egui::RichText::new("ON").size(11.5).strong().color(on_fg))
+            .fill(on_fill)
+            .stroke(on_stroke)
+            .corner_radius(CornerRadius {
+                nw: 5,
+                sw: 5,
+                ne: 0,
+                se: 0,
+            })
+            .min_size(egui::vec2(38.0, 21.0));
+        if ui.add(on_btn).on_hover_text(hover_text).clicked() {
+            *blank_display = false;
+            clicked_blank = Some(false);
+        }
+
+        let off_btn =
+            egui::Button::new(egui::RichText::new("OFF").size(11.5).strong().color(off_fg))
+                .fill(off_fill)
+                .stroke(off_stroke)
+                .corner_radius(CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: 5,
+                    se: 5,
+                })
+                .min_size(egui::vec2(40.0, 21.0));
+        if ui.add(off_btn).on_hover_text(hover_text).clicked() {
+            *blank_display = true;
+            clicked_blank = Some(true);
+        }
+
+        ui.add_space(4.0);
+        if pending {
+            let lbl = if cycle_active {
+                "Pending (cycle)..."
+            } else {
+                "Pending..."
+            };
+            draw_pill(ui, lbl, pal.weak, pal.card_alt_bg);
+        } else {
+            match hardware_state {
+                None => draw_pill(ui, "UNKNOWN", pal.weak, pal.card_alt_bg),
+                Some(st @ (Hp3458ADisplayState::Msg | Hp3458ADisplayState::Clr)) => {
+                    draw_pill(ui, st.short_label(), pal.good, pal.card_alt_bg);
+                }
+                Some(Hp3458ADisplayState::On | Hp3458ADisplayState::Off) => {}
+            }
+        }
+    });
+
+    clicked_blank
+}
+
 /// Vector glyph styles for external chart legends (rendered outside active plot areas).
 #[derive(Debug, Clone, Copy)]
 pub enum LegendGlyph {

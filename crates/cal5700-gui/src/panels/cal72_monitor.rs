@@ -841,6 +841,7 @@ impl Cal72MonitorPanel {
                         confirm_reset_armed: false,
                         blank_display: false,
                         display_state: None,
+                        display_pending: false,
                     });
                 }
                 if ui.small_button("Scan VISA").clicked() {
@@ -873,6 +874,7 @@ impl Cal72MonitorPanel {
                         }
                         let col_swatch = Self::slot_color(s_idx, pal.is_dark);
                         let can_remove = s_idx >= 4;
+                        let cycle_active = app.cal72_polling_now;
                         let slot = &mut app.cal72_slots[s_idx];
                         Self::show_compact_slot_card(
                             col_ui,
@@ -880,6 +882,7 @@ impl Cal72MonitorPanel {
                             s_idx,
                             col_swatch,
                             can_remove,
+                            cycle_active,
                             slot,
                             &discovered,
                             &mut remove_idx,
@@ -895,7 +898,8 @@ impl Cal72MonitorPanel {
             }
 
             if let Some(ti) = toggle_disp_idx {
-                if let Some(slot) = app.cal72_slots.get(ti) {
+                if let Some(slot) = app.cal72_slots.get_mut(ti) {
+                    slot.display_pending = true;
                     let _ = app
                         .channels
                         .cmd_tx
@@ -906,6 +910,7 @@ impl Cal72MonitorPanel {
                             blank_display: slot.blank_display,
                         });
                 }
+                app.persist_local_state();
             }
 
             if let Some(di) = open_deep_idx {
@@ -982,6 +987,7 @@ impl Cal72MonitorPanel {
         idx: usize,
         swatch: Color32,
         can_remove: bool,
+        cycle_active: bool,
         slot: &mut Cal72SlotUiState,
         discovered: &[DiscoveredResource],
         remove_idx: &mut Option<usize>,
@@ -1155,23 +1161,23 @@ impl Cal72MonitorPanel {
                 });
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(&mut slot.blank_display, "Blank VFD (DISP OFF,' ')")
-                        .on_hover_text(
-                            "Blanks this 3458A's front-panel VFD during active monitoring (`DISP OFF,' '`) and restores `DISP ON` on Stop, Abort, Disconnect, or Release to Local. Toggling applies live.",
-                        )
-                        .changed()
+                    ui.label(
+                        RichText::new("Front Panel VFD:")
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                    );
+                    if crate::theme::draw_vfd_toggle(
+                        ui,
+                        pal,
+                        &mut slot.blank_display,
+                        slot.display_state,
+                        slot.display_pending,
+                        cycle_active,
+                        "Toggle this 3458A's front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; restores `DISP ON` on Stop, Abort, Disconnect, or Release to Local.",
+                    )
+                    .is_some()
                     {
                         *toggle_disp_idx = Some(idx);
-                    }
-                    if let Some(disp) = slot.display_state {
-                        let (fg, bg) = match disp {
-                            cal5700_instruments::Hp3458ADisplayState::Off => {
-                                (pal.weak, pal.card_bg)
-                            }
-                            _ => (pal.good, pal.card_bg),
-                        };
-                        draw_pill(ui, disp.short_label(), fg, bg);
                     }
                 });
             });

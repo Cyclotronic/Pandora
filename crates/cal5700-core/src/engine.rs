@@ -1268,29 +1268,101 @@ impl EngineWorker {
                 let dmm_tgt = endpoint.format_bus_target("HP 3458A", true);
                 let quick_tmo = Duration::from_secs(4);
                 let bus_lock = self.hub.bus_lock_for(&endpoint);
-                if let Some(_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) {
-                    if let Ok(sess) = self.hub.open_session_with_timeout(
-                        &dmm_tgt,
-                        endpoint,
-                        WriteGateMode::ReadOnly,
-                        quick_tmo,
-                    ) {
-                        let mut meter = Hp3458ADriver::new(sess).with_io_timeout(quick_tmo);
-                        if meter.set_display_blank(blank_display).is_ok() {
-                            let _ = meter.query_display_state();
-                            let _ = self
-                                .ev_tx
-                                .send(EngineEvent::MeterState(meter.live_state().clone()));
+                let Some(_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) else {
+                    self.log(
+                        LogLevel::Warn,
+                        "HP 3458A front-panel VFD toggle skipped: bus busy (lock timeout); hardware state UNKNOWN".into(),
+                    );
+                    let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
+                    return;
+                };
+                let sess = match self.hub.open_session_with_timeout(
+                    &dmm_tgt,
+                    endpoint,
+                    WriteGateMode::ReadOnly,
+                    quick_tmo,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "HP 3458A front-panel VFD toggle failed to connect: {e}; hardware state UNKNOWN"
+                            ),
+                        );
+                        let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
+                        return;
+                    }
+                };
+                let mut meter = Hp3458ADriver::new(sess).with_io_timeout(quick_tmo);
+                if let Err(e) = meter.prepare_for_queries() {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "HP 3458A front-panel VFD toggle failed to prepare bus: {e}; hardware state UNKNOWN"
+                        ),
+                    );
+                    let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
+                    return;
+                }
+                if let Err(e) = meter.set_display_blank(blank_display) {
+                    meter.release_to_free_run_keeping_display();
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "HP 3458A front-panel VFD write failed: {e}; hardware state UNKNOWN"
+                        ),
+                    );
+                    let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
+                    return;
+                }
+                match meter.query_display_state() {
+                    Ok(verified) => {
+                        if verified == cal5700_instruments::Hp3458ADisplayState::Off
+                            || blank_display
+                        {
+                            meter.release_to_free_run_keeping_display();
+                        } else {
+                            meter.release_to_free_run();
+                        }
+                        let _ = self
+                            .ev_tx
+                            .send(EngineEvent::MeterDisplayState(Some(verified)));
+                        let expected = if blank_display {
+                            cal5700_instruments::Hp3458ADisplayState::Off
+                        } else {
+                            cal5700_instruments::Hp3458ADisplayState::On
+                        };
+                        if verified == expected {
                             self.log(
                                 LogLevel::Info,
                                 format!(
-                                    "HP 3458A front-panel VFD set to {}",
-                                    if blank_display { "OFF (blanked)" } else { "ON" }
+                                    "HP 3458A front-panel VFD verified {}",
+                                    verified.short_label()
+                                ),
+                            );
+                        } else {
+                            self.log(
+                                LogLevel::Warn,
+                                format!(
+                                    "HP 3458A front-panel VFD requested {} but hardware DISP? reported {}",
+                                    expected.short_label(),
+                                    verified.short_label()
                                 ),
                             );
                         }
                     }
-                };
+                    Err(e) => {
+                        meter.release_to_free_run_keeping_display();
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "HP 3458A front-panel VFD verification (DISP?) failed: {e}; hardware state UNKNOWN"
+                            ),
+                        );
+                        let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
+                    }
+                }
             }
             EngineCommand::DisconnectBench { config } => {
                 let tmo = config.io_timeout();
@@ -11600,37 +11672,122 @@ impl Cal72MonitorWorker {
             slot.blank_display = blank_display;
             self.save_checkpoint();
         }
+        let emit_unknown = |ev_tx: &Sender<EngineEvent>, sid: String| {
+            let _ = ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                slot_id: sid,
+                display_state: None,
+            });
+        };
         let leased = self
             .leased_campaign_meter
             .lock()
             .ok()
             .and_then(|g| g.clone());
         if leased.as_ref() == Some(&endpoint) {
+            self.log(
+                LogLevel::Warn,
+                format!(
+                    "{label}: front-panel VFD toggle skipped — meter is leased by an active calibration campaign; hardware state UNKNOWN"
+                ),
+            );
+            emit_unknown(&self.ev_tx, slot_id);
             return;
         }
         let bus_lock = self.hub.bus_lock_for(&endpoint);
         let Some(_bus_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) else {
+            self.log(
+                LogLevel::Warn,
+                format!(
+                    "{label}: front-panel VFD toggle skipped — bus busy (lock timeout); hardware state UNKNOWN"
+                ),
+            );
+            emit_unknown(&self.ev_tx, slot_id);
             return;
         };
         let target_name = endpoint.format_bus_target(&label, true);
         let quick_timeout = Duration::from_secs(3);
-        if let Ok(sess) = self.hub.open_session_with_timeout(
+        let sess = match self.hub.open_session_with_timeout(
             &target_name,
             endpoint,
             WriteGateMode::ReadOnly,
             quick_timeout,
         ) {
-            let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(quick_timeout);
-            if let Ok(applied) = dmm.set_display_blank(blank_display) {
-                let verified = dmm.query_display_state().unwrap_or(applied);
+            Ok(s) => s,
+            Err(e) => {
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "{label}: front-panel VFD toggle failed to connect: {e}; hardware state UNKNOWN"
+                    ),
+                );
+                emit_unknown(&self.ev_tx, slot_id);
+                return;
+            }
+        };
+        let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(quick_timeout);
+        if let Err(e) = dmm.prepare_for_queries() {
+            self.log(
+                LogLevel::Warn,
+                format!(
+                    "{label}: front-panel VFD toggle failed to prepare bus: {e}; hardware state UNKNOWN"
+                ),
+            );
+            emit_unknown(&self.ev_tx, slot_id);
+            return;
+        }
+        if let Err(e) = dmm.set_display_blank(blank_display) {
+            dmm.release_to_free_run_keeping_display();
+            self.log(
+                LogLevel::Warn,
+                format!("{label}: front-panel VFD write failed: {e}; hardware state UNKNOWN"),
+            );
+            emit_unknown(&self.ev_tx, slot_id);
+            return;
+        }
+        match dmm.query_display_state() {
+            Ok(verified) => {
+                if verified == cal5700_instruments::Hp3458ADisplayState::Off || blank_display {
+                    dmm.release_to_free_run_keeping_display();
+                } else {
+                    dmm.release_to_free_run();
+                }
                 let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
                     slot_id,
-                    display_state: verified,
+                    display_state: Some(verified),
                 });
+                let expected = if blank_display {
+                    cal5700_instruments::Hp3458ADisplayState::Off
+                } else {
+                    cal5700_instruments::Hp3458ADisplayState::On
+                };
+                if verified == expected {
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "{label}: front-panel VFD verified {}",
+                            verified.short_label()
+                        ),
+                    );
+                } else {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "{label}: front-panel VFD requested {} but hardware DISP? reported {}",
+                            expected.short_label(),
+                            verified.short_label()
+                        ),
+                    );
+                }
+            }
+            Err(e) => {
+                dmm.release_to_free_run_keeping_display();
                 self.log(
-                    LogLevel::Info,
-                    format!("{label}: front-panel VFD set to {}", verified.short_label()),
+                    LogLevel::Warn,
+                    format!(
+                        "{label}: front-panel VFD verification (DISP?) failed: {e}; hardware state UNKNOWN"
+                    ),
                 );
+                emit_unknown(&self.ev_tx, slot_id);
             }
         }
     }
@@ -11673,7 +11830,7 @@ impl Cal72MonitorWorker {
                 let _ = dmm.disconnect_local();
                 let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
                     slot_id: slot.slot_id.clone(),
-                    display_state: cal5700_instruments::Hp3458ADisplayState::On,
+                    display_state: Some(cal5700_instruments::Hp3458ADisplayState::On),
                 });
             }
         }
@@ -11716,7 +11873,7 @@ impl Cal72MonitorWorker {
                 let _ = dmm.disconnect_local();
                 let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
                     slot_id: other.slot_id.clone(),
-                    display_state: cal5700_instruments::Hp3458ADisplayState::On,
+                    display_state: Some(cal5700_instruments::Hp3458ADisplayState::On),
                 });
             }
         }
@@ -12135,16 +12292,16 @@ impl Cal72MonitorWorker {
 
                 let pre_errs = dmm.drain_errors().unwrap_or_default();
                 let disp_state = if slot.blank_display {
-                    dmm.set_display_blank(true).ok()
+                    dmm.set_display_blank(true)
+                        .ok()
+                        .and_then(|_| dmm.query_display_state().ok())
                 } else {
                     dmm.query_display_state().ok()
                 };
-                if let Some(st) = disp_state {
-                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
-                        slot_id: slot.slot_id.clone(),
-                        display_state: st,
-                    });
-                }
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                    slot_id: slot.slot_id.clone(),
+                    display_state: disp_state,
+                });
                 if let Some(acal_kind) = match poll_mode {
                     Cal72PollMode::AcalDcvAndQuery => Some(AcalKind::DcVolts),
                     Cal72PollMode::AcalAllAndQuery => Some(AcalKind::All),
@@ -12373,13 +12530,13 @@ impl Cal72MonitorWorker {
                 if let Ok(post_errs) = dmm.drain_errors() {
                     collected_errs.extend(post_errs);
                 }
-                if self.active && slot.blank_display {
+                if slot.blank_display {
                     dmm.release_to_free_run_keeping_display();
                 } else {
                     dmm.release_to_free_run();
                     let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
                         slot_id: slot.slot_id.clone(),
-                        display_state: cal5700_instruments::Hp3458ADisplayState::On,
+                        display_state: Some(cal5700_instruments::Hp3458ADisplayState::On),
                     });
                 }
                 drop(_bus_guard);
