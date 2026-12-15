@@ -355,6 +355,10 @@ pub enum WriteGateMode {
     /// commands to any instrument on the bus while still blocking destructive EEPROM format/store
     /// commands and enforcing high-voltage / 3458A input ceilings.
     InteractiveConsole { allow_hv_above_100v: bool },
+    /// SMU characterization & VI-Tracer sweep mode (Keithley 2400, HP 4142B, Keithley 2602/2635A,
+    /// Keysight U2722A): permits SMU sourcing, compliance, sensing, and sweep commands while
+    /// blocking calibration/NVM writes and enforcing `> 100 V` high-voltage unlock.
+    SmuCharacterization { allow_hv_above_100v: bool },
 }
 
 #[derive(Debug, Error)]

@@ -9,6 +9,7 @@ pub mod fluke5700;
 pub mod fluke5790a;
 pub mod hp3458a;
 pub mod scanner;
+pub mod smu;
 pub mod thp_sensor;
 pub mod units;
 

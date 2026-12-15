@@ -1,8 +1,27 @@
 # Changelog
 
-All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) are documented in this file.
+All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-Characterization`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
+
+## [0.6.21] - 2026-12-15
+
+### Added
+- **New Standalone Application: `Pandora - Characterization` (`Pandora-Characterization`, first function: `VI-Tracer`)**:
+  - Added a standalone interactive I-V curve tracer and semiconductor/component characterization executable (`Pandora-Characterization`) with independent local settings (`Pandora-Characterization.local.json`), non-blocking background sweep worker, and headless `--smoke` verification.
+  - **Multi-Family SMU Driver Library & Embedded Offline Docs (`cal5700-instruments::smu`)**:
+    - Added typed capabilities, compliance/power SOA envelopes, command generators, reply parsers, RAII drop-to-output-off guards (`SmuOutputGuard`), and co-located offline reference guides (`operation.md`, `communication.md`, `service.md`) for:
+      - **Keithley 2400** (SCPI, ±210 V / ±1.05 A / 22 W, 2W/4W Kelvin, Guard)
+      - **HP / Agilent 4142B** (Modular 8-slot DC Source/Monitor mainframe + plug-in module catalog: `41420A` HPSMU, `41421B` MPSMU, `41422A` HCU, `41423A` HVU, `41424A` VS/VMU, `41425A` AFU, and `GNDU`, with `UNT?` slot parsing)
+      - **Keithley 2602** (Dual-Channel TSP/Lua `smua`/`smub`, ±40.4 V / ±3.03 A / 40.4 W per channel)
+      - **Keithley 2635A** (Low-Current TSP/Lua `smua`, ±202 V / ±1.515 A, `1 fA` resolution, Triax Guarded Force/Sense, mandatory hardware Safety Interlock above 40 V)
+      - **Keysight / Agilent U2722A** (3-Channel USB Modular SMU SCPI `@1`/`@2`/`@3`, ±20 V / ±120 mA per channel)
+  - **VI-Tracer Core Sweep Engine & Parameter Extraction (`cal5700-core::vi_tracer`)**:
+    - Supports 2-terminal topologies (Diode/LED, Zener/Breakdown, Resistor/Linear) and 3-terminal transistor families (BJT `Ic` vs `Vce` stepped `Ib`, MOSFET `Id` vs `Vds` stepped `Vgs`, JFET `Id` vs `Vds` stepped `Vgs`) with Linear, Dual/Hysteresis, and Logarithmic sweep spacing, automatic parameter extraction (`R`, `Vf`, `Vz`, `hFE`, `gm`, `Idss`, `Pmax`, compliance count), physics-based offline simulated DUT bench, and full-precision CSV/JSON export.
+  - **Test-Specific Connection & Wiring Diagrams (`Pandora-Characterization`)**:
+    - Added an interactive visual schematic workspace tailored to the active SMU family, plug-in module, 2-wire vs 4-wire Kelvin sense, driven guard/triax shield, and 2-terminal or 3-terminal DUT pinout, paired with a pre-output compliance & interlock safety checklist.
+  - **SMU Transport Safety Gate (`cal5700-transport`)**:
+    - Added `WriteGateMode::SmuCharacterization { allow_hv_above_100v }` enforcing `> 100 V` high-voltage unlock across SCPI, HP 4142B native, and TSP/Lua voltage commands, blocking calibration/NVM writes, and unconditionally permitting emergency output-off commands (`:OUTP OFF`, `CL`, `smua/smub.source.output = OUTPUT_OFF`, `OUTP OFF, (@1:3)`) in every mode.
 
 ## [0.6.20] - 2026-12-15
 

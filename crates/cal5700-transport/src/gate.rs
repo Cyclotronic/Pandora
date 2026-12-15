@@ -71,8 +71,9 @@ fn check_single_subcommand(
         });
     }
 
-    // Pure `STBY` (with no other tokens) is always permitted as an emergency safe-state action.
-    if uc == "STBY" {
+    // Pure `STBY` (with no other tokens) and SMU emergency output-off commands are always permitted
+    // as emergency safe-state actions in every gate mode.
+    if uc == "STBY" || is_smu_emergency_off(&uc) {
         return Ok(());
     }
 
@@ -701,9 +702,120 @@ fn check_single_subcommand(
                 });
             }
         }
+        WriteGateMode::SmuCharacterization {
+            allow_hv_above_100v,
+        } => {
+            if uc.contains(".CAL.")
+                || uc.starts_with(":CAL")
+                || uc.starts_with("CAL:")
+                || matches!(
+                    base,
+                    "SERNUM"
+                        | "SETRP"
+                        | "SETMEM"
+                        | "TRAP"
+                        | "CAL_STORE"
+                        | "FORMAT"
+                        | "SETCCO"
+                        | "SETCALD"
+                        | "GRECV"
+                        | "MWRITE"
+                )
+            {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!(
+                        "`{base}` calibration/NVM write is blocked in SmuCharacterization mode"
+                    ),
+                });
+            }
+            if !allow_hv_above_100v
+                && (commands_high_voltage(&uc, &tokens) || smu_commands_high_voltage(&uc, &tokens))
+            {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "SMU voltage > 100 V requires explicit high-voltage unlock".into(),
+                });
+            }
+        }
     }
 
     Ok(())
+}
+
+/// Returns `true` for unconditional SMU safe-state output-disable / abort commands across
+/// Keithley 2400 (SCPI), HP 4142B (native), Keithley 2602/2635A (TSP Lua), and Keysight U2722A.
+fn is_smu_emergency_off(uc: &str) -> bool {
+    let trimmed = uc.trim();
+    matches!(
+        trimmed,
+        ":OUTP OFF"
+            | "OUTP OFF"
+            | ":OUTP:STAT OFF"
+            | "OUTP:STAT OFF"
+            | ":OUTP 0"
+            | "OUTP 0"
+            | ":ABOR"
+            | "ABOR"
+            | "CL"
+            | "DZ"
+            | "SMUA.SOURCE.OUTPUT = SMUA.OUTPUT_OFF"
+            | "SMUB.SOURCE.OUTPUT = SMUB.OUTPUT_OFF"
+            | "SMUA.SOURCE.OUTPUT=SMUA.OUTPUT_OFF"
+            | "SMUB.SOURCE.OUTPUT=SMUB.OUTPUT_OFF"
+            | "SMUA.ABORT()"
+            | "SMUB.ABORT()"
+    ) || trimmed.starts_with("OUTP OFF,")
+        || trimmed.starts_with(":OUTP OFF,")
+        || trimmed.starts_with("CL ")
+        || trimmed.starts_with("DZ ")
+}
+
+/// Detects SMU voltage force / sweep / compliance-level commands that exceed 100 V magnitude
+/// across Keithley 2400 (`:SOUR:VOLT:LEV`), HP 4142B (`DV ch,rng,val`, `WV ch,mode,rng,start,stop,...`),
+/// Keithley 2602/2635A (`smua.source.levelv = val`), and Keysight U2722A (`SOUR:VOLT val`).
+fn smu_commands_high_voltage(uc: &str, tokens: &[&str]) -> bool {
+    let base = tokens.first().copied().unwrap_or("");
+    // SCPI voltage source commands (`:SOUR:VOLT:LEV 150`, `SOUR:VOLT 150`, `:SOUR:VOLT:STOP 200`, etc.)
+    if base.starts_with(":SOUR:VOLT") || base.starts_with("SOUR:VOLT") {
+        for tok in tokens.iter().skip(1) {
+            if let Ok(v) = tok.parse::<f64>() {
+                if v.is_finite() && v.abs() > 100.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    // HP 4142B `DV ch,range,voltage[,icomp]` and `WV ch,mode,range,start,stop,steps[,icomp]`
+    if base == "DV" {
+        if let Some(v) = tokens.get(3).and_then(|t| t.parse::<f64>().ok()) {
+            if v.is_finite() && v.abs() > 100.0 {
+                return true;
+            }
+        }
+    }
+    if base == "WV" || base == "WSV" {
+        for idx in [4usize, 5usize] {
+            if let Some(v) = tokens.get(idx).and_then(|t| t.parse::<f64>().ok()) {
+                if v.is_finite() && v.abs() > 100.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    // Keithley 26xx TSP Lua `smua.source.levelv = 150` / `smua.source.rangev = 200` / `smua.source.limitv = 150`
+    if uc.contains(".SOURCE.LEVELV") || uc.contains(".SOURCE.RANGEV") {
+        if let Some((_, rhs)) = uc.split_once('=') {
+            if let Ok(v) = rhs.trim().parse::<f64>() {
+                if v.is_finite() && v.abs() > 100.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Detects whether an `OUT` or `CAL_RNG` command programs > 100 V magnitude (including `-1000 V`,
@@ -1557,6 +1669,9 @@ pub fn check_datron_r2d2_command(
         } => {
             enforce_datron_hv_and_3458a_limits(&tokens, allow_hv_above_100v, mode, &refuse)?;
         }
+        WriteGateMode::SmuCharacterization { .. } => {
+            return refuse("Datron R2D2 commands are blocked in SmuCharacterization mode".into());
+        }
     }
 
     Ok(())
@@ -2061,5 +2176,50 @@ mod tests {
         assert!(check_gate("JSR 1220608", calram).is_ok());
         assert!(check_gate("MREAD 393216", calram).is_ok());
         assert!(check_gate("OUT 1000 V, 0 HZ", calram).is_err());
+    }
+
+    #[test]
+    fn smu_characterization_gate_and_hv_interlock() {
+        let ro = WriteGateMode::ReadOnly;
+        let smu_lv = WriteGateMode::SmuCharacterization {
+            allow_hv_above_100v: false,
+        };
+        let smu_hv = WriteGateMode::SmuCharacterization {
+            allow_hv_above_100v: true,
+        };
+
+        // Emergency output-off commands must pass even in ReadOnly mode
+        for off in [
+            ":OUTP OFF",
+            "CL",
+            "smua.source.output = smua.OUTPUT_OFF",
+            "smub.source.output = smub.OUTPUT_OFF",
+            "OUTP OFF, (@1:3)",
+        ] {
+            assert!(
+                check_gate(off, ro).is_ok(),
+                "expected `{off}` allowed in ReadOnly"
+            );
+        }
+
+        // Low-voltage SMU sourcing passes in SmuCharacterization
+        assert!(check_gate(":SOUR:VOLT:LEV 15.0", smu_lv).is_ok());
+        assert!(check_gate("DV 1,0,10.0,0.05", smu_lv).is_ok());
+        assert!(check_gate("smua.source.levelv = 20.0", smu_lv).is_ok());
+        assert!(check_gate("SOUR:VOLT 12.0, (@1)", smu_lv).is_ok());
+
+        // > 100 V SMU sourcing is blocked unless allow_hv_above_100v == true
+        assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_lv).is_err());
+        assert!(check_gate("DV 1,0,180.0,0.01", smu_lv).is_err());
+        assert!(check_gate("smua.source.levelv = 190.0", smu_lv).is_err());
+
+        assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_hv).is_ok());
+        assert!(check_gate("DV 1,0,180.0,0.01", smu_hv).is_ok());
+        assert!(check_gate("smua.source.levelv = 190.0", smu_hv).is_ok());
+
+        // Calibration / NVM writes remain blocked in SmuCharacterization
+        assert!(check_gate(":CAL:PROT:DATA 1.0", smu_hv).is_err());
+        assert!(check_gate("smua.cal.save()", smu_hv).is_err());
+        assert!(check_gate("MWRITE 1208832,1234", smu_hv).is_err());
     }
 }

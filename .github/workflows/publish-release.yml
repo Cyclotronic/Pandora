@@ -104,7 +104,7 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked -p cal5700-gui --bins
-          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron"; do
+          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-Characterization"; do
             src="target/release/${bin}${{ matrix.ext }}"
             if [ "${{ runner.os }}" = "macOS" ]; then
               file "$src" | grep -q "Mach-O 64-bit executable arm64"
@@ -130,6 +130,7 @@ jobs:
           ./target/release/Pandora-57xx${{ matrix.ext }} --smoke
           ./target/release/Pandora-3458A${{ matrix.ext }} --smoke
           ./target/release/Pandora-Datron${{ matrix.ext }} --smoke
+          ./target/release/Pandora-Characterization${{ matrix.ext }} --smoke
 
       - name: Stage release assets and SHA-256 checksums
         shell: bash
@@ -158,7 +159,7 @@ jobs:
               fi
             )
           }
-          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron"; do
+          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-Characterization"; do
             src="target/release/${bin}${{ matrix.ext }}"
             stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
           done

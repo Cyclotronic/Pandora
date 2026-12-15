@@ -4,6 +4,7 @@
 //! - `Pandora-3458A`: Pandora - 3458A Stability Lab
 
 pub mod app;
+pub mod characterization;
 pub mod file_dialog;
 pub mod formatting;
 pub mod grid;
