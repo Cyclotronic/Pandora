@@ -705,7 +705,11 @@ fn check_single_subcommand(
         WriteGateMode::SmuCharacterization {
             allow_hv_above_100v,
         } => {
-            if uc.contains(".CAL.")
+            // Block SCPI/TSP calibration commands and Keithley 236/237/238 DDC calibration (`C<digit>...X`)
+            let is_k237_cal =
+                uc.starts_with('C') && uc.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit());
+            if is_k237_cal
+                || uc.contains(".CAL.")
                 || uc.starts_with(":CAL")
                 || uc.starts_with("CAL:")
                 || matches!(
@@ -767,6 +771,8 @@ fn is_smu_emergency_off(uc: &str) -> bool {
             | "SMUB.SOURCE.OUTPUT=SMUB.OUTPUT_OFF"
             | "SMUA.ABORT()"
             | "SMUB.ABORT()"
+            | "N0X"
+            | "N0"
     ) || trimmed.starts_with("OUTP OFF,")
         || trimmed.starts_with(":OUTP OFF,")
         || trimmed.starts_with("CL ")
@@ -809,6 +815,37 @@ fn smu_commands_high_voltage(uc: &str, tokens: &[&str]) -> bool {
     if uc.contains(".SOURCE.LEVELV") || uc.contains(".SOURCE.RANGEV") {
         if let Some((_, rhs)) = uc.split_once('=') {
             if let Ok(v) = rhs.trim().parse::<f64>() {
+                if v.is_finite() && v.abs() > 100.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    // Keithley 236/237/238 native IEEE-488.1 DDC high-voltage commands:
+    // - `V1X` / `V1`: explicitly enables the 1100 V range
+    // - `B<level>,<range>,<delay>X`, `A<level>,...X`, `L<level>,<range>X`, `Q<n>,<start>,<stop>,...X`
+    let stripped = uc.trim_end_matches('X');
+    if stripped == "V1" {
+        return true;
+    }
+    if let Some(rest) = stripped
+        .strip_prefix('B')
+        .or_else(|| stripped.strip_prefix('A'))
+        .or_else(|| stripped.strip_prefix('L'))
+    {
+        if let Some(first) = rest.split(',').next() {
+            if let Ok(v) = first.trim().parse::<f64>() {
+                if v.is_finite() && v.abs() > 100.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(rest) = stripped.strip_prefix('Q') {
+        let mut parts = rest.split(',');
+        let _mode = parts.next();
+        for tok in parts.take(2) {
+            if let Ok(v) = tok.trim().parse::<f64>() {
                 if v.is_finite() && v.abs() > 100.0 {
                     return true;
                 }
@@ -2192,6 +2229,7 @@ mod tests {
         for off in [
             ":OUTP OFF",
             "CL",
+            "N0X",
             "smua.source.output = smua.OUTPUT_OFF",
             "smub.source.output = smub.OUTPUT_OFF",
             "OUTP OFF, (@1:3)",
@@ -2207,19 +2245,30 @@ mod tests {
         assert!(check_gate("DV 1,0,10.0,0.05", smu_lv).is_ok());
         assert!(check_gate("smua.source.levelv = 20.0", smu_lv).is_ok());
         assert!(check_gate("SOUR:VOLT 12.0, (@1)", smu_lv).is_ok());
+        assert!(check_gate("F0,0X", smu_lv).is_ok());
+        assert!(check_gate("V0X", smu_lv).is_ok());
+        assert!(check_gate("B50.0,0,0X", smu_lv).is_ok());
 
         // > 100 V SMU sourcing is blocked unless allow_hv_above_100v == true
         assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_lv).is_err());
         assert!(check_gate("DV 1,0,180.0,0.01", smu_lv).is_err());
         assert!(check_gate("smua.source.levelv = 190.0", smu_lv).is_err());
+        assert!(check_gate("V1X", smu_lv).is_err());
+        assert!(check_gate("B250.0,0,0X", smu_lv).is_err());
+        assert!(check_gate("Q1,0,500,10,0,0X", smu_lv).is_err());
 
         assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_hv).is_ok());
         assert!(check_gate("DV 1,0,180.0,0.01", smu_hv).is_ok());
         assert!(check_gate("smua.source.levelv = 190.0", smu_hv).is_ok());
+        assert!(check_gate("V1X", smu_hv).is_ok());
+        assert!(check_gate("B1100.0,0,0X", smu_hv).is_ok());
+        assert!(check_gate("Q1,0,500,10,0,0X", smu_hv).is_ok());
 
         // Calibration / NVM writes remain blocked in SmuCharacterization
         assert!(check_gate(":CAL:PROT:DATA 1.0", smu_hv).is_err());
         assert!(check_gate("smua.cal.save()", smu_hv).is_err());
+        assert!(check_gate("C0X", smu_hv).is_err());
+        assert!(check_gate("C1,10.0X", smu_hv).is_err());
         assert!(check_gate("MWRITE 1208832,1234", smu_hv).is_err());
     }
 }

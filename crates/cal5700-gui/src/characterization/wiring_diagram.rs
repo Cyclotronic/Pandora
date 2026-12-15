@@ -171,7 +171,10 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
 
     // 4. Driven Guard / Triax Inner Shield
     if cfg.primary.guard_enabled {
-        let g_label = if matches!(cfg.family, SmuFamily::Keithley2635A | SmuFamily::Hp4142B) {
+        let g_label = if matches!(
+            cfg.family,
+            SmuFamily::Keithley2635A | SmuFamily::Keithley237 | SmuFamily::Hp4142B
+        ) {
             "TRIAX GUARD (Inner Shield)"
         } else {
             "GUARD Terminal"
@@ -265,10 +268,13 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
                     cfg.secondary.channel_id
                 ));
             }
-            if matches!(cfg.family, SmuFamily::Keithley2635A | SmuFamily::Hp4142B) {
+            if matches!(
+                cfg.family,
+                SmuFamily::Keithley2635A | SmuFamily::Keithley237 | SmuFamily::Hp4142B
+            ) {
                 ui.label(
                     egui::RichText::new(
-                        "• Hardware Safety Interlock: close test-fixture lid interlock before sourcing > 40 V (mandatory for 200 V / 1000 V ranges).",
+                        "• Hardware Safety Interlock: close test-fixture lid interlock before sourcing > 40 V (mandatory for 200 V / 1000 V / 1100 V ranges).",
                     )
                     .color(pal.source_digits),
                 );
@@ -332,6 +338,7 @@ fn channel_terminal_prefix(family: SmuFamily, ch: u8) -> String {
             }
         }
         SmuFamily::Keithley2635A => "SMU A (Triax)".to_string(),
+        SmuFamily::Keithley237 => "CH1 (Triax HV)".to_string(),
         SmuFamily::KeysightU2722A => format!("CH{ch} (@{ch})"),
     }
 }

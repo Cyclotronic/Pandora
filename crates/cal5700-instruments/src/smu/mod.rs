@@ -7,8 +7,10 @@
 //!   `41420A` HPSMU, `41421B` MPSMU, `41422A` HCU, `41423A` HVU, `41424A` VS/VMU, `41425A` AFU, GNDU)
 //! - **Keithley 2602** (Dual-Channel System SourceMeter — TSP/Lua)
 //! - **Keithley 2635A** (Low-Current System SourceMeter — TSP/Lua, Triax Guard, HV Interlock)
+//! - **Keithley 237** (High-Voltage Source-Measure Unit, ±1100 V / ±100 mA — IEEE-488.1 DDC)
 //! - **Keysight / Agilent U2722A** (3-Channel USB Modular SMU — SCPI)
 
+pub mod keithley237;
 pub mod sim_dut;
 
 use cal5700_transport::{GpibSession, TransportError, WriteGateMode};
@@ -25,15 +27,17 @@ pub enum SmuFamily {
     Hp4142B,
     Keithley2602,
     Keithley2635A,
+    Keithley237,
     KeysightU2722A,
 }
 
 impl SmuFamily {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Keithley2400,
         Self::Hp4142B,
         Self::Keithley2602,
         Self::Keithley2635A,
+        Self::Keithley237,
         Self::KeysightU2722A,
     ];
 
@@ -43,6 +47,7 @@ impl SmuFamily {
             Self::Hp4142B => "HP / Agilent 4142B Modular DC Source/Monitor",
             Self::Keithley2602 => "Keithley 2602 Dual-Channel System SourceMeter",
             Self::Keithley2635A => "Keithley 2635A Low-Current System SourceMeter",
+            Self::Keithley237 => "Keithley 237 High-Voltage SMU (±1100 V / ±100 mA)",
             Self::KeysightU2722A => "Keysight / Agilent U2722A 3-Ch USB Modular SMU",
         }
     }
@@ -53,6 +58,7 @@ impl SmuFamily {
             Self::Hp4142B => "HP 4142B",
             Self::Keithley2602 => "Keithley 2602",
             Self::Keithley2635A => "Keithley 2635A",
+            Self::Keithley237 => "Keithley 237",
             Self::KeysightU2722A => "Keysight U2722A",
         }
     }
@@ -62,6 +68,7 @@ impl SmuFamily {
             Self::Keithley2400 | Self::KeysightU2722A => SmuCommandDialect::Scpi,
             Self::Hp4142B => SmuCommandDialect::Hp4142Native,
             Self::Keithley2602 | Self::Keithley2635A => SmuCommandDialect::TspLua,
+            Self::Keithley237 => SmuCommandDialect::Keithley23xDdc,
         }
     }
 
@@ -71,6 +78,7 @@ impl SmuFamily {
             Self::Hp4142B => 17,
             Self::Keithley2602 => 26,
             Self::Keithley2635A => 26,
+            Self::Keithley237 => 16,
             Self::KeysightU2722A => 1,
         }
     }
@@ -81,6 +89,7 @@ impl SmuFamily {
             Self::Hp4142B => "GPIB0::17::INSTR",
             Self::Keithley2602 => "GPIB0::26::INSTR",
             Self::Keithley2635A => "GPIB0::26::INSTR",
+            Self::Keithley237 => "GPIB0::16::INSTR",
             Self::KeysightU2722A => "USB0::0x0957::0x4118::MY00000001::0::INSTR",
         }
     }
@@ -111,6 +120,12 @@ impl SmuFamily {
                 operation_md: include_str!("docs/keithley2635a/operation.md"),
                 communication_md: include_str!("docs/keithley2635a/communication.md"),
                 service_md: include_str!("docs/keithley2635a/service.md"),
+            },
+            Self::Keithley237 => SmuReferenceDocs {
+                family: self,
+                operation_md: include_str!("docs/keithley237/operation.md"),
+                communication_md: include_str!("docs/keithley237/communication.md"),
+                service_md: include_str!("docs/keithley237/service.md"),
             },
             Self::KeysightU2722A => SmuReferenceDocs {
                 family: self,
@@ -203,6 +218,7 @@ impl SmuFamily {
                     nplc_max: 25.0,
                 },
             }],
+            Self::Keithley237 => vec![keithley237::default_channel_spec()],
             Self::KeysightU2722A => (1..=3)
                 .map(|ch| SmuChannelSpec {
                     channel_id: ch,
@@ -235,6 +251,7 @@ pub enum SmuCommandDialect {
     Scpi,
     Hp4142Native,
     TspLua,
+    Keithley23xDdc,
 }
 
 impl SmuCommandDialect {
@@ -243,6 +260,7 @@ impl SmuCommandDialect {
             Self::Scpi => "SCPI (IEEE-488.2)",
             Self::Hp4142Native => "HP 4142B Native HP-IB",
             Self::TspLua => "Keithley TSP (Lua)",
+            Self::Keithley23xDdc => "Keithley 236/237/238 IEEE-488.1 DDC",
         }
     }
 }
@@ -622,6 +640,7 @@ impl SmuProtocol {
             SmuFamily::Keithley2400 | SmuFamily::KeysightU2722A => "*IDN?",
             SmuFamily::Hp4142B => "*IDN?",
             SmuFamily::Keithley2602 | SmuFamily::Keithley2635A => "*IDN?",
+            SmuFamily::Keithley237 => "U0X",
         }
     }
 
@@ -637,6 +656,7 @@ impl SmuProtocol {
             SmuFamily::Keithley2635A => {
                 vec!["smua.source.output = smua.OUTPUT_OFF".to_string()]
             }
+            SmuFamily::Keithley237 => vec!["N0X".to_string()],
             SmuFamily::KeysightU2722A => vec!["OUTP OFF, (@1:3)".to_string()],
         }
     }
@@ -732,6 +752,9 @@ impl SmuProtocol {
                     }
                 }
             }
+            SmuFamily::Keithley237 => {
+                cmds.extend(keithley237::build_dc_step_commands(cfg));
+            }
             SmuFamily::KeysightU2722A => {
                 let ch = cfg.channel_id.clamp(1, 3);
                 match cfg.source_mode {
@@ -778,6 +801,7 @@ impl SmuProtocol {
                 }
             }
             SmuFamily::Keithley2635A => "smua.source.output = smua.OUTPUT_ON".to_string(),
+            SmuFamily::Keithley237 => "N1X".to_string(),
             SmuFamily::KeysightU2722A => format!("OUTP ON, (@{})", channel_id.clamp(1, 3)),
         }
     }
@@ -795,6 +819,7 @@ impl SmuProtocol {
                 }
             }
             SmuFamily::Keithley2635A => "print(smua.measure.iv())".to_string(),
+            SmuFamily::Keithley237 => "H0X".to_string(),
             SmuFamily::KeysightU2722A => format!("MEAS:CURR? (@{})", channel_id.clamp(1, 3)),
         }
     }

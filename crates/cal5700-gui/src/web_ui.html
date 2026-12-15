@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
+<title>Pandora - Electrical Metrology &amp; 3458A Stability Console — Made possible by xDevs</title>
 <style>
   :root[data-theme="dark"] {
     --top-bg: #070b12;
@@ -796,7 +796,7 @@ function updateHeader() {
   const btnEmg = document.getElementById('btn-emg-stby');
 
   if (st.app_flavor === 'study3458a') {
-    document.title = 'Pandora - 3458A Stability Lab';
+    document.title = 'Pandora - 3458A Stability Lab — Made possible by xDevs';
     if (brand) brand.textContent = 'Pandora - 3458A Stability Lab';
     S.area = 'drift';
     if (tabDrift) tabDrift.style.display = 'none';
@@ -810,7 +810,7 @@ function updateHeader() {
     const subTitle = st.app_flavor === 'datron4708'
       ? 'Pandora - Datron 4708 / 4808 Metrology'
       : 'Pandora - 5700A / 5720A / 5730A Metrology';
-    document.title = subTitle;
+    document.title = `${subTitle} — Made possible by xDevs`;
     if (brand) brand.textContent = subTitle;
     S.area = 'cal';
     if (tabDrift) tabDrift.style.display = 'none';
@@ -1946,6 +1946,7 @@ function openAboutModal() {
   document.getElementById('about-identity').innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
       <span class="chip chip-pass mono">${esc(appName)} ${esc(ver)}</span>
+      <span class="chip chip-muted">Made possible by xDevs</span>
       <span class="chip chip-muted mono">git ${esc(hash)}</span>
       ${plat ? `<span class="chip chip-muted mono">${esc(plat)}</span>` : ''}
       <span class="chip chip-muted">MIT License</span>

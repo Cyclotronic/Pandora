@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.22] - 2026-12-15
+
+### Added
+- **Keithley 237 High-Voltage SMU Driver Library & Offline Reference Docs (`cal5700-instruments::smu::keithley237`, `Pandora-Characterization`)**:
+  - Added full native IEEE-488.1 Device-Dependent Command (DDC) driver support for the **Keithley 237** High-Voltage Source-Measure Unit (`236 / 237 / 238` family): `U0X` identification, `N0X`/`N1X` Standby/Operate, `O0X`/`O1X` 2-wire Local / 4-wire Kelvin Remote sense, `F0,0X`/`F1,0X` DC and `F0,1X`/`F1,1X` Sweep modes, `V0X`/`V1X` 1100 V range control, `L` compliance, `B` bias, `Q1`/`Q2` linear and logarithmic sweeps, `S0X`–`S3X` integration times, `G5,0,0X` Source+Measure parsing with hardware `N`/`O` compliance prefix detection, `H0X` immediate trigger, and read-only `U1X`–`U9X` status/error diagnostics.
+  - Modeled the two-tier Keithley 237 Safe Operating Area (`±110 V` @ `±100 mA` and `±1100 V` @ `±10 mA`, `11 W` max, `10 fA` 5-digit resolution), Triax Driven Guard wiring schematics, and 3-pin mini-DIN lid Interlock safety checklist, plus embedded offline `operation.md`, `communication.md`, and `service.md` documentation.
+  - Extended `WriteGateMode::SmuCharacterization` to unconditionally permit `N0X` emergency standby, block `C<step>X` calibration writes, and require explicit `> 100 V` high-voltage unlock for `V1X`, `B`/`A`/`L` > 100 V, and `Q` sweeps > 100 V.
+- **Configurable Single / Dual / Multi-VI Curve Display Grid (`Pandora-Characterization`)**:
+  - Replaced the single-plot VI-Tracer view with a configurable **Single VI**, **Dual VI (Side-by-Side)**, **Dual VI (Stacked)**, and **Multi-VI Grid** workspace scaling up to **`8` concurrent VI plots** to match maximum modular mainframe / multi-SMU channel capacity (including a one-click **`Match HW Channels`** action).
+  - Added independent per-pane configuration (`⚙`): bound hardware channel/slot, X/Y physical quantities (`Voltage`, `Current`, `Power`, `Step`, `Conductance`), Linear or Log10 scaling on either axis, Auto vs Fixed plot bounds, Compliance Limit badges (`I-LIMIT` / `V-LIMIT`) with cross markers, and dashed **Golden Reference** trace overlays (`Pin Golden Ref` / `Clear Ref`).
+
+### Changed
+- **xDevs Attribution Across All Pandora Applications (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`, Web UI)**:
+  - Added **`Made possible by xDevs`** to every desktop window title bar, embedded Web UI `<title>` / `document.title` and About modal, and CLI launch/help/version/headless startup banners across all four Pandora executables.
+
 ## [0.6.21] - 2026-12-15
 
 ### Added

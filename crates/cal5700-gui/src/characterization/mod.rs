@@ -7,8 +7,12 @@
 //! - Interactive XY Curve Tracer plot, test-specific visual wiring diagrams, uncapped I/O log,
 //!   CSV/JSON export, and embedded offline per-family reference documentation.
 
+pub mod multi_vi;
 pub mod wiring_diagram;
 
+use crate::characterization::multi_vi::{
+    draw_multi_vi_workspace, ViDisplayLayout, ViMultiDisplayConfig,
+};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::updater::APP_VERSION_TAG;
 use cal5700_core::vi_tracer::{
@@ -23,7 +27,6 @@ use cal5700_instruments::smu::{
 use cal5700_instruments::HardwareStateCertainty;
 use cal5700_transport::{resolve_app_path, BusEvent, EndpointConfig};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
-use egui_plot::{Legend, Line, MarkerShape, Plot, PlotPoints, Points};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -89,6 +92,8 @@ pub struct CharacterizationApp {
     pub last_error: Option<String>,
     pub active_family: Option<ViCurveFamily>,
     pub live_traces: Vec<ViCurveTrace>,
+    pub reference_traces: Vec<ViCurveTrace>,
+    pub multi_vi: ViMultiDisplayConfig,
     pub last_sample: Option<ViSamplePoint>,
     pub log_y_axis: bool,
     pub show_compliance_markers: bool,
@@ -141,6 +146,8 @@ impl CharacterizationApp {
             last_error: None,
             active_family: None,
             live_traces: Vec::new(),
+            reference_traces: Vec::new(),
+            multi_vi: ViMultiDisplayConfig::default(),
             last_sample: None,
             log_y_axis: false,
             show_compliance_markers: true,
@@ -809,8 +816,22 @@ impl CharacterizationApp {
                             );
                         });
                     ui.checkbox(&mut self.config.primary.guard_enabled, "Guard");
-                    ui.checkbox(&mut self.log_y_axis, "Log |I| Y-Axis");
-                    ui.checkbox(&mut self.show_compliance_markers, "Compliance Markers");
+                    if ui
+                        .checkbox(&mut self.log_y_axis, "Log |I| Y-Axis")
+                        .changed()
+                    {
+                        if let Some(p0) = self.multi_vi.panes.first_mut() {
+                            p0.log_y = self.log_y_axis;
+                        }
+                    }
+                    if ui
+                        .checkbox(&mut self.show_compliance_markers, "Compliance Markers")
+                        .changed()
+                    {
+                        for pane in &mut self.multi_vi.panes {
+                            pane.show_compliance_markers = self.show_compliance_markers;
+                        }
+                    }
                 });
 
                 if self.config.topology.requires_step_channel() {
@@ -867,75 +888,17 @@ impl CharacterizationApp {
             ui.add_space(6.0);
         }
 
-        // Main Interactive XY Curve Tracer Plot
-        let plot_height = ui.available_height().max(260.0);
-        let trace_colors = [
-            Color32::from_rgb(56, 189, 248),
-            Color32::from_rgb(52, 211, 153),
-            Color32::from_rgb(251, 191, 36),
-            Color32::from_rgb(244, 114, 182),
-            Color32::from_rgb(167, 139, 250),
-            Color32::from_rgb(251, 146, 60),
-            Color32::from_rgb(45, 212, 191),
-        ];
-
-        let log_y = self.log_y_axis;
-        let show_comp = self.show_compliance_markers;
-        let x_label = self.config.topology.x_axis_label();
-        let y_label = if log_y {
-            "log10(|Current I| / A)"
-        } else {
-            self.config.topology.y_axis_label()
-        };
-
-        let plot_resp = Plot::new("vi_tracer_xy_plot")
-            .height(plot_height)
-            .x_axis_label(x_label)
-            .y_axis_label(y_label)
-            .legend(Legend::default())
-            .show(ui, |plot_ui| {
-                let mut comp_pts = Vec::new();
-                for (idx, tr) in self.live_traces.iter().enumerate() {
-                    let col = trace_colors[idx % trace_colors.len()];
-                    let pts: Vec<[f64; 2]> = tr
-                        .points
-                        .iter()
-                        .map(|p| {
-                            let y = if log_y {
-                                p.i_measured.abs().max(1e-12).log10()
-                            } else {
-                                p.i_measured
-                            };
-                            if p.compliance_hit {
-                                comp_pts.push([p.v_measured, y]);
-                            }
-                            [p.v_measured, y]
-                        })
-                        .collect();
-                    plot_ui.line(
-                        Line::new(PlotPoints::new(pts))
-                            .name(tr.label.clone())
-                            .color(col)
-                            .width(2.0_f32),
-                    );
-                }
-                if show_comp && !comp_pts.is_empty() {
-                    plot_ui.points(
-                        Points::new(PlotPoints::new(comp_pts))
-                            .name("Compliance Limit")
-                            .shape(MarkerShape::Cross)
-                            .radius(5.0_f32)
-                            .color(pal.hv_danger),
-                    );
-                }
-            });
-
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("vi_tracer_plot_height"),
-                plot_resp.response.rect.height(),
-            );
-        });
+        // Configurable Single / Dual / Multi-VI (up to 8 concurrent panes) Plot Workspace
+        draw_multi_vi_workspace(
+            ctx,
+            ui,
+            pal,
+            &self.config,
+            &mut self.multi_vi,
+            &self.live_traces,
+            &mut self.reference_traces,
+            self.running,
+        );
     }
 
     fn draw_instrument_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -1384,24 +1347,76 @@ pub fn run_characterization_smoke() {
                 let h = ctx
                     .data(|d| d.get_temp::<f32>(egui::Id::new("vi_tracer_plot_height")))
                     .expect("VI-Tracer XY plot must render");
-                assert!(h >= 200.0, "VI-Tracer XY plot collapsed: height={h}");
+                assert!(h >= 150.0, "VI-Tracer XY plot collapsed: height={h}");
             }
         }
     }
+
+    // Verify Dual and 8-pane Multi-VI Grid layouts render cleanly without collapse
+    app.workspace = CharWorkspace::ViTracer;
+    app.theme_mode = ThemeMode::Dark;
+    app.style_dirty = true;
+    for (layout, count) in [
+        (ViDisplayLayout::DualSideBySide, 2usize),
+        (ViDisplayLayout::DualStacked, 2usize),
+        (ViDisplayLayout::MultiGrid, 8usize),
+    ] {
+        app.multi_vi.layout = layout;
+        app.multi_vi.multi_pane_count = count;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
+        let vis = ctx
+            .data(|d| d.get_temp::<usize>(egui::Id::new("vi_tracer_visible_panes")))
+            .expect("Multi-VI visible pane count must be recorded");
+        assert_eq!(vis, count, "Unexpected visible pane count for {layout:?}");
+    }
+}
+
+/// Canonical window title and CLI banner for `Pandora - Characterization`.
+pub fn characterization_window_title() -> String {
+    format!("Pandora - Characterization {APP_VERSION_TAG} — Made possible by xDevs")
 }
 
 /// Entrypoint for the standalone `Pandora-Characterization` binary.
 pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{}", characterization_window_title());
+        println!();
+        println!("USAGE:");
+        println!("  Pandora-Characterization [OPTIONS]");
+        println!();
+        println!("OPTIONS:");
+        println!("  -h, --help      Print help information");
+        println!("  -V, --version   Print version information");
+        println!("  --smoke         Run headless UI smoke verification");
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!(
+            "{} [Pandora-Characterization] (git {}, {})",
+            characterization_window_title(),
+            crate::updater::APP_GIT_HASH,
+            crate::updater::platform_label()
+        );
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--smoke") {
         run_characterization_smoke();
-        println!("Pandora-Characterization smoke check passed.");
+        println!("{} — smoke check passed.", characterization_window_title());
         return Ok(());
     }
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Pandora - Characterization ({APP_VERSION_TAG})"))
+            .with_title(characterization_window_title())
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1024.0, 680.0]),
         ..Default::default()

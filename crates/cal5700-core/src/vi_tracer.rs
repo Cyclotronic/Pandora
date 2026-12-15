@@ -397,7 +397,12 @@ impl ViTracerConfig {
             SmuSourceMode::Voltage => self.primary.compliance_limit.abs(),
             SmuSourceMode::Current => self.primary.start.abs().max(self.primary.stop.abs()),
         };
-        if let Err(msg) = p_ch.envelope.validate_operating_point(peak_v, peak_i) {
+        let soa_res = if self.family == SmuFamily::Keithley237 {
+            cal5700_instruments::smu::keithley237::validate_k237_soa(peak_v, peak_i)
+        } else {
+            p_ch.envelope.validate_operating_point(peak_v, peak_i)
+        };
+        if let Err(msg) = soa_res {
             issues.push(ViValidationIssue::error(format!(
                 "Primary CH{}: {msg}",
                 p_ch.channel_id
@@ -1222,6 +1227,16 @@ fn execute_sweep(
                             let (v, i) =
                                 SmuProtocol::parse_keithley26xx_iv(&reply).unwrap_or((level, 0.0));
                             (v, i, i.abs() >= cfg.primary.compliance_limit.abs() * 0.995)
+                        }
+                        SmuFamily::Keithley237 => {
+                            let parsed = cal5700_instruments::smu::keithley237::parse_g5_reading(
+                                &reply,
+                                cfg.primary.source_mode,
+                            );
+                            match parsed {
+                                Ok(r) => (r.voltage_v, r.current_a, r.compliance_hit),
+                                Err(_) => (level, 0.0, false),
+                            }
                         }
                         SmuFamily::KeysightU2722A | SmuFamily::Hp4142B => {
                             let i = reply.trim().parse::<f64>().unwrap_or(0.0);

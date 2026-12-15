@@ -612,6 +612,7 @@ pub fn run_headless_web_daemon_until_stop(
     let bind = bind_override.unwrap_or(default_bind);
     let (mut srv, _) =
         spawn_web_server_with_port_fallback(&bind, shared.clone(), channels.clone())?;
+    println!("{}", flavor.window_title());
     println!(
         "{} headless server listening on http://{} (PIN required: {})",
         flavor.bin_name(),
