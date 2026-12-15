@@ -130,11 +130,13 @@ impl HeaderPanel {
                             "View: 4. I/O Stream Log".to_string()
                         }
                         DriftLabSubView::WebAndService => {
-                            "View: 5. Web & OS Service".to_string()
+                            "View: Web & OS Service".to_string()
                         }
                         DriftLabSubView::SessionAndImport => {
-                            "View: 6. Session & Data Import".to_string()
+                            "View: 5. Session & Data Import".to_string()
                         }
+                        DriftLabSubView::Adjustment => "View: 6. Adjustment".to_string(),
+                        DriftLabSubView::Service => "View: 7. Service".to_string(),
                         DriftLabSubView::UnitAnalyzer(idx) => {
                             let name = app
                                 .cal72_slots
@@ -157,11 +159,12 @@ impl HeaderPanel {
                                 (DriftLabSubView::SetupAndSchedule, "2. Meters & Schedule"),
                                 (DriftLabSubView::TempcoAndTables, "3. Tempco & CSV Logs"),
                                 (DriftLabSubView::GpibBusMonitor, "4. I/O Stream Log"),
-                                (DriftLabSubView::WebAndService, "5. Web & OS Service"),
                                 (
                                     DriftLabSubView::SessionAndImport,
-                                    "6. Session & Data Import",
+                                    "5. Session & Data Import",
                                 ),
+                                (DriftLabSubView::Adjustment, "6. Adjustment"),
+                                (DriftLabSubView::Service, "7. Service"),
                             ] {
                                 if ui
                                     .selectable_label(app.drift_subview == sv, lbl)
@@ -234,7 +237,7 @@ impl HeaderPanel {
                         let rem = (next_due - chrono::Utc::now()).num_seconds().max(0);
                         (
                             format!(
-                                "Next cycle: {:02}:{:02}:{:02}",
+                                "Idle, pending • {:02}:{:02}:{:02}",
                                 rem / 3600,
                                 (rem % 3600) / 60,
                                 rem % 60
@@ -242,10 +245,10 @@ impl HeaderPanel {
                             Color32::from_rgb(134, 239, 172),
                         )
                     } else {
-                        ("Next cycle: --:--:--".to_string(), top_muted)
+                        ("Idle, pending • --:--:--".to_string(), top_muted)
                     }
                 } else {
-                    ("Next cycle: Idle".to_string(), top_muted)
+                    ("Idle, pending".to_string(), top_muted)
                 };
                 egui::Frame::NONE
                     .fill(inactive_tab_bg)

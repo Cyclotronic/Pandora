@@ -145,6 +145,50 @@ pub struct WindowedPoint {
     /// Local rate of temperature change `dT/dt` (`°C/hour`) for thermal hysteresis direction.
     #[serde(default)]
     pub temp_rate_c_per_h: f64,
+    /// Lab ambient temperature (`°C`) from LAN THP sensor, when recorded.
+    #[serde(default)]
+    pub env_temp_c: Option<f64>,
+    /// Lab ambient relative humidity (`%RH`) from LAN THP sensor, when recorded.
+    #[serde(default)]
+    pub env_rh_pct: Option<f64>,
+    /// Lab ambient barometric pressure (`hPa`) from LAN THP sensor, when recorded.
+    #[serde(default)]
+    pub env_pressure_hpa: Option<f64>,
+}
+
+/// Environmental THP (Temperature / Humidity / Pressure) stability correlation analysis.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThpEnvironmentalAnalysis {
+    pub temp_samples: usize,
+    pub rh_samples: usize,
+    pub pressure_samples: usize,
+    pub temp_mean_c: Option<f64>,
+    pub temp_min_c: Option<f64>,
+    pub temp_max_c: Option<f64>,
+    /// OLS sensitivity of time-detrended constant (`ppm`) vs lab ambient temperature (`ppm/°C`).
+    pub temp_slope_ppm_per_c: Option<f64>,
+    pub temp_r2: Option<f64>,
+    /// Mean internal-minus-ambient thermal rise (`TEMP? - env_temp_c`, `°C`).
+    pub internal_minus_ambient_mean_c: Option<f64>,
+    pub rh_mean_pct: Option<f64>,
+    pub rh_min_pct: Option<f64>,
+    pub rh_max_pct: Option<f64>,
+    /// OLS sensitivity of time-detrended constant (`ppm`) vs lab relative humidity (`ppm/%RH`).
+    pub rh_slope_ppm_per_pct: Option<f64>,
+    pub rh_r2: Option<f64>,
+    pub pressure_mean_hpa: Option<f64>,
+    pub pressure_min_hpa: Option<f64>,
+    pub pressure_max_hpa: Option<f64>,
+    /// OLS sensitivity of time-detrended constant (`ppm`) vs barometric pressure (`ppm/hPa`).
+    pub pressure_slope_ppm_per_hpa: Option<f64>,
+    pub pressure_r2: Option<f64>,
+    pub summary_verdict: String,
+}
+
+impl ThpEnvironmentalAnalysis {
+    pub fn has_any_data(&self) -> bool {
+        self.temp_samples > 0 || self.rh_samples > 0 || self.pressure_samples > 0
+    }
 }
 
 /// Summary of one recurring `0.1 °C` (or `0.2 °C`) constant-temperature band across the window.
@@ -439,6 +483,8 @@ pub struct DeepSlotAnalysis {
     pub temp_trends: TempTrendReport,
     pub projections: DriftProjectionReport,
     pub stability: StabilityAndNoiseReport,
+    #[serde(default)]
+    pub thp: ThpEnvironmentalAnalysis,
     pub expert_notes: Vec<String>,
 }
 
@@ -851,6 +897,9 @@ pub fn analyze_slot_deep(
             ols_ci95_band_ppm,
             ols_residual_ppm,
             temp_rate_c_per_h,
+            env_temp_c: s.env_temp_c,
+            env_rh_pct: s.env_rh_pct,
+            env_pressure_hpa: s.env_pressure_hpa,
         });
     }
 
@@ -1055,6 +1104,11 @@ pub fn analyze_slot_deep(
         }
     }
 
+    let thp = compute_thp_environmental_analysis(&points);
+    if thp.has_any_data() && !thp.summary_verdict.is_empty() {
+        expert_notes.push(format!("Lab THP Analysis: {}", thp.summary_verdict));
+    }
+
     DeepSlotAnalysis {
         slot_id: slot_id.to_string(),
         meter_id,
@@ -1080,6 +1134,7 @@ pub fn analyze_slot_deep(
         temp_trends,
         projections,
         stability,
+        thp,
         expert_notes,
     }
 }
@@ -2321,8 +2376,132 @@ fn empty_deep_analysis(
             aperture_offset_mean_ppm: None,
             aperture_offset_max_abs_ppm: None,
         },
+        thp: ThpEnvironmentalAnalysis::default(),
         expert_notes: vec!["No samples fall inside the active window bounds.".into()],
     }
+}
+
+fn compute_thp_environmental_analysis(points: &[WindowedPoint]) -> ThpEnvironmentalAnalysis {
+    let mut out = ThpEnvironmentalAnalysis::default();
+
+    type ThpFitStats = (
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let fit_channel = |pairs: &[(f64, f64)]| -> ThpFitStats {
+        if pairs.is_empty() {
+            return (None, None, None, None, None);
+        }
+        let mut sum = 0.0;
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        let mut xs = Vec::with_capacity(pairs.len());
+        let mut ys = Vec::with_capacity(pairs.len());
+        for &(x, y) in pairs {
+            sum += x;
+            min_v = min_v.min(x);
+            max_v = max_v.max(x);
+            xs.push(x);
+            ys.push(y);
+        }
+        let mean = sum / (pairs.len() as f64);
+        let (slope, r2) = if pairs.len() >= 3 && (max_v - min_v) > 1e-6 {
+            fit_univariate_ols(&xs, &ys)
+                .map(|(s, _int, r2)| (Some(s), Some(r2)))
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+        (Some(mean), Some(min_v), Some(max_v), slope, r2)
+    };
+
+    let t_pairs: Vec<(f64, f64)> = points
+        .iter()
+        .filter_map(|p| {
+            p.env_temp_c
+                .filter(|v| v.is_finite())
+                .map(|v| (v, p.time_detrended_ppm))
+        })
+        .collect();
+    let rh_pairs: Vec<(f64, f64)> = points
+        .iter()
+        .filter_map(|p| {
+            p.env_rh_pct
+                .filter(|v| v.is_finite())
+                .map(|v| (v, p.time_detrended_ppm))
+        })
+        .collect();
+    let p_pairs: Vec<(f64, f64)> = points
+        .iter()
+        .filter_map(|p| {
+            p.env_pressure_hpa
+                .filter(|v| v.is_finite())
+                .map(|v| (v, p.time_detrended_ppm))
+        })
+        .collect();
+
+    out.temp_samples = t_pairs.len();
+    out.rh_samples = rh_pairs.len();
+    out.pressure_samples = p_pairs.len();
+
+    let (tm, tmin, tmax, tslope, tr2) = fit_channel(&t_pairs);
+    out.temp_mean_c = tm;
+    out.temp_min_c = tmin;
+    out.temp_max_c = tmax;
+    out.temp_slope_ppm_per_c = tslope;
+    out.temp_r2 = tr2;
+
+    let dt_vals: Vec<f64> = points
+        .iter()
+        .filter_map(|p| p.env_temp_c.filter(|v| v.is_finite()).map(|t| p.temp_c - t))
+        .collect();
+    if !dt_vals.is_empty() {
+        out.internal_minus_ambient_mean_c =
+            Some(dt_vals.iter().sum::<f64>() / (dt_vals.len() as f64));
+    }
+
+    let (rhm, rhmin, rhmax, rhslope, rhr2) = fit_channel(&rh_pairs);
+    out.rh_mean_pct = rhm;
+    out.rh_min_pct = rhmin;
+    out.rh_max_pct = rhmax;
+    out.rh_slope_ppm_per_pct = rhslope;
+    out.rh_r2 = rhr2;
+
+    let (pm, pmin, pmax, pslope, pr2) = fit_channel(&p_pairs);
+    out.pressure_mean_hpa = pm;
+    out.pressure_min_hpa = pmin;
+    out.pressure_max_hpa = pmax;
+    out.pressure_slope_ppm_per_hpa = pslope;
+    out.pressure_r2 = pr2;
+
+    if out.has_any_data() {
+        let mut parts = Vec::new();
+        if let (Some(s), Some(r2)) = (out.temp_slope_ppm_per_c, out.temp_r2) {
+            parts.push(format!("Ambient T: {s:+.3} ppm/°C (R²={r2:.2})"));
+        }
+        if let (Some(s), Some(r2)) = (out.rh_slope_ppm_per_pct, out.rh_r2) {
+            parts.push(format!("RH: {s:+.4} ppm/%RH (R²={r2:.2})"));
+        }
+        if let (Some(s), Some(r2)) = (out.pressure_slope_ppm_per_hpa, out.pressure_r2) {
+            parts.push(format!("Pressure: {s:+.5} ppm/hPa (R²={r2:.2})"));
+        }
+        if let Some(dt) = out.internal_minus_ambient_mean_c {
+            parts.push(format!("Internal ΔT = +{dt:.2} °C"));
+        }
+        out.summary_verdict = if parts.is_empty() {
+            format!(
+                "THP logged ({} T / {} RH / {} P samples; collect ≥3 varied points for regression)",
+                out.temp_samples, out.rh_samples, out.pressure_samples
+            )
+        } else {
+            parts.join(" • ")
+        };
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -2374,6 +2553,7 @@ mod tests {
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2470,6 +2650,7 @@ mod tests {
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2554,6 +2735,7 @@ mod tests {
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -2677,6 +2859,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 err_codes: String::new(),
                 extra_constants: BTreeMap::new(),
                 env_pressure_hpa: None,
+                calstr: String::new(),
                 env_rh_pct: None,
                 env_temp_c: None,
             });
@@ -2750,6 +2933,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 err_codes: String::new(),
                 extra_constants: BTreeMap::from([("CAL78_R10k".to_string(), 1.003_345)]),
                 env_pressure_hpa: None,
+                calstr: String::new(),
                 env_rh_pct: None,
                 env_temp_c: None,
             });

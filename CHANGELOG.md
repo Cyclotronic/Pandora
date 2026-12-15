@@ -4,6 +4,35 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.19] - 2026-12-15
+
+### Added
+- **LAN THP Environmental Stability Correlation & Charts (`Pandora-3458A`, `cal5700-core`)**:
+  - Wired active LAN THP sensor polling (`env_temp_c`, `env_rh_pct`, `env_pressure_hpa`) into every scheduled `Pandora-3458A` capture cycle when enabled.
+  - Added `ThpEnvironmentalAnalysis` to `DeepSlotAnalysis` computing OLS sensitivity (`ppm/°C`, `ppm/%RH`, `ppm/hPa`), `R²`, and internal-minus-ambient thermal rise (`TEMP? - env_temp_c`).
+  - Added a dedicated **`THP`** mode to the Deep Analyzer Tab 1 bottom-right chart with Ambient °C / Humidity %RH / Pressure hPa scatter plots and OLS trend lines.
+- **Mouse-Wheel Selector Stepping (`Pandora-3458A`)**:
+  - Rolling the mouse wheel while hovering over dropdown selectors (`Constant:` in Deep Analyzer and Stacked Monitor, `Cycle Mode:`, `Focus Unit:`, and `Target 3458A:` in Adjustment/Service) increments/decrements the selected parameter without opening the dropdown (preserving `Ctrl+Wheel` UI zoom).
+- **HP 3458A `6. Adjustment` Workspace (`Pandora-3458A`)**:
+  - Added the password-protected external artifact adjustment procedure (`CAL 0` Front/Rear, `CAL 10`, `CAL 10E3`, post-adjustment `ACAL ALL`, security code, and `CALSTR` stamp) directly into the `Pandora-3458A` left navigation rail.
+- **HP 3458A `7. Service` Workspace: Self-Test, Diagnostics & CalRAM Read/Write (`Pandora-3458A`, `cal5700-instruments`, `cal5700-transport`)**:
+  - Added Instrument Footprint & Condition readout (`ID?`, `REV?`, `OPT?`, `TEMP?`, `CALSTR?`, `CALNUM?`, decoded 15-bit `AUXERR?` register, `ERRSTR?` queue drain, `CAL? 2941` overloads, `CAL? 2,1`, `CAL? 1,1`, `CAL? 72`).
+  - Added non-blocking built-in Self-Test (`TEST`), service `ACAL` actions (`DCV`, `OHMS`, `AC`, `ALL`), `SETACV SYNC` A2 PCBA diagnostic mode, `RESET + PRESET NORM`, 253-constant `.dsv` dump, and a unified Self-Test & Fault/Condition History table.
+  - Added `U132` (`DS1220Y`, 2048-byte) CalRAM **Read/Backup** (open, no password required) and **Test Write / 4-Phase Staged NMI Write / 2048-Byte Verify** (strictly gated by both the unlock password and `WriteGateMode::Meter3458ACalRamWriteUnlocked`), with attribution to Ian Johnston's WinGPIB in the Service workspace and About modal.
+- **`CALSTR?` History Recording (`Pandora-3458A`, `cal5700-core`)**:
+  - Queries `CALSTR?` during monitoring cycles, persists it in a backward-compatible `calstr` CSV column on `Cal72Sample`, and displays it in the Deep Analyzer header and Raw Log table.
+
+### Changed
+- **Idle State Label (`Pandora-3458A`, `cal5700-core`)**:
+  - Renamed scheduled idle/pending state displays from `"SOAK"` / `"WARMING UP"` to **`"Idle, pending"`** (and `"IDLE"` in compact rail badges).
+- **Streamlined Left Navigation Rail (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Removed the duplicate `"5. Web & OS Service"` left-rail pane in `Pandora-3458A` (covered by the right-side **Options** drawer).
+  - Removed the duplicate `"◀ Hide"` button inside the left panel, keeping the header **`◀ Panels`** toggle as the single collapse/expand control.
+
+### Fixed
+- **Non-Aborting Fault Capture During Monitoring Runs (`cal5700-core`)**:
+  - Cycle faults and `ERRSTR?` errors are now captured directly into the affected meter's history log (`event_kind = "FAULT"`, `err_codes`) without aborting the multi-meter monitoring schedule when instruments remain responsive.
+
 ## [0.6.18] - 2026-12-14
 
 ### Changed

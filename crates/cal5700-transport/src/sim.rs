@@ -3341,6 +3341,10 @@ pub struct Sim3458AState {
     pub firmware_rev: String,
     pub opt_string: String,
     pub internal_temp_base_c: f64,
+    pub auxerr_bits: u16,
+    pub calram_u132: Option<Vec<u8>>,
+    pub calram_staging: Vec<u16>,
+    pub calram_code: Vec<u16>,
     pub last_acal_temp_c: Option<f64>,
     pub last_acal_dcv_temp_c: Option<f64>,
     pub last_acal_ohms_temp_c: Option<f64>,
@@ -3386,6 +3390,10 @@ impl Sim3458AState {
             firmware_rev: "9,2".to_string(),
             opt_string: "0,0".to_string(),
             internal_temp_base_c: 31.4,
+            auxerr_bits: 0,
+            calram_u132: None,
+            calram_staging: vec![0u16; 1024],
+            calram_code: vec![0u16; 64],
             last_acal_temp_c: Some(31.4),
             last_acal_dcv_temp_c: Some(31.4),
             last_acal_ohms_temp_c: Some(31.4),
@@ -3678,12 +3686,24 @@ impl Sim3458AState {
                 let s = self.format_q("ERRSTR", format!("{code},\"{msg}\""));
                 self.push_meter_reply(s);
             }
+            "AUXERR?" => {
+                let bits = self.auxerr_bits;
+                self.auxerr_bits = 0;
+                let s = self.format_q("AUXERR", bits.to_string());
+                self.push_meter_reply(s);
+            }
+            "TEST" => {
+                // Simulated HP 3458A full self-test completes cleanly with zero faults
+            }
             "CAL?" => {
                 let mut parts = arg_raw.split(',').map(str::trim);
                 let first = parts.next().unwrap_or("");
                 let sub_sel = parts.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
                 if let Ok(idx) = first.parse::<u16>() {
-                    if (1..=253).contains(&idx) {
+                    if idx == 2941 {
+                        let s = self.format_q("CAL", "0".to_string());
+                        self.push_meter_reply(s);
+                    } else if (1..=253).contains(&idx) {
                         let val = match (idx, sub_sel) {
                             (1, 0) => 40_000.0,
                             (1, _) => self.cal_40k_ohm,
@@ -3775,8 +3795,10 @@ impl Sim3458AState {
                     Ok(addr) if (0x60000..=0x60FFF).contains(&addr) => {
                         // On 3458A 68000 hardware, U132 (DS1220Y) sits on the upper data bus (D8..D15),
                         // so the NVRAM byte is the high byte of each 16-bit word at even addresses.
-                        let byte_idx = ((addr - 0x60000) / 2) & 0x7FF;
-                        let nvram_byte = if byte_idx % 2 == 0 {
+                        let byte_idx = (((addr - 0x60000) / 2) & 0x7FF) as usize;
+                        let nvram_byte: u16 = if let Some(ref img) = self.calram_u132 {
+                            u16::from(img[byte_idx])
+                        } else if byte_idx % 2 == 0 {
                             0x80u16
                                 | (((byte_idx.wrapping_mul(73).wrapping_add(0x25)) & 0x7F) as u16)
                         } else {
@@ -3791,6 +3813,88 @@ impl Sim3458AState {
                     Err(_) => {
                         self.push_error(103, "SYNTAX -- MREAD");
                         self.tx_queue.push_back(SimReply::SilentTimeout);
+                    }
+                }
+            }
+            "MWRITE" => {
+                if let Some((a_str, v_str)) = arg_raw.split_once(',') {
+                    if let (Ok(addr), Ok(val_i32)) =
+                        (a_str.trim().parse::<u32>(), v_str.trim().parse::<i32>())
+                    {
+                        let word = val_i32 as u16;
+                        if (0x127200..0x127A00).contains(&addr) {
+                            let idx = ((addr - 0x127200) / 2) as usize;
+                            if idx < self.calram_staging.len() {
+                                self.calram_staging[idx] = word;
+                            }
+                        } else if (0x12A000..0x12A080).contains(&addr) {
+                            let idx = ((addr - 0x12A000) / 2) as usize;
+                            if idx < self.calram_code.len() {
+                                self.calram_code[idx] = word;
+                            }
+                        }
+                    } else {
+                        self.push_error(103, "SYNTAX -- MWRITE");
+                    }
+                } else {
+                    self.push_error(103, "SYNTAX -- MWRITE");
+                }
+            }
+            "JSR" => {
+                // Emulate the 68000 CalRAM write routines installed at 0x12A000:
+                // - Single-word write: TRAP #5 (0x4E45), MOVE.W #word,D2 (0x343C, word),
+                //   MOVEA.L #physAddr,A0 (0x207C, hi, lo)
+                // - Block write: TRAP #5 (0x4E45), MOVEA.L #staging,A3 (0x267C, hi, lo),
+                //   MOVEA.L #calAddr,A0 (0x207C, hi, lo), ... MOVE.W #(count-1),D0 (0x303C, count-1)
+                let img = self.calram_u132.get_or_insert_with(|| {
+                    (0..2048usize)
+                        .map(|byte_idx| {
+                            if byte_idx % 2 == 0 {
+                                0x80u8
+                                    | (((byte_idx.wrapping_mul(73).wrapping_add(0x25)) & 0x7F)
+                                        as u8)
+                            } else {
+                                ((byte_idx.wrapping_mul(73).wrapping_add(0x25)) & 0x7F) as u8
+                            }
+                        })
+                        .collect()
+                });
+                if self.calram_code.len() >= 19 && self.calram_code[0] == 0x4E45 {
+                    if self.calram_code[1] == 0x343C && self.calram_code[3] == 0x207C {
+                        // Single-word write
+                        let w = self.calram_code[2];
+                        let phys = ((u32::from(self.calram_code[4])) << 16)
+                            | u32::from(self.calram_code[5]);
+                        if (0x60000..=0x60FFC).contains(&phys) {
+                            let off = ((phys - 0x60000) / 2) as usize;
+                            if off + 1 < img.len() {
+                                img[off] = (w >> 8) as u8;
+                                img[off + 1] = (w & 0xFF) as u8;
+                            }
+                        }
+                    } else if self.calram_code[1] == 0x267C && self.calram_code[4] == 0x207C {
+                        // Block write from Settings RAM staging area
+                        let staging_addr = ((u32::from(self.calram_code[2])) << 16)
+                            | u32::from(self.calram_code[3]);
+                        let cal_addr = ((u32::from(self.calram_code[5])) << 16)
+                            | u32::from(self.calram_code[6]);
+                        // Locate MOVE.W #(count-1),D0 (0x303C)
+                        if let Some(pos) = self.calram_code.iter().position(|&op| op == 0x303C) {
+                            let count = usize::from(self.calram_code[pos + 1]) + 1;
+                            if staging_addr >= 0x127200 && cal_addr >= 0x60000 {
+                                let st_start = ((staging_addr - 0x127200) / 2) as usize;
+                                let cal_start_byte = ((cal_addr - 0x60000) / 2) as usize;
+                                for k in 0..count {
+                                    if let Some(&w) = self.calram_staging.get(st_start + k) {
+                                        let off = cal_start_byte + k * 2;
+                                        if off + 1 < img.len() {
+                                            img[off] = (w >> 8) as u8;
+                                            img[off + 1] = (w & 0xFF) as u8;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -348,6 +348,9 @@ pub enum WriteGateMode {
     /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
     /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
     Meter3458AArtifactCalUnlocked,
+    /// Unlocked exclusively for password-authorized HP 3458A `U132` CalRAM restore
+    /// (`MREAD`, `MWRITE`, `JSR`) via the staged Settings-RAM + Level-7 NMI procedure.
+    Meter3458ACalRamWriteUnlocked,
     /// Interactive operator bus console (`6. I/O Stream Log`): permits arbitrary SCPI / IEEE-488
     /// commands to any instrument on the bus while still blocking destructive EEPROM format/store
     /// commands and enforcing high-voltage / 3458A input ceilings.

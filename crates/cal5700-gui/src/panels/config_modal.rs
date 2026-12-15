@@ -715,9 +715,25 @@ impl ConfigModal {
             .show(ctx, |ui| {
                 ui.set_min_width(ABOUT_W);
                 ui.set_max_width(ABOUT_W);
-                ui.heading("Uncertainty Engine & Sandia SunCAL Attribution");
+                ui.heading("Uncertainty Engine & Acknowledgements");
                 ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively in Rust under the MIT license, and exports standalone .yaml measurement projects for Sandia SunCAL (https://sandialabs.github.io/suncal/, https://pypi.org/project/suncal/).");
                 ui.label("Sandia SunCAL — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed separately under the GNU General Public License v3.0 (GPLv3). Pandora communicates strictly via local .yaml project files and unmodified external 'suncalf' CLI invocation; no SunCAL code, imports, or runtime patches are included in this MIT binary.");
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("HP 3458A CalRAM Read/Write procedures inspired by Ian Johnston's open-source WinGPIB:");
+                    if ui
+                        .link(
+                            RichText::new("https://github.com/Ian-Johnston/WinGPIBproj")
+                                .monospace()
+                                .size(11.8),
+                        )
+                        .clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab(
+                            "https://github.com/Ian-Johnston/WinGPIBproj",
+                        ));
+                    }
+                });
                 ui.add_space(10.0);
 
                 // 1. Installed Build Identity Card

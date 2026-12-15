@@ -556,6 +556,26 @@ impl Hp3458ADriver {
         Ok((id, rev))
     }
 
+    pub fn query_calstr_with_timeout(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<String, MeterError> {
+        let t = io_timeout.max(Duration::from_secs(2));
+        self.prepare_for_queries_with_timeout(t)?;
+        let raw = self.session.query("CALSTR?", t)?;
+        let cleaned = raw
+            .trim()
+            .strip_prefix("CALSTR ")
+            .or_else(|| raw.trim().strip_prefix("CALSTR"))
+            .unwrap_or(raw.trim())
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_string();
+        Ok(cleaned)
+    }
+
     pub fn drain_errors(&mut self) -> Result<Vec<(i32, String)>, MeterError> {
         self.prepare_for_queries()?;
         let mut errors = Vec::new();
@@ -1663,6 +1683,660 @@ impl Hp3458ADriver {
                 .map_err(|e| MeterError::Parse(format!("253-constant DSV I/O error: {e}")))?;
         Ok((snapshot_path, constants))
     }
+
+    /// Queries the HP 3458A `AUXERR?` auxiliary hardware error register and decodes all active bits.
+    pub fn query_auxerr(&mut self) -> Result<(u16, Vec<&'static str>), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(5));
+        self.prepare_for_queries_with_timeout(t)?;
+        let raw = self.session.query("AUXERR?", t)?;
+        let cleaned = raw
+            .trim()
+            .strip_prefix("AUXERR ")
+            .or_else(|| raw.trim().strip_prefix("AUXERR"))
+            .unwrap_or(raw.trim())
+            .trim();
+        let bits = cleaned.parse::<u16>().unwrap_or(0);
+        Ok((bits, decode_auxerr_bits(bits)))
+    }
+
+    /// Reads a complete HP 3458A service footprint & condition snapshot (`ID?`, `REV?`, `OPT?`,
+    /// `TEMP?`, `CALSTR?`, `CALNUM?`, `AUXERR?`, `ERRSTR?`, `CAL? 2941` overloads, `CAL? 2,1`,
+    /// `CAL? 1,1`, `CAL? 72`).
+    pub fn read_service_footprint(&mut self) -> Result<Hp3458AFootprint, MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let (id_str, rev_str) = self.identify_with_timeout(t)?;
+        let opt_raw = self.session.query("OPT?", t).unwrap_or_default();
+        let opt_str = opt_raw
+            .trim()
+            .strip_prefix("OPT ")
+            .unwrap_or(opt_raw.trim())
+            .trim()
+            .to_string();
+        let temp_c = self.query_temp_c().ok();
+        let calstr = self.query_calstr_with_timeout(t).unwrap_or_default();
+        let calnum = self.session.query("CALNUM?", t).ok().and_then(|s| {
+            s.trim()
+                .strip_prefix("CALNUM ")
+                .unwrap_or(s.trim())
+                .trim()
+                .parse::<u32>()
+                .ok()
+        });
+        let parse_cal_f64 = |sess: &mut dyn GpibSession, q: &str| -> Option<f64> {
+            sess.query(q, t).ok().and_then(|s| {
+                s.trim()
+                    .strip_prefix("CAL ")
+                    .unwrap_or(s.trim())
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+        };
+        let overloads_2941 = parse_cal_f64(&mut *self.session, "CAL? 2941");
+        let cal_7v_ref = parse_cal_f64(&mut *self.session, "CAL? 2,1");
+        let cal_40k_ohm = parse_cal_f64(&mut *self.session, "CAL? 1,1");
+        let cal_72 = parse_cal_f64(&mut *self.session, "CAL? 72");
+        let (auxerr_raw, auxerr_decoded) = self.query_auxerr().unwrap_or((0, Vec::new()));
+        let errors = self.drain_errors().unwrap_or_default();
+
+        Ok(Hp3458AFootprint {
+            captured_at_utc: Utc::now().to_rfc3339(),
+            id_str,
+            rev_str,
+            opt_str,
+            temp_c,
+            calstr,
+            calnum,
+            overloads_2941,
+            cal_7v_ref,
+            cal_40k_ohm,
+            cal_72,
+            auxerr_raw,
+            auxerr_decoded: auxerr_decoded.into_iter().map(str::to_string).collect(),
+            errors,
+        })
+    }
+
+    /// Executes the HP 3458A built-in `TEST` self-test (~80 s on hardware), waits for completion
+    /// via IEEE-488 STB Ready (`0x10`), and returns `(auxerr_bits, auxerr_decoded, errstr_queue)`.
+    #[allow(clippy::type_complexity)]
+    pub fn run_self_test_cancellable<S, P>(
+        &mut self,
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<(u16, Vec<&'static str>, Vec<(i32, String)>), MeterError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(f32, &str),
+    {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let is_sim = matches!(self.session.endpoint(), EndpointConfig::Simulated { .. });
+        self.prepare_for_queries_with_timeout(t)?;
+        let _ = self.drain_errors();
+        let _ = self.query_auxerr();
+        on_progress(0.05, "Sending TEST command to HP 3458A...");
+        self.session.write("TEST", t)?;
+
+        if !is_sim {
+            let total_wait_secs = 85u64;
+            let start = std::time::Instant::now();
+            loop {
+                if should_abort() {
+                    return Err(MeterError::Cancelled);
+                }
+                let elapsed = start.elapsed().as_secs();
+                let frac = ((elapsed as f32) / (total_wait_secs as f32)).clamp(0.05, 0.92);
+                on_progress(
+                    frac,
+                    &format!(
+                        "Running HP 3458A Self-Test (TEST)... {elapsed}s / ~{total_wait_secs}s"
+                    ),
+                );
+                if elapsed >= 5 {
+                    if let Ok(true) = self.is_ready_for_instructions() {
+                        break;
+                    }
+                }
+                if elapsed >= 150 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+
+        on_progress(0.95, "Reading AUXERR? and draining ERRSTR? fault queue...");
+        let (aux_bits, aux_decoded) = self.query_auxerr().unwrap_or((0, Vec::new()));
+        let errors = self.drain_errors()?;
+        on_progress(1.0, "Self-Test complete.");
+        Ok((aux_bits, aux_decoded, errors))
+    }
+
+    /// Configures HP 3458A into Synchronous ACV diagnostic mode (`SETACV SYNC`, `ACV`, `NPLC 10`)
+    /// useful for verifying A2 AC converter PCBA operation per service diagnostics.
+    pub fn set_acv_sync_diagnostic(&mut self) -> Result<(), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.prepare_for_queries_with_timeout(t)?;
+        self.session.write("SETACV SYNC", t)?;
+        self.session.write("FUNC ACV,AUTO", t)?;
+        self.session.write("NPLC 10", t)?;
+        Ok(())
+    }
+
+    fn mread_u16_word(&mut self, addr: u32) -> Result<u16, MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let resp = self.session.query(&format!("MREAD {addr}"), t)?;
+        let cleaned = resp
+            .trim()
+            .strip_prefix("MREAD ")
+            .unwrap_or(resp.trim())
+            .trim();
+        let signed = cleaned.parse::<i32>().map_err(|e| {
+            MeterError::Parse(format!("MREAD {addr:#X} parse error ({resp:?}): {e}"))
+        })?;
+        if !(-32768..=32767).contains(&signed) {
+            return Err(MeterError::Parse(format!(
+                "MREAD {addr:#X} out of signed 16-bit range: {signed}"
+            )));
+        }
+        Ok(signed as u16)
+    }
+
+    fn mwrite_u16_word(&mut self, addr: u32, word: u16) -> Result<(), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let signed = word as i16;
+        self.session.write(&format!("MWRITE {addr},{signed}"), t)?;
+        if !matches!(self.session.endpoint(), EndpointConfig::Simulated { .. }) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    fn mwrite_u16_words(&mut self, start_addr: u32, words: &[u16]) -> Result<(), MeterError> {
+        let mut addr = start_addr;
+        for &w in words {
+            self.mwrite_u16_word(addr, w)?;
+            addr += 2;
+        }
+        Ok(())
+    }
+
+    fn set_calram_nmi_magic(&mut self, cfg: CalRamFirmwareConfig) -> Result<(), MeterError> {
+        self.mwrite_u16_word(cfg.magic_deaf_addr, 0xDEAF)?;
+        self.mwrite_u16_word(cfg.magic_bad1_addr, 0xBAD1)?;
+        self.mwrite_u16_word(cfg.magic_deaf_addr + 2, 0x0ACE)?;
+        self.mwrite_u16_word(cfg.magic_bad1_addr + 2, 0xBEAD)?;
+        Ok(())
+    }
+
+    fn install_calram_single_word_callback(&mut self) -> Result<(), MeterError> {
+        // 68000 callback at 0x12A100: MOVEP.W D2,0(A0); RTS
+        self.mwrite_u16_words(CALRAM_CALLBACK_BASE, &[0x0588, 0x0000, 0x4E75])
+    }
+
+    fn run_calram_jsr(&mut self, addr: u32, wait_ms: u64) -> Result<bool, MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(15));
+        self.session.write(&format!("JSR {addr}"), t)?;
+        if !matches!(self.session.endpoint(), EndpointConfig::Simulated { .. }) {
+            std::thread::sleep(Duration::from_millis(wait_ms));
+        }
+        let err = self.session.query("ERRSTR?", t)?;
+        Ok(err.to_ascii_uppercase().contains("NO ERROR"))
+    }
+
+    /// Non-destructive CalRAM write mechanism verification: reads the first 2 bytes of `U132`
+    /// (`0x60000` & `0x60002`), writes that exact same word back via the firmware-specific
+    /// Level-7 NMI callback, and verifies `ERRSTR?` is clean and the bytes are unchanged.
+    pub fn test_write_calram_u132(&mut self) -> Result<(u8, u16), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let (id_str, rev_str) = self.identify_with_timeout(t)?;
+        if !id_str.to_ascii_uppercase().contains("3458") {
+            return Err(MeterError::Parse(format!(
+                "Connected instrument did not identify as HP 3458A: {id_str}"
+            )));
+        }
+        let fw_major = parse_3458a_firmware_major(&rev_str).map_err(MeterError::Parse)?;
+        let cfg = CalRamFirmwareConfig::for_firmware_major(fw_major).map_err(MeterError::Parse)?;
+
+        let b0 = (self.mread_u16_word(CALRAM_BASE_ADDR)? >> 8) as u8;
+        let b1 = (self.mread_u16_word(CALRAM_BASE_ADDR + 2)? >> 8) as u8;
+        let orig_word = ((u16::from(b0)) << 8) | u16::from(b1);
+
+        let _ = self.drain_errors();
+        self.set_calram_nmi_magic(cfg)?;
+        self.install_calram_single_word_callback()?;
+
+        let mut code = Vec::with_capacity(32);
+        code.push(0x4E45); // TRAP #5
+        code.push(0x343C); // MOVE.W #orig_word,D2
+        code.push(orig_word);
+        code.push(0x207C); // MOVEA.L #0x60000,A0
+        code.push((CALRAM_BASE_ADDR >> 16) as u16);
+        code.push((CALRAM_BASE_ADDR & 0xFFFF) as u16);
+        cfg.append_callback_setup(&mut code);
+        cfg.append_nmi_trigger(&mut code);
+        code.push(0x4E75); // RTS
+
+        self.mwrite_u16_words(CALRAM_CODE_BASE, &code)?;
+        let ok = self.run_calram_jsr(CALRAM_CODE_BASE, 1500)?;
+        if !ok {
+            return Err(MeterError::Parse(
+                "HP 3458A reported an error during CalRAM Test Write JSR".to_string(),
+            ));
+        }
+
+        let vb0 = (self.mread_u16_word(CALRAM_BASE_ADDR)? >> 8) as u8;
+        let vb1 = (self.mread_u16_word(CALRAM_BASE_ADDR + 2)? >> 8) as u8;
+        let after_word = ((u16::from(vb0)) << 8) | u16::from(vb1);
+        if after_word != orig_word {
+            return Err(MeterError::Parse(format!(
+                "CalRAM Test Write readback mismatch: expected {orig_word:#06X}, got {after_word:#06X}"
+            )));
+        }
+        Ok((fw_major, orig_word))
+    }
+
+    /// Writes a validated 2048-byte `U132` CalRAM image to the HP 3458A using the safe 4-phase
+    /// staged Settings-RAM + Level-7 NMI block procedure (checksum words written last).
+    /// Requires `WriteGateMode::Meter3458ACalRamWriteUnlocked`.
+    pub fn write_calram_u132_cancellable<S, P>(
+        &mut self,
+        image: &[u8],
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<(), MeterError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(f32, &str),
+    {
+        validate_calram_image(image).map_err(MeterError::Parse)?;
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let (id_str, rev_str) = self.identify_with_timeout(t)?;
+        if !id_str.to_ascii_uppercase().contains("3458") {
+            return Err(MeterError::Parse(format!(
+                "Connected instrument did not identify as HP 3458A: {id_str}"
+            )));
+        }
+        let fw_major = parse_3458a_firmware_major(&rev_str).map_err(MeterError::Parse)?;
+        let cfg = CalRamFirmwareConfig::for_firmware_major(fw_major).map_err(MeterError::Parse)?;
+
+        // Phase 1: Stage all 1024 words in Settings RAM (0x127200..0x1279FE).
+        for word_idx in 0..1024usize {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+            let w = ((u16::from(image[word_idx * 2])) << 8) | u16::from(image[word_idx * 2 + 1]);
+            self.mwrite_u16_word(CALRAM_DATA_BASE + (word_idx as u32) * 2, w)?;
+            if word_idx % 16 == 0 {
+                on_progress(
+                    (word_idx as f32 / 1024.0) * 0.50,
+                    &format!("Phase 1/4: Staging CalRAM in Settings RAM ({word_idx}/1024 words)"),
+                );
+            }
+        }
+
+        // Phase 2: Re-write the 3 staging words known to be disturbed by a 3458A background task
+        // during long staging transfers, and install the 68000 single-word callback.
+        on_progress(
+            0.50,
+            "Phase 2/4: Refreshing disturbed staging words & installing callback...",
+        );
+        for &word_idx in &[473usize, 509, 511] {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+            let w = ((u16::from(image[word_idx * 2])) << 8) | u16::from(image[word_idx * 2 + 1]);
+            self.mwrite_u16_word(CALRAM_DATA_BASE + (word_idx as u32) * 2, w)?;
+        }
+        self.install_calram_single_word_callback()?;
+
+        // Checksum word indexes written last so a partial write never leaves valid checksums.
+        let checksum_words: [usize; 4] = [0x1BC / 2, 0x59C / 2, 0x5C8 / 2, 0x624 / 2];
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut start = 0usize;
+        for &cs in &checksum_words {
+            if start < cs {
+                ranges.push((start, cs - start));
+            }
+            start = cs + 1;
+        }
+        if start < 1024 {
+            ranges.push((start, 1024 - start));
+        }
+
+        // Phase 3: Write all non-checksum CalRAM words in blocks of up to 128 words.
+        let mut completed = 0usize;
+        let mut block_num = 0usize;
+        for (r_start, r_len) in ranges {
+            let mut pos = r_start;
+            let mut rem = r_len;
+            while rem > 0 {
+                if should_abort() {
+                    return Err(MeterError::Cancelled);
+                }
+                let count = rem.min(CALRAM_BLOCK_WORDS);
+                block_num += 1;
+                on_progress(
+                    0.50 + (completed as f32 / 1024.0) * 0.45,
+                    &format!("Phase 3/4: Writing CalRAM block {block_num} ({count} words)..."),
+                );
+                self.write_calram_block(cfg, pos, count)?;
+                pos += count;
+                rem -= count;
+                completed += count;
+            }
+        }
+
+        // Phase 4: Write the 4 checksum words individually last.
+        for (i, &cs_idx) in checksum_words.iter().enumerate() {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+            on_progress(
+                0.96 + (i as f32) * 0.01,
+                &format!("Phase 4/4: Writing CalRAM checksum word {}/4...", i + 1),
+            );
+            self.write_calram_block(cfg, cs_idx, 1)?;
+        }
+
+        on_progress(
+            1.0,
+            "CalRAM write complete — run Verify to confirm all 2048 bytes.",
+        );
+        Ok(())
+    }
+
+    fn write_calram_block(
+        &mut self,
+        cfg: CalRamFirmwareConfig,
+        start_word: usize,
+        word_count: usize,
+    ) -> Result<(), MeterError> {
+        let staging_addr = CALRAM_DATA_BASE + (start_word as u32) * 2;
+        let cal_addr = CALRAM_BASE_ADDR + (start_word as u32) * 4;
+        self.set_calram_nmi_magic(cfg)?;
+
+        let mut code = Vec::with_capacity(48);
+        code.push(0x4E45); // TRAP #5
+        code.push(0x267C); // MOVEA.L #staging_addr,A3
+        code.push((staging_addr >> 16) as u16);
+        code.push((staging_addr & 0xFFFF) as u16);
+        code.push(0x207C); // MOVEA.L #cal_addr,A0
+        code.push((cal_addr >> 16) as u16);
+        code.push((cal_addr & 0xFFFF) as u16);
+        cfg.append_callback_setup(&mut code);
+        code.push(0x303C); // MOVE.W #(word_count-1),D0
+        code.push((word_count - 1) as u16);
+
+        let loop_start = code.len();
+        code.push(0x341B); // MOVE.W (A3)+,D2
+        cfg.append_nmi_trigger(&mut code);
+        code.push(0x5888); // ADDQ.L #4,A0
+
+        let dbra_pos = code.len();
+        let disp = (loop_start as i32 * 2) - (dbra_pos as i32 * 2 + 2);
+        code.push(0x51C8); // DBRA D0,loop
+        code.push((disp as i16) as u16);
+        code.push(0x4E75); // RTS
+
+        self.mwrite_u16_words(CALRAM_CODE_BASE, &code)?;
+        let _ = self.drain_errors();
+        let ok = self.run_calram_jsr(CALRAM_CODE_BASE, 1500)?;
+        if !ok {
+            return Err(MeterError::Parse(format!(
+                "HP 3458A reported an error writing CalRAM block at word {start_word} ({word_count} words)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Reads back all 2048 bytes of `U132` CalRAM via `MREAD` and compares against `expected`.
+    /// Returns a list of `(byte_offset, expected_byte, actual_byte)` mismatches (empty = exact match).
+    pub fn verify_calram_u132_cancellable<S, P>(
+        &mut self,
+        expected: &[u8],
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<Vec<(usize, u8, u8)>, MeterError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(f32, &str),
+    {
+        if expected.len() != 2048 {
+            return Err(MeterError::Parse(format!(
+                "Expected 2048-byte CalRAM image, got {} bytes",
+                expected.len()
+            )));
+        }
+        self.prepare_for_queries()?;
+        let mut diffs = Vec::new();
+        for (i, &exp) in expected.iter().enumerate() {
+            if should_abort() {
+                return Err(MeterError::Cancelled);
+            }
+            let addr = CALRAM_BASE_ADDR + (i as u32) * 2;
+            let actual = (self.mread_u16_word(addr)? >> 8) as u8;
+            if actual != exp {
+                diffs.push((i, exp, actual));
+            }
+            if i % 32 == 0 || i == 2047 {
+                on_progress(
+                    (i + 1) as f32 / 2048.0,
+                    &format!("Verifying CalRAM byte {}/2048...", i + 1),
+                );
+            }
+        }
+        Ok(diffs)
+    }
+}
+
+const CALRAM_BASE_ADDR: u32 = 0x60000;
+const CALRAM_DATA_BASE: u32 = 0x127200;
+const CALRAM_CODE_BASE: u32 = 0x12A000;
+const CALRAM_CALLBACK_BASE: u32 = 0x12A100;
+const CALRAM_NMI_TRIGGER_PORT: u32 = 0x0C0001;
+const CALRAM_BLOCK_WORDS: usize = 128;
+
+#[derive(Debug, Clone, Copy)]
+struct CalRamFirmwareConfig {
+    callback_ptr_addr: u32,
+    magic_deaf_addr: u32,
+    magic_bad1_addr: u32,
+}
+
+impl CalRamFirmwareConfig {
+    fn for_firmware_major(major: u8) -> Result<Self, String> {
+        match major {
+            7..=9 => Ok(Self {
+                callback_ptr_addr: 0x121852,
+                magic_deaf_addr: 0x121780,
+                magic_bad1_addr: 0x120C90,
+            }),
+            5..=6 => Ok(Self {
+                callback_ptr_addr: 0x121A4E,
+                magic_deaf_addr: 0x12197C,
+                magic_bad1_addr: 0x120C62,
+            }),
+            4 => Ok(Self {
+                callback_ptr_addr: 0x121A38,
+                magic_deaf_addr: 0x12196E,
+                magic_bad1_addr: 0x120C62,
+            }),
+            2..=3 => Ok(Self {
+                callback_ptr_addr: 0x1211E8,
+                magic_deaf_addr: 0x120AFE,
+                magic_bad1_addr: 0x1211FC,
+            }),
+            _ => Err(format!(
+                "Unsupported HP 3458A firmware major revision {major} (supported: Rev 2..=9)"
+            )),
+        }
+    }
+
+    fn success_flag_addr(self) -> u32 {
+        self.callback_ptr_addr + 4
+    }
+
+    fn we_close_val_addr(self) -> u32 {
+        self.callback_ptr_addr + 8
+    }
+
+    fn append_callback_setup(self, out: &mut Vec<u16>) {
+        out.push(0x287C);
+        out.push((CALRAM_CALLBACK_BASE >> 16) as u16);
+        out.push((CALRAM_CALLBACK_BASE & 0xFFFF) as u16);
+        out.push(0x23CC);
+        out.push((self.callback_ptr_addr >> 16) as u16);
+        out.push((self.callback_ptr_addr & 0xFFFF) as u16);
+        let sf = self.success_flag_addr();
+        out.push(0x33FC);
+        out.push(0x0000);
+        out.push((sf >> 16) as u16);
+        out.push((sf & 0xFFFF) as u16);
+    }
+
+    fn append_nmi_trigger(self, out: &mut Vec<u16>) {
+        let wc = self.we_close_val_addr();
+        out.push(0x1C39);
+        out.push((wc >> 16) as u16);
+        out.push((wc & 0xFFFF) as u16);
+        out.push(0x0046);
+        out.push(0x0080);
+        out.push(0x13C6);
+        out.push((CALRAM_NMI_TRIGGER_PORT >> 16) as u16);
+        out.push((CALRAM_NMI_TRIGGER_PORT & 0xFFFF) as u16);
+        out.push(0x3C3C);
+        out.push(0x0009);
+        out.push(0x57CE);
+        out.push(0xFFFE);
+    }
+}
+
+/// Complete HP 3458A Service Footprint & Condition Readout.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hp3458AFootprint {
+    pub captured_at_utc: String,
+    pub id_str: String,
+    pub rev_str: String,
+    pub opt_str: String,
+    pub temp_c: Option<f64>,
+    pub calstr: String,
+    pub calnum: Option<u32>,
+    pub overloads_2941: Option<f64>,
+    pub cal_7v_ref: Option<f64>,
+    pub cal_40k_ohm: Option<f64>,
+    pub cal_72: Option<f64>,
+    pub auxerr_raw: u16,
+    pub auxerr_decoded: Vec<String>,
+    pub errors: Vec<(i32, String)>,
+}
+
+/// Decodes the HP 3458A `AUXERR?` 15-bit hardware auxiliary error register per Service Manual.
+pub fn decode_auxerr_bits(bits: u16) -> Vec<&'static str> {
+    const MAP: &[(u16, &str)] = &[
+        (1 << 0, "Bit 0 (1): Slave processor error"),
+        (1 << 1, "Bit 1 (2): DTACK failure"),
+        (1 << 2, "Bit 2 (4): Slave self-test failure"),
+        (1 << 3, "Bit 3 (8): Isolator test failure"),
+        (1 << 4, "Bit 4 (16): A/D convergence failure"),
+        (1 << 5, "Bit 5 (32): Calibration value out of limits"),
+        (1 << 6, "Bit 6 (64): GPIB chip error"),
+        (1 << 7, "Bit 7 (128): UART error"),
+        (1 << 8, "Bit 8 (256): Timer error"),
+        (1 << 9, "Bit 9 (512): Internal overload"),
+        (1 << 10, "Bit 10 (1024): Low ROM checksum error"),
+        (1 << 11, "Bit 11 (2048): High ROM checksum error"),
+        (1 << 12, "Bit 12 (4096): Nonvolatile Settings RAM error"),
+        (1 << 13, "Bit 13 (8192): Option RAM error"),
+        (1 << 14, "Bit 14 (16384): Calibration RAM (U132) error"),
+    ];
+    MAP.iter()
+        .filter(|(mask, _)| (bits & mask) != 0)
+        .map(|(_, desc)| *desc)
+        .collect()
+}
+
+/// Parses the major firmware revision (`2..=9`) from an HP 3458A `REV?` response (e.g. `"9,2"`, `"REV 8,2"`).
+pub fn parse_3458a_firmware_major(rev: &str) -> Result<u8, String> {
+    let cleaned = rev.to_ascii_uppercase().replace("REV", "");
+    let first = cleaned.trim().split(',').next().unwrap_or("").trim();
+    let v: f64 = first
+        .parse()
+        .map_err(|_| format!("Cannot parse HP 3458A firmware revision from '{rev}'"))?;
+    let major = v.trunc() as i32;
+    if (2..=9).contains(&major) {
+        Ok(major as u8)
+    } else {
+        Err(format!(
+            "Unsupported HP 3458A firmware revision '{rev}' (major {major}; supported 2..=9)"
+        ))
+    }
+}
+
+/// Validated metadata extracted from a 2048-byte HP 3458A `U132` CalRAM `.bin` image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalRamImageSummary {
+    pub fnv64_hex: String,
+    pub ref_40k_ohm: f64,
+    pub ref_7v: f64,
+    pub calstr: String,
+}
+
+/// Validates a 2048-byte HP 3458A `U132` (`DS1220Y`) CalRAM binary image before restore.
+pub fn validate_calram_image(bytes: &[u8]) -> Result<CalRamImageSummary, String> {
+    if bytes.len() != 2048 {
+        return Err(format!(
+            "Invalid CalRAM image size: {} bytes (required: exactly 2048 bytes)",
+            bytes.len()
+        ));
+    }
+    if bytes.iter().all(|&b| b == 0x00) {
+        return Err("Invalid CalRAM image: all 2048 bytes are 0x00 (blank)".to_string());
+    }
+    if bytes.iter().all(|&b| b == 0xFF) {
+        return Err("Invalid CalRAM image: all 2048 bytes are 0xFF (erased)".to_string());
+    }
+    let ref_40k = f64::from_be_bytes(bytes[0..8].try_into().unwrap());
+    let ref_7v = f64::from_be_bytes(bytes[8..16].try_into().unwrap());
+    if !ref_40k.is_finite() || !(39_921.5..=40_079.2).contains(&ref_40k) {
+        return Err(format!(
+            "Invalid 40 kOhm reference in CalRAM header: {ref_40k} (expected 39921.5..=40079.2)"
+        ));
+    }
+    if !ref_7v.is_finite() || !(6.5..=7.5).contains(&ref_7v) {
+        return Err(format!(
+            "Invalid 7 V LTZ1000 reference in CalRAM header: {ref_7v} (expected 6.5..=7.5)"
+        ));
+    }
+    let read_ascii = |off: usize| -> String {
+        if off >= bytes.len() {
+            return String::new();
+        }
+        let end = (off + 64).min(bytes.len());
+        let slice = &bytes[off..end];
+        let zero = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        slice[..zero]
+            .iter()
+            .filter(|&&b| (32..=126).contains(&b))
+            .map(|&b| b as char)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let mut calstr = read_ascii(0x5CA);
+    if calstr.is_empty() {
+        calstr = read_ascii(0x5C8);
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    Ok(CalRamImageSummary {
+        fnv64_hex: format!("{h:016x}"),
+        ref_40k_ohm: ref_40k,
+        ref_7v,
+        calstr,
+    })
 }
 
 pub fn sanitize_slot_dsv_stem(slot_label: &str) -> String {
@@ -2378,5 +3052,82 @@ mod tests {
             !tx.iter().any(|c| c == "DISP ON"),
             "release_to_free_run_keeping_display must not re-enable DISP ON; tx={tx:?}"
         );
+    }
+
+    #[test]
+    fn service_footprint_selftest_and_calram_write_verify_roundtrip() {
+        use cal5700_transport::{BusMonitor, EndpointConfig, SimBench, SimSession};
+        use parking_lot::Mutex;
+        let bench = Arc::new(Mutex::new(SimBench::new()));
+        let monitor = BusMonitor::new();
+        let sess_ro = SimSession::with_monitor(
+            "HP3458A",
+            EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            bench.clone(),
+            22,
+            Some(monitor.clone()),
+        );
+        let mut dmm = Hp3458ADriver::new(Box::new(sess_ro));
+        let fp = dmm.read_service_footprint().unwrap();
+        assert_eq!(fp.id_str, "HP3458A");
+        assert_eq!(fp.auxerr_raw, 0);
+        assert!(fp.errors.is_empty());
+        assert!(!fp.calstr.is_empty());
+
+        let (aux, dec, errs) = dmm.run_self_test_cancellable(|| false, |_, _| {}).unwrap();
+        assert_eq!(aux, 0);
+        assert!(dec.is_empty());
+        assert!(errs.is_empty());
+
+        // Decode AUXERR? bits
+        let decoded = decode_auxerr_bits((1 << 4) | (1 << 14));
+        assert_eq!(decoded.len(), 2);
+        assert!(decoded[0].contains("A/D convergence"));
+        assert!(decoded[1].contains("Calibration RAM"));
+
+        // Build a valid 2048-byte CalRAM image with valid 40k & 7V references and CALSTR
+        let mut img = vec![0x5Au8; 2048];
+        img[0..8].copy_from_slice(&40_000.123_4_f64.to_be_bytes());
+        img[8..16].copy_from_slice(&7.148_250_f64.to_be_bytes());
+        let stamp = b"20261215~36.2~TESTUNIT\0";
+        img[0x5CA..0x5CA + stamp.len()].copy_from_slice(stamp);
+        let summary = validate_calram_image(&img).unwrap();
+        assert!((summary.ref_40k_ohm - 40_000.123_4).abs() < 1e-6);
+        assert!((summary.ref_7v - 7.148_250).abs() < 1e-6);
+        assert_eq!(summary.calstr, "20261215~36.2~TESTUNIT");
+
+        // Invalid images rejected
+        assert!(validate_calram_image(&[0u8; 1024]).is_err());
+        assert!(validate_calram_image(&[0u8; 2048]).is_err());
+        assert!(validate_calram_image(&[0xFFu8; 2048]).is_err());
+
+        // Full CalRAM Test Write + 4-phase Write + Verify roundtrip under Meter3458ACalRamWriteUnlocked
+        let sess_wr = SimSession::with_monitor(
+            "HP3458A",
+            EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            WriteGateMode::Meter3458ACalRamWriteUnlocked,
+            bench,
+            22,
+            Some(monitor),
+        );
+        let mut dmm_wr = Hp3458ADriver::new(Box::new(sess_wr));
+        let (fw_major, _orig_w) = dmm_wr.test_write_calram_u132().unwrap();
+        assert_eq!(fw_major, 9);
+        dmm_wr
+            .write_calram_u132_cancellable(&img, || false, |_, _| {})
+            .unwrap();
+        let diffs = dmm_wr
+            .verify_calram_u132_cancellable(&img, || false, |_, _| {})
+            .unwrap();
+        assert!(diffs.is_empty(), "expected 0 byte diffs, got {diffs:?}");
     }
 }

@@ -11837,6 +11837,94 @@ impl Cal72MonitorWorker {
         self.emit_status(false, "Monitoring stopped (idle 3458As returned to LOCAL)");
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn record_slot_fault(
+        &mut self,
+        slot: &cal72_monitor::Cal72SlotConfig,
+        stage: &str,
+        err: &str,
+        id_hint: Option<&str>,
+        calstr_hint: &str,
+        env_thp: (Option<f64>, Option<f64>, Option<f64>),
+    ) {
+        let fault_text = format!("FAULT({stage}): {err}");
+        self.log(
+            LogLevel::Warn,
+            format!(
+                "{} [{}] — {fault_text} (recorded to meter history; continuing schedule)",
+                slot.label,
+                slot.endpoint.bus_summary(),
+            ),
+        );
+        let log_dir = self.config.log_dir.clone();
+        let drift_limit = self.config.drift_limit_ppm_per_day;
+        let hist = self.histories.entry(slot.slot_id.clone()).or_default();
+        let sample_ts = Utc::now();
+        let (elapsed_hours, last_temp, last_cal72, last_ppm, last_id, last_calstr) =
+            if let Some(prev) = hist.last() {
+                let first_ts = hist.first().map(|f| f.timestamp_utc).unwrap_or(sample_ts);
+                let dt_h = ((sample_ts - first_ts).num_milliseconds() as f64) / 3_600_000.0;
+                (
+                    dt_h.max(prev.elapsed_hours),
+                    prev.temp_c,
+                    prev.cal72,
+                    prev.cal72_ppm,
+                    prev.meter_id.clone(),
+                    prev.calstr.clone(),
+                )
+            } else {
+                (0.0, 35.0, 1.0, 0.0, "HP3458A".to_string(), String::new())
+            };
+        let sample = Cal72Sample {
+            timestamp_utc: sample_ts,
+            elapsed_hours,
+            slot_id: slot.slot_id.clone(),
+            meter_id: id_hint
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or(last_id),
+            event_kind: "FAULT".to_string(),
+            temp_c: last_temp,
+            temp_imputed: true,
+            cal72: last_cal72,
+            cal72_ppm: last_ppm,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: None,
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: fault_text,
+            extra_constants: std::collections::BTreeMap::new(),
+            env_temp_c: env_thp.0,
+            env_rh_pct: env_thp.1,
+            env_pressure_hpa: env_thp.2,
+            calstr: if calstr_hint.is_empty() {
+                last_calstr
+            } else {
+                calstr_hint.to_string()
+            },
+        };
+        let csv_path = slot.resolved_csv_path(&log_dir);
+        let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
+        hist.push(sample);
+        let samples_snapshot = hist.clone();
+        if let Err(e) = csv_res {
+            self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
+        }
+        let analysis =
+            cal72_monitor::analyze_slot_with_limit(&slot.slot_id, &samples_snapshot, drift_limit);
+        let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+            slot_id: slot.slot_id.clone(),
+            csv_path,
+            samples: samples_snapshot,
+            analysis,
+        });
+    }
+
+    #[allow(dead_code)]
     fn abort_all_on_comm_failure(
         &mut self,
         slot: &cal72_monitor::Cal72SlotConfig,
@@ -12236,6 +12324,26 @@ impl Cal72MonitorWorker {
 
         let mut polled_count = 0usize;
 
+        // Poll optional LAN THP environmental sensor once per cycle for ambient T/RH/P correlation
+        let cycle_thp: (Option<f64>, Option<f64>, Option<f64>) = if self.config.thp_sensor.enabled {
+            match poll_thp_reading_monitored(
+                &self.config.thp_sensor,
+                Some(&self.hub.monitor),
+                all_sim,
+            ) {
+                Ok(r) => (Some(r.temp_c), Some(r.rh_pct), r.pressure_hpa),
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!("LAN THP sensor poll warning (continuing cycle): {e}"),
+                    );
+                    (None, None, None)
+                }
+            }
+        } else {
+            (None, None, None)
+        };
+
         if !ready_slots.is_empty() {
             // Phase 1: Connect, verify `ID?`, and (when ACAL is requested) trigger non-blocking
             // `INBUF ON` + `ACAL` across ALL enabled meters first so N meters run ACAL in parallel
@@ -12274,6 +12382,14 @@ impl Cal72MonitorWorker {
                     Ok(s) => s,
                     Err(e) => {
                         drop(_bus_guard);
+                        self.record_slot_fault(
+                            slot,
+                            "connect",
+                            &e.to_string(),
+                            None,
+                            "",
+                            cycle_thp,
+                        );
                         self.abort_all_on_comm_failure(slot, "connect", &e.to_string());
                         return;
                     }
@@ -12285,12 +12401,16 @@ impl Cal72MonitorWorker {
                     Err(e) => {
                         dmm.release_to_free_run();
                         drop(_bus_guard);
+                        self.record_slot_fault(slot, "ID?", &e.to_string(), None, "", cycle_thp);
                         self.abort_all_on_comm_failure(slot, "ID?", &e.to_string());
                         return;
                     }
                 };
 
                 let pre_errs = dmm.drain_errors().unwrap_or_default();
+                let calstr_val = dmm
+                    .query_calstr_with_timeout(io_timeout)
+                    .unwrap_or_default();
                 let disp_state = if slot.blank_display {
                     dmm.set_display_blank(true)
                         .ok()
@@ -12308,18 +12428,36 @@ impl Cal72MonitorWorker {
                     Cal72PollMode::PassiveReadOnly => None,
                 } {
                     if let Err(e) = dmm.start_acal_nonblocking(acal_kind, io_timeout) {
+                        let extra_errs = dmm.drain_errors().unwrap_or_default();
                         dmm.release_to_free_run();
                         drop(_bus_guard);
-                        self.abort_all_on_comm_failure(slot, poll_mode.event_tag(), &e.to_string());
-                        return;
+                        let id_full = format!("{id_str} REV {rev_str}");
+                        let mut detail = e.to_string();
+                        if !extra_errs.is_empty() {
+                            let es = extra_errs
+                                .iter()
+                                .map(|(c, m)| format!("{c}:{m}"))
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            detail = format!("{detail} | {es}");
+                        }
+                        self.record_slot_fault(
+                            slot,
+                            poll_mode.event_tag(),
+                            &detail,
+                            Some(&id_full),
+                            &calstr_val,
+                            cycle_thp,
+                        );
+                        continue;
                     }
                 }
                 drop(_bus_guard);
-                prepared_units.push((slot.clone(), id_str, rev_str, pre_errs));
+                prepared_units.push((slot.clone(), id_str, rev_str, calstr_val, pre_errs));
             }
 
             // Phase 2: Shared interruptible parallel ACAL wait across all meters (`0s` on Simulated)
-            if poll_mode.runs_acal() && !all_sim {
+            if poll_mode.runs_acal() && !all_sim && !prepared_units.is_empty() {
                 let wait_secs = match poll_mode {
                     Cal72PollMode::AcalDcvAndQuery => self.config.acal_dcv_wait_secs.max(5),
                     Cal72PollMode::AcalAllAndQuery => self.config.acal_all_wait_secs.max(10),
@@ -12338,7 +12476,7 @@ impl Cal72MonitorWorker {
             // Phase 3: Poll IEEE-488 STB Ready (`0x10`) and sequentially read `ERRSTR?`, `TEMP?`,
             // and the full multi-domain `CAL?` constant suite from every meter!
             let total_prepared = prepared_units.len();
-            for (idx, (slot, id_str, rev_str, mut collected_errs)) in
+            for (idx, (slot, id_str, rev_str, calstr_val, mut collected_errs)) in
                 prepared_units.into_iter().enumerate()
             {
                 if self.stop_flag.load(Ordering::SeqCst) {
@@ -12360,6 +12498,7 @@ impl Cal72MonitorWorker {
                 let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
                 let _bus_guard = bus_lock.lock();
                 let target_name = slot.endpoint.format_bus_target(&slot.label, true);
+                let cur_meter_id_hint = format!("{id_str} REV {rev_str}");
                 let sess = match self.hub.open_session_with_timeout(
                     &target_name,
                     slot.endpoint.clone(),
@@ -12369,8 +12508,15 @@ impl Cal72MonitorWorker {
                     Ok(s) => s,
                     Err(e) => {
                         drop(_bus_guard);
-                        self.abort_all_on_comm_failure(&slot, "reconnect", &e.to_string());
-                        return;
+                        self.record_slot_fault(
+                            &slot,
+                            "reconnect",
+                            &e.to_string(),
+                            Some(&cur_meter_id_hint),
+                            &calstr_val,
+                            cycle_thp,
+                        );
+                        continue;
                     }
                 };
                 let mut dmm = Hp3458ADriver::new(sess);
@@ -12384,6 +12530,7 @@ impl Cal72MonitorWorker {
                             .min(240),
                     );
                     let stb_start = Instant::now();
+                    let mut stb_failed: Option<(&str, String)> = None;
                     loop {
                         if self.stop_flag.load(Ordering::SeqCst) {
                             dmm.release_to_free_run();
@@ -12395,35 +12542,58 @@ impl Cal72MonitorWorker {
                             Ok(true) => break,
                             Ok(false) => {
                                 if stb_start.elapsed() >= grace {
-                                    dmm.release_to_free_run();
-                                    drop(_bus_guard);
-                                    self.abort_all_on_comm_failure(
-                                        &slot,
+                                    stb_failed = Some((
                                         "ACAL completion STB ready",
-                                        "meter did not assert Ready bit 0x10 within grace window",
-                                    );
-                                    return;
+                                        "meter did not assert Ready bit 0x10 within grace window"
+                                            .to_string(),
+                                    ));
+                                    break;
                                 }
                             }
                             Err(e) => {
-                                dmm.release_to_free_run();
-                                drop(_bus_guard);
-                                self.abort_all_on_comm_failure(
-                                    &slot,
-                                    "IEEE-488 STB poll",
-                                    &e.to_string(),
-                                );
-                                return;
+                                stb_failed = Some(("IEEE-488 STB poll", e.to_string()));
+                                break;
                             }
                         }
                         thread::sleep(Duration::from_millis(500));
+                    }
+                    if let Some((stage, detail)) = stb_failed {
+                        let extra_errs = dmm.drain_errors().unwrap_or_default();
+                        dmm.release_to_free_run();
+                        drop(_bus_guard);
+                        let detail_full = if extra_errs.is_empty() {
+                            detail
+                        } else {
+                            let es = extra_errs
+                                .iter()
+                                .map(|(c, m)| format!("{c}:{m}"))
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            format!("{detail} | {es}")
+                        };
+                        self.record_slot_fault(
+                            &slot,
+                            stage,
+                            &detail_full,
+                            Some(&cur_meter_id_hint),
+                            &calstr_val,
+                            cycle_thp,
+                        );
+                        continue;
                     }
                 } else if !poll_mode.runs_acal() {
                     if let Err(e) = dmm.prepare_for_queries_with_timeout(io_timeout) {
                         dmm.release_to_free_run();
                         drop(_bus_guard);
-                        self.abort_all_on_comm_failure(&slot, "prepare", &e.to_string());
-                        return;
+                        self.record_slot_fault(
+                            &slot,
+                            "prepare",
+                            &e.to_string(),
+                            Some(&cur_meter_id_hint),
+                            &calstr_val,
+                            cycle_thp,
+                        );
+                        continue;
                     }
                 }
 
@@ -12439,14 +12609,28 @@ impl Cal72MonitorWorker {
                 ) = match dmm.read_post_acal_suite(io_timeout) {
                     Ok(suite) => suite,
                     Err(e) => {
+                        let extra_errs = dmm.drain_errors().unwrap_or_default();
                         dmm.release_to_free_run();
                         drop(_bus_guard);
-                        self.abort_all_on_comm_failure(
+                        let detail_full = if extra_errs.is_empty() {
+                            e.to_string()
+                        } else {
+                            let es = extra_errs
+                                .iter()
+                                .map(|(c, m)| format!("{c}:{m}"))
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            format!("{e} | {es}")
+                        };
+                        self.record_slot_fault(
                             &slot,
                             "CAL? suite readback",
-                            &e.to_string(),
+                            &detail_full,
+                            Some(&cur_meter_id_hint),
+                            &calstr_val,
+                            cycle_thp,
                         );
-                        return;
+                        continue;
                     }
                 };
                 collected_errs.extend(post_acal_errs);
@@ -12609,9 +12793,10 @@ impl Cal72MonitorWorker {
                     nplc1_vs_100_ppm,
                     err_codes,
                     extra_constants,
-                    env_pressure_hpa: None,
-                    env_rh_pct: None,
-                    env_temp_c: None,
+                    env_pressure_hpa: cycle_thp.2,
+                    env_rh_pct: cycle_thp.1,
+                    env_temp_c: cycle_thp.0,
+                    calstr: calstr_val,
                 };
 
                 let csv_path = slot.resolved_csv_path(&log_dir);

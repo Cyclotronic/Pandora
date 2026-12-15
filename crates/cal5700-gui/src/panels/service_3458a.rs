@@ -1,0 +1,1886 @@
+//! HP/Agilent/Keysight 3458A Adjustment & Service Workspaces (`Pandora-3458A`):
+//! - `6. Adjustment`: Password-locked external artifact adjustment (`CAL 0`, `CAL 10`, `CAL 10E3`, `ACAL ALL`, `CALSTR`).
+//! - `7. Service`: Instrument footprint & condition readout, built-in `TEST` self-test + `AUXERR?`/`ERRSTR?`
+//!   fault history, service manual diagnostic actions (`SETACV SYNC`, `ACAL`, `RESET`, 253-constant dump),
+//!   and `U132` (`DS1220Y`, 2048 B) CalRAM Read/Backup (open) & Write/Verify (password-protected).
+
+use crate::app::Cal5700App;
+use crate::theme::{card_frame, draw_pill, Palette};
+use cal5700_core::{CalibrationPhase, EngineCommand, OperationMode, ADJUSTMENT_UNLOCK_PASSWORD};
+use cal5700_instruments::hp3458a::{
+    validate_calram_image, AcalKind, CalRamImageSummary, Hp3458ADriver, Hp3458AFootprint,
+};
+use cal5700_transport::{EndpointConfig, WriteGateMode};
+use chrono::Utc;
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use egui_extras::{Column, TableBuilder};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+const CALRAM_CONFIRM_PHRASE: &str = "OVERWRITE CALRAM";
+
+/// One entry in the per-meter Self-Test & Fault / Condition History log.
+#[derive(Debug, Clone)]
+pub struct ServiceFaultRecord {
+    pub timestamp_utc: String,
+    pub slot_id: String,
+    pub action: String,
+    pub passed: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Service3458aWorkerMsg {
+    Progress {
+        frac: f32,
+        text: String,
+    },
+    FootprintDone {
+        slot_id: String,
+        footprint: Hp3458AFootprint,
+    },
+    SelfTestDone {
+        slot_id: String,
+        auxerr_raw: u16,
+        auxerr_decoded: Vec<String>,
+        errors: Vec<(i32, String)>,
+    },
+    CalRamBackupDone {
+        slot_id: String,
+        path: PathBuf,
+        summary: Result<CalRamImageSummary, String>,
+    },
+    CalRamTestWriteDone {
+        slot_id: String,
+        fw_major: u8,
+        word: u16,
+    },
+    CalRamWriteDone {
+        slot_id: String,
+    },
+    CalRamVerifyDone {
+        slot_id: String,
+        diffs: Vec<(usize, u8, u8)>,
+    },
+    ActionMessage {
+        slot_id: String,
+        action: String,
+        ok: bool,
+        message: String,
+    },
+    Error {
+        slot_id: String,
+        action: String,
+        message: String,
+    },
+}
+
+/// Persistent UI state for the `Pandora-3458A` Service & CalRAM workspace.
+pub struct Service3458aState {
+    pub selected_slot_idx: usize,
+    pub thp_chart_channel: usize,
+    pub latest_footprint: Option<Hp3458AFootprint>,
+    pub history: Vec<ServiceFaultRecord>,
+    pub op_busy: bool,
+    pub op_progress: f32,
+    pub op_status: String,
+    pub op_abort: Arc<AtomicBool>,
+    pub rx: Receiver<Service3458aWorkerMsg>,
+    pub tx: Sender<Service3458aWorkerMsg>,
+    // CalRAM Write (strictly password-protected)
+    pub calram_write_unlocked: bool,
+    pub calram_pw_input: String,
+    pub calram_pw_error: Option<String>,
+    pub calram_path_input: String,
+    pub calram_loaded_path: Option<PathBuf>,
+    pub calram_loaded_bytes: Option<Vec<u8>>,
+    pub calram_loaded_summary: Option<CalRamImageSummary>,
+    pub calram_test_write_passed: bool,
+    pub calram_confirm_checked: bool,
+    pub calram_confirm_text: String,
+    pub calram_last_backup_path: Option<PathBuf>,
+    pub calram_status_banner: Option<(bool, String)>,
+}
+
+impl Default for Service3458aState {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        Self {
+            selected_slot_idx: 0,
+            thp_chart_channel: 0,
+            latest_footprint: None,
+            history: Vec::new(),
+            op_busy: false,
+            op_progress: 0.0,
+            op_status: String::new(),
+            op_abort: Arc::new(AtomicBool::new(false)),
+            rx,
+            tx,
+            calram_write_unlocked: false,
+            calram_pw_input: String::new(),
+            calram_pw_error: None,
+            calram_path_input: String::new(),
+            calram_loaded_path: None,
+            calram_loaded_bytes: None,
+            calram_loaded_summary: None,
+            calram_test_write_passed: false,
+            calram_confirm_checked: false,
+            calram_confirm_text: String::new(),
+            calram_last_backup_path: None,
+            calram_status_banner: None,
+        }
+    }
+}
+
+pub struct Service3458aPanel;
+
+impl Service3458aPanel {
+    /// Drains any pending background worker messages into `app.service_3458a`.
+    pub fn poll_worker(app: &mut Cal5700App) {
+        while let Ok(msg) = app.service_3458a.rx.try_recv() {
+            let ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+            match msg {
+                Service3458aWorkerMsg::Progress { frac, text } => {
+                    app.service_3458a.op_progress = frac.clamp(0.0, 1.0);
+                    app.service_3458a.op_status = text;
+                }
+                Service3458aWorkerMsg::FootprintDone { slot_id, footprint } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    let ok = footprint.auxerr_raw == 0 && footprint.errors.is_empty();
+                    let summary = if ok {
+                        format!(
+                            "{} REV {} | TEMP?={} | CALSTR='{}' | AUXERR=0 | ERRSTR=NO ERROR",
+                            footprint.id_str,
+                            footprint.rev_str,
+                            footprint
+                                .temp_c
+                                .map(|t| format!("{t:.2}°C"))
+                                .unwrap_or_else(|| "—".into()),
+                            footprint.calstr
+                        )
+                    } else {
+                        let errs = footprint
+                            .errors
+                            .iter()
+                            .map(|(c, m)| format!("{c}:{m}"))
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        format!(
+                            "AUXERR={} ({}) | ERRSTR={}",
+                            footprint.auxerr_raw,
+                            footprint.auxerr_decoded.join("; "),
+                            if errs.is_empty() { "NONE" } else { &errs }
+                        )
+                    };
+                    app.service_3458a.op_status = format!("Footprint read: {summary}");
+                    app.service_3458a.latest_footprint = Some(footprint);
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action: "Footprint".into(),
+                        passed: ok,
+                        summary,
+                    });
+                }
+                Service3458aWorkerMsg::SelfTestDone {
+                    slot_id,
+                    auxerr_raw,
+                    auxerr_decoded,
+                    errors,
+                } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    let passed = auxerr_raw == 0 && errors.is_empty();
+                    let summary = if passed {
+                        "SELF-TEST PASSED (AUXERR=0, ERRSTR=0,\"NO ERROR\")".to_string()
+                    } else {
+                        let err_s = errors
+                            .iter()
+                            .map(|(c, m)| format!("{c}:{m}"))
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        let aux_s = if auxerr_decoded.is_empty() {
+                            format!("AUXERR={auxerr_raw}")
+                        } else {
+                            format!("AUXERR={auxerr_raw} [{}]", auxerr_decoded.join("; "))
+                        };
+                        format!("SELF-TEST FAULT: {aux_s} | {err_s}")
+                    };
+                    app.service_3458a.op_status = summary.clone();
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action: "Self-Test (TEST)".into(),
+                        passed,
+                        summary,
+                    });
+                }
+                Service3458aWorkerMsg::CalRamBackupDone {
+                    slot_id,
+                    path,
+                    summary,
+                } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    app.service_3458a.calram_last_backup_path = Some(path.clone());
+                    let detail = match summary {
+                        Ok(s) => format!(
+                            "Saved 2048 B -> {} (40k={:.4} Ω, 7V={:.6} V, FNV64={})",
+                            path.display(),
+                            s.ref_40k_ohm,
+                            s.ref_7v,
+                            s.fnv64_hex
+                        ),
+                        Err(warn) => {
+                            format!("Saved 2048 B -> {} (note: {warn})", path.display())
+                        }
+                    };
+                    app.service_3458a.op_status = detail.clone();
+                    app.service_3458a.calram_status_banner = Some((true, detail.clone()));
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action: "CalRAM Backup".into(),
+                        passed: true,
+                        summary: detail,
+                    });
+                }
+                Service3458aWorkerMsg::CalRamTestWriteDone {
+                    slot_id,
+                    fw_major,
+                    word,
+                } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    app.service_3458a.calram_test_write_passed = true;
+                    let detail = format!(
+                        "TEST WRITE PASSED (FW Rev {fw_major}, 0x60000 word {word:#06X} verified unchanged)"
+                    );
+                    app.service_3458a.op_status = detail.clone();
+                    app.service_3458a.calram_status_banner = Some((true, detail.clone()));
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action: "CalRAM Test Write".into(),
+                        passed: true,
+                        summary: detail,
+                    });
+                }
+                Service3458aWorkerMsg::CalRamWriteDone { slot_id } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    let detail =
+                        "CalRAM 2048 B WRITE COMPLETE — click Verify CalRAM to confirm readback."
+                            .to_string();
+                    app.service_3458a.op_status = detail.clone();
+                    app.service_3458a.calram_status_banner = Some((true, detail.clone()));
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action: "CalRAM Write".into(),
+                        passed: true,
+                        summary: detail,
+                    });
+                }
+                Service3458aWorkerMsg::CalRamVerifyDone { slot_id, diffs } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    let passed = diffs.is_empty();
+                    let detail = if passed {
+                        "CALRAM VERIFIED — ALL 2048 BYTES MATCH EXACTLY.".to_string()
+                    } else {
+                        let first = diffs
+                            .iter()
+                            .take(4)
+                            .map(|(off, exp, act)| {
+                                format!("+{off:#05X}(exp={exp:02X},got={act:02X})")
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "CALRAM VERIFY FAILED — {} byte mismatch(es): {first}",
+                            diffs.len()
+                        )
+                    };
+                    app.service_3458a.op_status = detail.clone();
+                    app.service_3458a.calram_status_banner = Some((passed, detail.clone()));
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action: "CalRAM Verify".into(),
+                        passed,
+                        summary: detail,
+                    });
+                }
+                Service3458aWorkerMsg::ActionMessage {
+                    slot_id,
+                    action,
+                    ok,
+                    message,
+                } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 1.0;
+                    app.service_3458a.op_status = message.clone();
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action,
+                        passed: ok,
+                        summary: message,
+                    });
+                }
+                Service3458aWorkerMsg::Error {
+                    slot_id,
+                    action,
+                    message,
+                } => {
+                    app.service_3458a.op_busy = false;
+                    app.service_3458a.op_progress = 0.0;
+                    app.service_3458a.op_status = format!("{action} failed: {message}");
+                    if action.contains("CalRAM") {
+                        app.service_3458a.calram_status_banner =
+                            Some((false, format!("{action} failed: {message}")));
+                    }
+                    app.service_3458a.history.push(ServiceFaultRecord {
+                        timestamp_utc: ts,
+                        slot_id,
+                        action,
+                        passed: false,
+                        summary: message,
+                    });
+                }
+            }
+        }
+    }
+
+    fn show_slot_selector(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        id_salt: &str,
+    ) -> Option<(String, String, EndpointConfig)> {
+        if app.cal72_slots.is_empty() {
+            ui.label("No 3458A meters configured in '2. Meters & Schedule'.");
+            return None;
+        }
+        if app.service_3458a.selected_slot_idx >= app.cal72_slots.len() {
+            app.service_3458a.selected_slot_idx = 0;
+        }
+        let cur_idx = app.service_3458a.selected_slot_idx;
+        let cur_lbl = format!(
+            "{}  [{}]",
+            app.cal72_slots[cur_idx].label,
+            app.cal72_slots[cur_idx].ep_form.to_endpoint().bus_summary()
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Target 3458A:").strong());
+            let cb = egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(&cur_lbl)
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    for (i, s) in app.cal72_slots.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut app.service_3458a.selected_slot_idx,
+                            i,
+                            format!("{}  [{}]", s.label, s.ep_form.to_endpoint().bus_summary()),
+                        );
+                    }
+                });
+            if let Some(next_i) = crate::panels::wheel_step_index(
+                ui,
+                cb.response.rect,
+                app.service_3458a.selected_slot_idx,
+                app.cal72_slots.len(),
+            ) {
+                app.service_3458a.selected_slot_idx = next_i;
+            }
+        });
+        let s = &app.cal72_slots[app.service_3458a.selected_slot_idx];
+        Some((s.slot_id.clone(), s.label.clone(), s.ep_form.to_endpoint()))
+    }
+
+    /// `6. Adjustment` workspace for `Pandora-3458A` (external artifact adjustment ported from 5700A app).
+    pub fn show_adjustment(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("6. HP 3458A External Artifact Adjustment")
+                        .size(16.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                if app.config.adjustments_unlocked {
+                    draw_pill(ui, "UNLOCKED", Color32::WHITE, pal.hv_danger);
+                } else {
+                    draw_pill(ui, "LOCKED", Color32::from_rgb(20, 20, 20), pal.weak);
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "HP 3458A Calibration Manual external standards adjustment: 4-wire low-thermal zero short (CAL 0), 10 V DC reference (CAL 10), 10 kΩ standard (CAL 10E3), post-cal ACAL ALL, and CALSTR stamp. Always back up CalRAM in '7. Service' before adjusting.",
+                )
+                .size(12.2)
+                .color(pal.text_muted),
+            );
+            ui.add_space(8.0);
+
+            let selected = Self::show_slot_selector(app, ui, "cal72_adj_slot_sel");
+            ui.add_space(8.0);
+
+            // Password-locked adjustment authorization banner (same password as 5700A/Datron)
+            let unlocked = app.config.adjustments_unlocked;
+            let banner_bg = if unlocked {
+                if pal.is_dark {
+                    Color32::from_rgb(65, 22, 22)
+                } else {
+                    Color32::from_rgb(254, 226, 226)
+                }
+            } else {
+                pal.card_alt_bg
+            };
+            Frame::NONE
+                .fill(banner_bg)
+                .stroke(Stroke::new(
+                    1.2_f32,
+                    if unlocked { pal.hv_danger } else { pal.weak },
+                ))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        if unlocked {
+                            draw_pill(ui, "ADJUSTMENTS UNLOCKED", Color32::WHITE, pal.hv_danger);
+                            ui.label(
+                                RichText::new("Non-volatile CAL write commands are armed.")
+                                    .size(12.2)
+                                    .color(pal.text_primary),
+                            );
+                            if ui.button("Lock Adjustments").clicked() {
+                                app.config.adjustments_unlocked = false;
+                                app.adj_password_input.clear();
+                                app.adj_password_error = None;
+                            }
+                        } else {
+                            ui.label(RichText::new("Adjustment Unlock Password:").strong());
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut app.adj_password_input)
+                                    .hint_text("Enter unlock password")
+                                    .desired_width(170.0)
+                                    .password(true),
+                            );
+                            let submit = ui.button("Unlock Adjustments").clicked()
+                                || (resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                            if submit {
+                                if app.adj_password_input == ADJUSTMENT_UNLOCK_PASSWORD {
+                                    app.config.adjustments_unlocked = true;
+                                    app.adj_password_input.clear();
+                                    app.adj_password_error = None;
+                                } else {
+                                    app.adj_password_error =
+                                        Some("Incorrect adjustment unlock password.".into());
+                                }
+                            }
+                        }
+                    });
+                    if let Some(ref err) = app.adj_password_error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).color(pal.bad).strong());
+                    }
+                });
+
+            ui.add_space(10.0);
+
+            // Artifact adjustment parameters
+            Frame::NONE
+                .fill(pal.card_alt_bg)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Artifact Adjustment Steps & Standards")
+                            .size(13.2)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut app.config.artifact_3458a.cal_zero_front,
+                        "Front Terminals 4-Wire Low-Thermal Short (TERM FRONT; CAL 0)",
+                    );
+                    ui.checkbox(
+                        &mut app.config.artifact_3458a.cal_zero_rear,
+                        "Rear Terminals 4-Wire Low-Thermal Short (TERM REAR; CAL 0)",
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut app.config.artifact_3458a.cal_10v_enabled,
+                            "10 V DC Standard (CAL <10V>):",
+                        );
+                        ui.add_enabled(
+                            app.config.artifact_3458a.cal_10v_enabled,
+                            egui::DragValue::new(&mut app.config.artifact_3458a.exact_10v)
+                                .speed(1e-6)
+                                .range(9.5..=10.5)
+                                .fixed_decimals(7)
+                                .suffix(" V"),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut app.config.artifact_3458a.cal_10k_enabled,
+                            "10 kΩ 4W Standard (CAL <10E3>):",
+                        );
+                        ui.add_enabled(
+                            app.config.artifact_3458a.cal_10k_enabled,
+                            egui::DragValue::new(&mut app.config.artifact_3458a.exact_10k_ohm)
+                                .speed(1e-3)
+                                .range(9500.0..=10500.0)
+                                .fixed_decimals(4)
+                                .suffix(" Ω"),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut app.config.artifact_3458a.run_acal_all_after,
+                        "Run ACAL ALL after external artifact steps (~12 min on hardware)",
+                    );
+                    ui.add_space(6.0);
+                    egui::Grid::new("study_3458a_adj_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("3458A Security Code:");
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut app.config.artifact_3458a.security_code,
+                                )
+                                .hint_text("3458 (blank if unsecured)")
+                                .desired_width(150.0)
+                                .password(true),
+                            );
+                            ui.end_row();
+                            ui.label("Optional CALSTR Stamp:");
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut app.config.artifact_3458a.calstr_stamp,
+                                )
+                                .hint_text("e.g. 2026-12-15 732B/742A")
+                                .desired_width(230.0),
+                            );
+                            ui.end_row();
+                        });
+                });
+
+            ui.add_space(10.0);
+
+            let running = app.phase_status.3;
+            ui.horizontal_wrapped(|ui| {
+                let can_start = unlocked && !running && selected.is_some();
+                let start_btn = egui::Button::new(
+                    RichText::new("Start 3458A Artifact Adjustment")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(if can_start { pal.hv_danger } else { pal.border });
+                if ui
+                    .add_enabled(can_start, start_btn)
+                    .on_hover_text(if !unlocked {
+                        "Enter the Adjustment Unlock Password above to enable execution"
+                    } else {
+                        "Executes the selected HP 3458A artifact adjustment sequence on the target meter"
+                    })
+                    .clicked()
+                {
+                    if let Some((_, _, ep)) = selected {
+                        app.config.meter_3458a_enabled = true;
+                        app.config.meter_endpoint = ep;
+                        app.config.operation_mode = OperationMode::ArtifactAdjustment3458A;
+                        app.config.io_timeout_secs = u64::from(app.cal72_io_timeout_secs.max(5));
+                        let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
+                            config: app.config.clone(),
+                            phases: vec![CalibrationPhase::Meter3458AArtifactCal],
+                        });
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        running,
+                        egui::Button::new(RichText::new("Abort Adjustment").strong()),
+                    )
+                    .clicked()
+                {
+                    app.channels.trigger_emergency_standby();
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new(format!("Status: {}", app.phase_status.1))
+                        .size(12.2)
+                        .color(pal.text_secondary),
+                );
+            });
+            if running || app.phase_status.2 > 0.0 {
+                ui.add_space(6.0);
+                ui.add(
+                    egui::ProgressBar::new(app.phase_status.2.clamp(0.0, 1.0))
+                        .show_percentage()
+                        .animate(running),
+                );
+            }
+        });
+    }
+
+    /// `7. Service` workspace for `Pandora-3458A`:
+    /// Self-Test, Fault/Condition History, Service Manual Diagnostics, and CalRAM Read & Write.
+    pub fn show_service(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        Self::poll_worker(app);
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("7. HP 3458A Service, Self-Test & CalRAM Tools")
+                        .size(16.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                if app.service_3458a.op_busy {
+                    draw_pill(ui, "RUNNING", Color32::WHITE, pal.accent);
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Instrument footprint & condition diagnostics (AUXERR?, ERRSTR?, CAL? 2941 overloads, CALSTR?), full built-in Self-Test (TEST), service-manual processes, and U132 (DS1220Y) 2048-byte CalRAM backup & password-protected restore.",
+                )
+                .size(12.2)
+                .color(pal.text_muted),
+            );
+            ui.add_space(8.0);
+
+            let selected = Self::show_slot_selector(app, ui, "cal72_svc_slot_sel");
+            let busy = app.service_3458a.op_busy;
+
+            if busy || !app.service_3458a.op_status.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::ProgressBar::new(app.service_3458a.op_progress)
+                            .desired_width(240.0)
+                            .show_percentage()
+                            .animate(busy),
+                    );
+                    if busy && ui.button("Abort").clicked() {
+                        app.service_3458a.op_abort.store(true, Ordering::SeqCst);
+                    }
+                    ui.label(
+                        RichText::new(&app.service_3458a.op_status)
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                });
+            }
+
+            ui.add_space(10.0);
+
+            // 1. Self-Test & Service Manual Diagnostics Card
+            Frame::NONE
+                .fill(pal.card_alt_bg)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Self-Test & Service Manual Diagnostics")
+                            .size(13.5)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let enabled = !busy && selected.is_some();
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(RichText::new("Read Footprint & Condition").strong()),
+                            )
+                            .on_hover_text(
+                                "Queries ID?, REV?, OPT?, TEMP?, CALSTR?, CALNUM?, AUXERR?, ERRSTR?, CAL? 2941 (overloads), CAL? 2,1, CAL? 1,1, and CAL? 72",
+                            )
+                            .clicked()
+                        {
+                            if let Some((sid, lbl, ep)) = selected.clone() {
+                                Self::spawn_footprint(app, sid, lbl, ep);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(
+                                    RichText::new("Run Full Self-Test (TEST)")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(pal.accent),
+                            )
+                            .on_hover_text(
+                                "Executes HP 3458A internal ROM/RAM/digital/analog self-test (~80 s on hardware), then reads AUXERR? and drains ERRSTR?",
+                            )
+                            .clicked()
+                        {
+                            if let Some((sid, lbl, ep)) = selected.clone() {
+                                Self::spawn_self_test(app, sid, lbl, ep);
+                            }
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Drain ERRSTR? + AUXERR?"))
+                            .clicked()
+                        {
+                            if let Some((sid, lbl, ep)) = selected.clone() {
+                                Self::spawn_drain_faults(app, sid, lbl, ep);
+                            }
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Set ACV Sync (A2 Diag)"))
+                            .on_hover_text("Configures SETACV SYNC + ACV + NPLC 10 to verify A2 AC converter PCBA")
+                            .clicked()
+                        {
+                            if let Some((sid, lbl, ep)) = selected.clone() {
+                                Self::spawn_acv_sync(app, sid, lbl, ep);
+                            }
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("RESET + PRESET NORM"))
+                            .clicked()
+                        {
+                            if let Some((sid, lbl, ep)) = selected.clone() {
+                                Self::spawn_reset_preset(app, sid, lbl, ep);
+                            }
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Dump All 253 CAL? (.dsv)"))
+                            .clicked()
+                        {
+                            if let Some((sid, lbl, ep)) = selected.clone() {
+                                Self::spawn_dump_253(app, sid, lbl, ep);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let enabled = !busy && selected.is_some();
+                        ui.label(RichText::new("Service ACAL:").size(12.0).color(pal.text_secondary));
+                        for (lbl, kind) in [
+                            ("ACAL DCV (~2.5m)", AcalKind::DcVolts),
+                            ("ACAL OHMS (~10m)", AcalKind::Ohms),
+                            ("ACAL AC (~2.5m)", AcalKind::Ac),
+                            ("ACAL ALL (~14m)", AcalKind::All),
+                        ] {
+                            if ui.add_enabled(enabled, egui::Button::new(lbl)).clicked() {
+                                if let Some((sid, slbl, ep)) = selected.clone() {
+                                    Self::spawn_acal(app, sid, slbl, ep, kind);
+                                }
+                            }
+                        }
+                    });
+
+                    if let Some(ref fp) = app.service_3458a.latest_footprint {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        egui::Grid::new("svc_3458a_fp_grid")
+                            .num_columns(4)
+                            .spacing([14.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("ID? / REV?").strong());
+                                ui.monospace(format!("{} / REV {}", fp.id_str, fp.rev_str));
+                                ui.label(RichText::new("OPT?").strong());
+                                ui.monospace(&fp.opt_str);
+                                ui.end_row();
+
+                                ui.label(RichText::new("TEMP?").strong());
+                                ui.monospace(
+                                    fp.temp_c
+                                        .map(|t| format!("{t:.2} °C"))
+                                        .unwrap_or_else(|| "—".into()),
+                                );
+                                ui.label(RichText::new("CALNUM? / Overloads").strong());
+                                ui.monospace(format!(
+                                    "{} / {}",
+                                    fp.calnum
+                                        .map(|n| n.to_string())
+                                        .unwrap_or_else(|| "—".into()),
+                                    fp.overloads_2941
+                                        .map(|v| format!("{v:.0}"))
+                                        .unwrap_or_else(|| "—".into())
+                                ));
+                                ui.end_row();
+
+                                ui.label(RichText::new("CALSTR?").strong());
+                                ui.monospace(if fp.calstr.is_empty() { "—" } else { &fp.calstr });
+                                ui.label(RichText::new("AUXERR?").strong());
+                                ui.monospace(if fp.auxerr_raw == 0 {
+                                    "0 (CLEAN)".to_string()
+                                } else {
+                                    format!("{} ({})", fp.auxerr_raw, fp.auxerr_decoded.join("; "))
+                                });
+                                ui.end_row();
+
+                                ui.label(RichText::new("CAL? 72 / 2,1 / 1,1").strong());
+                                ui.monospace(format!(
+                                    "{} | {} V | {} Ω",
+                                    fp.cal_72
+                                        .map(|v| format!("{v:.8}"))
+                                        .unwrap_or_else(|| "—".into()),
+                                    fp.cal_7v_ref
+                                        .map(|v| format!("{v:.7}"))
+                                        .unwrap_or_else(|| "—".into()),
+                                    fp.cal_40k_ohm
+                                        .map(|v| format!("{v:.4}"))
+                                        .unwrap_or_else(|| "—".into()),
+                                ));
+                                ui.label(RichText::new("ERRSTR?").strong());
+                                ui.monospace(if fp.errors.is_empty() {
+                                    "0,\"NO ERROR\"".to_string()
+                                } else {
+                                    fp.errors
+                                        .iter()
+                                        .map(|(c, m)| format!("{c}:{m}"))
+                                        .collect::<Vec<_>>()
+                                        .join(" | ")
+                                });
+                                ui.end_row();
+                            });
+                    }
+                });
+
+            ui.add_space(10.0);
+
+            // 2. CalRAM (U132 DS1220Y, 2048 B) Backup & Password-Protected Restore
+            Self::show_calram_card(app, ui, pal, selected.as_ref(), busy);
+
+            ui.add_space(10.0);
+
+            // 3. Self-Test & Fault / Condition History Table
+            Self::show_fault_history_card(app, ui, pal);
+        });
+    }
+
+    fn show_calram_card(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        selected: Option<&(String, String, EndpointConfig)>,
+        busy: bool,
+    ) {
+        Frame::NONE
+            .fill(pal.card_alt_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("HP 3458A Calibration RAM (U132 DS1220Y • 2048 Bytes)")
+                            .size(13.5)
+                            .strong(),
+                    );
+                    if app.service_3458a.calram_write_unlocked {
+                        draw_pill(ui, "WRITE UNLOCKED", Color32::WHITE, pal.hv_danger);
+                    } else {
+                        draw_pill(
+                            ui,
+                            "READ-ONLY (WRITE LOCKED)",
+                            Color32::from_rgb(20, 20, 20),
+                            pal.weak,
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "CalRAM Read/Backup is always open. CalRAM Write uses the staged Settings-RAM + Level-7 NMI block procedure (checksums written last), inspired by Ian Johnston's WinGPIB:",
+                        )
+                        .size(11.8)
+                        .color(pal.text_muted),
+                    );
+                    if ui
+                        .link(
+                            RichText::new("github.com/Ian-Johnston/WinGPIBproj")
+                                .monospace()
+                                .size(11.6),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(
+                            "https://github.com/Ian-Johnston/WinGPIBproj",
+                        ));
+                    }
+                });
+
+                ui.add_space(8.0);
+                // Read / Backup row (NO password required)
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !busy && selected.is_some(),
+                            egui::Button::new(
+                                RichText::new("Read / Backup CalRAM (.bin)")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.good),
+                        )
+                        .on_hover_text(
+                            "Reads all 2048 bytes of U132 (0x60000..0x60FFE) via MREAD and saves a timestamped .bin backup (no password required)",
+                        )
+                        .clicked()
+                    {
+                        if let Some((sid, slbl, ep)) = selected.cloned() {
+                            Self::spawn_calram_backup(app, sid, slbl, ep);
+                        }
+                    }
+                    if let Some(ref p) = app.service_3458a.calram_last_backup_path {
+                        ui.label(
+                            RichText::new(format!("Last backup: {}", p.display()))
+                                .monospace()
+                                .size(11.5)
+                                .color(pal.text_secondary),
+                        );
+                    }
+                });
+
+                if let Some((ok, ref txt)) = app.service_3458a.calram_status_banner {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(txt)
+                            .size(12.0)
+                            .strong()
+                            .color(if ok { pal.good } else { pal.bad }),
+                    );
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                // Password gate for CalRAM WRITE
+                if !app.service_3458a.calram_write_unlocked {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("CalRAM Write Unlock Password:").strong());
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut app.service_3458a.calram_pw_input)
+                                .hint_text("Enter unlock password")
+                                .desired_width(170.0)
+                                .password(true),
+                        );
+                        let submit = ui.button("Unlock CalRAM Write").clicked()
+                            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        if submit {
+                            if app.service_3458a.calram_pw_input == ADJUSTMENT_UNLOCK_PASSWORD {
+                                app.service_3458a.calram_write_unlocked = true;
+                                app.service_3458a.calram_pw_input.clear();
+                                app.service_3458a.calram_pw_error = None;
+                            } else {
+                                app.service_3458a.calram_pw_error =
+                                    Some("Incorrect unlock password.".into());
+                            }
+                        }
+                    });
+                    if let Some(ref e) = app.service_3458a.calram_pw_error {
+                        ui.label(RichText::new(e).color(pal.bad).strong());
+                    }
+                } else {
+                    // Quick-pick existing .bin backups from cal72_logs/calram_backups/
+                    let backup_dir = cal5700_transport::resolve_app_path(std::path::Path::new(
+                        app.cal72_log_dir_text.trim(),
+                    ))
+                    .join("calram_backups");
+                    let mut existing_bins: Vec<PathBuf> = std::fs::read_dir(&backup_dir)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+                        })
+                        .collect();
+                    existing_bins.sort();
+                    existing_bins.reverse();
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("1. CalRAM .bin Image Path:").strong());
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.service_3458a.calram_path_input)
+                                .hint_text("Path to 2048-byte HP 3458A CalRAM .bin file")
+                                .desired_width(310.0),
+                        );
+                        if !existing_bins.is_empty() {
+                            egui::ComboBox::from_id_salt("calram_backup_picker")
+                                .selected_text("Pick backup...")
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    for p in &existing_bins {
+                                        let name = p
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| p.display().to_string());
+                                        if ui.selectable_label(false, name).clicked() {
+                                            app.service_3458a.calram_path_input =
+                                                p.display().to_string();
+                                        }
+                                    }
+                                });
+                        }
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Load & Validate .bin"))
+                            .clicked()
+                        {
+                            let raw = app.service_3458a.calram_path_input.trim();
+                            if raw.is_empty() {
+                                app.service_3458a.calram_status_banner =
+                                    Some((false, "Enter or pick a 2048-byte .bin file path.".into()));
+                            } else {
+                                let path = PathBuf::from(raw);
+                                match std::fs::read(&path) {
+                                    Ok(bytes) => match validate_calram_image(&bytes) {
+                                        Ok(sum) => {
+                                            app.service_3458a.calram_loaded_path = Some(path);
+                                            app.service_3458a.calram_loaded_bytes = Some(bytes);
+                                            app.service_3458a.calram_loaded_summary = Some(sum);
+                                            app.service_3458a.calram_test_write_passed = false;
+                                            app.service_3458a.calram_status_banner = Some((
+                                                true,
+                                                "Valid 2048-byte CalRAM image loaded. Run Test Write next.".into(),
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            app.service_3458a.calram_loaded_bytes = None;
+                                            app.service_3458a.calram_loaded_summary = None;
+                                            app.service_3458a.calram_status_banner =
+                                                Some((false, e));
+                                        }
+                                    },
+                                    Err(e) => {
+                                        app.service_3458a.calram_status_banner =
+                                            Some((false, format!("Failed to read file: {e}")));
+                                    }
+                                }
+                            }
+                        }
+                        if ui.button("Lock CalRAM Write").clicked() {
+                            app.service_3458a.calram_write_unlocked = false;
+                            app.service_3458a.calram_confirm_checked = false;
+                            app.service_3458a.calram_confirm_text.clear();
+                        }
+                    });
+
+                    if let (Some(ref p), Some(ref sum)) = (
+                        &app.service_3458a.calram_loaded_path,
+                        &app.service_3458a.calram_loaded_summary,
+                    ) {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Loaded: {}  |  40k Ref = {:.5} Ω  |  7V Ref = {:.7} V  |  CALSTR = '{}'  |  FNV64 = {}",
+                                p.display(),
+                                sum.ref_40k_ohm,
+                                sum.ref_7v,
+                                sum.calstr,
+                                sum.fnv64_hex
+                            ))
+                            .monospace()
+                            .size(11.6)
+                            .color(pal.text_secondary),
+                        );
+                    }
+
+                    let has_img = app.service_3458a.calram_loaded_bytes.is_some();
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !busy && selected.is_some() && has_img,
+                                egui::Button::new("2. Test Write (Safe Non-Destructive)"),
+                            )
+                            .on_hover_text(
+                                "Reads 0x60000 word, writes the exact same word back via Level-7 NMI, and verifies ERRSTR? == NO ERROR",
+                            )
+                            .clicked()
+                        {
+                            if let Some((sid, slbl, ep)) = selected.cloned() {
+                                Self::spawn_calram_test_write(app, sid, slbl, ep);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !busy && selected.is_some() && has_img,
+                                egui::Button::new("4. Verify CalRAM (2048 B Readback)"),
+                            )
+                            .clicked()
+                        {
+                            if let (Some((sid, slbl, ep)), Some(bytes)) = (
+                                selected.cloned(),
+                                app.service_3458a.calram_loaded_bytes.clone(),
+                            ) {
+                                Self::spawn_calram_verify(app, sid, slbl, ep, bytes);
+                            }
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut app.service_3458a.calram_confirm_checked,
+                            format!("Confirm overwrite (type '{CALRAM_CONFIRM_PHRASE}'):"),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.service_3458a.calram_confirm_text)
+                                .hint_text(CALRAM_CONFIRM_PHRASE)
+                                .desired_width(175.0),
+                        );
+                        let write_armed = !busy
+                            && selected.is_some()
+                            && has_img
+                            && app.service_3458a.calram_test_write_passed
+                            && app.service_3458a.calram_confirm_checked
+                            && app.service_3458a.calram_confirm_text.trim()
+                                == CALRAM_CONFIRM_PHRASE;
+                        let write_btn = egui::Button::new(
+                            RichText::new("3. WRITE CALRAM (2048 B)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(if write_armed {
+                            pal.hv_danger
+                        } else {
+                            pal.border
+                        });
+                        if ui
+                            .add_enabled(write_armed, write_btn)
+                            .on_hover_text(
+                                "Requires valid .bin image, passing Test Write, checkbox, and exact confirmation phrase",
+                            )
+                            .clicked()
+                        {
+                            if let (Some((sid, slbl, ep)), Some(bytes)) = (
+                                selected.cloned(),
+                                app.service_3458a.calram_loaded_bytes.clone(),
+                            ) {
+                                Self::spawn_calram_write(app, sid, slbl, ep, bytes);
+                            }
+                        }
+                    });
+                }
+            });
+    }
+
+    fn show_fault_history_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        Frame::NONE
+            .fill(pal.card_alt_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Self-Test & Fault / Condition History")
+                        .size(13.5)
+                        .strong(),
+                );
+                ui.add_space(6.0);
+
+                // Merge service action history + any monitoring cycle faults for the selected meter
+                let mut rows: Vec<(String, String, bool, String)> = app
+                    .service_3458a
+                    .history
+                    .iter()
+                    .rev()
+                    .map(|r| {
+                        (
+                            r.timestamp_utc.clone(),
+                            r.action.clone(),
+                            r.passed,
+                            r.summary.clone(),
+                        )
+                    })
+                    .collect();
+
+                if let Some(slot) = app.cal72_slots.get(app.service_3458a.selected_slot_idx) {
+                    for s in slot.samples.iter().rev() {
+                        if !s.err_codes.trim().is_empty() {
+                            rows.push((
+                                s.timestamp_utc.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                                format!("Monitor {}", s.event_kind),
+                                false,
+                                s.err_codes.clone(),
+                            ));
+                        }
+                    }
+                }
+
+                if rows.is_empty() {
+                    ui.label(
+                        RichText::new("No self-test runs or hardware faults recorded yet.")
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    );
+                } else {
+                    TableBuilder::new(ui)
+                        .id_salt("svc_3458a_fault_hist_tbl")
+                        .striped(true)
+                        .resizable(true)
+                        .max_scroll_height(220.0)
+                        .column(Column::initial(155.0))
+                        .column(Column::initial(135.0))
+                        .column(Column::initial(64.0))
+                        .column(Column::remainder())
+                        .header(22.0, |mut h| {
+                            for c in ["UTC Timestamp", "Action", "Result", "Details / Faults"] {
+                                h.col(|ui| {
+                                    ui.label(RichText::new(c).strong().size(12.0));
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(20.0, rows.len(), |mut r| {
+                                let (ts, act, ok, det) = &rows[r.index()];
+                                r.col(|ui| {
+                                    ui.monospace(ts);
+                                });
+                                r.col(|ui| {
+                                    ui.monospace(act);
+                                });
+                                r.col(|ui| {
+                                    ui.label(
+                                        RichText::new(if *ok { "PASS" } else { "FAULT" })
+                                            .strong()
+                                            .color(if *ok { pal.good } else { pal.bad }),
+                                    );
+                                });
+                                r.col(|ui| {
+                                    ui.monospace(det);
+                                });
+                            });
+                        });
+                }
+            });
+    }
+
+    fn start_worker_guard(
+        app: &mut Cal5700App,
+        initial_status: &str,
+    ) -> (Sender<Service3458aWorkerMsg>, Arc<AtomicBool>, Duration) {
+        app.service_3458a.op_busy = true;
+        app.service_3458a.op_progress = 0.05;
+        app.service_3458a.op_status = initial_status.to_string();
+        app.service_3458a.op_abort.store(false, Ordering::SeqCst);
+        (
+            app.service_3458a.tx.clone(),
+            app.service_3458a.op_abort.clone(),
+            Duration::from_secs(u64::from(app.cal72_io_timeout_secs.max(10))),
+        )
+    }
+
+    fn spawn_footprint(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, _, tmo) = Self::start_worker_guard(app, "Reading 3458A footprint & condition...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::ReadOnly, tmo) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    match dmm.read_service_footprint() {
+                        Ok(fp) => {
+                            dmm.release_to_free_run();
+                            let _ = tx.send(Service3458aWorkerMsg::FootprintDone {
+                                slot_id: sid,
+                                footprint: fp,
+                            });
+                        }
+                        Err(e) => {
+                            dmm.release_to_free_run();
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "Footprint".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "Footprint".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_self_test(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, abort, tmo) =
+            Self::start_worker_guard(app, "Starting HP 3458A Self-Test (TEST)...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.run_self_test_cancellable(
+                        || abort.load(Ordering::SeqCst),
+                        |frac, txt| {
+                            let _ = tx.send(Service3458aWorkerMsg::Progress {
+                                frac,
+                                text: txt.to_string(),
+                            });
+                        },
+                    );
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok((aux, dec, errs)) => {
+                            let _ = tx.send(Service3458aWorkerMsg::SelfTestDone {
+                                slot_id: sid,
+                                auxerr_raw: aux,
+                                auxerr_decoded: dec.into_iter().map(str::to_string).collect(),
+                                errors: errs,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "Self-Test (TEST)".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "Self-Test (TEST)".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_drain_faults(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, _, tmo) = Self::start_worker_guard(app, "Draining ERRSTR? & AUXERR?...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::ReadOnly, tmo) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let aux = dmm.query_auxerr().unwrap_or((0, Vec::new()));
+                    let errs = dmm.drain_errors().unwrap_or_default();
+                    dmm.release_to_free_run();
+                    let ok = aux.0 == 0 && errs.is_empty();
+                    let msg = if ok {
+                        "AUXERR=0, ERRSTR=0,\"NO ERROR\"".to_string()
+                    } else {
+                        format!(
+                            "AUXERR={} ({}) | ERRSTR={}",
+                            aux.0,
+                            aux.1.join("; "),
+                            errs.iter()
+                                .map(|(c, m)| format!("{c}:{m}"))
+                                .collect::<Vec<_>>()
+                                .join(" | ")
+                        )
+                    };
+                    let _ = tx.send(Service3458aWorkerMsg::ActionMessage {
+                        slot_id: sid,
+                        action: "Fault Queue Readout".into(),
+                        ok,
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "Fault Queue Readout".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_acv_sync(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, _, tmo) = Self::start_worker_guard(app, "Configuring SETACV SYNC...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.set_acv_sync_diagnostic();
+                    let errs = dmm.drain_errors().unwrap_or_default();
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok(()) => {
+                            let _ = tx.send(Service3458aWorkerMsg::ActionMessage {
+                                slot_id: sid,
+                                action: "SETACV SYNC".into(),
+                                ok: errs.is_empty(),
+                                message: if errs.is_empty() {
+                                    "Configured SETACV SYNC + ACV AUTO + NPLC 10 (A2 diagnostic mode)."
+                                        .into()
+                                } else {
+                                    format!("SETACV SYNC completed with errors: {errs:?}")
+                                },
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "SETACV SYNC".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "SETACV SYNC".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_reset_preset(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, _, tmo) = Self::start_worker_guard(app, "Sending RESET + PRESET NORM...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.initialize_for_metrology(10.0);
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok(()) => {
+                            let _ = tx.send(Service3458aWorkerMsg::ActionMessage {
+                                slot_id: sid,
+                                action: "RESET + PRESET".into(),
+                                ok: true,
+                                message: "RESET + PRESET NORM completed cleanly.".into(),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "RESET + PRESET".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "RESET + PRESET".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_acal(
+        app: &mut Cal5700App,
+        sid: String,
+        lbl: String,
+        ep: EndpointConfig,
+        kind: AcalKind,
+    ) {
+        let label = format!("ACAL {kind:?}");
+        let (tx, _, tmo) = Self::start_worker_guard(app, &format!("Running {label}..."));
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.run_acal(kind);
+                    let errs = dmm.drain_errors().unwrap_or_default();
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok(t_c) => {
+                            let _ = tx.send(Service3458aWorkerMsg::ActionMessage {
+                                slot_id: sid,
+                                action: label.clone(),
+                                ok: errs.is_empty(),
+                                message: if errs.is_empty() {
+                                    format!("{label} completed cleanly at TEMP? = {t_c:.2} °C (NO ERROR).")
+                                } else {
+                                    format!("{label} completed at {t_c:.2} °C with errors: {errs:?}")
+                                },
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: label,
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: label,
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_dump_253(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, abort, tmo) =
+            Self::start_worker_guard(app, "Dumping all 253 CAL? constants to .dsv...");
+        let hub = cal5700_transport::TransportHub::new();
+        let dir = cal5700_transport::resolve_app_path(std::path::Path::new(
+            app.cal72_log_dir_text.trim(),
+        ));
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::ReadOnly, tmo) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let (id_str, rev) = dmm
+                        .identify_with_timeout(tmo)
+                        .unwrap_or_else(|_| ("HP3458A".into(), "?".into()));
+                    let temp = dmm.query_temp_c().ok();
+                    let res = dmm.dump_and_save_all_cal_constants_dsv(
+                        &dir,
+                        &lbl,
+                        &id_str,
+                        &rev,
+                        temp,
+                        || abort.load(Ordering::SeqCst),
+                    );
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok((p, map)) => {
+                            let _ = tx.send(Service3458aWorkerMsg::ActionMessage {
+                                slot_id: sid,
+                                action: "Dump 253 CAL?".into(),
+                                ok: true,
+                                message: format!(
+                                    "Saved {} constants -> {}",
+                                    map.len(),
+                                    p.display()
+                                ),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "Dump 253 CAL?".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "Dump 253 CAL?".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_calram_backup(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, _, tmo) =
+            Self::start_worker_guard(app, "Reading 2048-byte U132 CalRAM (MREAD)...");
+        let hub = cal5700_transport::TransportHub::new();
+        let backup_dir = cal5700_transport::resolve_app_path(std::path::Path::new(
+            app.cal72_log_dir_text.trim(),
+        ))
+        .join("calram_backups");
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::ReadOnly, tmo) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.dump_cal_nvram_u132(|done, total| {
+                        if done % 32 == 0 || done == total {
+                            let _ = tx.send(Service3458aWorkerMsg::Progress {
+                                frac: done as f32 / total as f32,
+                                text: format!(
+                                    "Reading U132 CalRAM via MREAD ({done}/{total} B)..."
+                                ),
+                            });
+                        }
+                    });
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok(bytes) => {
+                            let _ = std::fs::create_dir_all(&backup_dir);
+                            let stem = cal5700_instruments::hp3458a::sanitize_slot_dsv_stem(&lbl);
+                            let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                            let path = backup_dir.join(format!("{stem}_calram_u132_{ts}.bin"));
+                            match std::fs::write(&path, &bytes) {
+                                Ok(()) => {
+                                    let summary = validate_calram_image(&bytes);
+                                    let _ = tx.send(Service3458aWorkerMsg::CalRamBackupDone {
+                                        slot_id: sid,
+                                        path,
+                                        summary,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                                        slot_id: sid,
+                                        action: "CalRAM Backup".into(),
+                                        message: format!("Disk write error: {e}"),
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "CalRAM Backup".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "CalRAM Backup".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_calram_test_write(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
+        let (tx, _, tmo) =
+            Self::start_worker_guard(app, "Running safe non-destructive CalRAM Test Write...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::Meter3458ACalRamWriteUnlocked,
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.test_write_calram_u132();
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok((fw_major, word)) => {
+                            let _ = tx.send(Service3458aWorkerMsg::CalRamTestWriteDone {
+                                slot_id: sid,
+                                fw_major,
+                                word,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "CalRAM Test Write".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "CalRAM Test Write".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_calram_write(
+        app: &mut Cal5700App,
+        sid: String,
+        lbl: String,
+        ep: EndpointConfig,
+        bytes: Vec<u8>,
+    ) {
+        let (tx, abort, tmo) =
+            Self::start_worker_guard(app, "Starting 4-phase staged CalRAM Write...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::Meter3458ACalRamWriteUnlocked,
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.write_calram_u132_cancellable(
+                        &bytes,
+                        || abort.load(Ordering::SeqCst),
+                        |frac, txt| {
+                            let _ = tx.send(Service3458aWorkerMsg::Progress {
+                                frac,
+                                text: txt.to_string(),
+                            });
+                        },
+                    );
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok(()) => {
+                            let _ =
+                                tx.send(Service3458aWorkerMsg::CalRamWriteDone { slot_id: sid });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "CalRAM Write".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "CalRAM Write".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_calram_verify(
+        app: &mut Cal5700App,
+        sid: String,
+        lbl: String,
+        ep: EndpointConfig,
+        bytes: Vec<u8>,
+    ) {
+        let (tx, abort, tmo) =
+            Self::start_worker_guard(app, "Verifying 2048-byte U132 CalRAM readback...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::ReadOnly, tmo) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let res = dmm.verify_calram_u132_cancellable(
+                        &bytes,
+                        || abort.load(Ordering::SeqCst),
+                        |frac, txt| {
+                            let _ = tx.send(Service3458aWorkerMsg::Progress {
+                                frac,
+                                text: txt.to_string(),
+                            });
+                        },
+                    );
+                    dmm.release_to_free_run();
+                    match res {
+                        Ok(diffs) => {
+                            let _ = tx.send(Service3458aWorkerMsg::CalRamVerifyDone {
+                                slot_id: sid,
+                                diffs,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "CalRAM Verify".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "CalRAM Verify".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+}

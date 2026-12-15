@@ -134,6 +134,7 @@ fn check_single_subcommand(
                 "CALSTR?",
                 "ERR?",
                 "ERRSTR?",
+                "AUXERR?",
                 "FUNC?",
                 "OPT?",
                 "OCOMP?",
@@ -196,7 +197,7 @@ fn check_single_subcommand(
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "RCOMP", "CUR_POST", "RANGELCK",
                 "WIDEBAND", "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI",
                 "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS",
-                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
+                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "TEST",
                 "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
                 "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
                 "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT",
@@ -245,6 +246,7 @@ fn check_single_subcommand(
                 "CALSTR?",
                 "ERR?",
                 "ERRSTR?",
+                "AUXERR?",
                 "FUNC?",
                 "OPT?",
                 "OCOMP?",
@@ -315,7 +317,7 @@ fn check_single_subcommand(
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "RCOMP", "CUR_POST", "RANGELCK",
                 "WIDEBAND", "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI",
                 "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS",
-                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
+                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "TEST",
                 "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
                 "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
                 "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT",
@@ -364,6 +366,7 @@ fn check_single_subcommand(
                 "CALSTR?",
                 "ERR?",
                 "ERRSTR?",
+                "AUXERR?",
                 "FUNC?",
                 "OPT?",
                 "OCOMP?",
@@ -432,10 +435,11 @@ fn check_single_subcommand(
                 "CALSTR", "ACAL", "INBUF", "MEM", "TARM", "TRIG", "END", "OFORMAT", "QFORMAT",
                 "PRESET", "RESET", "NPLC", "NDIG", "NRDGS", "AZERO", "FIXEDZ", "OCOMP", "DELAY",
                 "DCV", "ACV", "OHM", "OHMF", "DCI", "ACI", "FUNC", "TERM", "DISP", "MATH", "CSB",
+                "TEST", "SETACV",
             ];
             let exact_ro = [
-                "ID?", "REV?", "TEMP?", "CALNUM?", "CALSTR?", "ERR?", "ERRSTR?", "FUNC?", "OPT?",
-                "OCOMP?", "DELAY?", "NPLC?", "TERM?", "*STB?", "*OPC?",
+                "ID?", "REV?", "TEMP?", "CALNUM?", "CALSTR?", "ERR?", "ERRSTR?", "AUXERR?",
+                "FUNC?", "OPT?", "OCOMP?", "DELAY?", "NPLC?", "TERM?", "*STB?", "*OPC?",
             ];
             let ok = allowed_verbs.contains(&base)
                 || exact_ro.contains(&uc.as_str())
@@ -445,6 +449,21 @@ fn check_single_subcommand(
                     cmd: full_cmd.to_string(),
                     mode,
                     reason: format!("`{base}` is not permitted during 3458A artifact adjustment"),
+                });
+            }
+        }
+        WriteGateMode::Meter3458ACalRamWriteUnlocked => {
+            let allowed_verbs = [
+                "MREAD", "MWRITE", "JSR", "INBUF", "MEM", "TARM", "TRIG", "END", "OFORMAT",
+                "QFORMAT", "DISP",
+            ];
+            let exact_ro = ["ID?", "REV?", "ERR?", "ERRSTR?", "AUXERR?", "*STB?"];
+            let ok = allowed_verbs.contains(&base) || exact_ro.contains(&uc.as_str());
+            if !ok {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("`{base}` is not permitted during 3458A CalRAM write"),
                 });
             }
         }
@@ -603,6 +622,7 @@ fn check_single_subcommand(
                 "CALSTR?",
                 "ERR?",
                 "ERRSTR?",
+                "AUXERR?",
                 "FUNC?",
                 "OPT?",
                 "OCOMP?",
@@ -843,7 +863,9 @@ fn check_3458a_input_envelope(
 ) -> Result<(), TransportError> {
     if matches!(
         mode,
-        WriteGateMode::ReadOnly | WriteGateMode::Meter3458AArtifactCalUnlocked
+        WriteGateMode::ReadOnly
+            | WriteGateMode::Meter3458AArtifactCalUnlocked
+            | WriteGateMode::Meter3458ACalRamWriteUnlocked
     ) {
         return Ok(());
     }
@@ -1480,7 +1502,8 @@ pub fn check_datron_r2d2_command(
     }
 
     match mode {
-        WriteGateMode::Meter3458AArtifactCalUnlocked => {
+        WriteGateMode::Meter3458AArtifactCalUnlocked
+        | WriteGateMode::Meter3458ACalRamWriteUnlocked => {
             return refuse(
                 "Datron R2D2 commands (other than emergency `O0=`) are blocked during 3458A artifact adjustment"
                     .into(),
@@ -2015,5 +2038,28 @@ mod tests {
                 "expected `{dat_m}` to pass VerificationOutput gate"
             );
         }
+    }
+
+    #[test]
+    fn calram_write_commands_strictly_gated() {
+        let ro = WriteGateMode::ReadOnly;
+        let ver = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let art = WriteGateMode::Meter3458AArtifactCalUnlocked;
+        let calram = WriteGateMode::Meter3458ACalRamWriteUnlocked;
+
+        assert!(check_gate("AUXERR?", ro).is_ok());
+        assert!(check_gate("TEST", ver).is_ok());
+        assert!(check_gate("TEST", ro).is_err());
+
+        for blocked_mode in [ro, ver, art] {
+            assert!(check_gate("MWRITE 1208832,1234", blocked_mode).is_err());
+            assert!(check_gate("JSR 1220608", blocked_mode).is_err());
+        }
+        assert!(check_gate("MWRITE 1208832,1234", calram).is_ok());
+        assert!(check_gate("JSR 1220608", calram).is_ok());
+        assert!(check_gate("MREAD 393216", calram).is_ok());
+        assert!(check_gate("OUT 1000 V, 0 HZ", calram).is_err());
     }
 }

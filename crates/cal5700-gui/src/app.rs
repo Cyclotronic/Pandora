@@ -100,6 +100,8 @@ pub enum DriftLabSubView {
     GpibBusMonitor,
     WebAndService,
     SessionAndImport,
+    Adjustment,
+    Service,
     UnitAnalyzer(usize),
 }
 
@@ -578,6 +580,7 @@ pub struct Cal5700App {
     pub update_check_state: Arc<Mutex<UpdateUiState>>,
     pub wiring_guide_modal_open: bool,
     pub wiring_guide_tab: usize,
+    pub service_3458a: crate::panels::service_3458a::Service3458aState,
 
     // OS Background Service (`Windows Service` & `Linux systemd`) & LAN Discovery State
     pub detected_lan_ip: Option<String>,
@@ -1138,6 +1141,7 @@ impl Cal5700App {
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             wiring_guide_modal_open: false,
             wiring_guide_tab: 0,
+            service_3458a: crate::panels::service_3458a::Service3458aState::default(),
             detected_lan_ip,
             service_web_bind_text: flavor.default_lan_bind().to_string(),
             service_working_dir_text: exe_dir.display().to_string(),
@@ -3318,6 +3322,7 @@ impl Cal5700App {
                         env_temp_c: Some(23.05 + 0.04 * dt),
                         env_rh_pct: Some(44.2 + 0.25 * phase.sin()),
                         env_pressure_hpa: Some(1013.2 + 0.12 * phase.cos()),
+                        calstr: "2026-11-15 DEMO CAL".into(),
                     });
                 }
                 renormalize_samples(&mut samples);
@@ -4211,16 +4216,6 @@ impl Cal5700App {
                     .strong()
                     .color(pal.text_muted),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("◀ Hide")
-                    .on_hover_text("Collapse left navigation panel (Ctrl+B)")
-                    .clicked()
-                {
-                    self.left_panel_collapsed = true;
-                    self.persist_local_state();
-                }
-            });
         });
         let rail_sub = match self.flavor {
             AppFlavor::Datron4708 => "Datron / Wavetek 4708 & 4808",
@@ -4459,18 +4454,6 @@ impl Cal5700App {
                             pal.text_muted
                         }),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button(RichText::new("◀ Hide").strong())
-                            .on_hover_text(
-                                "Collapse left navigation panel to maximize chart width (Ctrl+B)",
-                            )
-                            .clicked()
-                        {
-                            self.left_panel_collapsed = true;
-                            self.persist_local_state();
-                        }
-                    });
                 });
                 let status_txt = self.cal72_status_text.trim();
                 if !status_txt.is_empty()
@@ -4545,30 +4528,47 @@ impl Cal5700App {
             self.drift_subview = DriftLabSubView::GpibBusMonitor;
         }
 
-        let web_badge = self
-            .web_running_bind()
-            .and_then(|b| b.rsplit_once(':').map(|(_, p)| format!(":{p}")))
-            .unwrap_or_else(|| "6380".to_string());
-        if Self::draw_rail_item(
-            ui,
-            pal,
-            self.drift_subview == DriftLabSubView::WebAndService,
-            "5. Web & OS Service",
-            Some(&web_badge),
-            None,
-        ) {
-            self.drift_subview = DriftLabSubView::WebAndService;
-        }
-
         if Self::draw_rail_item(
             ui,
             pal,
             self.drift_subview == DriftLabSubView::SessionAndImport,
-            "6. Session & Data Import",
+            "5. Session & Data Import",
             None,
             None,
         ) {
             self.drift_subview = DriftLabSubView::SessionAndImport;
+        }
+
+        let adj_badge = if self.config.adjustments_unlocked {
+            "OPEN"
+        } else {
+            "LOCK"
+        };
+        if Self::draw_rail_item(
+            ui,
+            pal,
+            self.drift_subview == DriftLabSubView::Adjustment,
+            "6. Adjustment",
+            Some(adj_badge),
+            None,
+        ) {
+            self.drift_subview = DriftLabSubView::Adjustment;
+        }
+
+        let svc_badge = if self.service_3458a.op_busy {
+            "RUN"
+        } else {
+            "SVC"
+        };
+        if Self::draw_rail_item(
+            ui,
+            pal,
+            self.drift_subview == DriftLabSubView::Service,
+            "7. Service",
+            Some(svc_badge),
+            None,
+        ) {
+            self.drift_subview = DriftLabSubView::Service;
         }
 
         ui.add_space(8.0);
@@ -4588,7 +4588,7 @@ impl Cal5700App {
             let lbl = self.cal72_slots[i].label.clone();
             let short_v = match self.cal72_slots[i].analysis.verdict {
                 cal5700_core::U180HealthVerdict::CollectingBaseline => "BASE",
-                cal5700_core::U180HealthVerdict::WarmingUpNominal => "SOAK",
+                cal5700_core::U180HealthVerdict::WarmingUpNominal => "IDLE",
                 cal5700_core::U180HealthVerdict::ReferenceGrade => "REF",
                 cal5700_core::U180HealthVerdict::HealthyPass => "PASS",
                 cal5700_core::U180HealthVerdict::MarginalWatch => "WATCH",

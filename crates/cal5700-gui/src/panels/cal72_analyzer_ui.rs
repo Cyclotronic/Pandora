@@ -242,6 +242,21 @@ impl Cal72AnalyzerPanel {
                 let (v_fg, v_bg) =
                     Cal72MonitorPanel::verdict_colors(deep.drift.window_verdict, pal);
                 draw_pill(ui, deep.drift.window_verdict.badge_text(), v_fg, v_bg);
+                if let Some(calstr) = app.cal72_slots[slot_idx]
+                    .samples
+                    .iter()
+                    .rev()
+                    .find(|s| !s.calstr.trim().is_empty())
+                    .map(|s| s.calstr.trim())
+                {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("CALSTR?: {calstr}"))
+                            .monospace()
+                            .size(11.6)
+                            .color(pal.text_secondary),
+                    );
+                }
             });
 
             ui.add_space(3.0);
@@ -367,7 +382,13 @@ impl Cal72AnalyzerPanel {
             if open(ui, "deep_show_options") {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Constant:").strong());
-                egui::ComboBox::from_id_salt("deep_const_selector")
+                let wheel_keys: Vec<String> = deep
+                    .available_constants
+                    .iter()
+                    .filter(|(_, _, cnt)| !app.cal72_const_populated_only || *cnt > 0)
+                    .map(|(k, _, _)| k.clone())
+                    .collect();
+                let const_cb = egui::ComboBox::from_id_salt("deep_const_selector")
                     .selected_text(&deep.active_constant_label)
                     .width(255.0)
                     .height(420.0)
@@ -419,6 +440,21 @@ impl Cal72AnalyzerPanel {
                                 }
                             });
                     });
+                if !wheel_keys.is_empty() {
+                    let cur_idx = wheel_keys
+                        .iter()
+                        .position(|k| k == &app.cal72_analyzer_spec.constant_key)
+                        .unwrap_or(0);
+                    if let Some(next_idx) = crate::panels::wheel_step_index(
+                        ui,
+                        const_cb.response.rect,
+                        cur_idx,
+                        wheel_keys.len(),
+                    ) {
+                        app.cal72_analyzer_spec.constant_key = wheel_keys[next_idx].clone();
+                        app.reset_plot_zoom();
+                    }
+                }
 
                 ui.separator();
                 if ui
@@ -1770,7 +1806,8 @@ impl Cal72AnalyzerPanel {
                         let sub_title = match app.cal72_bottom_right_chart {
                             0 => "LTZ1000 & 40 kΩ Reference Stability",
                             1 => "Log-Log Allan σy(τ)",
-                            _ => "OLS Residuals",
+                            2 => "OLS Residuals",
+                            _ => "Lab Ambient THP vs Stability",
                         };
                         ui.label(
                             RichText::new(format!("{meter_hdr} — {sub_title}"))
@@ -1782,6 +1819,7 @@ impl Cal72AnalyzerPanel {
                         ui.selectable_value(&mut app.cal72_bottom_right_chart, 0, "Ref");
                         ui.selectable_value(&mut app.cal72_bottom_right_chart, 1, "Allan");
                         ui.selectable_value(&mut app.cal72_bottom_right_chart, 2, "Resid");
+                        ui.selectable_value(&mut app.cal72_bottom_right_chart, 3, "THP");
                     });
 
                     match app.cal72_bottom_right_chart {
@@ -1940,7 +1978,7 @@ impl Cal72AnalyzerPanel {
                                 row_plot_h,
                             );
                         }
-                        _ => {
+                        2 => {
                             let res_rms = deep.drift.bivariate_residual_rms_ppm.unwrap_or(0.0);
                             let rms_lbl = format!(
                                 "OLS Residual (RMS={res_rms:.4} ppm, DW={})",
@@ -2048,6 +2086,145 @@ impl Cal72AnalyzerPanel {
                                     )
                                 },
                             );
+                        }
+                        _ => {
+                            let thp = &deep.thp;
+                            let mut thp_ch = app.service_3458a.thp_chart_channel.min(2);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(&mut thp_ch, 0, "Ambient °C");
+                                ui.selectable_value(&mut thp_ch, 1, "Humidity %RH");
+                                ui.selectable_value(&mut thp_ch, 2, "Pressure hPa");
+                                if thp.has_any_data() && !thp.summary_verdict.is_empty() {
+                                    ui.separator();
+                                    ui.label(
+                                        RichText::new(&thp.summary_verdict)
+                                            .size(11.3)
+                                            .color(pal.text_secondary),
+                                    );
+                                }
+                            });
+                            app.service_3458a.thp_chart_channel = thp_ch;
+
+                            let (x_lbl, pts, slope_opt, r2_opt): (
+                                &str,
+                                Vec<[f64; 2]>,
+                                Option<f64>,
+                                Option<f64>,
+                            ) = match thp_ch {
+                                0 => (
+                                    "Lab Ambient Temp (°C)",
+                                    deep.points
+                                        .iter()
+                                        .filter_map(|p| {
+                                            p.env_temp_c.map(|v| [v, p.time_detrended_ppm])
+                                        })
+                                        .collect(),
+                                    thp.temp_slope_ppm_per_c,
+                                    thp.temp_r2,
+                                ),
+                                1 => (
+                                    "Lab Humidity (%RH)",
+                                    deep.points
+                                        .iter()
+                                        .filter_map(|p| {
+                                            p.env_rh_pct.map(|v| [v, p.time_detrended_ppm])
+                                        })
+                                        .collect(),
+                                    thp.rh_slope_ppm_per_pct,
+                                    thp.rh_r2,
+                                ),
+                                _ => (
+                                    "Barometric Pressure (hPa)",
+                                    deep.points
+                                        .iter()
+                                        .filter_map(|p| {
+                                            p.env_pressure_hpa.map(|v| [v, p.time_detrended_ppm])
+                                        })
+                                        .collect(),
+                                    thp.pressure_slope_ppm_per_hpa,
+                                    thp.pressure_r2,
+                                ),
+                            };
+
+                            if pts.is_empty() {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(
+                                        "No LAN THP environmental readings recorded in this window. Enable the LAN THP Sensor in '2. Meters & Schedule' to correlate lab °C / %RH / hPa with DMM stability.",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                                );
+                            } else {
+                                let leg_txt = match (slope_opt, r2_opt) {
+                                    (Some(s), Some(r2)) => {
+                                        format!("Time-detrended Δppm ({s:+.4}, R²={r2:.2})")
+                                    }
+                                    _ => "Time-detrended Δppm vs Lab THP".to_string(),
+                                };
+                                draw_external_legend(
+                                    ui,
+                                    pal,
+                                    &[(LegendGlyph::FilledCircle(pal.accent), leg_txt.as_str())],
+                                );
+                                let plt = interactive_plot("xdevs_2x2_br_thp", nonce)
+                                    .height(row_plot_h)
+                                    .x_axis_label(x_lbl)
+                                    .y_axis_label("Time-Detrended Δ (ppm)")
+                                    .show_axes(true)
+                                    .show_grid(true);
+                                let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
+                                    plt.show(ui, |plot_ui| {
+                                        plot_ui.points(
+                                            Points::new(PlotPoints::from(pts.clone()))
+                                                .name("THP Stability")
+                                                .color(pal.accent)
+                                                .radius(3.8_f32),
+                                        );
+                                        if let Some(slope) = slope_opt {
+                                            let mean_x = pts.iter().map(|p| p[0]).sum::<f64>()
+                                                / (pts.len() as f64);
+                                            let mean_y = pts.iter().map(|p| p[1]).sum::<f64>()
+                                                / (pts.len() as f64);
+                                            let min_x = pts
+                                                .iter()
+                                                .map(|p| p[0])
+                                                .fold(f64::INFINITY, f64::min);
+                                            let max_x = pts
+                                                .iter()
+                                                .map(|p| p[0])
+                                                .fold(f64::NEG_INFINITY, f64::max);
+                                            if (max_x - min_x) > 1e-6 {
+                                                let line_pts = vec![
+                                                    [min_x, mean_y + slope * (min_x - mean_x)],
+                                                    [max_x, mean_y + slope * (max_x - mean_x)],
+                                                ];
+                                                plot_ui.line(
+                                                    Line::new(PlotPoints::from(line_pts))
+                                                        .name("THP OLS Fit")
+                                                        .color(pal.weak)
+                                                        .width(1.8_f32),
+                                                );
+                                            }
+                                        }
+                                        snap_plot_cursor(
+                                            plot_ui,
+                                            pal,
+                                            &[SnapSeries {
+                                                name: x_lbl,
+                                                points: &pts,
+                                                color: pal.accent,
+                                            }],
+                                        )
+                                    })
+                                });
+                                show_snapped_hover_tooltip(
+                                    plot_resp.response,
+                                    pal,
+                                    plot_resp.inner,
+                                    |x, y| format!("{x_lbl} = {x:.3}\nDetrended Δ = {y:+.4} ppm"),
+                                );
+                            }
                         }
                     }
                 });

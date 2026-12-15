@@ -359,9 +359,12 @@ pub struct Cal72Sample {
     /// Recorded ambient lab barometric pressure (`hPa`) from LAN THP sensor, when enabled.
     #[serde(default)]
     pub env_pressure_hpa: Option<f64>,
+    /// Meter calibration string (`CALSTR?`) recorded during the cycle, if available.
+    #[serde(default)]
+    pub calstr: String,
 }
 
-pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa";
+pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr";
 
 fn csv_escape(s: &str) -> String {
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -398,7 +401,7 @@ impl Cal72Sample {
                 .join(";")
         };
         format!(
-            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             self.timestamp_utc.to_rfc3339(),
             self.elapsed_hours,
             csv_escape(&self.slot_id),
@@ -420,6 +423,7 @@ impl Cal72Sample {
             fmt_opt_f64(self.env_temp_c, 3),
             fmt_opt_f64(self.env_rh_pct, 2),
             fmt_opt_f64(self.env_pressure_hpa, 2),
+            csv_escape(&self.calstr),
         )
     }
 
@@ -1372,6 +1376,7 @@ pub fn load_slot_csv(
                 env_temp_c: parse_opt(18),
                 env_rh_pct: parse_opt(19),
                 env_pressure_hpa: parse_opt(20),
+                calstr: cols.get(21).cloned().unwrap_or_default(),
             });
         }
         renormalize_samples(&mut out);
@@ -1936,6 +1941,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                 env_temp_c: None,
                                 env_rh_pct: None,
                                 env_pressure_hpa: None,
+                                calstr: String::new(),
                             });
                         }
                     }
@@ -1992,6 +1998,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                                         env_temp_c: None,
                                         env_rh_pct: None,
                                         env_pressure_hpa: None,
+                                        calstr: String::new(),
                                     });
                                 }
                             }
@@ -2099,6 +2106,7 @@ fn try_parse_tin_3458a_diag_log_or_dump(raw: &str, slot_id: &str) -> Option<Vec<
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             }]);
         }
     }
@@ -2345,6 +2353,7 @@ fn try_parse_xdevs_tagged_dsv_row(
         env_temp_c: None,
         env_rh_pct: None,
         env_pressure_hpa: None,
+        calstr: String::new(),
     })
 }
 
@@ -2743,6 +2752,7 @@ pub fn ingest_external_log_str_with_format(
             env_temp_c: None,
             env_rh_pct: None,
             env_pressure_hpa: None,
+            calstr: String::new(),
         });
     }
 
@@ -2807,7 +2817,7 @@ impl U180HealthVerdict {
     pub fn badge_text(self) -> &'static str {
         match self {
             Self::CollectingBaseline => "BASELINE",
-            Self::WarmingUpNominal => "WARMING UP",
+            Self::WarmingUpNominal => "Idle, pending",
             Self::ReferenceGrade => "REF GRADE",
             Self::HealthyPass => "SN18A PASS",
             Self::MarginalWatch => "WATCH",
@@ -4049,6 +4059,7 @@ mod tests {
             env_temp_c: None,
             env_rh_pct: None,
             env_pressure_hpa: None,
+            calstr: String::new(),
         });
         samples.push(Cal72Sample {
             timestamp_utc: t0 + chrono::Duration::hours(24),
@@ -4073,6 +4084,7 @@ mod tests {
             env_temp_c: None,
             env_rh_pct: None,
             env_pressure_hpa: None,
+            calstr: String::new(),
         });
         renormalize_samples(&mut samples);
         let (shifts, epochs, _) = compute_ltz_step_shifts_ppm(&samples);
@@ -4123,6 +4135,7 @@ mod tests {
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -4172,6 +4185,7 @@ mod tests {
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             });
         }
         renormalize_samples(&mut samples);
@@ -4224,6 +4238,7 @@ mod tests {
             env_temp_c: None,
             env_rh_pct: None,
             env_pressure_hpa: None,
+            calstr: String::new(),
         };
         let s2 = Cal72Sample {
             timestamp_utc: t0 + chrono::Duration::hours(12),
@@ -4444,6 +4459,7 @@ CAL? 176 = 39.56
                 env_temp_c: None,
                 env_rh_pct: None,
                 env_pressure_hpa: None,
+                calstr: String::new(),
             });
         }
         renormalize_samples(&mut ltz_samples);
@@ -4485,6 +4501,7 @@ CAL? 176 = 39.56
             env_temp_c: None,
             env_rh_pct: None,
             env_pressure_hpa: None,
+            calstr: String::new(),
         };
         let avail = available_constants_in_samples(std::slice::from_ref(&s));
         assert_eq!(avail.len(), 253);
@@ -4546,6 +4563,7 @@ CAL? 176 = 39.56
             env_temp_c: Some(23.145),
             env_rh_pct: Some(44.25),
             env_pressure_hpa: Some(1013.25),
+            calstr: "2026-12-01 LAB CAL".into(),
         };
         let s_no_p = Cal72Sample {
             timestamp_utc: t0 + chrono::Duration::hours(4),
@@ -4553,6 +4571,7 @@ CAL? 176 = 39.56
             env_temp_c: Some(23.210),
             env_rh_pct: Some(43.80),
             env_pressure_hpa: None,
+            calstr: String::new(),
             ..s_full.clone()
         };
         append_sample_csv(&thp_csv, &s_full).unwrap();
@@ -4566,6 +4585,7 @@ CAL? 176 = 39.56
         assert!((reloaded[1].env_temp_c.unwrap() - 23.210).abs() < 1e-3);
         assert!((reloaded[1].env_rh_pct.unwrap() - 43.80).abs() < 1e-2);
         assert_eq!(reloaded[1].env_pressure_hpa, None);
+        assert_eq!(reloaded[0].calstr, "2026-12-01 LAB CAL");
 
         // 3. Config backward compatibility: old JSON without `thp_sensor` deserializes cleanly
         let mut cfg = Cal72MonitorConfig::new_with_mode(true);

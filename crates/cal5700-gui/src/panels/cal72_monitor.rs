@@ -302,6 +302,14 @@ impl Cal72MonitorPanel {
                     DriftLabSubView::SessionAndImport => {
                         Self::show_session_and_import_workspace(app, ui, pal);
                     }
+                    DriftLabSubView::Adjustment => {
+                        crate::panels::service_3458a::Service3458aPanel::show_adjustment(
+                            app, ui, pal,
+                        );
+                    }
+                    DriftLabSubView::Service => {
+                        crate::panels::service_3458a::Service3458aPanel::show_service(app, ui, pal);
+                    }
                     DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
                     DriftLabSubView::UnitAnalyzer(idx) => {
                         Cal72AnalyzerPanel::show(app, ui, pal, idx);
@@ -558,7 +566,12 @@ impl Cal72MonitorPanel {
             // 1. Schedule, Mode, Timeouts & Parallel ACAL Wait
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Cycle Mode:").strong());
-                egui::ComboBox::from_id_salt("cal72_poll_mode")
+                let poll_modes = [
+                    Cal72PollMode::AcalDcvAndQuery,
+                    Cal72PollMode::AcalAllAndQuery,
+                    Cal72PollMode::PassiveReadOnly,
+                ];
+                let poll_cb = egui::ComboBox::from_id_salt("cal72_poll_mode")
                     .selected_text(match app.cal72_poll_mode {
                         Cal72PollMode::AcalDcvAndQuery => "Parallel ACAL DCV + All CAL? Constants",
                         Cal72PollMode::AcalAllAndQuery => "Parallel ACAL ALL + All CAL? Constants",
@@ -582,6 +595,18 @@ impl Cal72MonitorPanel {
                             "Passive Read-Only (TEMP? + All CAL? Constants, No ACAL)",
                         );
                     });
+                let cur_pm = poll_modes
+                    .iter()
+                    .position(|m| *m == app.cal72_poll_mode)
+                    .unwrap_or(0);
+                if let Some(next_pm) = crate::panels::wheel_step_index(
+                    ui,
+                    poll_cb.response.rect,
+                    cur_pm,
+                    poll_modes.len(),
+                ) {
+                    app.cal72_poll_mode = poll_modes[next_pm];
+                }
 
                 ui.separator();
                 ui.label(RichText::new("Interval:").strong());
@@ -1446,7 +1471,12 @@ impl Cal72MonitorPanel {
                     .find(|(k, _, _)| k == &app.cal72_monitor_constant_key)
                     .map(|(_, l, _)| l.clone())
                     .unwrap_or_else(|| constant_display_label(&app.cal72_monitor_constant_key));
-                egui::ComboBox::from_id_salt("stack_const_sel")
+                let stack_wheel_keys: Vec<String> = available_consts
+                    .iter()
+                    .filter(|(_, _, cnt)| !app.cal72_const_populated_only || *cnt > 0)
+                    .map(|(k, _, _)| k.clone())
+                    .collect();
+                let stack_cb = egui::ComboBox::from_id_salt("stack_const_sel")
                     .selected_text(&cur_c_lbl)
                     .width(245.0)
                     .height(420.0)
@@ -1498,6 +1528,21 @@ impl Cal72MonitorPanel {
                                 }
                             });
                     });
+                if !stack_wheel_keys.is_empty() {
+                    let cur_idx = stack_wheel_keys
+                        .iter()
+                        .position(|k| k == &app.cal72_monitor_constant_key)
+                        .unwrap_or(0);
+                    if let Some(next_idx) = crate::panels::wheel_step_index(
+                        ui,
+                        stack_cb.response.rect,
+                        cur_idx,
+                        stack_wheel_keys.len(),
+                    ) {
+                        app.cal72_monitor_constant_key = stack_wheel_keys[next_idx].clone();
+                        app.reset_plot_zoom();
+                    }
+                }
 
                 ui.separator();
                 ui.selectable_value(
@@ -3446,7 +3491,7 @@ impl Cal72MonitorPanel {
                         .get(app.cal72_selected_slot_idx)
                         .map(|s| s.label.clone())
                         .unwrap_or_default();
-                    egui::ComboBox::from_id_salt("cal72_focus_unit")
+                    let focus_cb = egui::ComboBox::from_id_salt("cal72_focus_unit")
                         .selected_text(format!("Focus: {cur_name}"))
                         .width(195.0)
                         .show_ui(ui, |ui| {
@@ -3454,6 +3499,14 @@ impl Cal72MonitorPanel {
                                 ui.selectable_value(&mut app.cal72_selected_slot_idx, i, &s.label);
                             }
                         });
+                    if let Some(next_slot) = crate::panels::wheel_step_index(
+                        ui,
+                        focus_cb.response.rect,
+                        app.cal72_selected_slot_idx,
+                        app.cal72_slots.len(),
+                    ) {
+                        app.cal72_selected_slot_idx = next_slot;
+                    }
                 });
             });
 
@@ -3957,6 +4010,7 @@ impl Cal72MonitorPanel {
             .column(Column::initial(98.0))
             .column(Column::initial(82.0))
             .column(Column::initial(88.0))
+            .column(Column::initial(135.0))
             .column(Column::remainder());
         if let Some(target_row) = scroll_to_tbl_row {
             tb = tb.scroll_to_row(target_row, Some(egui::Align::Center));
@@ -3974,6 +4028,7 @@ impl Cal72MonitorPanel {
                 "CAL? 2,1 (7V)",
                 "Noise RMS",
                 "NPLC 1-100",
+                "CALSTR?",
                 "Errors",
             ] {
                 h.col(|ui| {
@@ -4049,6 +4104,13 @@ impl Cal72MonitorPanel {
                             .map(|v| format!("{v:+.3}"))
                             .unwrap_or_else(|| "—".into()),
                     );
+                });
+                row.col(|ui| {
+                    ui.monospace(if s.calstr.trim().is_empty() {
+                        "—"
+                    } else {
+                        s.calstr.trim()
+                    });
                 });
                 row.col(|ui| {
                     if s.err_codes.is_empty() {
