@@ -49,6 +49,9 @@ pub struct ServiceFunctionsPanel {
     pub constant_filter: String,
     pub attach_verification_results: bool,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
+    pub last_5790_self_test: Option<cal5700_instruments::Fluke5790ASelfTestResult>,
+    pub last_5790_cal_report: Option<cal5700_instruments::Fluke5790ACalReport>,
+    pub last_5790_dc_zero: Option<cal5700_instruments::Fluke5790ADcZeroResult>,
 }
 
 impl Default for ServiceFunctionsPanel {
@@ -62,6 +65,9 @@ impl Default for ServiceFunctionsPanel {
             constant_filter: String::new(),
             attach_verification_results: true,
             status_banner: None,
+            last_5790_self_test: None,
+            last_5790_cal_report: None,
+            last_5790_dc_zero: None,
         }
     }
 }
@@ -585,6 +591,139 @@ impl ServiceFunctionsPanel {
                 .size(12.0)
                 .color(pal.text_muted),
             );
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+            let m5790_label = config.fluke_5790_model.display_name();
+            let has_5790_ep = config.meter_5790a_endpoint.is_some();
+            ui.label(
+                RichText::new(format!(
+                    "{m5790_label} Maintenance — Self-Test, Calibration Report & DC Zero"
+                ))
+                .size(14.0)
+                .strong(),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                let st_btn = egui::Button::new(
+                    RichText::new(format!("{m5790_label} Self-Test (*TST? + DIAG)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(215.0, 34.0));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, st_btn)
+                    .on_hover_text(
+                        "Runs IEEE-488.2 *TST? and analog/digital self-diagnostics (DIAG ALL with DIAGFLT CONT) on the configured Fluke 5790A/5790B",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Run5790ASelfTest {
+                        config: config.clone(),
+                        include_full_diag: true,
+                    });
+                }
+
+                let rpt_btn = egui::Button::new(
+                    RichText::new(format!("Read {m5790_label} Cal Report (CAL_RPT?)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(235.0, 34.0));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, rpt_btn)
+                    .on_hover_text(
+                        "Reads CAL_DATE? and CAL_RPT? from the Fluke 5790A/5790B and saves a .txt report (caution: may take up to 2 minutes on real hardware)",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Read5790ACalReport {
+                        config: config.clone(),
+                    });
+                }
+
+                let zero_btn = egui::Button::new(
+                    RichText::new(format!("{m5790_label} DC Zero (CAL_ZERO)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(195.0, 34.0));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, zero_btn)
+                    .on_hover_text(
+                        "Runs the internal DC Zero calibration routine (CAL_ZERO) on the Fluke 5790A/5790B",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Run5790ADcZero {
+                        config: config.clone(),
+                    });
+                }
+            });
+            if let Some(ref st) = self.last_5790_self_test {
+                ui.add_space(4.0);
+                let col = if st.passed { pal.good } else { pal.bad };
+                ui.label(
+                    RichText::new(format!(
+                        "{} Self-Test {}: *TST?={}, DIAG={}, {} fault(s) ({:.1}s)",
+                        st.model,
+                        if st.passed { "PASS" } else { "FAIL" },
+                        st.tst_code,
+                        if st.diag_ran { "ran" } else { "skipped" },
+                        st.faults.len(),
+                        st.elapsed_secs
+                    ))
+                    .size(12.2)
+                    .strong()
+                    .color(col),
+                );
+            }
+            if let Some(ref dz) = self.last_5790_dc_zero {
+                ui.add_space(2.0);
+                let col = if dz.passed { pal.good } else { pal.bad };
+                ui.label(
+                    RichText::new(format!(
+                        "{} DC Zero (CAL_ZERO) {}: {} fault(s) ({:.1}s)",
+                        dz.model,
+                        if dz.passed { "PASS" } else { "FAIL" },
+                        dz.faults.len(),
+                        dz.elapsed_secs
+                    ))
+                    .size(12.2)
+                    .strong()
+                    .color(col),
+                );
+            }
+            if let Some(ref rpt) = self.last_5790_cal_report {
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(
+                    RichText::new(format!(
+                        "{} Calibration Report (Cal Date: {}, {:.1}s)",
+                        rpt.model, rpt.cal_date, rpt.elapsed_secs
+                    ))
+                    .strong(),
+                )
+                .id_salt("svc_5790_cal_rpt_viewer")
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("svc_5790_cal_rpt_scroll")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&rpt.report_text).monospace().size(11.5),
+                                )
+                                .selectable(true),
+                            );
+                        });
+                });
+            }
 
             if let Some(ref cc) = self.last_calcheck {
                 ui.add_space(6.0);
@@ -1499,10 +1638,7 @@ impl LinearitySweepPanel {
                             }
                         });
                     egui::ComboBox::from_id_salt("lin_5790a_input")
-                        .selected_text(match self.sweep.meter_5790a_input {
-                            Meter5790AInputChoice::Input1 => "INPUT 1",
-                            Meter5790AInputChoice::Input2 => "INPUT 2",
-                        })
+                        .selected_text(self.sweep.meter_5790a_input.label())
                         .width(86.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
@@ -1681,15 +1817,22 @@ impl LinearitySweepPanel {
                         .fixed_decimals(1)
                         .suffix(" s"),
                 );
-                if self.sweep.ref_meter == LinearityRefMeter::Hp3458A {
-                    ui.label("NPLC:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.sweep.nplc)
-                            .speed(0.5)
-                            .range(0.001..=1000.0)
-                            .fixed_decimals(2),
-                    );
-                }
+                let lin_nplc_enabled = self.sweep.ref_meter == LinearityRefMeter::Hp3458A;
+                ui.label(RichText::new("NPLC:").color(if lin_nplc_enabled {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                }));
+                ui.add_enabled(
+                    lin_nplc_enabled,
+                    egui::DragValue::new(&mut self.sweep.nplc)
+                        .speed(0.5)
+                        .range(0.001..=1000.0)
+                        .fixed_decimals(2),
+                )
+                .on_disabled_hover_text(
+                    "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
+                );
                 ui.label("Samples:");
                 let samples_resp = ui.add(
                     egui::DragValue::new(&mut self.sweep.samples_per_step).range(1..=1_000_000),

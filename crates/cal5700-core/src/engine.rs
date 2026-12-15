@@ -605,7 +605,10 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     EngineCommand::ConnectAndPoll { ref config }
                     | EngineCommand::StartCampaign { ref config, .. }
                     | EngineCommand::StartLinearitySweep { ref config, .. }
-                    | EngineCommand::StartAcFlatnessSweep { ref config, .. } => {
+                    | EngineCommand::StartAcFlatnessSweep { ref config, .. }
+                    | EngineCommand::Run5790ASelfTest { ref config, .. }
+                    | EngineCommand::Read5790ACalReport { ref config }
+                    | EngineCommand::Run5790ADcZero { ref config } => {
                         if !matches!(cmd, EngineCommand::ConnectAndPoll { .. }) {
                             paused_router.store(false, Ordering::SeqCst);
                         }
@@ -893,11 +896,11 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             )
         }
         WiringGroup::Extended5790AAcv { high_voltage_input } => {
-            let in_lbl = if high_voltage_input { "HV INPUT (220 V..1000 V)" } else { "INPUT 1 / INPUT 2 (<= 220 V)" };
+            let in_lbl = if high_voltage_input { "INPUT 2 (binding posts, up to 1200 V RMS)" } else { "INPUT 1 (Type-N coax, up to 1200 V RMS)" };
             (
-                format!("Extended ACV: Connect 57xx Output -> Fluke 5790A AC Measurement Standard ({in_lbl})"),
+                format!("Extended ACV: Connect Calibrator Output -> Fluke 5790A/B AC Measurement Standard ({in_lbl})"),
                 format!(
-                    "1. Connect 5700/5720A OUTPUT HI/LO via low-loss coaxial / Type-N adapter to Fluke 5790A {in_lbl}.\n2. Connect 57xx GND -> 5790A GUARD and select EX GRD on the 5790A (indicator lit).\n3. Do NOT leave HP 3458A connected in parallel on > 700 V RMS AC points.\n4. Allow thermal transfer sensor settling before taking readings."
+                    "1. Connect calibrator OUTPUT HI/LO via low-loss coaxial / Type-N adapter to Fluke 5790A/B {in_lbl}.\n2. Connect calibrator GND -> 5790A/B GUARD and select EX GRD on the 5790A/B (indicator lit).\n3. Do NOT leave HP 3458A connected in parallel on > 700 V RMS AC points.\n4. Allow thermal transfer sensor settling before taking readings."
                 ),
             )
         }
@@ -928,14 +931,14 @@ fn describe_wiring_group_for_function(
     if let (WiringGroup::Extended5790AAcv { high_voltage_input }, Some(fc)) = (group, func_code) {
         if fc.eq_ignore_ascii_case("DCV") {
             let in_lbl = if high_voltage_input {
-                "HV INPUT (220 V..1000 V)"
+                "INPUT 2 (binding posts)"
             } else {
-                "INPUT 1 / INPUT 2 (<= 220 V)"
+                "INPUT 1 (Type-N coax)"
             };
             return (
-                format!("Fluke 5790A DC Transfer Input: Connect 57xx Output -> Fluke 5790A ({in_lbl})"),
+                format!("Fluke 5790A/B DC Transfer Input: Connect Calibrator Output -> Fluke 5790A/B ({in_lbl})"),
                 format!(
-                    "1. Connect 5700/5720A OUTPUT HI/LO via low-thermal shielded / Type-N adapter to Fluke 5790A {in_lbl} (Fluke 5790A DC Transfer Input).\n2. Connect 57xx V-GUARD / GND -> 5790A GUARD and configure EX GRD on the 5790A as required.\n3. Allow thermal transfer sensor settling before taking DC readings."
+                    "1. Connect calibrator OUTPUT HI/LO via low-thermal shielded / Type-N adapter to Fluke 5790A/B {in_lbl} (DC Transfer Input).\n2. Connect calibrator V-GUARD / GND -> 5790A/B GUARD and configure EX GRD on the 5790A/B as required.\n3. Allow thermal transfer sensor settling before taking DC readings."
                 ),
             );
         }
@@ -1747,7 +1750,7 @@ impl EngineWorker {
                 let written = match stage {
                     Some(stage) => {
                         let path = cal5700_transport::resolve_app_path(&output_path);
-                        report::generate_stage_pdf_report(
+                        report::generate_dual_stage_pdf_reports(
                             &results,
                             &config,
                             &calibrator_id,
@@ -1755,7 +1758,7 @@ impl EngineWorker {
                             stage,
                             &path,
                         )
-                        .map(|()| vec![path])
+                        .map(|(summary_path, full_path)| vec![full_path, summary_path])
                     }
                     None => report::generate_pdf_reports_for_session(
                         &results,
@@ -2242,6 +2245,138 @@ impl EngineWorker {
                         });
                     }
                 }
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
+            EngineCommand::Run5790ASelfTest {
+                config,
+                include_full_diag,
+            } => {
+                self.emergency_stop.store(false, Ordering::SeqCst);
+                self.last_config = config.clone();
+                let label = config.fluke_5790_model.display_name();
+                self.emit_phase(None, &format!("Running {label} Self-Test..."), 0.15, true);
+                let gate = WriteGateMode::ExtendedStandardOutput {
+                    allow_hv_above_100v: false,
+                };
+                let res = self
+                    .open_and_init_5790a(&config, None, gate)
+                    .and_then(|mut drv| {
+                        drv.run_self_test(include_full_diag, &self.emergency_stop)
+                            .map_err(|e| e.to_string())
+                    });
+                match &res {
+                    Ok(r) => self.log(
+                        if r.passed {
+                            LogLevel::Info
+                        } else {
+                            LogLevel::Warn
+                        },
+                        format!(
+                            "{} Self-Test {}: *TST?={}, diag={}, faults={}, elapsed={:.1}s",
+                            r.model,
+                            if r.passed { "PASSED" } else { "FAILED" },
+                            r.tst_code,
+                            r.diag_ran,
+                            r.faults.len(),
+                            r.elapsed_secs
+                        ),
+                    ),
+                    Err(e) => self.log(LogLevel::Warn, format!("{label} Self-Test error: {e}")),
+                }
+                let _ = self.ev_tx.send(EngineEvent::Fluke5790ASelfTestDone(res));
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
+            EngineCommand::Read5790ACalReport { config } => {
+                self.emergency_stop.store(false, Ordering::SeqCst);
+                self.last_config = config.clone();
+                let label = config.fluke_5790_model.display_name();
+                self.emit_phase(
+                    None,
+                    &format!("Reading {label} Calibration Report (may take up to 2 min)..."),
+                    0.2,
+                    true,
+                );
+                let gate = WriteGateMode::ExtendedStandardOutput {
+                    allow_hv_above_100v: false,
+                };
+                let res = self
+                    .open_and_init_5790a(&config, None, gate)
+                    .and_then(|mut drv| {
+                        drv.read_calibration_report(&self.emergency_stop)
+                            .map_err(|e| e.to_string())
+                    });
+                match &res {
+                    Ok(r) => {
+                        let out_dir = cal5700_transport::resolve_app_path(&config.output_dir);
+                        let _ = std::fs::create_dir_all(&out_dir);
+                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                        let fname = format!(
+                            "Fluke{}_{}_cal_report_{ts}.txt",
+                            r.model.replace(' ', ""),
+                            if r.serial.is_empty() {
+                                "unknown"
+                            } else {
+                                r.serial.as_str()
+                            }
+                        );
+                        let path = out_dir.join(fname);
+                        let _ = std::fs::write(&path, &r.report_text);
+                        self.log(
+                            LogLevel::Info,
+                            format!(
+                                "{} Calibration Report read (cal date {}, {:.1}s) -> {}",
+                                r.model,
+                                r.cal_date,
+                                r.elapsed_secs,
+                                path.display()
+                            ),
+                        );
+                    }
+                    Err(e) => self.log(
+                        LogLevel::Warn,
+                        format!("{label} Calibration Report error: {e}"),
+                    ),
+                }
+                let _ = self.ev_tx.send(EngineEvent::Fluke5790ACalReportDone(res));
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
+            EngineCommand::Run5790ADcZero { config } => {
+                self.emergency_stop.store(false, Ordering::SeqCst);
+                self.last_config = config.clone();
+                let label = config.fluke_5790_model.display_name();
+                self.emit_phase(
+                    None,
+                    &format!("Running {label} Internal DC Zero (CAL_ZERO)..."),
+                    0.2,
+                    true,
+                );
+                let gate = WriteGateMode::ExtendedStandardOutput {
+                    allow_hv_above_100v: false,
+                };
+                let res = self
+                    .open_and_init_5790a(&config, None, gate)
+                    .and_then(|mut drv| {
+                        drv.run_dc_zero(&self.emergency_stop)
+                            .map_err(|e| e.to_string())
+                    });
+                match &res {
+                    Ok(r) => self.log(
+                        if r.passed {
+                            LogLevel::Info
+                        } else {
+                            LogLevel::Warn
+                        },
+                        format!(
+                            "{} DC Zero (CAL_ZERO) {}: faults={}, elapsed={:.1}s",
+                            r.model,
+                            if r.passed { "PASSED" } else { "FAILED" },
+                            r.faults.len(),
+                            r.elapsed_secs
+                        ),
+                    ),
+                    Err(e) => self.log(LogLevel::Warn, format!("{label} DC Zero error: {e}")),
+                }
+                let _ = self.ev_tx.send(EngineEvent::Fluke5790ADcZeroDone(res));
                 self.emit_phase(None, "Idle", 1.0, false);
             }
             EngineCommand::EmergencyStandby => {
@@ -4826,10 +4961,11 @@ impl EngineWorker {
                         continue;
                     }
                     let fc = cp.function.trim().to_ascii_uppercase();
-                    if !config
-                        .enabled_functions
-                        .iter()
-                        .any(|ef| ef.eq_ignore_ascii_case(&fc))
+                    if fc != "GATE"
+                        && !config
+                            .enabled_functions
+                            .iter()
+                            .any(|ef| ef.eq_ignore_ascii_case(&fc))
                     {
                         continue;
                     }
@@ -5061,6 +5197,9 @@ impl EngineWorker {
                         }
                     }
                 }
+                if func_code == "GATE" {
+                    continue;
+                }
                 if !row.parallel_triggers.is_empty() {
                     self.log(
                         LogLevel::Info,
@@ -5227,7 +5366,8 @@ impl EngineWorker {
                         }
                     } else {
                         WiringGroup::Extended5790AAcv {
-                            high_voltage_input: max_row_mag > 220.0,
+                            high_voltage_input: config.meter_5790a_input
+                                == crate::protocol::Meter5790AInputChoice::Input2,
                         }
                     };
                     if self.require_wiring_with_func_hint(
@@ -8499,8 +8639,11 @@ impl EngineWorker {
             matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. }) && meter_is_sim;
         let tmo = config.io_timeout();
         let func_up = sweep.function.trim().to_ascii_uppercase();
+        let is_wbv = sweep.is_wideband();
         let cal_func = if func_up == "ACI" {
             CalFunction::AcCurrent
+        } else if is_wbv {
+            CalFunction::WidebandAc
         } else {
             CalFunction::AcVolts
         };
@@ -8553,8 +8696,14 @@ impl EngineWorker {
             }
         }
 
-        let gate = WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: hv_allowed,
+        let gate = if use_5790a {
+            WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v: hv_allowed,
+            }
+        } else {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: hv_allowed,
+            }
         };
         let cal_tgt = config
             .calibrator_endpoint
@@ -8653,7 +8802,8 @@ impl EngineWorker {
                 if is_both_sim && use_5790a {
                     self.hub.sim_bench.lock().external_shunt_ohms = a40b_r;
                 }
-                for (freq_idx, &freq_hz) in freqs.iter().enumerate() {
+                for (freq_idx, &raw_freq_hz) in freqs.iter().enumerate() {
+                    let freq_hz = raw_freq_hz.round().max(1.0);
                     if self.check_abort_no_stby().is_err() {
                         let _ = fluke.standby();
                         release_3458_only(&mut meter_3458);
@@ -9037,7 +9187,8 @@ impl EngineWorker {
                 if is_both_sim && use_5790a {
                     self.hub.sim_bench.lock().external_shunt_ohms = a40b_r;
                 }
-                for (freq_idx, &freq_hz) in freqs.iter().enumerate() {
+                for (freq_idx, &raw_freq_hz) in freqs.iter().enumerate() {
+                    let freq_hz = raw_freq_hz.round().max(1.0);
                     if self.check_abort_no_stby().is_err() {
                         let _ = datron.standby();
                         release_3458_only(&mut meter_3458);

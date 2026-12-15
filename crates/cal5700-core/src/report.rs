@@ -732,6 +732,71 @@ fn stage_row_view(
     }
 }
 
+/// Derives the paired Summary PDF path (`<stem>_summary.pdf`) in the same directory as `full_path`.
+pub fn summary_pdf_path_for(full_path: &Path) -> PathBuf {
+    let stem = full_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("certificate");
+    let ext = full_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pdf");
+    full_path.with_file_name(format!("{stem}_summary.{ext}"))
+}
+
+/// Generates both the Full PDF (`<base>.pdf`, including per-point sample/uncertainty pages)
+/// and the Simplified Summary PDF (`<base>_summary.pdf`, certificate table + performance overview)
+/// in the same output directory.
+pub fn generate_dual_stage_pdf_reports(
+    results: &[RangePointResult],
+    config: &RunConfiguration,
+    calibrator_id: &str,
+    meter_id: &str,
+    stage: CertificateStage,
+    full_output_path: &Path,
+) -> Result<(PathBuf, PathBuf), ReportError> {
+    let summary_path = summary_pdf_path_for(full_output_path);
+    generate_stage_pdf_report_inner(
+        results,
+        config,
+        calibrator_id,
+        meter_id,
+        stage,
+        &summary_path,
+        false,
+    )?;
+    generate_stage_pdf_report_inner(
+        results,
+        config,
+        calibrator_id,
+        meter_id,
+        stage,
+        full_output_path,
+        true,
+    )?;
+    Ok((summary_path, full_output_path.to_path_buf()))
+}
+
+pub fn generate_stage_pdf_report_summary(
+    results: &[RangePointResult],
+    config: &RunConfiguration,
+    calibrator_id: &str,
+    meter_id: &str,
+    stage: CertificateStage,
+    output_path: &Path,
+) -> Result<(), ReportError> {
+    generate_stage_pdf_report_inner(
+        results,
+        config,
+        calibrator_id,
+        meter_id,
+        stage,
+        output_path,
+        false,
+    )
+}
+
 pub fn generate_stage_pdf_report(
     results: &[RangePointResult],
     config: &RunConfiguration,
@@ -739,6 +804,26 @@ pub fn generate_stage_pdf_report(
     meter_id: &str,
     stage: CertificateStage,
     output_path: &Path,
+) -> Result<(), ReportError> {
+    generate_stage_pdf_report_inner(
+        results,
+        config,
+        calibrator_id,
+        meter_id,
+        stage,
+        output_path,
+        true,
+    )
+}
+
+fn generate_stage_pdf_report_inner(
+    results: &[RangePointResult],
+    config: &RunConfiguration,
+    calibrator_id: &str,
+    meter_id: &str,
+    stage: CertificateStage,
+    output_path: &Path,
+    include_per_point_pages: bool,
 ) -> Result<(), ReportError> {
     if let Some(p) = output_path.parent() {
         if !p.as_os_str().is_empty() && !p.exists() {
@@ -765,7 +850,7 @@ pub fn generate_stage_pdf_report(
         stage_rows.len().div_ceil(rows_per_table_page)
     };
     let chart_pages = if stage_rows.is_empty() { 0 } else { 1 };
-    let detail_pages = if stage_rows.is_empty() {
+    let detail_pages = if !include_per_point_pages || stage_rows.is_empty() {
         0
     } else {
         stage_rows.len().div_ceil(4)
@@ -1358,223 +1443,235 @@ pub fn generate_stage_pdf_report(
     }
 
     // ------------------------------------------------------------------------
-    // 3. Per-Point Measurement Sample Scatter Pages (4-up 2x2 grid)
+    // 3. Per-Point Measurement Sample Scatter Pages (4-up 2x2 grid, Full PDF only)
     // ------------------------------------------------------------------------
-    for (chunk_idx, chunk) in stage_rows.chunks(4).enumerate() {
-        let (d_page, d_layer) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
-        let page_num = table_pages + chart_pages + chunk_idx + 1;
-        let l = doc.get_page(d_page).get_layer(d_layer);
+    if include_per_point_pages {
+        for (chunk_idx, chunk) in stage_rows.chunks(4).enumerate() {
+            let (d_page, d_layer) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+            let page_num = table_pages + chart_pages + chunk_idx + 1;
+            let l = doc.get_page(d_page).get_layer(d_layer);
 
-        draw_filled_rect(&l, 10.0, 193.0, 277.0, 9.0, rgb(0.08, 0.12, 0.18));
-        l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text(
-            &l,
-            &format!(
-                "{} PER-POINT SAMPLE READINGS & MEASUREMENT UNCERTAINTY (POINTS {}..{})",
-                stage.short_label(),
-                chunk_idx * 4 + 1,
-                chunk_idx * 4 + chunk.len()
-            ),
-            9.8,
-            14.0,
-            196.0,
-            &font_bold,
-        );
-
-        for (p_idx, &(r, stats, g, _, _)) in chunk.iter().enumerate() {
-            let col = p_idx % 2;
-            let row = p_idx / 2;
-            let bx = 12.0 + (col as f32 * 141.0);
-            let by = if row == 0 { 106.0 } else { 18.0 };
-            let bw = 133.0f32;
-            let bh = 81.0f32;
-
-            draw_filled_rect(&l, bx, by, bw, bh, rgb(0.985, 0.99, 0.995));
-            draw_stroked_rect(&l, bx, by, bw, bh, rgb(0.70, 0.74, 0.80), 0.5);
-
-            let (uut_s, std_s) = r.format_uut_and_standard(stats, false);
-            let u_meas = r
-                .measurement_uncert_ppm(stats)
-                .unwrap_or(stats.expanded_u_k2_ppm);
-            let dev_hdr = r.format_error_with_unit(stats, false);
-            draw_filled_rect(&l, bx, by + bh - 7.0, bw, 7.0, rgb(0.18, 0.23, 0.31));
+            draw_filled_rect(&l, 10.0, 193.0, 277.0, 9.0, rgb(0.08, 0.12, 0.18));
             l.set_fill_color(rgb(1.0, 1.0, 1.0));
             draw_pdf_text(
                 &l,
                 &format!(
-                    "#{} {} {} | UUT: {} | Std: {} ({})",
-                    r.index + 1,
-                    r.human_function_name(),
-                    r.clean_test_point(false),
-                    uut_s,
-                    std_s,
-                    dev_hdr,
+                    "{} PER-POINT SAMPLE READINGS & MEASUREMENT UNCERTAINTY (POINTS {}..{})",
+                    stage.short_label(),
+                    chunk_idx * 4 + 1,
+                    chunk_idx * 4 + chunk.len()
                 ),
-                6.3,
-                bx + 2.2,
-                by + bh - 4.8,
-                &font_bold,
-            );
-            let is_skipped_pt = r.skipped_reason.is_some();
-            let badge_c = if is_skipped_pt {
-                rgb(0.55, 0.58, 0.62)
-            } else {
-                grade_color(g)
-            };
-            draw_filled_rect(&l, bx + bw - 15.5, by + bh - 6.0, 13.8, 5.0, badge_c);
-            l.set_fill_color(rgb(1.0, 1.0, 1.0));
-            l.use_text(
-                if is_skipped_pt { "SKIP" } else { grade_str(g) },
-                6.3,
-                Mm(bx + bw - 13.8),
-                Mm(by + bh - 4.6),
+                9.8,
+                14.0,
+                196.0,
                 &font_bold,
             );
 
-            let px0 = bx + 16.0;
-            let px1 = bx + bw - 4.0;
-            let py0 = by + 9.0;
-            let py1 = by + bh - 10.0;
-            let pw = px1 - px0;
-            let ph = py1 - py0;
-            draw_filled_rect(&l, px0, py0, pw, ph, rgb(1.0, 1.0, 1.0));
-            draw_stroked_rect(&l, px0, py0, pw, ph, rgb(0.55, 0.60, 0.66), 0.4);
+            for (p_idx, &(r, stats, g, _, _)) in chunk.iter().enumerate() {
+                let col = p_idx % 2;
+                let row = p_idx / 2;
+                let bx = 12.0 + (col as f32 * 141.0);
+                let by = if row == 0 { 106.0 } else { 18.0 };
+                let bw = 133.0f32;
+                let bh = 81.0f32;
 
-            let mut y_min = stats.mean_ppm - u_meas.max(0.5) * 1.3;
-            let mut y_max = stats.mean_ppm + u_meas.max(0.5) * 1.3;
-            for &v in &stats.errors_ppm {
-                y_min = y_min.min(v);
-                y_max = y_max.max(v);
-            }
-            for &v in &stats.discarded_errors_ppm {
-                y_min = y_min.min(v);
-                y_max = y_max.max(v);
-            }
-            if r.spec_ppm > 0.0 && r.spec_ppm <= (y_max.abs().max(y_min.abs()) * 3.0).max(10.0) {
-                y_min = y_min.min(-r.spec_ppm * 1.1);
-                y_max = y_max.max(r.spec_ppm * 1.1);
-            }
-            let pad = ((y_max - y_min) * 0.12).max(0.2);
-            y_min -= pad;
-            y_max += pad;
+                draw_filled_rect(&l, bx, by, bw, bh, rgb(0.985, 0.99, 0.995));
+                draw_stroked_rect(&l, bx, by, bw, bh, rgb(0.70, 0.74, 0.80), 0.5);
 
-            let map_py = |ppm: f64| -> f32 {
-                let frac = ((ppm - y_min) / (y_max - y_min)).clamp(0.0, 1.0) as f32;
-                py0 + frac * ph
-            };
-
-            // +/-U(k=2) shaded measurement uncertainty band around mean
-            if u_meas > 0.0 {
-                let sy0 = map_py(stats.mean_ppm - u_meas);
-                let sy1 = map_py(stats.mean_ppm + u_meas);
-                draw_filled_rect(
+                let (uut_s, std_s) = r.format_uut_and_standard(stats, false);
+                let u_meas = r
+                    .measurement_uncert_ppm(stats)
+                    .unwrap_or(stats.expanded_u_k2_ppm);
+                let dev_hdr = r.format_error_with_unit(stats, false);
+                draw_filled_rect(&l, bx, by + bh - 7.0, bw, 7.0, rgb(0.18, 0.23, 0.31));
+                l.set_fill_color(rgb(1.0, 1.0, 1.0));
+                draw_pdf_text(
                     &l,
-                    px0 + 0.3,
-                    sy0,
-                    pw - 0.6,
-                    (sy1 - sy0).max(0.4),
-                    rgb(0.90, 0.95, 0.99),
+                    &format!(
+                        "#{} {} {} | UUT: {} | Std: {} ({})",
+                        r.index + 1,
+                        r.human_function_name(),
+                        r.clean_test_point(false),
+                        uut_s,
+                        std_s,
+                        dev_hdr,
+                    ),
+                    6.3,
+                    bx + 2.2,
+                    by + bh - 4.8,
+                    &font_bold,
                 );
-            }
+                let is_skipped_pt = r.skipped_reason.is_some();
+                let badge_c = if is_skipped_pt {
+                    rgb(0.55, 0.58, 0.62)
+                } else {
+                    grade_color(g)
+                };
+                draw_filled_rect(&l, bx + bw - 15.5, by + bh - 6.0, 13.8, 5.0, badge_c);
+                l.set_fill_color(rgb(1.0, 1.0, 1.0));
+                l.use_text(
+                    if is_skipped_pt { "SKIP" } else { grade_str(g) },
+                    6.3,
+                    Mm(bx + bw - 13.8),
+                    Mm(by + bh - 4.6),
+                    &font_bold,
+                );
 
-            if r.spec_ppm > 0.0 {
-                for &sp in &[r.spec_ppm, -r.spec_ppm] {
-                    if sp >= y_min && sp <= y_max {
-                        let sy = map_py(sp);
-                        draw_dashed_hline(&l, px0, px1, sy, 2.0, 1.5, rgb(0.86, 0.18, 0.18), 0.5);
+                let px0 = bx + 16.0;
+                let px1 = bx + bw - 4.0;
+                let py0 = by + 9.0;
+                let py1 = by + bh - 10.0;
+                let pw = px1 - px0;
+                let ph = py1 - py0;
+                draw_filled_rect(&l, px0, py0, pw, ph, rgb(1.0, 1.0, 1.0));
+                draw_stroked_rect(&l, px0, py0, pw, ph, rgb(0.55, 0.60, 0.66), 0.4);
+
+                let mut y_min = stats.mean_ppm - u_meas.max(0.5) * 1.3;
+                let mut y_max = stats.mean_ppm + u_meas.max(0.5) * 1.3;
+                for &v in &stats.errors_ppm {
+                    y_min = y_min.min(v);
+                    y_max = y_max.max(v);
+                }
+                for &v in &stats.discarded_errors_ppm {
+                    y_min = y_min.min(v);
+                    y_max = y_max.max(v);
+                }
+                if r.spec_ppm > 0.0 && r.spec_ppm <= (y_max.abs().max(y_min.abs()) * 3.0).max(10.0)
+                {
+                    y_min = y_min.min(-r.spec_ppm * 1.1);
+                    y_max = y_max.max(r.spec_ppm * 1.1);
+                }
+                let pad = ((y_max - y_min) * 0.12).max(0.2);
+                y_min -= pad;
+                y_max += pad;
+
+                let map_py = |ppm: f64| -> f32 {
+                    let frac = ((ppm - y_min) / (y_max - y_min)).clamp(0.0, 1.0) as f32;
+                    py0 + frac * ph
+                };
+
+                // +/-U(k=2) shaded measurement uncertainty band around mean
+                if u_meas > 0.0 {
+                    let sy0 = map_py(stats.mean_ppm - u_meas);
+                    let sy1 = map_py(stats.mean_ppm + u_meas);
+                    draw_filled_rect(
+                        &l,
+                        px0 + 0.3,
+                        sy0,
+                        pw - 0.6,
+                        (sy1 - sy0).max(0.4),
+                        rgb(0.90, 0.95, 0.99),
+                    );
+                }
+
+                if r.spec_ppm > 0.0 {
+                    for &sp in &[r.spec_ppm, -r.spec_ppm] {
+                        if sp >= y_min && sp <= y_max {
+                            let sy = map_py(sp);
+                            draw_dashed_hline(
+                                &l,
+                                px0,
+                                px1,
+                                sy,
+                                2.0,
+                                1.5,
+                                rgb(0.86, 0.18, 0.18),
+                                0.5,
+                            );
+                        }
                     }
                 }
-            }
 
-            let my = map_py(stats.mean_ppm);
-            draw_line_seg(&l, px0, my, px1, my, rgb(0.15, 0.58, 0.34), 0.65);
+                let my = map_py(stats.mean_ppm);
+                draw_line_seg(&l, px0, my, px1, my, rgb(0.15, 0.58, 0.34), 0.65);
 
-            l.set_fill_color(rgb(0.25, 0.28, 0.32));
-            for (y_val, y_pos) in [
-                (y_max, py1 - 2.0),
-                (0.5 * (y_min + y_max), py0 + ph * 0.5 - 1.0),
-                (y_min, py0),
-            ] {
-                l.use_text(
-                    format!("{y_val:+.1}"),
+                l.set_fill_color(rgb(0.25, 0.28, 0.32));
+                for (y_val, y_pos) in [
+                    (y_max, py1 - 2.0),
+                    (0.5 * (y_min + y_max), py0 + ph * 0.5 - 1.0),
+                    (y_min, py0),
+                ] {
+                    l.use_text(
+                        format!("{y_val:+.1}"),
+                        5.8,
+                        Mm(bx + 1.5),
+                        Mm(y_pos),
+                        &font_mono,
+                    );
+                }
+
+                let n_disc = stats.discarded_errors_ppm.len();
+                let n_kept = stats.errors_ppm.len();
+                let total_n = (n_disc + n_kept).max(1);
+                let map_px = |idx: usize| -> f32 {
+                    if total_n <= 1 {
+                        px0 + pw * 0.5
+                    } else {
+                        px0 + 3.0 + (idx as f32 / (total_n - 1) as f32) * (pw - 6.0)
+                    }
+                };
+
+                if n_disc > 0 {
+                    let cut_x = 0.5 * (map_px(n_disc - 1) + map_px(n_disc));
+                    draw_dashed_vline(&l, cut_x, py0, py1, 1.8, 1.4, rgb(0.55, 0.60, 0.68), 0.5);
+                    for (di, &dv) in stats.discarded_errors_ppm.iter().enumerate() {
+                        draw_diamond(&l, map_px(di), map_py(dv), 0.85, rgb(0.68, 0.72, 0.78));
+                    }
+                }
+
+                if stats.is_trending && n_kept >= 2 {
+                    let x_mean = (n_kept - 1) as f64 * 0.5;
+                    let y0_tr = stats.mean_ppm + stats.slope_ppm_per_read * (0.0 - x_mean);
+                    let y1_tr =
+                        stats.mean_ppm + stats.slope_ppm_per_read * ((n_kept - 1) as f64 - x_mean);
+                    draw_line_seg(
+                        &l,
+                        map_px(n_disc),
+                        map_py(y0_tr),
+                        map_px(n_disc + n_kept - 1),
+                        map_py(y1_tr),
+                        rgb(0.92, 0.52, 0.08),
+                        0.85,
+                    );
+                }
+
+                for (idx, &val_ppm) in stats.errors_ppm.iter().enumerate() {
+                    let sx = map_px(n_disc + idx);
+                    let sy = map_py(val_ppm);
+                    let is_out = stats.outlier_indices.contains(&idx);
+                    let col = if is_out {
+                        rgb(0.90, 0.12, 0.12)
+                    } else {
+                        rgb(0.16, 0.48, 0.86)
+                    };
+                    draw_diamond(&l, sx, sy, if is_out { 1.4 } else { 1.0 }, col);
+                }
+
+                let tur_str = r
+                    .stage_tur(stats)
+                    .or(r.tur)
+                    .map_or_else(|| "—".into(), |t| format!("{t:.2}:1"));
+                l.set_fill_color(rgb(0.22, 0.25, 0.30));
+                draw_pdf_text(
+                    &l,
+                    &format!(
+                        "DMM Unc: {} | UUT Spec: {} | Total Unc: {} | TUR: {} | Kept: {} (Rej: {})",
+                        r.format_dmm_unc_with_unit(stats, false),
+                        r.format_uut_spec_with_unit(stats, false),
+                        r.format_total_unc_with_unit(stats, false),
+                        tur_str,
+                        stats.effective_kept_count(),
+                        stats.effective_discarded_count(),
+                    ),
                     5.8,
-                    Mm(bx + 1.5),
-                    Mm(y_pos),
+                    bx + 2.5,
+                    by + 2.5,
                     &font_mono,
                 );
             }
 
-            let n_disc = stats.discarded_errors_ppm.len();
-            let n_kept = stats.errors_ppm.len();
-            let total_n = (n_disc + n_kept).max(1);
-            let map_px = |idx: usize| -> f32 {
-                if total_n <= 1 {
-                    px0 + pw * 0.5
-                } else {
-                    px0 + 3.0 + (idx as f32 / (total_n - 1) as f32) * (pw - 6.0)
-                }
-            };
-
-            if n_disc > 0 {
-                let cut_x = 0.5 * (map_px(n_disc - 1) + map_px(n_disc));
-                draw_dashed_vline(&l, cut_x, py0, py1, 1.8, 1.4, rgb(0.55, 0.60, 0.68), 0.5);
-                for (di, &dv) in stats.discarded_errors_ppm.iter().enumerate() {
-                    draw_diamond(&l, map_px(di), map_py(dv), 0.85, rgb(0.68, 0.72, 0.78));
-                }
-            }
-
-            if stats.is_trending && n_kept >= 2 {
-                let x_mean = (n_kept - 1) as f64 * 0.5;
-                let y0_tr = stats.mean_ppm + stats.slope_ppm_per_read * (0.0 - x_mean);
-                let y1_tr =
-                    stats.mean_ppm + stats.slope_ppm_per_read * ((n_kept - 1) as f64 - x_mean);
-                draw_line_seg(
-                    &l,
-                    map_px(n_disc),
-                    map_py(y0_tr),
-                    map_px(n_disc + n_kept - 1),
-                    map_py(y1_tr),
-                    rgb(0.92, 0.52, 0.08),
-                    0.85,
-                );
-            }
-
-            for (idx, &val_ppm) in stats.errors_ppm.iter().enumerate() {
-                let sx = map_px(n_disc + idx);
-                let sy = map_py(val_ppm);
-                let is_out = stats.outlier_indices.contains(&idx);
-                let col = if is_out {
-                    rgb(0.90, 0.12, 0.12)
-                } else {
-                    rgb(0.16, 0.48, 0.86)
-                };
-                draw_diamond(&l, sx, sy, if is_out { 1.4 } else { 1.0 }, col);
-            }
-
-            let tur_str = r
-                .stage_tur(stats)
-                .or(r.tur)
-                .map_or_else(|| "—".into(), |t| format!("{t:.2}:1"));
-            l.set_fill_color(rgb(0.22, 0.25, 0.30));
-            draw_pdf_text(
-                &l,
-                &format!(
-                    "DMM Unc: {} | UUT Spec: {} | Total Unc: {} | TUR: {} | Kept: {} (Rej: {})",
-                    r.format_dmm_unc_with_unit(stats, false),
-                    r.format_uut_spec_with_unit(stats, false),
-                    r.format_total_unc_with_unit(stats, false),
-                    tur_str,
-                    stats.effective_kept_count(),
-                    stats.effective_discarded_count(),
-                ),
-                5.8,
-                bx + 2.5,
-                by + 2.5,
-                &font_mono,
-            );
+            draw_footer(&l, page_num);
         }
-
-        draw_footer(&l, page_num);
     }
 
     let file = File::create(output_path)?;
@@ -2033,8 +2130,13 @@ pub fn write_ac_flatness_pdf_report(
     let generated_ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
     let rows_per_page = 24usize;
     let table_pages = records.len().max(1).div_ceil(rows_per_page);
-    let total_pages = 1 + table_pages;
-    let title = "DUT 2D AC FLATNESS (AMPLITUDE x FREQUENCY) SWEEP REPORT";
+    let total_pages = 2 + table_pages;
+    let is_wbv = sweep.is_wideband();
+    let title = if is_wbv {
+        "DUT OPTION 03 WIDEBAND ACV (WBV) FLATNESS SWEEP REPORT"
+    } else {
+        "DUT 2D AC FLATNESS (AMPLITUDE x FREQUENCY) SWEEP REPORT"
+    };
 
     let (doc, page1, layer1) = PdfDocument::new(title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
@@ -2127,26 +2229,30 @@ pub fn write_ac_flatness_pdf_report(
         let ph = y_top - y_bot;
         draw_filled_rect(&l, x_left, y_bot, pw, ph, rgb(0.995, 0.997, 1.0));
 
-        let mut f_min = sweep.freq_start_hz.min(sweep.freq_stop_hz);
-        let mut f_max = sweep.freq_start_hz.max(sweep.freq_stop_hz);
+        // Enforce log10 frequency scale: 1 Hz .. 1.2 MHz for standard AC Flatness
+        // (or 10 Hz .. 30 MHz for Option 03 Wideband WBV sweeps).
+        let f_min_log = if is_wbv { 10.0_f64 } else { 1.0_f64 };
+        let f_max_log = if is_wbv {
+            30_000_000.0_f64
+        } else {
+            1_200_000.0_f64
+        };
+        let l_min = f_min_log.log10();
+        let l_max = f_max_log.log10();
+
         let mut y_lo = -10.0_f64;
         let mut y_hi = 10.0_f64;
         for r in records {
-            f_min = f_min.min(r.programmed_freq_hz);
-            f_max = f_max.max(r.programmed_freq_hz);
             y_lo = y_lo.min(r.error_ppm - r.stdev_ppm.abs());
             y_hi = y_hi.max(r.error_ppm + r.stdev_ppm.abs());
-        }
-        if (f_max - f_min).abs() < 1e-6 {
-            f_min -= 10.0;
-            f_max += 10.0;
         }
         let y_pad = ((y_hi - y_lo) * 0.12).max(2.0);
         y_lo -= y_pad;
         y_hi += y_pad;
 
         let map_x = |f: f64| -> f32 {
-            x_left + (((f - f_min) / (f_max - f_min)).clamp(0.0, 1.0) as f32) * pw
+            let lf = f.clamp(f_min_log, f_max_log).log10();
+            x_left + (((lf - l_min) / (l_max - l_min)).clamp(0.0, 1.0) as f32) * pw
         };
         let map_y = |ppm: f64| -> f32 {
             y_bot + (((ppm - y_lo) / (y_hi - y_lo)).clamp(0.0, 1.0) as f32) * ph
@@ -2176,16 +2282,34 @@ pub fn write_ac_flatness_pdf_report(
                 &font_mono,
             );
         }
-        for k in 0..=8 {
-            let frac = (k as f64) / 8.0;
-            let fv = f_min + (f_max - f_min) * frac;
-            let xp = map_x(fv);
-            draw_dashed_vline(&l, xp, y_bot, y_top, 1.8, 1.6, rgb(0.84, 0.87, 0.92), 0.35);
-            l.set_fill_color(rgb(0.22, 0.26, 0.32));
-            let tick_lbl = format!("{fv:.0} Hz");
-            let tick_w_mm = face_advance_mm_per_pt(mono_face(), &tick_lbl) * 6.0;
-            let tick_x = (xp - tick_w_mm * 0.5).clamp(x_left, 285.5 - tick_w_mm);
-            l.use_text(tick_lbl, 6.0, Mm(tick_x), Mm(y_bot - 4.2), &font_mono);
+        // Logarithmic decade grid lines + minor ticks (2..9 per decade)
+        let max_dec = l_max.ceil() as i32;
+        let min_dec = l_min.floor() as i32;
+        for dec in min_dec..=max_dec {
+            let base = 10.0_f64.powi(dec);
+            if base >= f_min_log && base <= f_max_log {
+                let xp = map_x(base);
+                draw_dashed_vline(&l, xp, y_bot, y_top, 1.8, 1.6, rgb(0.78, 0.82, 0.88), 0.45);
+                l.set_fill_color(rgb(0.20, 0.24, 0.30));
+                let tick_lbl = if base >= 1e6 {
+                    format!("{:.0} MHz", base / 1e6)
+                } else if base >= 1e3 {
+                    format!("{:.0} kHz", base / 1e3)
+                } else {
+                    format!("{base:.0} Hz")
+                };
+                let tick_w_mm = face_advance_mm_per_pt(mono_face(), &tick_lbl) * 5.8;
+                let tick_x = (xp - tick_w_mm * 0.5).clamp(x_left, 285.5 - tick_w_mm);
+                l.use_text(tick_lbl, 5.8, Mm(tick_x), Mm(y_bot - 4.2), &font_mono);
+            }
+            for m in 2..=9 {
+                let fm = base * (m as f64);
+                if fm > f_min_log && fm < f_max_log {
+                    let xp = map_x(fm);
+                    draw_line_seg(&l, xp, y_bot, xp, y_bot + 2.0, rgb(0.55, 0.60, 0.68), 0.35);
+                    draw_line_seg(&l, xp, y_bot, xp, y_top, rgb(0.92, 0.94, 0.97), 0.2);
+                }
+            }
         }
         if y_lo <= 0.0 && y_hi >= 0.0 {
             let y0 = map_y(0.0);
@@ -2194,9 +2318,13 @@ pub fn write_ac_flatness_pdf_report(
         draw_stroked_rect(&l, x_left, y_bot, pw, ph, rgb(0.32, 0.37, 0.45), 0.75);
         l.set_fill_color(rgb(0.12, 0.16, 0.22));
         l.use_text(
-            "Programmed Frequency (Hz)",
+            if is_wbv {
+                "Programmed Frequency (log10: 10 Hz .. 30 MHz)"
+            } else {
+                "Programmed Frequency (log10: 1 Hz .. 1.2 MHz)"
+            },
             8.0,
-            Mm(x_left + pw * 0.40),
+            Mm(x_left + pw * 0.32),
             Mm(16.2),
             &font_bold,
         );
@@ -2224,9 +2352,239 @@ pub fn write_ac_flatness_pdf_report(
         }
 
         draw_footer(&l, 1);
+
+        // Page 2: Interpolated 2D Surface Chart (log10 Frequency x Amplitude)
+        let (sp, sl) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let ls = doc.get_page(sp).get_layer(sl);
+        draw_filled_rect(&ls, 0.0, 0.0, 297.0, 210.0, rgb(1.0, 1.0, 1.0));
+        draw_filled_rect(&ls, 10.0, 189.0, 277.0, 12.5, rgb(0.08, 0.12, 0.18));
+        ls.set_fill_color(rgb(1.0, 1.0, 1.0));
+        draw_pdf_text(
+            &ls,
+            &format!("{title} — 2D INTERPOLATED SURFACE"),
+            10.8,
+            14.0,
+            193.8,
+            &font_bold,
+        );
+
+        let sx_left = 29.0_f32;
+        let sx_right = 264.0_f32;
+        let sy_bot = 27.0_f32;
+        let sy_top = 176.0_f32;
+        let spw = sx_right - sx_left;
+        let sph = sy_top - sy_bot;
+        draw_filled_rect(&ls, sx_left, sy_bot, spw, sph, rgb(0.96, 0.97, 0.99));
+
+        let mut a_min = sweep.amp_start.min(sweep.amp_stop).abs();
+        let mut a_max = sweep.amp_start.max(sweep.amp_stop).abs();
+        let mut z_abs_max = 10.0_f64;
+        for r in records {
+            a_min = a_min.min(r.programmed_amplitude.abs());
+            a_max = a_max.max(r.programmed_amplitude.abs());
+            z_abs_max = z_abs_max.max(r.error_ppm.abs());
+        }
+        if (a_max - a_min).abs() < 1e-12 {
+            a_min = (a_min * 0.9).max(0.0);
+            a_max = a_max * 1.1 + 1e-6;
+        }
+
+        // Render smooth inverse-distance interpolated 2D surface cells over (log10(f), amp)
+        if !records.is_empty() {
+            let nx = 72usize;
+            let ny = 36usize;
+            let cw = spw / (nx as f32);
+            let ch = sph / (ny as f32);
+            let pts_norm: Vec<(f64, f64, f64)> = records
+                .iter()
+                .map(|r| {
+                    let ux = ((r.programmed_freq_hz.clamp(f_min_log, f_max_log).log10() - l_min)
+                        / (l_max - l_min))
+                        .clamp(0.0, 1.0);
+                    let uy =
+                        ((r.programmed_amplitude.abs() - a_min) / (a_max - a_min)).clamp(0.0, 1.0);
+                    (ux, uy, r.error_ppm)
+                })
+                .collect();
+            for ix in 0..nx {
+                let ux = (ix as f64 + 0.5) / (nx as f64);
+                for iy in 0..ny {
+                    let uy = (iy as f64 + 0.5) / (ny as f64);
+                    let mut w_sum = 0.0_f64;
+                    let mut v_sum = 0.0_f64;
+                    for &(px, py, val) in &pts_norm {
+                        let d2 = (ux - px).powi(2) + (uy - py).powi(2);
+                        let w = 1.0 / (d2 + 1.5e-4);
+                        w_sum += w;
+                        v_sum += w * val;
+                    }
+                    let val = if w_sum > 0.0 { v_sum / w_sum } else { 0.0 };
+                    let t = (val / z_abs_max).clamp(-1.0, 1.0) as f32;
+                    let col = if t >= 0.0 {
+                        rgb(0.95, 0.95 - 0.72 * t, 0.92 - 0.80 * t)
+                    } else {
+                        let s = -t;
+                        rgb(0.92 - 0.80 * s, 0.95 - 0.45 * s, 0.98)
+                    };
+                    draw_filled_rect(
+                        &ls,
+                        sx_left + (ix as f32) * cw,
+                        sy_bot + (iy as f32) * ch,
+                        cw + 0.08,
+                        ch + 0.08,
+                        col,
+                    );
+                }
+            }
+            // Overlay measured points as tiny dark markers
+            for &(px, py, _) in &pts_norm {
+                let cx = sx_left + (px as f32) * spw;
+                let cy = sy_bot + (py as f32) * sph;
+                draw_diamond(&ls, cx, cy, 0.75, rgb(0.10, 0.14, 0.20));
+            }
+        }
+
+        // Surface Y-axis (Amplitude) ticks
+        for k in 0..=6 {
+            let frac = (k as f64) / 6.0;
+            let av = a_min + (a_max - a_min) * frac;
+            let yp = sy_bot + (frac as f32) * sph;
+            draw_line_seg(
+                &ls,
+                sx_left - 1.5,
+                yp,
+                sx_left,
+                yp,
+                rgb(0.32, 0.37, 0.45),
+                0.5,
+            );
+            ls.set_fill_color(rgb(0.20, 0.24, 0.30));
+            draw_pdf_text(
+                &ls,
+                &format!("{av:.3} {unit_symbol}"),
+                5.8,
+                11.0,
+                yp - 0.8,
+                &font_mono,
+            );
+        }
+        // Surface X-axis (log10 Frequency) ticks + minor ticks
+        for dec in min_dec..=max_dec {
+            let base = 10.0_f64.powi(dec);
+            if base >= f_min_log && base <= f_max_log {
+                let lf = base.log10();
+                let xp = sx_left + (((lf - l_min) / (l_max - l_min)) as f32) * spw;
+                draw_line_seg(
+                    &ls,
+                    xp,
+                    sy_bot - 1.5,
+                    xp,
+                    sy_bot,
+                    rgb(0.32, 0.37, 0.45),
+                    0.5,
+                );
+                ls.set_fill_color(rgb(0.20, 0.24, 0.30));
+                let tick_lbl = if base >= 1e6 {
+                    format!("{:.0} MHz", base / 1e6)
+                } else if base >= 1e3 {
+                    format!("{:.0} kHz", base / 1e3)
+                } else {
+                    format!("{base:.0} Hz")
+                };
+                let tick_w_mm = face_advance_mm_per_pt(mono_face(), &tick_lbl) * 5.8;
+                let tick_x = (xp - tick_w_mm * 0.5).clamp(sx_left, sx_right - tick_w_mm);
+                ls.use_text(tick_lbl, 5.8, Mm(tick_x), Mm(sy_bot - 4.4), &font_mono);
+            }
+            for m in 2..=9 {
+                let fm = base * (m as f64);
+                if fm > f_min_log && fm < f_max_log {
+                    let xp = sx_left + (((fm.log10() - l_min) / (l_max - l_min)) as f32) * spw;
+                    draw_line_seg(
+                        &ls,
+                        xp,
+                        sy_bot,
+                        xp,
+                        sy_bot + 1.8,
+                        rgb(0.35, 0.40, 0.48),
+                        0.35,
+                    );
+                }
+            }
+        }
+        draw_stroked_rect(&ls, sx_left, sy_bot, spw, sph, rgb(0.28, 0.33, 0.40), 0.75);
+
+        // Colorbar legend on the right
+        let cb_x = 270.0_f32;
+        let cb_w = 5.5_f32;
+        let cb_steps = 40usize;
+        let cb_h = sph / (cb_steps as f32);
+        for k in 0..cb_steps {
+            let t = -1.0 + 2.0 * ((k as f32 + 0.5) / (cb_steps as f32));
+            let col = if t >= 0.0 {
+                rgb(0.95, 0.95 - 0.72 * t, 0.92 - 0.80 * t)
+            } else {
+                let s = -t;
+                rgb(0.92 - 0.80 * s, 0.95 - 0.45 * s, 0.98)
+            };
+            draw_filled_rect(
+                &ls,
+                cb_x,
+                sy_bot + (k as f32) * cb_h,
+                cb_w,
+                cb_h + 0.08,
+                col,
+            );
+        }
+        draw_stroked_rect(&ls, cb_x, sy_bot, cb_w, sph, rgb(0.32, 0.37, 0.45), 0.5);
+        ls.set_fill_color(rgb(0.18, 0.22, 0.28));
+        draw_pdf_text(
+            &ls,
+            &format!("+{z_abs_max:.0}"),
+            5.4,
+            cb_x + 6.5,
+            sy_top - 2.0,
+            &font_mono,
+        );
+        draw_pdf_text(
+            &ls,
+            "0 ppm",
+            5.4,
+            cb_x + 6.5,
+            sy_bot + sph * 0.5 - 1.0,
+            &font_mono,
+        );
+        draw_pdf_text(
+            &ls,
+            &format!("-{z_abs_max:.0}"),
+            5.4,
+            cb_x + 6.5,
+            sy_bot + 0.5,
+            &font_mono,
+        );
+
+        ls.set_fill_color(rgb(0.12, 0.16, 0.22));
+        ls.use_text(
+            if is_wbv {
+                "Programmed Frequency (log10: 10 Hz .. 30 MHz)"
+            } else {
+                "Programmed Frequency (log10: 1 Hz .. 1.2 MHz)"
+            },
+            8.0,
+            Mm(sx_left + spw * 0.28),
+            Mm(16.2),
+            &font_bold,
+        );
+        ls.use_text(
+            format!("2D Interpolated Deviation Surface (Amplitude [{unit_symbol}] vs Frequency)"),
+            8.0,
+            Mm(sx_left),
+            Mm(sy_top + 2.6),
+            &font_bold,
+        );
+        draw_footer(&ls, 2);
     }
 
-    // Pages 2..N: Tabular Data
+    // Pages 3..N: Tabular Data
     for p_idx in 0..table_pages {
         let (np, nl) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
         let l = doc.get_page(np).get_layer(nl);
@@ -2305,7 +2663,7 @@ pub fn write_ac_flatness_pdf_report(
                 ],
             );
         }
-        draw_footer(&l, 2 + p_idx);
+        draw_footer(&l, 3 + p_idx);
     }
 
     let file = File::create(&actual_path)?;

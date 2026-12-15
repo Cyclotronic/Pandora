@@ -165,7 +165,7 @@ where
                     if !idn.is_empty() {
                         let elapsed_ms = t1.elapsed().as_millis() as u64;
                         let up = idn.to_ascii_uppercase();
-                        let kind = if up.contains("5790A") {
+                        let kind = if up.contains("5790A") || up.contains("5790B") {
                             GpibScannedKind::Fluke5790A
                         } else if up.contains("5700") || up.contains("5720") || up.contains("5730")
                         {

@@ -158,6 +158,7 @@ pub enum Meter5790AInputChoice {
     #[default]
     Input1,
     Input2,
+    Wbnd,
 }
 
 impl Meter5790AInputChoice {
@@ -165,6 +166,7 @@ impl Meter5790AInputChoice {
         match self {
             Self::Input1 => cal5700_instruments::Fluke5790AInput::Input1,
             Self::Input2 => cal5700_instruments::Fluke5790AInput::Input2,
+            Self::Wbnd => cal5700_instruments::Fluke5790AInput::Wbnd,
         }
     }
 
@@ -172,6 +174,7 @@ impl Meter5790AInputChoice {
         match self {
             Self::Input1 => "INPUT 1",
             Self::Input2 => "INPUT 2",
+            Self::Wbnd => "WBND (Opt 03)",
         }
     }
 }
@@ -429,6 +432,36 @@ pub struct EditableTestPoint {
     /// Optional list of device identifiers to trigger in parallel during this step (e.g. `["3458A", "5790A"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parallel_triggers: Vec<String>,
+}
+
+impl EditableTestPoint {
+    /// Returns `true` when this protocol row is an explicit standalone operator `GATE` row.
+    pub fn is_gate_row(&self) -> bool {
+        self.function.trim().eq_ignore_ascii_case("GATE")
+    }
+
+    /// Creates a standalone explicit operator `GATE` row for `3. Test Point Protocol`.
+    pub fn new_gate(prompt: impl Into<String>) -> Self {
+        Self {
+            enabled: true,
+            function: "GATE".to_string(),
+            range_token: "GATE".to_string(),
+            value: 0.0,
+            unit: String::new(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: 0,
+            gate_before: Some(prompt.into()),
+            parallel_triggers: Vec::new(),
+        }
+    }
 }
 
 /// Default thermal/relay/dielectric soak time (seconds) for a test point before sampling begins.
@@ -1061,6 +1094,9 @@ pub struct RunConfiguration {
     /// Active verification data-capture stage (`As-Found` vs `As-Returned` post-adjustment merge).
     #[serde(default)]
     pub capture_stage: CaptureStageMode,
+    /// Selected Fluke 5790 AC Measurement Standard model (`5790A` or `5790B`).
+    #[serde(default)]
+    pub fluke_5790_model: cal5700_instruments::Fluke5790Model,
     /// Optional global soak delay override (seconds) applied before sampling each test point unless overridden per-row.
     #[serde(default)]
     pub global_soak_delay_secs: Option<f64>,
@@ -1132,6 +1168,7 @@ impl Default for RunConfiguration {
             datron_opt_60_current_10a: false,
             datron_opt_70_wideband: false,
             capture_stage: CaptureStageMode::AsFound,
+            fluke_5790_model: cal5700_instruments::Fluke5790Model::Fluke5790A,
             global_soak_delay_secs: None,
         }
     }
@@ -2549,17 +2586,61 @@ pub(crate) fn generate_logarithmic_axis(start: f64, stop: f64, points: usize) ->
     }
     let l0 = f0.log10();
     let l1 = f1.log10();
-    (0..n)
-        .map(|i| {
-            let t = (i as f64) / ((n - 1) as f64);
-            let raw = 10f64.powf(l0 + t * (l1 - l0));
-            // Round neatly to 0.1 Hz resolution so instrument frequency commands stay crisp
-            (raw * 10.0).round() / 10.0
-        })
-        .collect()
+    let mut out: Vec<f64> = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = (i as f64) / ((n - 1) as f64);
+        let raw = 10f64.powf(l0 + t * (l1 - l0));
+        // Round to integer Hz so calibrator frequency commands never emit fractional Hz
+        // (Fluke 57xx / Datron hardware quantizes programmed frequency to integer Hz).
+        let rounded = raw.round().max(1.0);
+        if out
+            .last()
+            .map_or(true, |&prev| (prev - rounded).abs() >= 0.5)
+        {
+            out.push(rounded);
+        }
+    }
+    out
 }
 
 impl AcFlatnessSweepConfig {
+    /// Default Option 03 Wideband ACV (`WBV`) flatness sweep (`10 Hz .. 30 MHz`, `<= 3 V RMS`,
+    /// `50 kHz` reference) using Fluke 5790A/5790B `WBND` input.
+    pub fn default_wbv() -> Self {
+        Self {
+            function: "WBV".to_string(),
+            range_token: "AUTO".to_string(),
+            unit: "V".to_string(),
+            amp_start: 0.1,
+            amp_stop: 3.0,
+            amp_step: 0.9,
+            freq_start_hz: 10.0,
+            freq_stop_hz: 30_000_000.0,
+            freq_step_hz: 1_000_000.0,
+            freq_scale: AcFlatnessFreqScale::Logarithmic,
+            freq_log_points: 20,
+            ref_freq_hz: 50_000.0,
+            ref_meter: LinearityRefMeter::Fluke5790A,
+            range_lock: false,
+            soak_secs: 4.0,
+            samples_per_step: 8,
+            reject_first_samples: 2,
+            nplc: 10.0,
+            pre_acal: LinearityPreAcal::Off,
+            dmm_range_override: None,
+            meter_5790a_input: Meter5790AInputChoice::Wbnd,
+            meter_5790a_ext_guard: false,
+            meter_5790a_hires: true,
+            meter_5790a_dfilt_mode: Meter5790ADfiltMode::Auto,
+            meter_5790a_dfilt_restart: Meter5790ADfiltRestart::Auto,
+            pre_run_5790a_cmds: String::new(),
+        }
+    }
+
+    pub fn is_wideband(&self) -> bool {
+        let up = self.function.trim().to_ascii_uppercase();
+        up == "WBV" || up == "WB" || up == "WIDEBAND"
+    }
     pub fn generate_amplitudes(&self) -> Vec<f64> {
         generate_linear_axis(
             self.amp_start.abs().max(1e-6),
@@ -3002,10 +3083,23 @@ pub enum EngineCommand {
         config: RunConfiguration,
         sweep: LinearitySweepConfig,
     },
-    /// Execute a 2D `(Amplitude × Frequency)` AC Flatness sweep.
+    /// Execute a 2D `(Amplitude × Frequency)` AC Flatness or Option 03 Wideband (`WBV`) sweep.
     StartAcFlatnessSweep {
         config: RunConfiguration,
         sweep: AcFlatnessSweepConfig,
+    },
+    /// Execute Fluke 5790A / 5790B internal self-test (`*TST?` + optional `DIAG ALL`).
+    Run5790ASelfTest {
+        config: RunConfiguration,
+        include_full_diag: bool,
+    },
+    /// Read stored calibration report (`CAL_DATE?` + `CAL_RPT?`) from Fluke 5790A / 5790B (extended timeout).
+    Read5790ACalReport {
+        config: RunConfiguration,
+    },
+    /// Execute Fluke 5790A / 5790B internal DC Zero routine (`CAL_ZERO`).
+    Run5790ADcZero {
+        config: RunConfiguration,
     },
     /// Shut down the worker thread cleanly.
     Shutdown,
@@ -3178,6 +3272,9 @@ pub enum EngineEvent {
     Detector5790AFault {
         message: String,
     },
+    Fluke5790ASelfTestDone(Result<cal5700_instruments::Fluke5790ASelfTestResult, String>),
+    Fluke5790ACalReportDone(Result<cal5700_instruments::Fluke5790ACalReport, String>),
+    Fluke5790ADcZeroDone(Result<cal5700_instruments::Fluke5790ADcZeroResult, String>),
 }
 
 /// Asynchronous handle linking `cal5700-gui` (or headless test harnesses) to the background engine thread.

@@ -17,6 +17,7 @@ use crate::{HardwareStateCertainty, TransportError};
 use cal5700_transport::GpibSession;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -77,6 +78,76 @@ impl Fluke5790ALiveState {
             format!("{m}+{i}")
         }
     }
+}
+
+/// Supported Fluke 5790 AC Measurement Standard hardware models.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fluke5790Model {
+    #[default]
+    Fluke5790A,
+    Fluke5790B,
+}
+
+impl Fluke5790Model {
+    pub const ALL: [Self; 2] = [Self::Fluke5790A, Self::Fluke5790B];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fluke5790A => "5790A",
+            Self::Fluke5790B => "5790B",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Fluke5790A => "Fluke 5790A",
+            Self::Fluke5790B => "Fluke 5790B",
+        }
+    }
+
+    pub fn from_idn_model(model: &str) -> Self {
+        if model.to_ascii_uppercase().contains("5790B") {
+            Self::Fluke5790B
+        } else {
+            Self::Fluke5790A
+        }
+    }
+}
+
+impl std::fmt::Display for Fluke5790Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fluke5790ASelfTestResult {
+    pub model: String,
+    pub serial: String,
+    pub tst_code: i32,
+    pub diag_ran: bool,
+    pub elapsed_secs: f64,
+    pub faults: Vec<(u16, String)>,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fluke5790ACalReport {
+    pub model: String,
+    pub serial: String,
+    pub cal_date: String,
+    pub report_text: String,
+    pub elapsed_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fluke5790ADcZeroResult {
+    pub model: String,
+    pub serial: String,
+    pub elapsed_secs: f64,
+    pub faults: Vec<(u16, String)>,
+    pub passed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,7 +546,7 @@ impl Fluke5790ADriver {
         let (max_allowed, max_input_ceiling) = match input {
             Fluke5790AInput::Shunt => (0.70, 0.70 * (1.0 + 1e-9)),
             Fluke5790AInput::Wbnd => (7.0, 7.0 * (1.0 + 1e-9)),
-            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (1000.0, 1050.0),
+            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (1200.0, 1200.0 * (1.0 + 1e-9)),
         };
         if nominal_volts.abs() > max_input_ceiling {
             return Err(Fluke5790AError::Parse(format!(
@@ -841,6 +912,200 @@ impl Fluke5790ADriver {
             .map(|_| ())
     }
 
+    /// Runs the Fluke 5790A / 5790B internal self-test (`*TST?`) and optional analog/digital
+    /// self-diagnostics (`DIAG ALL` with `DIAGFLT CONT` polling `*OPC?` / `ERR?`).
+    pub fn run_self_test(
+        &mut self,
+        include_full_diag: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Fluke5790ASelfTestResult, Fluke5790AError> {
+        let start = Instant::now();
+        let is_sim = self.is_simulated_endpoint();
+        let (model, serial) = self
+            .live_state
+            .as_ref()
+            .map(|s| (s.model.clone(), s.serial.clone()))
+            .unwrap_or_else(|| ("5790A".to_string(), String::new()));
+
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.link.write("*CLS", t)?;
+        let _ = self.drain_errors();
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fluke5790AError::Cancelled);
+        }
+
+        // 1. IEEE-488.2 non-volatile memory / checksum self-test (`*TST?`).
+        let tst_timeout = if is_sim {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(60)
+        };
+        let tst_reply = self.link.query("*TST?", tst_timeout)?;
+        let tst_code = tst_reply.trim().parse::<i32>().unwrap_or(-1);
+
+        let mut diag_ran = false;
+        if include_full_diag {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Fluke5790AError::Cancelled);
+            }
+            // Best-effort `DIAGFLT CONT` so all diagnostic faults are captured.
+            let _ = self.link.write("DIAGFLT CONT", t);
+            let _ = self.link.write("*CLS; *ESE 1", t);
+            self.link.write("DIAG ALL; *OPC", t)?;
+            diag_ran = true;
+
+            // Poll STB / *OPC? up to 180 s (or immediately in simulation).
+            let max_wait = if is_sim {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(180)
+            };
+            let poll_start = Instant::now();
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = self.link.write("DIAG ABORT", Duration::from_secs(3));
+                    let _ = self.link.clear();
+                    return Err(Fluke5790AError::Cancelled);
+                }
+                if is_sim {
+                    let _ = self.link.query("*OPC?", Duration::from_secs(3));
+                    break;
+                }
+                if let Ok(stb) = self.link.read_stb() {
+                    if (stb & 0x20) != 0 || (stb & 0x10) != 0 {
+                        let _ = self.link.query("*ESR?", Duration::from_secs(5));
+                        break;
+                    }
+                }
+                if poll_start.elapsed() >= max_wait {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+
+        let faults = self.drain_errors()?;
+        let passed = tst_code == 0 && faults.is_empty();
+        Ok(Fluke5790ASelfTestResult {
+            model,
+            serial,
+            tst_code,
+            diag_ran,
+            elapsed_secs: start.elapsed().as_secs_f64(),
+            faults,
+            passed,
+        })
+    }
+
+    /// Reads the stored calibration report (`CAL_DATE?` and `CAL_RPT?`) from the Fluke 5790A/5790B.
+    /// Uses an extended I/O timeout (120 s on real hardware) because formatting and streaming
+    /// the full calibration report takes extra time.
+    pub fn read_calibration_report(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> Result<Fluke5790ACalReport, Fluke5790AError> {
+        let start = Instant::now();
+        let is_sim = self.is_simulated_endpoint();
+        let (model, serial) = self
+            .live_state
+            .as_ref()
+            .map(|s| (s.model.clone(), s.serial.clone()))
+            .unwrap_or_else(|| ("5790A".to_string(), String::new()));
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fluke5790AError::Cancelled);
+        }
+
+        let t_short = self.io_timeout.max(Duration::from_secs(10));
+        let cal_date = self
+            .link
+            .query("CAL_DATE?", t_short)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "N/A".to_string());
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fluke5790AError::Cancelled);
+        }
+
+        let rpt_timeout = if is_sim {
+            Duration::from_secs(10)
+        } else {
+            self.io_timeout.max(Duration::from_secs(120))
+        };
+        let report_text = self.link.query("CAL_RPT?", rpt_timeout)?;
+
+        Ok(Fluke5790ACalReport {
+            model,
+            serial,
+            cal_date,
+            report_text: report_text.trim().to_string(),
+            elapsed_secs: start.elapsed().as_secs_f64(),
+        })
+    }
+
+    /// Executes the Fluke 5790A / 5790B internal DC Zero routine (`CAL_ZERO`).
+    /// Polls for completion with an extended timeout (up to 180 s on real hardware) and drains `ERR?`.
+    pub fn run_dc_zero(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> Result<Fluke5790ADcZeroResult, Fluke5790AError> {
+        let start = Instant::now();
+        let is_sim = self.is_simulated_endpoint();
+        let (model, serial) = self
+            .live_state
+            .as_ref()
+            .map(|s| (s.model.clone(), s.serial.clone()))
+            .unwrap_or_else(|| ("5790A".to_string(), String::new()));
+
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.link.write("*CLS; *ESE 1", t)?;
+        let _ = self.drain_errors();
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fluke5790AError::Cancelled);
+        }
+
+        self.link.write("CAL_ZERO; *OPC", t)?;
+
+        let max_wait = if is_sim {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(180)
+        };
+        let poll_start = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = self.link.clear();
+                return Err(Fluke5790AError::Cancelled);
+            }
+            if is_sim {
+                let _ = self.link.query("*OPC?", Duration::from_secs(3));
+                break;
+            }
+            if let Ok(stb) = self.link.read_stb() {
+                if (stb & 0x20) != 0 || (stb & 0x10) != 0 {
+                    let _ = self.link.query("*ESR?", Duration::from_secs(5));
+                    break;
+                }
+            }
+            if poll_start.elapsed() >= max_wait {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        let faults = self.drain_errors()?;
+        let passed = faults.is_empty();
+        Ok(Fluke5790ADcZeroResult {
+            model,
+            serial,
+            elapsed_secs: start.elapsed().as_secs_f64(),
+            faults,
+            passed,
+        })
+    }
+
     pub fn disconnect_local(&mut self) -> Result<(), Fluke5790AError> {
         let _ = self.park_safe_1000v(Fluke5790AInput::Input2);
         let _ = self.link.go_local();
@@ -997,9 +1262,12 @@ mod tests {
         let mut drv = Fluke5790ADriver::new(Box::new(sess_5790));
         let _ = drv.identify().unwrap();
 
-        // 1. Input ceiling rejection: > 1050 V on INPUT1/2, > 7.0 V on WBND, > 0.70 V on SHUNT
+        // 1. Input ceiling rejection: > 1200 V on INPUT1/2 (1200 V RMS allowed), > 7.0 V on WBND, > 0.70 V on SHUNT
         assert!(drv
-            .configure_ac_measurement(Fluke5790AInput::Input2, 1051.0, 1000.0, false, false)
+            .configure_ac_measurement(Fluke5790AInput::Input2, 1200.0, 1000.0, false, false)
+            .is_ok());
+        assert!(drv
+            .configure_ac_measurement(Fluke5790AInput::Input2, 1201.0, 1000.0, false, false)
             .is_err());
         assert!(drv
             .configure_ac_measurement(Fluke5790AInput::Wbnd, 7.01, 1000.0, false, false)

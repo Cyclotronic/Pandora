@@ -1613,27 +1613,42 @@ impl SequencerPanel {
                             .num_columns(2)
                             .spacing([14.0, 9.0])
                             .show(ui, |ui| {
-                                ui.label("Integration Time:");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.nplc)
-                                            .speed(0.5)
-                                            .range(0.001..=1000.0)
-                                            .fixed_decimals(3)
-                                            .suffix(" NPLC"),
-                                    );
-                                    for &(preset, lbl) in &[
-                                        (0.1_f64, "0.1"),
-                                        (1.0, "1"),
-                                        (10.0, "10"),
-                                        (100.0, "100"),
-                                    ] {
-                                        let active = (app.config.nplc - preset).abs() < 1e-4;
-                                        if ui.selectable_label(active, lbl).clicked() {
-                                            app.config.nplc = preset;
+                                let nplc_applicable = app.config.meter_3458a_enabled
+                                    && app.config.point_profile
+                                        != VerificationPointProfile::Fluke5790AAcv;
+                                ui.label(
+                                    RichText::new("Integration Time:").color(if nplc_applicable {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_muted
+                                    }),
+                                );
+                                ui.add_enabled_ui(nplc_applicable, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut app.config.nplc)
+                                                .speed(0.5)
+                                                .range(0.001..=1000.0)
+                                                .fixed_decimals(3)
+                                                .suffix(" NPLC"),
+                                        );
+                                        for &(preset, lbl) in &[
+                                            (0.1_f64, "0.1"),
+                                            (1.0, "1"),
+                                            (10.0, "10"),
+                                            (100.0, "100"),
+                                        ] {
+                                            let active = (app.config.nplc - preset).abs() < 1e-4;
+                                            if ui.selectable_label(active, lbl).clicked() {
+                                                app.config.nplc = preset;
+                                            }
                                         }
-                                    }
-                                });
+                                    });
+                                })
+                                .response
+                                .on_disabled_hover_text(
+                                    "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
+                                );
                                 ui.end_row();
 
                                 ui.label("Samples per Point:");
@@ -2330,6 +2345,29 @@ impl SequencerPanel {
                                     app.config.custom_points.push(new_pt);
                                 }
                             }
+                            if ui
+                                .button(RichText::new("+ Add Gate").color(pal.weak))
+                                .on_hover_text(
+                                    "Insert an explicit operator confirmation GATE row below the selected row (pauses calibrator in STBY with your prompt)",
+                                )
+                                .clicked()
+                            {
+                                let new_gate = EditableTestPoint::new_gate(
+                                    "Verify wiring / safety connections before continuing",
+                                );
+                                let sel_id = egui::Id::new("proto_custom_last_selected_row");
+                                let sel_row: Option<usize> =
+                                    ui.ctx().data(|d| d.get_temp(sel_id));
+                                if let Some(idx) =
+                                    sel_row.filter(|&i| i < app.config.custom_points.len())
+                                {
+                                    let insert_at = idx + 1;
+                                    app.config.custom_points.insert(insert_at, new_gate);
+                                    ui.ctx().data_mut(|d| d.insert_temp(sel_id, insert_at));
+                                } else {
+                                    app.config.custom_points.push(new_gate);
+                                }
+                            }
                             if ui.button("Enable All").clicked() {
                                 for p in &mut app.config.custom_points {
                                     p.enabled = true;
@@ -2760,7 +2798,7 @@ impl SequencerPanel {
                         }
 
                         let out = builder
-                            .header(22.0, |mut h| {
+                            .header(24.0, |mut h| {
                                 for (c, col_lbl) in CUSTOM_HEADERS.iter().enumerate() {
                                     let resp = grid.column(&mut h, true, |ui| {
                                         ui.label(RichText::new(*col_lbl).strong());
@@ -2769,7 +2807,7 @@ impl SequencerPanel {
                                 }
                             })
                             .body(|body| {
-                                body.rows(24.0, n_rows, |mut row| {
+                                body.rows(26.0, n_rows, |mut row| {
                                     let i = row.index();
                                     let is_sel = grid.selected_row(i);
                                     if is_sel {
@@ -2787,25 +2825,39 @@ impl SequencerPanel {
                                             .selected_text(&pt.function)
                                             .width(66.0)
                                             .show_ui(ui, |ui| {
-                                                for f in
-                                                    ["DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI"]
-                                                {
+                                                for f in [
+                                                    "DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI",
+                                                    "GATE",
+                                                ] {
                                                     if ui
                                                         .selectable_label(pt.function == f, f)
                                                         .clicked()
                                                     {
                                                         pt.function = f.to_string();
-                                                        pt.unit = match f {
-                                                            "OHM" | "OHM2W" => "OHM",
-                                                            "DCI" | "ACI" => "A",
-                                                            _ => "V",
-                                                        }
-                                                        .to_string();
-                                                        if let Some(&(def_tok, _)) =
-                                                            custom_range_choices_for(f, is_datron)
+                                                        if f == "GATE" {
+                                                            pt.range_token = "GATE".to_string();
+                                                            pt.unit.clear();
+                                                            if pt.gate_before.is_none() {
+                                                                pt.gate_before = Some(
+                                                                    "Verify wiring / safety connections before continuing".to_string(),
+                                                                );
+                                                            }
+                                                        } else {
+                                                            pt.unit = match f {
+                                                                "OHM" | "OHM2W" => "OHM",
+                                                                "DCI" | "ACI" => "A",
+                                                                _ => "V",
+                                                            }
+                                                            .to_string();
+                                                            if let Some(&(def_tok, _)) =
+                                                                custom_range_choices_for(
+                                                                    f, is_datron,
+                                                                )
                                                                 .first()
-                                                        {
-                                                            pt.range_token = def_tok.to_string();
+                                                            {
+                                                                pt.range_token =
+                                                                    def_tok.to_string();
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2912,30 +2964,48 @@ impl SequencerPanel {
                                     grid.cell(&resp, i, 6);
 
                                     let resp = grid.column(&mut row, false, |ui| {
+                                        let pt_nplc_applicable = !pt.is_gate_row()
+                                            && app.config.meter_3458a_enabled
+                                            && !matches!(
+                                                pt.detector_override,
+                                                PointDetectorChoice::Fluke5790A
+                                            )
+                                            && !(pt.detector_override == PointDetectorChoice::Auto
+                                                && app.config.use_5790a_for_acv
+                                                && matches!(
+                                                    pt.function.as_str(),
+                                                    "ACV" | "ACI"
+                                                ));
                                         let mut has_nplc = pt.nplc_override.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut has_nplc, "").changed() {
-                                                pt.nplc_override = if has_nplc {
-                                                    Some(global_nplc)
+                                        ui.add_enabled_ui(pt_nplc_applicable, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut has_nplc, "").changed() {
+                                                    pt.nplc_override = if has_nplc {
+                                                        Some(global_nplc)
+                                                    } else {
+                                                        None
+                                                    };
+                                                }
+                                                if let Some(ref mut nplc_v) = pt.nplc_override {
+                                                    ui.add(
+                                                        egui::DragValue::new(nplc_v)
+                                                            .speed(0.5)
+                                                            .range(0.001..=1000.0)
+                                                            .max_decimals(3),
+                                                    );
                                                 } else {
-                                                    None
-                                                };
-                                            }
-                                            if let Some(ref mut nplc_v) = pt.nplc_override {
-                                                ui.add(
-                                                    egui::DragValue::new(nplc_v)
-                                                        .speed(0.5)
-                                                        .range(0.001..=1000.0)
-                                                        .max_decimals(3),
-                                                );
-                                            } else {
-                                                ui.weak(
-                                                    cal5700_instruments::units::format_trimmed_value(
-                                                        global_nplc, 3,
-                                                    ),
-                                                );
-                                            }
-                                        });
+                                                    ui.weak(
+                                                        cal5700_instruments::units::format_trimmed_value(
+                                                            global_nplc, 3,
+                                                        ),
+                                                    );
+                                                }
+                                            });
+                                        })
+                                        .response
+                                        .on_disabled_hover_text(
+                                            "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
+                                        );
                                     });
                                     grid.cell(&resp, i, 7);
 

@@ -18,8 +18,9 @@ pub use datron4708::{format_datron_m_for_range, DatronModel};
 pub use fluke5700::{parse_state_reply, FlukeDiagScope};
 pub use fluke5790a::{
     covering_5790a_range, covering_5790a_range_v, default_a40b_shunt_ohms_for_current,
-    format_5790a_range_label, Fluke5790ADriver, Fluke5790AError, Fluke5790AInput,
-    Fluke5790ALiveState, Fluke5790AReading, FLUKE_5790A_MIN_MEASURABLE_V, FLUKE_5790A_RANGES_V,
+    format_5790a_range_label, Fluke5790ACalReport, Fluke5790ADcZeroResult, Fluke5790ADriver,
+    Fluke5790AError, Fluke5790AInput, Fluke5790ALiveState, Fluke5790AReading,
+    Fluke5790ASelfTestResult, Fluke5790Model, FLUKE_5790A_MIN_MEASURABLE_V, FLUKE_5790A_RANGES_V,
     FLUKE_5790A_RANGE_LABELS, FLUKE_5790A_VOLTAGE_RANGES_V,
 };
 pub use hp3458a::{

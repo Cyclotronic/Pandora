@@ -108,6 +108,7 @@ fn check_single_subcommand(
                 "RANGE?",
                 "STATE?",
                 "DIAGFLT?",
+                "WIDEBAND?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -193,13 +194,13 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "RCOMP", "CUR_POST", "RANGELCK",
-                "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS",
-                "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO",
-                "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE",
-                "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF",
-                "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT",
-                "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE",
-                "*OPC",
+                "WIDEBAND", "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI",
+                "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS",
+                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
+                "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
+                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
+                "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT",
+                "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -218,6 +219,7 @@ fn check_single_subcommand(
                 "RANGE?",
                 "STATE?",
                 "DIAGFLT?",
+                "WIDEBAND?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -311,13 +313,13 @@ fn check_single_subcommand(
         } => {
             let allowed_verbs = [
                 "STBY", "OPER", "OUT", "EXTSENSE", "EXTGUARD", "RCOMP", "CUR_POST", "RANGELCK",
-                "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI", "*CLS",
-                "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS", "AZERO",
-                "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "FSOURCE",
-                "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV", "OHM", "OHMF",
-                "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH", "CSB", "INPUT",
-                "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT", "*RST", "*ESE",
-                "*OPC",
+                "WIDEBAND", "LIMIT", "CAL_CHK", "CAL_ZERO", "CAL_TEMP", "DIAG", "DIAGFLT", "*WAI",
+                "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS",
+                "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER",
+                "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
+                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
+                "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT",
+                "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -336,6 +338,7 @@ fn check_single_subcommand(
                 "RANGE?",
                 "STATE?",
                 "DIAGFLT?",
+                "WIDEBAND?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -555,6 +558,7 @@ fn check_single_subcommand(
                 "*TST",
                 "DIAG",
                 "DIAGFLT",
+                "WIDEBAND",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -573,6 +577,7 @@ fn check_single_subcommand(
                 "RANGE?",
                 "STATE?",
                 "DIAGFLT?",
+                "WIDEBAND?",
                 "UNCERT?",
                 "FAULT?",
                 "CAL_INTV?",
@@ -1147,8 +1152,10 @@ fn check_3458a_input_envelope(
                 let v_abs = volts.abs();
                 let f_hz_val = freq_opt.unwrap_or(-1.0); // -1.0 means unspecified
 
-                let (active_max_dcv, active_max_acv_rms, active_max_acv_pk) =
-                    if is_ext_std && f_hz_val == 0.0 {
+                let (active_max_dcv, active_max_acv_rms, active_max_acv_pk) = if is_ext_std {
+                    if f_hz_val > 0.0 {
+                        (1200.0, 1200.0, 1200.0 * std::f64::consts::SQRT_2 + 1.0)
+                    } else if f_hz_val == 0.0 {
                         (1100.0, HP3458A_MAX_ACV_RMS_VOLTS, HP3458A_MAX_PEAK_VOLTS)
                     } else {
                         (
@@ -1156,7 +1163,14 @@ fn check_3458a_input_envelope(
                             HP3458A_MAX_ACV_RMS_VOLTS,
                             HP3458A_MAX_PEAK_VOLTS,
                         )
-                    };
+                    }
+                } else {
+                    (
+                        HP3458A_MAX_DCV_VOLTS,
+                        HP3458A_MAX_ACV_RMS_VOLTS,
+                        HP3458A_MAX_PEAK_VOLTS,
+                    )
+                };
 
                 if v_abs > active_max_dcv {
                     return refuse(format!(
@@ -1575,7 +1589,7 @@ where
                     }
                 }
                 if has_f1 {
-                    let max_acv = if is_verification_3458a { 750.0 } else { 1100.0 };
+                    let max_acv = if is_verification_3458a { 750.0 } else { 1200.0 };
                     if v_abs > max_acv {
                         return refuse(format!(
                             "Datron ACV `{v} V` exceeds {max_acv} V RMS safety ceiling"
@@ -1712,7 +1726,9 @@ mod tests {
             allow_wizard_cco: false,
         };
         assert!(check_gate("OUT 1100 V, 0 HZ", ext).is_ok());
-        assert!(check_gate("OUT 1005 V, 10 HZ", ext).is_err()); // AC not allowed above 1000V
+        assert!(check_gate("OUT 1000 V, 1000 HZ", ext).is_ok());
+        assert!(check_gate("OUT 1200 V, 1000 HZ", ext).is_ok());
+        assert!(check_gate("OUT 1201 V, 10 HZ", ext).is_err()); // AC not allowed above 1200 V RMS
                                                                 // ExtendedStandardOutput is verification-only and must refuse EEPROM/trim mutations
         assert!(check_gate("CAL_RNG DC1100V, 1000V", ext).is_err());
         // CalibrationUnlocked enforces the 1000 V 3458A DCV ceiling and 700 V RMS ACV ceiling

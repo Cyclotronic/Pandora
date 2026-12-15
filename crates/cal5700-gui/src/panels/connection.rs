@@ -770,22 +770,45 @@ impl ConnectionPanel {
                         if !is_datron {
                             card_frame(pal).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                if ui
-                                    .checkbox(
-                                        &mut app.meter_5790a_enabled,
-                                        RichText::new(
-                                            "Fluke 5790A AC Measurement Standard (Optional / Standalone AC-DC Transfer)",
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .checkbox(
+                                            &mut app.meter_5790a_enabled,
+                                            RichText::new(
+                                                "Fluke 5790A / 5790B AC Measurement Standard (Optional / Standalone AC-DC Transfer)",
+                                            )
+                                            .size(15.0)
+                                            .strong(),
                                         )
-                                        .size(15.0)
-                                        .strong(),
-                                    )
-                                    .changed()
-                                {
-                                    meta_changed = true;
-                                }
+                                        .changed()
+                                    {
+                                        meta_changed = true;
+                                    }
+                                    if app.meter_5790a_enabled {
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new("Model:").strong());
+                                        egui::ComboBox::from_id_salt("conn_5790_model_sel")
+                                            .selected_text(app.config.fluke_5790_model.display_name())
+                                            .width(120.0)
+                                            .show_ui(ui, |ui| {
+                                                for m in cal5700_instruments::Fluke5790Model::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.fluke_5790_model,
+                                                            m,
+                                                            m.display_name(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    }
+                                });
                                 ui.label(
                                     RichText::new(
-                                        "Enable only when a physical or simulated Fluke 5790A is attached on the bus.",
+                                        "Enable when a physical or simulated Fluke 5790A or 5790B is attached on the bus (auto-detected from *IDN? on connect).",
                                     )
                                     .size(12.2)
                                     .color(pal.text_muted),

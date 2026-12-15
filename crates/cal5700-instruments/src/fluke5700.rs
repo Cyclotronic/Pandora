@@ -1209,6 +1209,9 @@ impl Fluke5700Driver {
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let out_cmd = format_out(value, unit, freq_hz);
+        if matches!(func, CalFunction::WidebandAc) {
+            self.sess_mut()?.write("WIDEBAND ON; *WAI", t_sw)?;
+        }
         self.sess_mut()?.write(&format!("{out_cmd}; *WAI"), t_sw)?;
 
         let read_range = self.sess_mut()?.query("RANGE?", t_sw)?.trim().to_string();
@@ -1291,7 +1294,18 @@ impl Fluke5700Driver {
                 actual: format!("{rb_val} {rb_unit}"),
             });
         }
-        if (rb_freq - freq_hz).abs() > 0.05 {
+        // Fluke 57xx quantizes programmed AC frequency to 4 significant digits
+        // (1 Hz in 1..10 kHz, 10 Hz in 10..100 kHz, 100 Hz in 100 kHz..1.2 MHz,
+        // 1 kHz in 1..10 MHz, 10 kHz in 10..30 MHz). Match hardware quantization
+        // so valid rounded readbacks (e.g. 615848 Hz -> 615800 Hz) succeed while
+        // genuinely wrong frequencies still fail verification.
+        let freq_tol = if freq_hz.abs() > 0.0 {
+            let dec = 10f64.powf(freq_hz.abs().log10().floor() - 3.0);
+            (dec * 1.05).max(0.5)
+        } else {
+            0.05
+        };
+        if (rb_freq - freq_hz).abs() > freq_tol {
             return Err(FlukeError::Verification {
                 expected: format!("{freq_hz} HZ"),
                 actual: format!("{rb_freq} HZ"),

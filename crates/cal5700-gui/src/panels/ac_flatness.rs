@@ -20,7 +20,9 @@ use cal5700_instruments::{
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{GridInput, GridMark, HLine, Legend, Line, LineStyle, MarkerShape, Points};
+use egui_plot::{
+    GridInput, GridMark, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon,
+};
 
 fn format_freq_axis_hz(f_hz: f64) -> String {
     if f_hz >= 1.0e6 {
@@ -42,6 +44,45 @@ fn format_freq_axis_hz(f_hz: f64) -> String {
     } else {
         format!("{f_hz:.1} Hz")
     }
+}
+
+fn linear_freq_grid_spacer(input: GridInput) -> Vec<GridMark> {
+    let (lo, hi) = input.bounds;
+    let span = (hi - lo).abs();
+    if !span.is_finite() || span <= 1e-9 {
+        return Vec::new();
+    }
+    let raw_major = span / 6.0;
+    let mag = 10.0_f64.powf(raw_major.log10().floor());
+    let norm = raw_major / mag;
+    let major = if norm <= 1.5 {
+        mag
+    } else if norm <= 3.5 {
+        2.0 * mag
+    } else if norm <= 7.5 {
+        5.0 * mag
+    } else {
+        10.0 * mag
+    };
+    let minor = major / 5.0;
+    let mut marks = Vec::new();
+    let k_start = (lo / minor).floor() as i64 - 1;
+    let k_end = (hi / minor).ceil() as i64 + 1;
+    if (k_end - k_start) > 200 {
+        return marks;
+    }
+    for k in k_start..=k_end {
+        let v = (k as f64) * minor;
+        if v < lo - minor * 0.1 || v > hi + minor * 0.1 || v < 0.0 {
+            continue;
+        }
+        let is_major = k.rem_euclid(5) == 0;
+        marks.push(GridMark {
+            value: v,
+            step_size: if is_major { major } else { minor },
+        });
+    }
+    marks
 }
 
 fn log10_freq_grid_spacer(input: GridInput) -> Vec<GridMark> {
@@ -184,6 +225,15 @@ impl Default for AcFlatnessPanel {
 }
 
 impl AcFlatnessPanel {
+    /// Creates a preconfigured panel for the dedicated `DUT WBV Test` workspace
+    /// (Option 03 Wideband ACV Flatness, `10 Hz .. 30 MHz`, using 5790A/5790B `WBND` input).
+    pub fn new_wbv() -> Self {
+        Self {
+            sweep: AcFlatnessSweepConfig::default_wbv(),
+            ..Self::default()
+        }
+    }
+
     pub fn on_point_completed(&mut self, record: AcFlatnessPointRecord) {
         self.records.push(record);
         recompute_ac_flatness_relative_metrics(&mut self.records, self.sweep.ref_freq_hz);
@@ -253,12 +303,23 @@ impl AcFlatnessPanel {
         campaign_paused: bool,
     ) {
         let is_datron = config.calibrator_family.is_datron();
+        let is_wbv = self.sweep.is_wideband();
+        let id_pfx = if is_wbv { "wbv_flat" } else { "ac_flat" };
+        if is_wbv {
+            self.sweep.ref_meter = LinearityRefMeter::Fluke5790A;
+            self.sweep.meter_5790a_input = Meter5790AInputChoice::Wbnd;
+            self.sweep.unit = "V".to_string();
+        }
 
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new("DUT 2D AC Flatness Sweep (Amplitude × Frequency)")
-                    .size(21.0)
-                    .strong(),
+                RichText::new(if is_wbv {
+                    "DUT WBV Test — Option 03 Wideband ACV Flatness (10 Hz .. 30 MHz)"
+                } else {
+                    "DUT 2D AC Flatness Sweep (Amplitude × Frequency)"
+                })
+                .size(21.0)
+                .strong(),
             );
             let amps = self.sweep.generate_amplitudes();
             let freqs = self.sweep.planned_frequencies_hz();
@@ -273,6 +334,29 @@ impl AcFlatnessPanel {
                 Color32::WHITE,
                 pal.accent,
             );
+            if is_wbv {
+                let cal_opt_ok = if is_datron {
+                    config.datron_opt_70_wideband
+                } else {
+                    calibrator_state.is_some()
+                };
+                let meter_opt_ok = meter_5790a_state.map_or(true, |s| s.has_wbnd);
+                let opt_lbl = if is_datron {
+                    "Requires Datron Opt 70 + 5790A/B Opt 03 WBND (<= 7 V RMS)"
+                } else {
+                    "Requires 57xx Opt 03 Wideband + 5790A/B Opt 03 WBND (<= 7 V RMS)"
+                };
+                draw_pill(
+                    ui,
+                    opt_lbl,
+                    Color32::WHITE,
+                    if cal_opt_ok && meter_opt_ok {
+                        pal.good
+                    } else {
+                        pal.weak
+                    },
+                );
+            }
         });
         ui.add_space(4.0);
 
@@ -373,20 +457,33 @@ impl AcFlatnessPanel {
 
                 if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
                     ui.separator();
-                    egui::ComboBox::from_id_salt("ac_flat_5790a_in")
+                    egui::ComboBox::from_id_salt((id_pfx, "5790a_in"))
                         .selected_text(self.sweep.meter_5790a_input.label())
-                        .width(90.0)
+                        .width(112.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.sweep.meter_5790a_input,
-                                Meter5790AInputChoice::Input1,
-                                "INPUT 1",
-                            );
-                            ui.selectable_value(
-                                &mut self.sweep.meter_5790a_input,
-                                Meter5790AInputChoice::Input2,
-                                "INPUT 2",
-                            );
+                            if is_wbv {
+                                ui.selectable_value(
+                                    &mut self.sweep.meter_5790a_input,
+                                    Meter5790AInputChoice::Wbnd,
+                                    "WBND (Opt 03)",
+                                );
+                            } else {
+                                ui.selectable_value(
+                                    &mut self.sweep.meter_5790a_input,
+                                    Meter5790AInputChoice::Input1,
+                                    "INPUT 1",
+                                );
+                                ui.selectable_value(
+                                    &mut self.sweep.meter_5790a_input,
+                                    Meter5790AInputChoice::Input2,
+                                    "INPUT 2",
+                                );
+                                ui.selectable_value(
+                                    &mut self.sweep.meter_5790a_input,
+                                    Meter5790AInputChoice::Wbnd,
+                                    "WBND (Opt 03)",
+                                );
+                            }
                         });
                     ui.checkbox(&mut self.sweep.meter_5790a_ext_guard, "Guard");
                     ui.checkbox(&mut self.sweep.meter_5790a_hires, "HIRES");
@@ -549,20 +646,33 @@ impl AcFlatnessPanel {
                     max_rej > 0,
                     egui::DragValue::new(&mut self.sweep.reject_first_samples).range(0..=max_rej),
                 );
-                ui.label("NPLC:");
-                ui.add(
+                let flat_nplc_enabled = self.sweep.ref_meter == LinearityRefMeter::Hp3458A;
+                ui.label(RichText::new("NPLC:").color(if flat_nplc_enabled {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                }));
+                ui.add_enabled(
+                    flat_nplc_enabled,
                     egui::DragValue::new(&mut self.sweep.nplc)
                         .speed(0.5)
                         .range(0.01..=1000.0)
                         .fixed_decimals(2),
+                )
+                .on_disabled_hover_text(
+                    "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
                 );
 
                 ui.separator();
                 let start_btn = egui::Button::new(
-                    RichText::new("Start AC Flatness Sweep")
-                        .size(14.0)
-                        .strong()
-                        .color(Color32::WHITE),
+                    RichText::new(if is_wbv {
+                        "Start WBV Flatness Sweep"
+                    } else {
+                        "Start AC Flatness Sweep"
+                    })
+                    .size(14.0)
+                    .strong()
+                    .color(Color32::WHITE),
                 )
                 .fill(pal.good)
                 .min_size(egui::vec2(215.0, 40.0));
@@ -967,7 +1077,12 @@ impl AcFlatnessPanel {
                 } else {
                     "Programmed Frequency (Hz)"
                 };
-                let mut plot = crate::theme::interactive_plot("ac_flatness_xy_plot", nonce)
+                let plot_id = if self.sweep.is_wideband() {
+                    "wbv_flatness_xy_plot"
+                } else {
+                    "ac_flatness_xy_plot"
+                };
+                let mut plot = crate::theme::interactive_plot(plot_id, nonce)
                     .height(plot_h)
                     .grid_spacing(14.0..=30.0)
                     .y_grid_spacer(crate::panels::plots::spec_aware_y_grid_spacer(None))
@@ -986,9 +1101,15 @@ impl AcFlatnessPanel {
                             format_freq_axis_hz(f_hz)
                         });
                 } else {
-                    plot = plot.x_axis_formatter(|mark, _range| {
-                        format_freq_axis_hz(mark.value.max(0.0))
-                    });
+                    plot = plot
+                        .x_grid_spacer(linear_freq_grid_spacer)
+                        .x_axis_formatter(|mark, range| {
+                            let span = (range.end() - range.start()).abs().max(1.0);
+                            if mark.step_size < span / 15.0 {
+                                return String::new();
+                            }
+                            format_freq_axis_hz(mark.value.max(0.0))
+                        });
                 }
                 plot = plot.label_formatter(move |name, pt| {
                     let cursor_freq_hz = if is_log_x {
@@ -1102,19 +1223,95 @@ impl AcFlatnessPanel {
                     }
 
                     if self.plot_mode == 0 {
-                        for r in &self.records {
-                            let col =
-                                heat_color_for_error(r.error_ppm.abs(), r.uut_spec_ppm, pal);
-                            let rad = (5.0 + (r.error_ppm.abs().log10().max(0.0) as f32) * 1.4)
-                                .clamp(5.0, 9.5);
+                        // Interpolated 2D color surface over (Freq x Amp) with measured points overlaid
+                        if !self.records.is_empty() {
+                            let mut sx_min = f64::INFINITY;
+                            let mut sx_max = f64::NEG_INFINITY;
+                            let mut sy_min = f64::INFINITY;
+                            let mut sy_max = f64::NEG_INFINITY;
+                            let mut z_max = 10.0_f64;
+                            let mut spec_ref: Option<f64> = None;
+                            let pts: Vec<(f64, f64, f64)> = self
+                                .records
+                                .iter()
+                                .map(|r| {
+                                    let x = x_coord(r.programmed_freq_hz);
+                                    let y = r.programmed_amplitude;
+                                    sx_min = sx_min.min(x);
+                                    sx_max = sx_max.max(x);
+                                    sy_min = sy_min.min(y);
+                                    sy_max = sy_max.max(y);
+                                    z_max = z_max.max(r.error_ppm.abs());
+                                    if spec_ref.is_none() {
+                                        spec_ref = r.uut_spec_ppm;
+                                    }
+                                    (x, y, r.error_ppm.abs())
+                                })
+                                .collect();
+                            if (sx_max - sx_min).abs() < 1e-9 {
+                                sx_min -= 0.1;
+                                sx_max += 0.1;
+                            }
+                            if (sy_max - sy_min).abs() < 1e-9 {
+                                sy_min = (sy_min * 0.9).max(0.0);
+                                sy_max = sy_max * 1.1 + 1e-6;
+                            }
+                            let nx = 44usize;
+                            let ny = 22usize;
+                            let dx = (sx_max - sx_min) / (nx as f64);
+                            let dy = (sy_max - sy_min) / (ny as f64);
+                            let span_x = (sx_max - sx_min).max(1e-9);
+                            let span_y = (sy_max - sy_min).max(1e-9);
+                            for ix in 0..nx {
+                                let x0 = sx_min + (ix as f64) * dx;
+                                let x1 = x0 + dx;
+                                let xc = 0.5 * (x0 + x1);
+                                for iy in 0..ny {
+                                    let y0 = sy_min + (iy as f64) * dy;
+                                    let y1 = y0 + dy;
+                                    let yc = 0.5 * (y0 + y1);
+                                    let mut w_sum = 0.0_f64;
+                                    let mut v_sum = 0.0_f64;
+                                    for &(px, py, val) in &pts {
+                                        let ux = (xc - px) / span_x;
+                                        let uy = (yc - py) / span_y;
+                                        let w = 1.0 / (ux * ux + uy * uy + 2.0e-4);
+                                        w_sum += w;
+                                        v_sum += w * val;
+                                    }
+                                    let interp_err = if w_sum > 0.0 { v_sum / w_sum } else { 0.0 };
+                                    let base_col =
+                                        heat_color_for_error(interp_err, spec_ref, pal);
+                                    let fill = Color32::from_rgba_unmultiplied(
+                                        base_col.r(),
+                                        base_col.g(),
+                                        base_col.b(),
+                                        215,
+                                    );
+                                    plot_ui.polygon(
+                                        Polygon::new(PlotPoints::from(vec![
+                                            [x0, y0],
+                                            [x1, y0],
+                                            [x1, y1],
+                                            [x0, y1],
+                                        ]))
+                                        .fill_color(fill)
+                                        .stroke(Stroke::NONE),
+                                    );
+                                }
+                            }
+                            // Crisp markers for actual measured grid coordinates
+                            let meas_pts: Vec<[f64; 2]> =
+                                pts.iter().map(|&(x, y, _)| [x, y]).collect();
                             plot_ui.points(
-                                Points::new(vec![[
-                                    x_coord(r.programmed_freq_hz),
-                                    r.programmed_amplitude,
-                                ]])
-                                .color(col)
-                                .radius(rad)
-                                .shape(MarkerShape::Circle),
+                                Points::new(meas_pts)
+                                    .color(if pal.is_dark {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_rgb(20, 26, 36)
+                                    })
+                                    .radius(2.8_f32)
+                                    .shape(MarkerShape::Diamond),
                             );
                         }
                     } else {

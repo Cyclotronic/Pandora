@@ -453,7 +453,11 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         row.col(|ui| {
             ui.style_mut().interaction.selectable_labels = false;
             response = Some(ui.interact(ui.max_rect(), id, Grid::sense()));
-            contents(ui);
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(2))
+                .show(ui, |ui| {
+                    contents(ui);
+                });
         });
         response.expect("table column closure runs synchronously")
     }

@@ -9,7 +9,7 @@
 use crate::app::{Cal5700App, DriftLabSubView};
 use crate::formatting::{format_frequency, format_metrology_reading, format_setpoint};
 use crate::service_manager::OsServiceState;
-use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode, VfdPalette};
+use crate::theme::{draw_pill, Palette, VfdPalette};
 use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::AppFlavor;
 use crate::WorkspaceTab;
@@ -119,21 +119,21 @@ impl HeaderPanel {
                 // When left panel is hidden on Study3458a, display a quick view indicator & switcher right beside it!
                 if app.left_panel_collapsed && app.flavor == AppFlavor::Study3458a {
                     let cur_view_lbl = match app.drift_subview {
-                        DriftLabSubView::StackedMonitor => "View: 1. Stacked Monitor v".to_string(),
+                        DriftLabSubView::StackedMonitor => "View: 1. Stacked Monitor".to_string(),
                         DriftLabSubView::SetupAndSchedule => {
-                            "View: 2. Meters & Schedule v".to_string()
+                            "View: 2. Meters & Schedule".to_string()
                         }
                         DriftLabSubView::TempcoAndTables => {
-                            "View: 3. Tempco & CSV Logs v".to_string()
+                            "View: 3. Tempco & CSV Logs".to_string()
                         }
                         DriftLabSubView::GpibBusMonitor => {
-                            "View: 4. I/O Stream Log v".to_string()
+                            "View: 4. I/O Stream Log".to_string()
                         }
                         DriftLabSubView::WebAndService => {
-                            "View: 5. Web & OS Service v".to_string()
+                            "View: 5. Web & OS Service".to_string()
                         }
                         DriftLabSubView::SessionAndImport => {
-                            "View: 6. Session & Data Import v".to_string()
+                            "View: 6. Session & Data Import".to_string()
                         }
                         DriftLabSubView::UnitAnalyzer(idx) => {
                             let name = app
@@ -141,7 +141,7 @@ impl HeaderPanel {
                                 .get(idx)
                                 .map(|s| s.label.as_str())
                                 .unwrap_or("Unit");
-                            format!("View: {name} Analyzer v")
+                            format!("View: {name} Analyzer")
                         }
                     };
                     ui.menu_button(
@@ -266,7 +266,7 @@ impl HeaderPanel {
             // Session Menu (Calibrator suites only; Study3458a uses left-panel step 6 & Options)
             if app.flavor.is_calibrator_suite() {
                 ui.menu_button(
-                    RichText::new("Session v")
+                    RichText::new("Session")
                         .size(12.8)
                         .strong()
                         .color(top_fg),
@@ -300,45 +300,22 @@ impl HeaderPanel {
             // live cleanly inside the slide-out Global Options drawer!
             if app.flavor.is_calibrator_suite() {
                 ui.menu_button(
-                    RichText::new("Config v")
+                    RichText::new("Config")
                         .size(12.6)
                         .strong()
                         .color(top_fg),
                     |ui| {
                         *ui.style_mut() = base_style.clone();
-                        ui.set_min_width(275.0);
+                        ui.set_min_width(260.0);
                         if ui
-                            .button(RichText::new("Global Options Slide-Out Panel...").strong())
+                            .button(RichText::new("Save Configuration Now").strong())
                             .clicked()
                         {
-                            app.options_drawer_open = true;
-                            ui.close_menu();
-                        }
-                        if ui
-                            .button("Web, PIN & OS Service Tab...")
-                            .clicked()
-                        {
-                            app.open_web_and_service_tab();
-                            ui.close_menu();
-                        }
-                        if ui
-                            .button("System & Display Settings...")
-                            .clicked()
-                        {
-                            app.config_modal_open = true;
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui.button("Save Configuration Now").clicked() {
                             app.persist_local_state();
                             app.push_log(
                                 cal5700_core::LogLevel::Success,
                                 "Saved configuration to local profile.".into(),
                             );
-                            ui.close_menu();
-                        }
-                        if ui.button("Save Diagnostic Log (.log)").clicked() {
-                            let _ = app.save_diagnostic_log_file();
                             ui.close_menu();
                         }
                         if ui.button("Export Config Bundle (.json)...").clicked() {
@@ -356,124 +333,17 @@ impl HeaderPanel {
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui
-                            .selectable_label(
-                                app.theme_mode == ThemeMode::Dark,
-                                "Theme: Obsidian Dark",
-                            )
-                            .clicked()
-                        {
-                            app.theme_mode = ThemeMode::Dark;
-                            app.style_dirty = true;
-                            app.persist_local_state();
-                            ui.close_menu();
-                        }
-                        if ui
-                            .selectable_label(
-                                app.theme_mode == ThemeMode::Light,
-                                "Theme: High-Contrast Light",
-                            )
-                            .clicked()
-                        {
-                            app.theme_mode = ThemeMode::Light;
-                            app.style_dirty = true;
-                            app.persist_local_state();
-                            ui.close_menu();
-                        }
-                        let fs_menu_lbl = if app.fullscreen_mode {
-                            "Exit Full Screen (Esc / F11)"
-                        } else {
-                            "Enter Full Screen — Tablet Mode (F11)"
-                        };
-                        if ui.button(fs_menu_lbl).clicked() {
-                            let ctx = ui.ctx().clone();
-                            app.toggle_fullscreen(&ctx);
-                            ui.close_menu();
-                        }
-                        ui.menu_button("Instrument Display Theme ->", |ui| {
-                            ui.set_min_width(290.0);
-                            for dt in DisplayTheme::ALL {
-                                if ui
-                                    .selectable_label(app.display_theme == dt, dt.menu_label())
-                                    .clicked()
-                                {
-                                    app.display_theme = dt;
-                                    app.persist_local_state();
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                        ui.separator();
-                        if ui
-                            .button(
-                                RichText::new(format!(
-                                    "About & Version ({APP_VERSION_TAG}, git {APP_GIT_HASH})..."
-                                ))
-                                .strong(),
-                            )
-                            .clicked()
-                        {
-                            app.about_modal_open = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("Check GitHub for Updates Now...").clicked() {
-                            let ctx = ui.ctx().clone();
-                            app.trigger_update_check(&ctx);
+                        if ui.button("System & Display Settings...").clicked() {
+                            app.config_modal_open = true;
                             ui.close_menu();
                         }
                     },
                 );
             }
 
-            let recording = cal5700_transport::BusMonitor::active_session_recording();
-            if app.flavor.is_calibrator_suite() || recording.is_some() {
-                let rec_btn_text = if let Some((_, frames, _)) = recording {
-                    format!("⏺ REC ({frames})")
-                } else {
-                    "⏺ REC".to_string()
-                };
-                let rec_color = if recording.is_some() {
-                    pal.hv_danger
-                } else {
-                    top_fg
-                };
-                if ui
-                    .button(RichText::new(rec_btn_text).color(rec_color).size(12.2))
-                    .on_hover_text(if recording.is_some() {
-                        "Live IEEE-488 session recording ACTIVE — click to stop & save .jsonl"
-                    } else {
-                        "Start live IEEE-488 session recording (.jsonl)"
-                    })
-                    .clicked()
-                {
-                    if recording.is_some() {
-                        if let Some((p, _)) = cal5700_transport::BusMonitor::stop_session_recording()
-                        {
-                            app.push_log(
-                                cal5700_core::LogLevel::Success,
-                                format!("Session recording saved to {}", p.display()),
-                            );
-                        }
-                    } else {
-                        let ts_slug = chrono::Utc::now().format("%Y%m%d_%H%M%SZ");
-                        let file_name =
-                            format!("{}_session_{}.jsonl", app.flavor.bin_name(), ts_slug);
-                        let p = cal5700_transport::resolve_app_path(std::path::Path::new(
-                            "diagnostics",
-                        ))
-                        .join(file_name);
-                        cal5700_transport::BusMonitor::start_session_recording(p.clone());
-                        app.push_log(
-                            cal5700_core::LogLevel::Info,
-                            format!("Started session recording to {}", p.display()),
-                        );
-                    }
-                }
-            }
-
             if app.flavor.is_calibrator_suite() {
                 ui.menu_button(
-                    RichText::new("Tools v")
+                    RichText::new("Tools")
                         .size(12.4)
                         .strong()
                         .color(top_fg),
@@ -1044,19 +914,20 @@ impl HeaderPanel {
         let Some((lx, rx)) = toast_gap_x else {
             return;
         };
-        let pad_x = 10.0;
-        let box_left = (lx + pad_x).max(bar_rect.left() + 4.0);
-        let box_right = (rx - pad_x).min(bar_rect.right() - 4.0);
+        let pad_x = 12.0;
+        let box_left = (lx + pad_x).max(bar_rect.left() + 6.0);
+        let box_right = (rx - pad_x).min(bar_rect.right() - 6.0);
         let toast_w = box_right - box_left;
         if toast_w < 110.0 {
             return;
         }
         let clean_msg = Self::clean_single_line(&full_msg);
-        let box_h = (bar_rect.height() - 6.0).clamp(22.0, 28.0);
+        let box_h = (bar_rect.height() - 10.0).clamp(22.0, 26.0);
         let box_top = bar_rect.center().y - box_h * 0.5;
+        // Expand clip_rect by 2 px outside the frame so the 1.25 px border stroke is never clipped.
         let clip_rect = egui::Rect::from_min_size(
-            egui::pos2(box_left, bar_rect.top()),
-            egui::vec2(toast_w, bar_rect.height()),
+            egui::pos2(box_left - 2.0, bar_rect.top()),
+            egui::vec2(toast_w + 4.0, bar_rect.height()),
         );
         let mut dismiss_clicked = false;
 
@@ -1066,53 +937,47 @@ impl HeaderPanel {
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 ui.set_clip_rect(clip_rect);
-                ui.set_min_width(toast_w);
-                ui.set_max_width(toast_w);
+                ui.set_min_size(egui::vec2(toast_w, box_h));
+                ui.set_max_size(egui::vec2(toast_w, box_h));
                 Frame::NONE
                     .fill(bg)
                     .stroke(Stroke::new(1.25_f32, border))
-                    .corner_radius(CornerRadius::same(6))
+                    .corner_radius(CornerRadius::same(5))
                     .inner_margin(Margin::symmetric(8, 2))
                     .show(ui, |ui| {
-                        let inner_w = (toast_w - 16.0).max(70.0);
-                        ui.set_min_width(inner_w);
-                        ui.set_max_width(inner_w);
-                        ui.horizontal(|ui| {
+                        let inner_w = (toast_w - 18.0).max(60.0);
+                        let inner_h = (box_h - 4.0).max(16.0);
+                        ui.set_min_size(egui::vec2(inner_w, inner_h));
+                        ui.set_max_size(egui::vec2(inner_w, inner_h));
+                        ui.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new(icon).size(12.0).strong().color(fg));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            ui.label(RichText::new(icon).size(11.8).strong().color(fg));
+                            let label_w = (inner_w - 44.0).max(24.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(label_w, inner_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    let close_btn = egui::Button::new(
-                                        RichText::new("×").size(13.5).strong().color(fg),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&clean_msg).size(11.6).strong().color(fg),
+                                        )
+                                        .truncate(),
                                     )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE)
-                                    .min_size(egui::vec2(18.0, 18.0));
-                                    if ui
-                                        .add(close_btn)
-                                        .on_hover_text("Dismiss notification")
-                                        .clicked()
-                                    {
-                                        dismiss_clicked = true;
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&clean_msg)
-                                                        .size(11.8)
-                                                        .strong()
-                                                        .color(fg),
-                                                )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(&full_msg);
-                                        },
-                                    );
+                                    .on_hover_text(&full_msg);
                                 },
                             );
+                            let close_btn =
+                                egui::Button::new(RichText::new("×").size(13.0).strong().color(fg))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(egui::vec2(16.0, 16.0));
+                            if ui
+                                .add(close_btn)
+                                .on_hover_text("Dismiss notification")
+                                .clicked()
+                            {
+                                dismiss_clicked = true;
+                            }
                         });
                     });
             });

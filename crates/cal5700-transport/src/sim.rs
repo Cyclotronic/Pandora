@@ -1267,6 +1267,13 @@ impl Sim5720AState {
                     self.push_fault(2203);
                 }
             }
+            "WIDEBAND" => {
+                // Option 03 Wideband AC Voltage output routing
+            }
+            "WIDEBAND?" => {
+                self.tx_queue
+                    .push_back(SimReply::Message("OFF".to_string()));
+            }
             "EXTGUARD" => {
                 let up = arg_raw.to_uppercase();
                 if up == "ON" {
@@ -4829,7 +4836,13 @@ impl Sim5790AState {
                         self.range_val
                     )));
                 }
-                "EXTGUARD" => {
+                "WIDEBAND" => {
+                // Option 03 Wideband AC Voltage output routing
+            }
+            "WIDEBAND?" => {
+                self.tx_queue.push_back(SimReply::Message("OFF".to_string()));
+            }
+            "EXTGUARD" => {
                     if tokens.len() > 1 {
                         if tokens[1] == "OFF" || tokens[1] == "0" {
                             self.extguard = false;
@@ -4967,7 +4980,21 @@ impl Sim5790AState {
                     self.tx_queue
                         .push_back(SimReply::Message(format!("{d:+.6E},{0}", self.dunit)));
                 }
-                "*CLS" | "*WAI" => {}
+                "*TST?" => self.tx_queue.push_back(SimReply::Message("0".to_string())),
+                "DIAG" => {}
+                "DIAGFLT" => {}
+                "DIAGFLT?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("CONT".to_string())),
+                "CAL_DATE?" => self
+                    .tx_queue
+                    .push_back(SimReply::Message("011526".to_string())),
+                "CAL_RPT?" => self.tx_queue.push_back(SimReply::Message(
+                    "FLUKE 5790A/B CALIBRATION REPORT\nCAL DATE: 01/15/2026\nZERO DATE: 12/14/2026\nWIDEBAND OPTION: INSTALLED\nSTATUS: PASS (0 FAULTS)"
+                        .to_string(),
+                )),
+                "CAL_ZERO" => {}
+                "*CLS" | "*WAI" | "*OPC" => {}
                 "*RST" => {
                     self.input = "INPUT2".to_string();
                     self.range_val = 1000.0;

@@ -69,13 +69,14 @@ pub enum WorkspaceTab {
     Adjustments = 4,
     ServiceAndLinearity = 5,
     AcFlatness = 6,
-    Vault = 7,
-    GpibMonitor = 8,
-    WebAndService = 9,
+    WbvTest = 7,
+    Vault = 8,
+    GpibMonitor = 9,
+    WebAndService = 10,
 }
 
 impl WorkspaceTab {
-    pub const ALL_CALIBRATOR: [Self; 10] = [
+    pub const ALL_CALIBRATOR: [Self; 11] = [
         Self::Connect,
         Self::Workflow,
         Self::TestPointProtocol,
@@ -83,6 +84,7 @@ impl WorkspaceTab {
         Self::Adjustments,
         Self::ServiceAndLinearity,
         Self::AcFlatness,
+        Self::WbvTest,
         Self::Vault,
         Self::GpibMonitor,
         Self::WebAndService,
@@ -593,6 +595,7 @@ pub struct Cal5700App {
     // Automated Visual QA Tour & Service/Linearity/AC Flatness Workspaces
     pub service_linearity_ws: CalCheckAndLinearityWorkspace,
     pub ac_flatness_ws: AcFlatnessPanel,
+    pub wbv_test_ws: AcFlatnessPanel,
     pub screenshot_tour: Option<ScreenshotTour>,
     pub last_central_panel_rect: Option<egui::Rect>,
     pub last_inner_split_bottom_rect: Option<egui::Rect>,
@@ -1146,6 +1149,7 @@ impl Cal5700App {
             service_preview_tab: 0,
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
             ac_flatness_ws: AcFlatnessPanel::default(),
+            wbv_test_ws: AcFlatnessPanel::new_wbv(),
             screenshot_tour: None,
             last_central_panel_rect: None,
             last_inner_split_bottom_rect: None,
@@ -4237,7 +4241,7 @@ impl Cal5700App {
             .iter()
             .filter(|p| p.enabled)
             .count();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 10] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 11] = [
             (
                 WorkspaceTab::Connect,
                 "1. Bench Connection",
@@ -4289,8 +4293,17 @@ impl Cal5700App {
                 },
             ),
             (
+                WorkspaceTab::WbvTest,
+                "8. DUT WBV Test",
+                if self.wbv_test_ws.records.is_empty() {
+                    Some("OPT03".to_string())
+                } else {
+                    Some(format!("{} pts", self.wbv_test_ws.records.len()))
+                },
+            ),
+            (
                 WorkspaceTab::Vault,
-                "8. Service & Backups",
+                "9. Service & Backups",
                 Some(
                     self.vault_diff
                         .as_ref()
@@ -4300,12 +4313,12 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::GpibMonitor,
-                "9. I/O Stream Log",
+                "10. I/O Stream Log",
                 (!self.bus_events.is_empty()).then(|| format!("{}", self.bus_events.len())),
             ),
             (
                 WorkspaceTab::WebAndService,
-                "10. Web & OS Service",
+                "11. Web & OS Service",
                 Some(web_badge),
             ),
         ];
@@ -4317,6 +4330,7 @@ impl Cal5700App {
                     WorkspaceTab::TestPointProtocol
                         | WorkspaceTab::Adjustments
                         | WorkspaceTab::AcFlatness
+                        | WorkspaceTab::WbvTest
                         | WorkspaceTab::Vault
                         | WorkspaceTab::GpibMonitor
                         | WorkspaceTab::WebAndService
@@ -5051,6 +5065,22 @@ impl Cal5700App {
                             self.last_inner_split_bottom_rect =
                                 self.ac_flatness_ws.last_table_panel_rect;
                         }
+                        WorkspaceTab::WbvTest => {
+                            self.sync_config_from_forms();
+                            self.wbv_test_ws.show(
+                                ui,
+                                &pal,
+                                &self.config,
+                                &self.channels,
+                                self.calibrator_state.as_ref(),
+                                self.meter_state.as_ref(),
+                                self.meter_5790a_state.as_ref(),
+                                self.phase_status.3 || self.service_op_progress.is_some(),
+                                self.campaign_paused,
+                            );
+                            self.last_inner_split_bottom_rect =
+                                self.wbv_test_ws.last_table_panel_rect;
+                        }
                         WorkspaceTab::Vault => {
                             self.sync_config_from_forms();
                             egui::ScrollArea::vertical()
@@ -5245,6 +5275,8 @@ impl Cal5700App {
                 self.meter_state = Some(s);
             }
             EngineEvent::Meter5790AState(s) => {
+                self.config.fluke_5790_model =
+                    cal5700_instruments::Fluke5790Model::from_idn_model(&s.model);
                 if s.status_code == 0 && s.state_certainty == HardwareStateCertainty::Verified {
                     self.detector_5790a_last_fault = None;
                 }
@@ -5590,12 +5622,81 @@ impl Cal5700App {
                     .on_sweep_completed(records, aborted);
             }
             EngineEvent::AcFlatnessPointCompleted(rec) => {
-                self.ac_flatness_ws.on_point_completed(rec);
+                if rec.function.eq_ignore_ascii_case("WBV")
+                    || rec.function.eq_ignore_ascii_case("WB")
+                    || rec.function.eq_ignore_ascii_case("WIDEBAND")
+                {
+                    self.wbv_test_ws.on_point_completed(rec);
+                } else {
+                    self.ac_flatness_ws.on_point_completed(rec);
+                }
             }
             EngineEvent::AcFlatnessSweepCompleted { records, aborted } => {
                 self.campaign_paused = false;
-                self.ac_flatness_ws.on_sweep_completed(records, aborted);
+                let is_wbv = self.wbv_test_ws.running
+                    || records.first().is_some_and(|r| {
+                        r.function.eq_ignore_ascii_case("WBV")
+                            || r.function.eq_ignore_ascii_case("WB")
+                            || r.function.eq_ignore_ascii_case("WIDEBAND")
+                    });
+                if is_wbv {
+                    self.wbv_test_ws.on_sweep_completed(records, aborted);
+                } else {
+                    self.ac_flatness_ws.on_sweep_completed(records, aborted);
+                }
             }
+            EngineEvent::Fluke5790ASelfTestDone(res) => match res {
+                Ok(r) => {
+                    let ok = r.passed;
+                    let msg = format!(
+                        "{} Self-Test {}: *TST?={}, {} fault(s)",
+                        r.model,
+                        if ok { "PASSED" } else { "FAILED" },
+                        r.tst_code,
+                        r.faults.len()
+                    );
+                    self.service_linearity_ws.service.last_5790_self_test = Some(r);
+                    self.service_linearity_ws.service.status_banner = Some((ok, msg, None));
+                }
+                Err(e) => {
+                    self.service_linearity_ws.service.status_banner =
+                        Some((false, format!("5790A/B Self-Test failed: {e}"), None));
+                }
+            },
+            EngineEvent::Fluke5790ACalReportDone(res) => match res {
+                Ok(r) => {
+                    let msg = format!(
+                        "{} Calibration Report read (cal date {}, {:.1}s)",
+                        r.model, r.cal_date, r.elapsed_secs
+                    );
+                    self.service_linearity_ws.service.last_5790_cal_report = Some(r);
+                    self.service_linearity_ws.service.status_banner = Some((true, msg, None));
+                }
+                Err(e) => {
+                    self.service_linearity_ws.service.status_banner = Some((
+                        false,
+                        format!("5790A/B Calibration Report failed: {e}"),
+                        None,
+                    ));
+                }
+            },
+            EngineEvent::Fluke5790ADcZeroDone(res) => match res {
+                Ok(r) => {
+                    let ok = r.passed;
+                    let msg = format!(
+                        "{} DC Zero (CAL_ZERO) {}: {} fault(s)",
+                        r.model,
+                        if ok { "PASSED" } else { "FAILED" },
+                        r.faults.len()
+                    );
+                    self.service_linearity_ws.service.last_5790_dc_zero = Some(r);
+                    self.service_linearity_ws.service.status_banner = Some((ok, msg, None));
+                }
+                Err(e) => {
+                    self.service_linearity_ws.service.status_banner =
+                        Some((false, format!("5790A/B DC Zero failed: {e}"), None));
+                }
+            },
             EngineEvent::PausedStateChanged { paused } => {
                 self.campaign_paused = paused;
             }

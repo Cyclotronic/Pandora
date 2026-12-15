@@ -4,6 +4,39 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.16] - 2026-12-14
+
+### Added
+- **Fluke 5790B Support & Auto-Detection (`Pandora-57xx`, `Pandora-Datron`)**:
+  - Added `Fluke5790Model` (`Fluke 5790A` / `Fluke 5790B`) selection in `1. Bench Connection` with automatic `*IDN?` model detection during GPIB bus scans and bench connection.
+- **Fluke 5790A / 5790B Maintenance & Diagnostics (`Service & Backups`)**:
+  - Added dedicated controls for **Self-Test** (`*TST?` + `DIAG ALL` with `DIAGFLT CONT`), **Calibration Report Readback** (`CAL_DATE?` + `CAL_RPT?` with extended 120 s timeout and `.txt` export + inline viewer), and **Internal DC Zero** (`CAL_ZERO`) across both `Pandora-57xx` and `Pandora-Datron`.
+- **Dual PDF Certificate Export (`Results & Plots`)**:
+  - Saving a PDF certificate from `Results & Plots` now writes two paired files in the same output directory: a **Simplified Summary PDF** (`*_summary.pdf`, containing the Calibration & Verification Certificate table and Performance Overview chart) and the **Full PDF** (`*.pdf`, adding the Per-Point Sample Readings & Measurement Uncertainty pages).
+- **New `8. DUT WBV Test` Workspace (Option 03 Wideband ACV Flatness)**:
+  - Added a dedicated `DUT WBV Test` section between `DUT AC Flatness` and `Service & Backups` for `10 Hz .. 30 MHz` Wideband ACV flatness characterization using calibrator Option 03 (`WIDEBAND ON`) / Datron Option 70 and Fluke 5790A/5790B Option 03 `WBND` input (`<= 7.0 V RMS`).
+- **Explicit Standalone `GATE` Rows in `3. Test Point Protocol`**:
+  - Added a `+ Add Gate` button and `GATE` function row type in `3. Test Point Protocol` (reorderable via drag handle and editable inline) so operator wiring/safety pauses can be authored explicitly inside any protocol.
+
+### Changed
+- **Fluke 5790A / 5790B AC Voltage Envelope Raised to 1200 V RMS**:
+  - Raised `WriteGateMode::ExtendedStandardOutput` (Fluke `OUT` and Datron `F1`) and `Fluke5790ADriver` `INPUT1`/`INPUT2` ACV ceilings to `1200 V RMS` (`~1697 V pk`) while keeping HP 3458A `VerificationOutput` strictly locked at `700 V RMS / 1000 V pk`.
+- **DUT AC Flatness & WBV Interpolated 2D Surface, Minor Ticks & Log10 PDF Report**:
+  - Replaced the round-dot 2D `Freq x Amp` scatter plot with a smooth inverse-distance interpolated 2D color surface (with measured grid markers overlaid) and added minor ticks on both logarithmic and linear frequency axes.
+  - Updated `write_ac_flatness_pdf_report` with a dedicated Page 2 interpolated 2D surface chart and an enforced `log10` horizontal frequency scale (`1 Hz .. 1.2 MHz` for AC Flatness; `10 Hz .. 30 MHz` for WBV).
+- **Cleaner Header Bar, Table Cell Margins & Context-Aware `NPLC`**:
+  - Removed trailing `v` indicators from header dropdown buttons, deduplicated `Config` vs `Options` menu entries, and removed the redundant `REC` button from the top header.
+  - Added 2 px inner cell margins around all table text in `Grid` and bumped protocol row heights to prevent clipping.
+  - Disabled/grayed out `NPLC` controls (with explanatory tooltip) across `2. Calibration Settings`, `3. Test Point Protocol`, `DUT Linearity`, `DUT AC Flatness`, and `DUT WBV Test` whenever Fluke 5790A/5790B is the active detector and HP 3458A is not used.
+
+### Fixed
+- **DUT AC Flatness Frequency Readback Mismatch**:
+  - Rounded logarithmic and sweep programmed frequencies to integer Hz and aligned Fluke 57xx frequency readback verification tolerance with hardware 4-significant-digit quantization so valid points no longer fail with false `Output readback verification failed` errors.
+- **HV Gate Wiring Input Respecting Configured `INPUT 1` / `INPUT 2`**:
+  - Fixed `WiringGroup::Extended5790AAcv` to respect the user's configured `meter_5790a_input` (`INPUT 1` vs `INPUT 2`) instead of prompting `INPUT 2` above `220 V` when `INPUT 1` is selected for all points.
+- **Header Notification Banner Padding & Truncation**:
+  - Expanded the header toast clip region to prevent border stroke clipping, aligned vertical height with header buttons, and explicitly bounded label width so long notifications truncate cleanly with `...` without clipping the dismiss button.
+
 ## [0.6.15] - 2026-12-14
 
 ### Fixed
