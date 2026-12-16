@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.29] - 2026-12-16
+
+### Fixed
+- **Lost meter link marked the wrong instrument**: When the HP 3458A link failed during a measurement point, the calibrator was shown as `STATE UNKNOWN` instead of the meter. The instrument whose link failed is now the one marked. The meter is still sent its safe state (trigger hold, 1000 V DC range) and the source is still driven to standby.
+- **Settings loaded from files bypassed the control limits**: Per-point retries (0 to 10), HP 3458A NPLC (0.001 to 1000), the HP 3458A 10 V and 10 kΩ artifact values (9.5 to 10.5 V, 9500 to 10500 Ω) and the external shunt resistance (0.001 to 10 Ω) are now held to the same limits as their controls when read from saved settings, presets or imported plans. A value that is not a number falls back to the default.
+
+### Changed
+- **Design: cross-process device lock dropped**: `DESIGN.md` no longer plans a lock between separate applications. An instrument is set up for one experiment and driven by one application at a time; access to a shared bus stays serialized within an application.
+
 ## [0.6.28] - 2026-12-16
 
 ### Changed

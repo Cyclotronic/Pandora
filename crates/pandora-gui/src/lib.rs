@@ -8,6 +8,7 @@ pub mod characterization;
 pub mod file_dialog;
 pub mod formatting;
 pub mod grid;
+pub mod limits;
 pub mod panels;
 pub mod presets;
 pub mod screenshot;

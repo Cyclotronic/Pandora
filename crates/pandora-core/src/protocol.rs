@@ -396,6 +396,17 @@ pub fn default_point_retries() -> usize {
     2
 }
 
+/// Largest per-point retry count. The sequencer's retry control and the JSON loader both use it.
+pub const MAX_POINT_RETRIES: usize = 10;
+
+/// Loads `max_retries` from a file, holding it to [`MAX_POINT_RETRIES`] like the sequencer control.
+fn deserialize_point_retries<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(usize::deserialize(deserializer)?.min(MAX_POINT_RETRIES))
+}
+
 /// User-editable test point row for [`VerificationPointProfile::CustomTable`] and UI protocol previews.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EditableTestPoint {
@@ -424,7 +435,10 @@ pub struct EditableTestPoint {
     #[serde(default)]
     pub detector_override: PointDetectorChoice,
     /// Per-point retry count before aborting or recording a fault (default `2`).
-    #[serde(default = "default_point_retries")]
+    #[serde(
+        default = "default_point_retries",
+        deserialize_with = "deserialize_point_retries"
+    )]
     pub max_retries: usize,
     /// Optional explicit operator confirmation gate message shown in STBY before this test point executes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5173,5 +5187,25 @@ mod tests {
         let pt: EditableTestPoint =
             serde_json::from_str(legacy_pt_json).expect("deserialize legacy EditableTestPoint");
         assert_eq!(pt.max_retries, 2);
+    }
+
+    #[test]
+    fn max_retries_from_a_file_is_held_to_the_sequencer_limit() {
+        let json = |retries: &str| {
+            format!(
+                r#"{{"enabled": true, "function": "ACV", "range_token": "AC2.2mV",
+                "value": 0.001, "unit": "V", "freq_hz": 1000.0, "max_retries": {retries}}}"#
+            )
+        };
+        let load = |retries: &str| {
+            serde_json::from_str::<EditableTestPoint>(&json(retries))
+                .expect("deserialize EditableTestPoint")
+                .max_retries
+        };
+        assert_eq!(load("1000000"), MAX_POINT_RETRIES);
+        assert_eq!(load("11"), MAX_POINT_RETRIES);
+        assert_eq!(load("10"), 10);
+        assert_eq!(load("0"), 0);
+        assert_eq!(load("4"), 4);
     }
 }

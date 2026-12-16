@@ -995,7 +995,7 @@ impl Cal5700App {
             fn_dci: false,
             fn_aci: false,
             shunt_enabled: false,
-            shunt_ohms_val: 0.1,
+            shunt_ohms_val: crate::limits::SHUNT_OHMS_DEFAULT,
             output_dir_text: "reports".to_string(),
             last_verify_mode: OperationMode::BasicCalibration,
             selected_adjustment_mode: OperationMode::ArtifactAdjustment57xx,
@@ -1742,6 +1742,7 @@ impl Cal5700App {
             self.config.io_timeout_ms = snap.io_timeout_ms.map(|ms| ms.max(1_000));
             self.config.extended_standards = snap.extended_standards.clone();
             self.config.artifact_3458a = snap.artifact_3458a.clone();
+            crate::limits::bound_artifact_3458a(&mut self.config.artifact_3458a);
             self.config.meter_has_opt002 = snap.meter_has_opt002;
             self.config.meter_ref_tier = if snap.meter_ref_tier
                 == pandora_core::manual_specs::Meter3458ARefTier::Standard
@@ -1755,7 +1756,7 @@ impl Cal5700App {
             self.config.meter_ocomp_delay_secs = snap.meter_ocomp_delay_secs.clamp(0.0, 10.0);
             self.config.meter_3458a_blank_display = snap.meter_3458a_blank_display;
             self.shunt_enabled = snap.shunt_enabled;
-            self.shunt_ohms_val = snap.shunt_ohms_val;
+            self.shunt_ohms_val = crate::limits::bound_shunt_ohms(snap.shunt_ohms_val);
             self.config.artifact_10v_pos = snap.artifact_10v_pos;
             self.config.artifact_10v_neg = snap.artifact_10v_neg;
             self.config.artifact_10k_ohm = snap.artifact_10k_ohm;
@@ -1766,7 +1767,7 @@ impl Cal5700App {
             self.fn_ohm_2w = snap.fn_ohm_2w;
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
-            self.config.nplc = snap.nplc;
+            self.config.nplc = crate::limits::bound_nplc(snap.nplc);
             self.config.readings_per_point = snap.readings_per_point.clamp(1, 1_000_000);
             self.config.discard_first_readings = snap
                 .discard_first_readings
@@ -2017,7 +2018,7 @@ impl Cal5700App {
             self.config.meter_ocomp_mode = p.meter_ocomp_mode;
             self.config.meter_ocomp_delay_secs = p.meter_ocomp_delay_secs.clamp(0.0, 10.0);
             self.shunt_enabled = p.shunt_enabled;
-            self.shunt_ohms_val = p.shunt_ohms_val;
+            self.shunt_ohms_val = crate::limits::bound_shunt_ohms(p.shunt_ohms_val);
             self.config.artifact_10v_pos = p.artifact_10v_pos;
             self.config.artifact_10v_neg = p.artifact_10v_neg;
             self.config.artifact_10k_ohm = p.artifact_10k_ohm;
@@ -2118,7 +2119,7 @@ impl Cal5700App {
                 self.meter_5790a_enabled = true;
             }
             self.config.perform_adjustment = p.perform_adjustment;
-            self.config.nplc = p.nplc;
+            self.config.nplc = crate::limits::bound_nplc(p.nplc);
             self.config.readings_per_point = p.readings_per_point.clamp(1, 2000);
             self.config.discard_first_readings = p
                 .discard_first_readings
@@ -6749,6 +6750,72 @@ mod tests {
         reloaded.apply_loaded_store(store, true, false);
         assert!(!reloaded.config.adjustments_unlocked);
         assert!(!reloaded.config.operation_mode.writes_nvm());
+    }
+
+    #[test]
+    fn snapshot_loader_holds_nplc_shunt_and_3458a_artifacts_to_the_gui_limits() {
+        use crate::limits::*;
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        let base = app.build_snapshot_for_store();
+        let load = |edit: &dyn Fn(&mut LastSessionSnapshot)| {
+            let mut snap = base.clone();
+            edit(&mut snap);
+            let store = UserProfilesStore {
+                last_session: Some(snap),
+                ..Default::default()
+            };
+            let (ch, _rx, _tx) = EngineChannels::dummy();
+            let mut loaded = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, true);
+            loaded.apply_loaded_store(store, true, false);
+            loaded
+        };
+
+        let out = load(&|s| {
+            s.nplc = 5000.0;
+            s.shunt_ohms_val = 250.0;
+            s.artifact_3458a.exact_10v = 99.0;
+            s.artifact_3458a.exact_10k_ohm = 1.0;
+        });
+        assert_eq!(out.config.nplc, NPLC_MAX);
+        assert_eq!(out.shunt_ohms_val, SHUNT_OHMS_MAX);
+        assert_eq!(out.config.artifact_3458a.exact_10v, ARTIFACT_10V_MAX);
+        assert_eq!(
+            out.config.artifact_3458a.exact_10k_ohm,
+            ARTIFACT_10K_OHM_MIN
+        );
+
+        let out = load(&|s| {
+            s.nplc = 0.0;
+            s.shunt_ohms_val = 0.0;
+        });
+        assert_eq!(out.config.nplc, NPLC_MIN);
+        assert_eq!(out.shunt_ohms_val, SHUNT_OHMS_MIN);
+
+        let out = load(&|s| {
+            s.nplc = f64::NAN;
+            s.shunt_ohms_val = f64::NAN;
+            s.artifact_3458a.exact_10v = f64::NAN;
+            s.artifact_3458a.exact_10k_ohm = f64::INFINITY;
+        });
+        assert_eq!(out.config.nplc, NPLC_DEFAULT);
+        assert_eq!(out.shunt_ohms_val, SHUNT_OHMS_DEFAULT);
+        assert_eq!(out.config.artifact_3458a.exact_10v, 10.0);
+        assert_eq!(
+            out.config.artifact_3458a.exact_10k_ohm,
+            ARTIFACT_10K_OHM_MAX
+        );
+
+        let out = load(&|s| {
+            s.nplc = 25.0;
+            s.shunt_ohms_val = 0.25;
+            s.artifact_3458a.exact_10v = 10.000_123;
+            s.artifact_3458a.exact_10k_ohm = 10_000.015;
+        });
+        assert_eq!(out.config.nplc, 25.0);
+        assert_eq!(out.shunt_ohms_val, 0.25);
+        assert_eq!(out.config.artifact_3458a.exact_10v, 10.000_123);
+        assert_eq!(out.config.artifact_3458a.exact_10k_ohm, 10_000.015);
     }
 
     #[test]

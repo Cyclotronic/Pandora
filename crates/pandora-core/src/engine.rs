@@ -746,6 +746,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         reset_epoch: reset_epoch.clone(),
         active_epoch: 0,
         last_fault_standby_confirmed: true,
+        failed_link_target: None,
         leased_campaign_meter: leased_campaign_meter.clone(),
         active_calibrator_ep,
         active_wiring: None,
@@ -814,6 +815,9 @@ struct EngineWorker {
     reset_epoch: Arc<AtomicU64>,
     active_epoch: u64,
     last_fault_standby_confirmed: bool,
+    /// Instrument whose link failed during the current campaign (`InstrumentStateUnknown` target),
+    /// recorded where the failing call returned so the campaign error is attributed correctly.
+    failed_link_target: Option<&'static str>,
     leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
     active_calibrator_ep: Arc<std::sync::Mutex<Option<(EndpointConfig, CalibratorFamily)>>>,
     active_wiring: Option<WiringGroup>,
@@ -2057,6 +2061,7 @@ impl EngineWorker {
                         *lease = Some(config.meter_endpoint.clone());
                     }
                 }
+                self.failed_link_target = None;
                 let res = self.run_campaign(config.clone(), phases);
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = None;
@@ -2086,7 +2091,8 @@ impl EngineWorker {
                         Some("Gate Aborted".to_string()),
                     ),
                     Err(CampaignAbort::Error(e)) => {
-                        self.emit_error("Campaign error", e.clone());
+                        let failed = self.failed_link_target.take();
+                        self.emit_error_from("Campaign error", e.clone(), failed);
                         (true, format!("Campaign stopped on error: {e}"), Some(e))
                     }
                 };
@@ -5529,6 +5535,7 @@ impl EngineWorker {
                                     "Point {point_label} faulted (`Don't stop with faults` active): {err_msg}"
                                 ),
                             );
+                        this.failed_link_target = None;
                         let idx = *pc;
                         *pc += 1;
                         let _ = this
@@ -6768,6 +6775,13 @@ impl EngineWorker {
                     LogLevel::Error,
                     format!("STBY verification error after burst failure: {se}"),
                 );
+            }
+            if matches!(
+                &e,
+                pandora_instruments::hp3458a::MeterError::Transport(t)
+                    if !matches!(t, pandora_transport::TransportError::GateRefused { .. })
+            ) {
+                self.failed_link_target = Some("meter_3458a");
             }
             return Err(CampaignAbort::Error(format!("HP 3458A burst error: {e}")));
         }
@@ -11766,6 +11780,12 @@ impl EngineWorker {
     }
 
     fn emit_error(&self, context: &str, message: String) {
+        self.emit_error_from(context, message, None);
+    }
+
+    /// Like `emit_error`, but `failed_target` (when known) names the instrument whose link failed
+    /// and takes precedence over guessing it from the context text.
+    fn emit_error_from(&self, context: &str, message: String, failed_target: Option<&str>) {
         self.log(LogLevel::Error, format!("{context}: {message}"));
         let _ = self.ev_tx.send(EngineEvent::Error {
             context: context.to_string(),
@@ -11774,7 +11794,9 @@ impl EngineWorker {
 
         let l_msg = message.to_ascii_lowercase();
         if l_msg.contains("timeout") || l_msg.contains("desync") || l_msg.contains("failed stby") {
-            let target = if context.contains("3458A") {
+            let target = if let Some(t) = failed_target {
+                t
+            } else if context.contains("3458A") {
                 "meter_3458a"
             } else if context.contains("5790A") {
                 "meter_5790a"
@@ -16963,7 +16985,6 @@ mod tests {
     /// Design 5.3: when communication with a device is lost, that device is marked `STATE UNKNOWN`
     /// while a calibrator that was parked and verified is not.
     #[test]
-    #[ignore = "engine attributes the lost HP 3458A link to the calibrator (emit_error target by context text)"]
     fn transport_loss_mid_point_marks_the_lost_meter_state_unknown() {
         let run = stage_a_run_with_meter_link_loss();
         assert!(
@@ -16976,5 +16997,37 @@ mod tests {
             "a calibrator that was parked in standby must not be reported STATE UNKNOWN; got targets {:?}",
             run.unknown_targets
         );
+    }
+
+    /// A failed read does not prove the HP 3458A is unreachable (a timeout looks the same), so the
+    /// engine still tries to put the meter on its highest range and hold its trigger, and the
+    /// source is still driven to standby.
+    #[test]
+    fn transport_loss_mid_point_still_tries_to_make_the_meter_safe() {
+        let run = stage_a_run_with_meter_link_loss();
+        let loss_at = run
+            .bus_after_loss
+            .iter()
+            .position(|e| {
+                e.direction == pandora_transport::BusDirection::Error && e.target.contains("3458A")
+            })
+            .expect("the meter link failure must appear on the bus");
+        assert!(
+            run.bus_after_loss[loss_at..].iter().any(|e| {
+                e.direction == pandora_transport::BusDirection::Tx
+                    && e.target.contains("3458A")
+                    && e.payload.contains("TARM HOLD")
+                    && e.payload.contains("DCV 1000")
+            }),
+            "the meter must still be sent its safe state after the failure"
+        );
+        assert!(
+            run.bus_after_loss[loss_at..].iter().any(|e| {
+                e.direction == pandora_transport::BusDirection::Tx
+                    && e.payload.trim().to_ascii_uppercase().starts_with("STBY")
+            }),
+            "the source must still be sent to standby after the failure"
+        );
+        assert!(!run.source_operating);
     }
 }

@@ -529,7 +529,7 @@ impl Service3458aPanel {
                             app.config.artifact_3458a.cal_10v_enabled,
                             egui::DragValue::new(&mut app.config.artifact_3458a.exact_10v)
                                 .speed(1e-6)
-                                .range(9.5..=10.5)
+                                .range(crate::limits::ARTIFACT_10V_MIN..=crate::limits::ARTIFACT_10V_MAX)
                                 .fixed_decimals(7)
                                 .suffix(" V"),
                         );
@@ -543,7 +543,7 @@ impl Service3458aPanel {
                             app.config.artifact_3458a.cal_10k_enabled,
                             egui::DragValue::new(&mut app.config.artifact_3458a.exact_10k_ohm)
                                 .speed(1e-3)
-                                .range(9500.0..=10500.0)
+                                .range(crate::limits::ARTIFACT_10K_OHM_MIN..=crate::limits::ARTIFACT_10K_OHM_MAX)
                                 .fixed_decimals(4)
                                 .suffix(" Ω"),
                         );

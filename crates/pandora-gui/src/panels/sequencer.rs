@@ -1620,7 +1620,7 @@ impl SequencerPanel {
                                         ui.add(
                                             egui::DragValue::new(&mut app.config.nplc)
                                                 .speed(0.5)
-                                                .range(0.001..=1000.0)
+                                                .range(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX)
                                                 .fixed_decimals(3)
                                                 .suffix(" NPLC"),
                                         );
@@ -2004,7 +2004,7 @@ impl SequencerPanel {
                                     ui.add(
                                         egui::DragValue::new(&mut app.shunt_ohms_val)
                                             .speed(0.01)
-                                            .range(0.001..=10.0)
+                                            .range(crate::limits::SHUNT_OHMS_MIN..=crate::limits::SHUNT_OHMS_MAX)
                                             .suffix(" Ω"),
                                     );
                                 } else {
@@ -2998,7 +2998,7 @@ impl SequencerPanel {
                                                     ui.add(
                                                         egui::DragValue::new(nplc_v)
                                                             .speed(0.5)
-                                                            .range(0.001..=1000.0)
+                                                            .range(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX)
                                                             .max_decimals(3),
                                                     );
                                                 } else {
@@ -3132,7 +3132,7 @@ impl SequencerPanel {
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
                                             egui::DragValue::new(&mut pt.max_retries)
-                                                .range(0..=10),
+                                                .range(0..=pandora_core::protocol::MAX_POINT_RETRIES),
                                         )
                                         .on_hover_text(
                                             "Number of retries on a failed measurement before aborting (default: 2)",
@@ -3869,7 +3869,7 @@ impl SequencerPanel {
                                     app.config.artifact_3458a.cal_10v_enabled,
                                     egui::DragValue::new(&mut app.config.artifact_3458a.exact_10v)
                                         .speed(1e-6)
-                                        .range(9.5..=10.5)
+                                        .range(crate::limits::ARTIFACT_10V_MIN..=crate::limits::ARTIFACT_10V_MAX)
                                         .fixed_decimals(7)
                                         .suffix(" V"),
                                 );
@@ -3885,7 +3885,7 @@ impl SequencerPanel {
                                         &mut app.config.artifact_3458a.exact_10k_ohm,
                                     )
                                     .speed(1e-3)
-                                    .range(9500.0..=10500.0)
+                                    .range(crate::limits::ARTIFACT_10K_OHM_MIN..=crate::limits::ARTIFACT_10K_OHM_MAX)
                                     .fixed_decimals(4)
                                     .suffix(" Ω"),
                                 );
