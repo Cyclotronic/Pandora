@@ -61,11 +61,7 @@ impl AppFlavor {
     }
 
     pub fn window_title(self) -> String {
-        format!(
-            "{} {} — Made possible by instock901.com",
-            self.display_name(),
-            updater::APP_VERSION_TAG
-        )
+        format!("{} {}", self.display_name(), updater::APP_VERSION_TAG)
     }
 
     pub fn header_brand(self) -> &'static str {
@@ -786,7 +782,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             }
             "-V" | "--version" => {
                 println!(
-                    "{} [{}] {} (git {}, {}) — Made possible by instock901.com",
+                    "{} [{}] {} (git {}, {})",
                     flavor.display_name(),
                     flavor.bin_name(),
                     updater::APP_VERSION_TAG,

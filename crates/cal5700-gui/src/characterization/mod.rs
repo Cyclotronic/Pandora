@@ -1476,7 +1476,7 @@ pub fn run_characterization_smoke() {
 
 /// Canonical window title and CLI banner for `Pandora - Characterization`.
 pub fn characterization_window_title() -> String {
-    format!("Pandora - Characterization {APP_VERSION_TAG} — Made possible by instock901.com")
+    format!("Pandora - Characterization {APP_VERSION_TAG}")
 }
 
 /// Entrypoint for the standalone `Pandora-Characterization` binary.

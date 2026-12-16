@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.25] - 2026-12-15
+
+### Changed
+- **Clean Application, CLI & Web Page Titles Across All Pandora Applications (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`, Web UI)**:
+  - Removed the `— Made possible by instock901.com` attribution suffix from desktop window title bars, `--version` / startup title banners, and embedded Web UI static `<title>` and dynamic `document.title` values.
+  - Preserved `instock901.com` credits in `README.md` and the in-app `About` dialogs.
+
 ## [0.6.24] - 2026-12-15
 
 ### Changed
