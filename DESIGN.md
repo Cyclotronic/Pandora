@@ -35,8 +35,8 @@ flowchart LR
         Vault["Backup / Diff / Restore\n& SHA-256 Verifier"]
     end
 
-    subgraph Transport["Transport, Ownership & Safety Gate"]
-        Gate["WriteGate + HV Lock + Local Lock\n+ Drop->STBY Guard"]
+    subgraph Transport["Transport & Safety Gate"]
+        Gate["WriteGate + HV Lock\n+ Drop->STBY Guard"]
         Backends["Host VISA | VXI-11 LAN\nPrologix TCP/USB | SimBench"]
         Journal["Per-Session .jsonl Bus Journal"]
     end
@@ -62,7 +62,7 @@ The migration was completed in release 0.6.28. First-party Cargo packages and di
 
 | Former package | Package | Rust import | Responsibility |
 | :--- | :--- | :--- | :--- |
-| `cal5700-transport` | `pandora-transport` | `pandora_transport` | Transports (VISA, VXI-11, Prologix TCP/USB, SimBench), write/HV safety gate, cooperative local device locks, per-session `.jsonl` journal. |
+| `cal5700-transport` | `pandora-transport` | `pandora_transport` | Transports (VISA, VXI-11, Prologix TCP/USB, SimBench), write/HV safety gate, per-session `.jsonl` journal. |
 | `cal5700-instruments` | `pandora-instruments` | `pandora_instruments` | Per-family instrument drivers, capabilities, specs, readback/recovery, service routines, and co-located offline reference docs. |
 | `cal5700-core` | `pandora-core` | `pandora_core` | Measurement records, metrology/uncertainty math, calibration & stability engines, PPS, vault, diagnostics, and PDF/CSV/JSON reports. |
 | `cal5700-gui` | `pandora-gui` | `pandora_gui` | Desktop shell, panels, theme, opt-in web server, and the three standalone binaries. |
@@ -92,7 +92,7 @@ Responsibility boundaries stay strictly layered:
 
 | Layer | Owns |
 | :--- | :--- |
-| **Transport** | Delivering a complete request/reply frame on the selected bus, timeouts, desync flags, and local locks. |
+| **Transport** | Delivering a complete request/reply frame on the selected bus, timeouts, desync flags, and serialized access to a shared bus within the application. |
 | **Instrument** | Validating modes/ranges against model capabilities, command sequencing, reply parsing, and recovery. |
 | **Calibration / Stability family** | Common point plans, capture stages, reference routing, operator prompts, PPS, and measurement records. |
 | **Functional binary** | Default procedures, tuning profiles, settings schema, migration, and visible workspaces. |
@@ -183,7 +183,7 @@ Use proportional type for navigation and labels, and monospace for readings wher
 
 - **Address book vs active roles**: Saved endpoints never trigger automatic connections. Selecting tests creates required instrument roles, and the pre-run preview lists exact instruments, routes, wiring, and options before `Start`. A saved but unselected reference (e.g., a configured `5790A` during a `4808 + 3458A` DCV run) receives zero traffic.
 - **Per-test reference routing**: Each test point carries its own reference route so normal (`HP 3458A`) and alternate (`Fluke 5790A`) ACV/ACI suites can coexist in the same campaign with distinct ranges, timing, and wiring.
-- **Cooperative local ownership**: Each running application holds a local cross-process lock keyed to the resolved physical device for the duration of an active job, reporting conflicts cleanly rather than stealing an occupied instrument or clearing a shared bus underneath another job.
+- **One application per instrument**: An instrument is set up for one experiment and driven by one application at a time. Access to a shared bus is serialized within an application; there is no lock between separate applications, and driving one instrument or one shared bus from two applications at once is unsupported.
 
 ### 5.2 Protocol and common measurement record
 
@@ -261,7 +261,7 @@ Architectural alignment proceeds in verifiable stages:
 | Stage | Goal & acceptance evidence |
 | :--- | :--- |
 | **A. Preserve current behavior** | Document parameter limits; add regression reproductions for narrow-header overlap, inactive reference connection, and interrupted runs. |
-| **B. Local ownership & isolation** | Prove two OS processes against one simulator share cooperative locking cleanly, unused endpoints receive zero traffic, and aliases detect conflicts. |
+| **B. Endpoint isolation** | Unused endpoints receive zero traffic (covered by the stage A regression tests). The cross-process device lock and alias conflict detection first planned here were dropped: an instrument is set up for one application at a time. |
 | **C. Data integrity & records** | Unify the common measurement record (planned vs observed resistance, per-row units, uncapped per-session journal, clean reconnect/gap handling). |
 | **D. Operator shell, instrument reuse & visualization** | Single `Panels` toggle, reserved command bar, Novice mode, clean buttonless table selection, linked graph ↔ table selection, embedded offline per-family instrument docs, and `3458A` `Adjustment` / `Service` workspaces. |
 | **E. Deployment & portability** | Opt-in web server off by default, offline help without HTTP listener, `cal5700-*` → `pandora-*` crate rename, Linux ARM64 `c_char` fix, and full platform/updater qualification. |
