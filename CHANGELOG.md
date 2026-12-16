@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.34] - 2026-12-16
+
+### Fixed
+- **Cross-platform Linux/macOS CI build (`dead_code` under `-D warnings`)**: Gated `cli_args_need_console` in `crates/pandora-gui/src/lib.rs` with `#[cfg(any(windows, test))]` so non-Windows builds no longer fail with an unused-function error when compiling `pandora-gui` under `-D warnings`.
+- **Cross-platform unit test coverage preserved**: Kept `cli_args_need_console` enabled under `#[cfg(test)]` on all platforms so the `entrypoint_tests` CLI console-attachment regression suite continues to run on Linux, macOS, and Windows.
+
 ## [0.6.33] - 2026-12-16
 
 ### Changed

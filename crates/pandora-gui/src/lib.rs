@@ -746,6 +746,7 @@ fn forward_mcp_over_http(
 /// subcommand that expects stdout/stderr output on the launching terminal. Normal desktop
 /// GUI launches return `false` so Windows GUI binaries never attach to or print back into
 /// a parent `cmd.exe` / PowerShell prompt or batch script.
+#[cfg(any(windows, test))]
 pub(crate) fn cli_args_need_console(args: &[String]) -> bool {
     args.iter().any(|a| {
         matches!(
