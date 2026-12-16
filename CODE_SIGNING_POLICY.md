@@ -33,6 +33,13 @@ sha256sum -c Pandora-Datron-linux-amd64.sha256
 sha256sum -c Pandora-3458A-linux-amd64.sha256
 ```
 
+```sh
+# Linux (ARM64, Raspberry Pi 4 / 5 with a 64-bit OS)
+sha256sum -c Pandora-57xx-linux-arm64.sha256
+sha256sum -c Pandora-Datron-linux-arm64.sha256
+sha256sum -c Pandora-3458A-linux-arm64.sha256
+```
+
 If you prefer not to run an unsigned binary, build from source with the same
 locked command CI runs:
 

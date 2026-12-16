@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.39] - 2026-12-16
+
+### Added
+- **Linux ARM64 release builds (Raspberry Pi 4 / 5 with a 64-bit OS)**: Releases now include `Pandora-57xx-linux-arm64`, `Pandora-Datron-linux-arm64`, `Pandora-3458A-linux-arm64` and `Pandora-PPA-linux-arm64`, each with a `.sha256` file. They are built and tested on a native ARM64 Linux runner and need glibc 2.35 or newer (Raspberry Pi OS Bookworm or newer, Debian 12+, Ubuntu 22.04+); the build fails if a binary needs a newer glibc. The in-app update check already looks for these file names on ARM64 Linux. Not yet tried on Raspberry Pi hardware.
+- **A new platform cannot hold back a release**: while Linux ARM64 is new, a failure of its build is reported but the Windows and Linux x86-64 files are still published.
+
+### Changed
+- **Platform documentation**: `README.md`, `DESIGN.md` and `CODE_SIGNING_POLICY.md` list the Linux ARM64 files, their glibc baseline and how to verify them.
+
 ## [0.6.38] - 2026-12-16
 
 ### Added

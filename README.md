@@ -543,7 +543,7 @@ or Virtual Bench:
 | :--- | :--- | :--- | :--- |
 | **Windows** | `*-windows-amd64.exe` (`x86_64-pc-windows-msvc`) | Windows 10 or Windows 11 (64-bit) | **None.** MSVC C runtime is statically linked (`+crt-static`); no Visual C++ Redistributable, `.NET`, or Python installation required. Uses built-in Win32 / OpenGL (or WARP over RDP). |
 | **macOS (Apple Silicon)** | `*-macos-arm64` (`aarch64-apple-darwin`) | macOS 11.0 Big Sur or newer (M1 / M2 / M3 / M4) | **None.** Links only built-in Apple OS frameworks (`AppKit`, `CoreFoundation`, `IOKit`, `libSystem`); no Homebrew, Xcode Command Line Tools, XQuartz, or Python required. Clear Gatekeeper quarantine once after browser download (`chmod +x` and `xattr -cr`). |
-| **Linux / Raspberry Pi** | `*-linux-amd64` (`x86_64-unknown-linux-gnu`) or source build on `aarch64` | glibc 2.31+ (Ubuntu 20.04+, Debian 11+, Fedora, Raspberry Pi OS) | **None for `--headless` web daemon** (links only `libc`, `libm`, `libgcc_s`). Desktop GUI mode loads standard X11/Wayland + Mesa OpenGL (`libGL`) dynamically at runtime. |
+| **Linux / Raspberry Pi** | `*-linux-amd64` (`x86_64-unknown-linux-gnu`) or `*-linux-arm64` (`aarch64-unknown-linux-gnu`, Raspberry Pi 4 / 5 with a 64-bit OS) | `linux-amd64`: glibc 2.31+ (Ubuntu 20.04+, Debian 11+, Fedora). `linux-arm64`: glibc 2.35+ (Raspberry Pi OS Bookworm or newer, Debian 12+, Ubuntu 22.04+) | **None for `--headless` web daemon** (links only `libc`, `libm`, `libgcc_s`). Desktop GUI mode loads standard X11/Wayland + Mesa OpenGL (`libGL`) dynamically at runtime. |
 
 ### Optional hardware & cross-check add-ons (loaded on demand only)
 

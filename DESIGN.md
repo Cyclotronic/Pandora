@@ -249,7 +249,7 @@ Release qualification records build, simulator, desktop UI, headless web, and ph
 | Windows x64 | `x86_64-pc-windows-msvc` | **Shipped** — static MSVC CRT, optional VISA runtime. |
 | Linux x64 | `x86_64-unknown-linux-gnu` | **Shipped** — base glibc linkage verified; document minimum distribution baseline. |
 | macOS Apple Silicon | `aarch64-apple-darwin` | **Shipped** — system frameworks only, ad-hoc signed (`CODE_SIGNING_POLICY.md`). |
-| Linux ARM64 (incl. Raspberry Pi OS 64-bit Desktop & Lite) | `aarch64-unknown-linux-gnu` | **Priority addition** — requires portable `c_char` VISA FFI, updater asset mapping, and Pi 4/5 Ethernet + headless web validation. |
+| Linux ARM64 (incl. Raspberry Pi OS 64-bit Desktop & Lite) | `aarch64-unknown-linux-gnu` | **Built** — release assets `*-linux-arm64` are built and tested on a native ARM64 runner (glibc 2.35 baseline); the VISA FFI uses portable `c_char` and the updater maps the assets. Pi 4/5 Ethernet + headless web validation on real hardware is still to be done. |
 | Intel macOS | `x86_64-apple-darwin` | **Optional** — add native asset & updater mapping when requested and verified. |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | **Optional** — add native build & static CRT target config; qualify vendor VISA separately. |
 | 32-bit systems (Raspberry Pi OS 32-bit & legacy 32-bit PCs) | `armv7-unknown-linux-gnueabihf`, `i686-pc-windows-msvc`, `i686-unknown-linux-gnu` | **Required** — bench requirement for legacy 32-bit-only Raspberry Pi and older PC hosts (build/qualification targets to be added and verified). |

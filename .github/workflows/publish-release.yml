@@ -20,6 +20,8 @@ jobs:
   build:
     name: Build and verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A new platform does not hold back the release of the others until it has proven itself.
+    continue-on-error: ${{ matrix.optional == true }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -33,6 +35,14 @@ jobs:
             artifact_name: pandora-linux-amd64
             ext: ""
             platform_suffix: linux-amd64
+          # Linux ARM64 (Raspberry Pi 4 / 5 with a 64-bit OS). Built on the 22.04 image so the
+          # binaries need no newer glibc than Raspberry Pi OS Bookworm and Debian 12 provide.
+          - os: ubuntu-22.04-arm
+            artifact_name: pandora-linux-arm64
+            ext: ""
+            platform_suffix: linux-arm64
+            glibc_max: "2.35"
+            optional: true
           # Temporarily paused due to GitHub hosted macOS runner capacity timeouts:
           # - os: macos-latest
           #   artifact_name: pandora-macos-arm64
@@ -122,6 +132,15 @@ jobs:
               if ldd "$src" | grep -Ei 'not found|libvisa|libudev|libssl|libcrypto|libgtk'; then
                 echo "::error::Unexpected non-base dynamic library dependency in $src"
                 exit 1
+              fi
+              if [ -n "${{ matrix.glibc_max }}" ]; then
+                file "$src" | grep -q "ARM aarch64"
+                need="$(objdump -T "$src" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+                echo "newest glibc symbol version needed by $src: $need (limit ${{ matrix.glibc_max }})"
+                if [ "$(printf '%s\n%s\n' "$need" "${{ matrix.glibc_max }}" | sort -V | tail -n 1)" != "${{ matrix.glibc_max }}" ]; then
+                  echo "::error::$src needs glibc $need, newer than ${{ matrix.glibc_max }}"
+                  exit 1
+                fi
               fi
             elif [ "${{ runner.os }}" = "Windows" ]; then
               python -c "import sys; d = open(sys.argv[1], 'rb').read().upper(); assert b'VCRUNTIME140.DLL' not in d and b'MSVCP140.DLL' not in d, 'Dynamic MSVC CRT linked!'" "$src"
@@ -248,6 +267,14 @@ jobs:
           sha256sum -c Pandora-Datron-linux-amd64.sha256
           sha256sum -c Pandora-3458A-linux-amd64.sha256
           chmod +x Pandora-57xx-linux-amd64 Pandora-Datron-linux-amd64 Pandora-3458A-linux-amd64
+          ```
+
+          ```sh
+          # Linux ARM64 (Raspberry Pi 4 / 5 with a 64-bit OS; glibc 2.35 or newer)
+          sha256sum -c Pandora-57xx-linux-arm64.sha256
+          sha256sum -c Pandora-Datron-linux-arm64.sha256
+          sha256sum -c Pandora-3458A-linux-arm64.sha256
+          chmod +x Pandora-57xx-linux-arm64 Pandora-Datron-linux-arm64 Pandora-3458A-linux-arm64
           ```
 
           Release binaries carry ad-hoc (macOS ARM64) or unsigned (Windows/Linux)

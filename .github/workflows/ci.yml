@@ -13,12 +13,14 @@ jobs:
   rust:
     name: Rust checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Linux ARM64 is a new platform: it reports its result without failing the run until proven.
+    continue-on-error: ${{ matrix.os == 'ubuntu-22.04-arm' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # macos-latest temporarily paused due to GitHub hosted macOS runner capacity timeouts
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, ubuntu-22.04-arm]
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
