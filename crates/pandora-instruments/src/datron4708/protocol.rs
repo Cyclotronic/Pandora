@@ -226,6 +226,10 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     }
 
     pub(super) fn write_single_r2d2(&mut self, token_eq: &str) -> Result<(), DatronError> {
+        if token_eq == "O1=" {
+            // Recorded before the write: a failed or partial write may still have engaged the output.
+            self.output_engaged = true;
+        }
         self.session.write(token_eq, self.timeout)?;
         if !self.is_simulated() {
             std::thread::sleep(Duration::from_millis(15));

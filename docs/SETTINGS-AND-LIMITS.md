@@ -58,7 +58,6 @@ Where this text and the Source column disagree, the Source column is authoritati
 | ACAL partial driver timeout | constant | seconds | 360 | fixed | safeguard | HP 3458A | not stated | crates/pandora-instruments/src/hp3458a/capabilities.rs:7 |
 | GPIB scan max PAD | scan form | not stated | 30 | GUI 1..=30; `.clamp(1, 30)`; MCP and engine paths clamp to 30 | safeguard | all GPIB endpoints | not stated | crates/pandora-gui/src/app.rs:1093; crates/pandora-gui/src/panels/gpib_monitor.rs:1269; crates/pandora-gui/src/panels/gpib_monitor.rs:1300; crates/pandora-core/src/engine.rs:2685; crates/pandora-core/src/mcp.rs:559; crates/pandora-instruments/src/scanner.rs:83 |
 | GPIB scan probe timeout | scan form | milliseconds | 2000 in the GUI; MCP default 600 | engine `.clamp(150, 2_000)`; MCP `.clamp(150, 5000)`; scanner `Duration.clamp(150 ms, 5 s)` | safeguard | all GPIB endpoints | not stated | crates/pandora-gui/src/panels/gpib_monitor.rs:1306; crates/pandora-core/src/engine.rs:2687; crates/pandora-core/src/mcp.rs:572; crates/pandora-core/src/mcp.rs:573; crates/pandora-instruments/src/scanner.rs:85 |
-| Flight log rotation size | constant | bytes | 25 * 1024 * 1024 | fixed | safeguard | all | file larger than this is renamed to `.jsonl.prev` | crates/pandora-transport/src/journal.rs:102; crates/pandora-transport/src/journal.rs:103 |
 | MCP bus-event limit | argument `limit` | events | 50 | `.clamp(1, 250)` | safeguard | all | not stated | crates/pandora-core/src/mcp.rs:845; crates/pandora-core/src/mcp.rs:846 |
 
 ## 2. Run and settling

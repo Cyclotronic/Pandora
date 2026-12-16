@@ -841,27 +841,38 @@ impl HeaderPanel {
         toast_gap_x: Option<(f32, f32)>,
     ) {
         let now = std::time::Instant::now();
-        let Some((level, full_msg)) = app.header_toast.as_mut().and_then(|toast| {
-            if toast.dismissed {
-                return None;
-            }
-            // Auto-close all live header messages after a short timeout so they never stay stuck.
-            let ttl = match toast.level {
-                pandora_core::LogLevel::Success => std::time::Duration::from_secs(6),
-                pandora_core::LogLevel::Info | pandora_core::LogLevel::Warn => {
-                    std::time::Duration::from_secs(8)
+        // A standing storage fault stays in the header until it clears; it takes the place of
+        // the short-lived toast so the operator cannot miss an unrecorded result.
+        let storage_fault = app.storage_fault_summary();
+        let Some((level, full_msg)) = app
+            .header_toast
+            .as_mut()
+            .and_then(|toast| {
+                if storage_fault.is_some() {
+                    return None;
                 }
-                pandora_core::LogLevel::Error => std::time::Duration::from_secs(12),
-            };
-            let elapsed = now.saturating_duration_since(toast.created_at);
-            if elapsed >= ttl {
-                toast.dismissed = true;
-                return None;
-            }
-            let rem = (ttl - elapsed).max(std::time::Duration::from_millis(250));
-            ui.ctx().request_repaint_after(rem);
-            Some((toast.level, toast.message.clone()))
-        }) else {
+                if toast.dismissed {
+                    return None;
+                }
+                // Auto-close all live header messages after a short timeout so they never stay stuck.
+                let ttl = match toast.level {
+                    pandora_core::LogLevel::Success => std::time::Duration::from_secs(6),
+                    pandora_core::LogLevel::Info | pandora_core::LogLevel::Warn => {
+                        std::time::Duration::from_secs(8)
+                    }
+                    pandora_core::LogLevel::Error => std::time::Duration::from_secs(12),
+                };
+                let elapsed = now.saturating_duration_since(toast.created_at);
+                if elapsed >= ttl {
+                    toast.dismissed = true;
+                    return None;
+                }
+                let rem = (ttl - elapsed).max(std::time::Duration::from_millis(250));
+                ui.ctx().request_repaint_after(rem);
+                Some((toast.level, toast.message.clone()))
+            })
+            .or_else(|| storage_fault.map(|m| (pandora_core::LogLevel::Error, m)))
+        else {
             return;
         };
 

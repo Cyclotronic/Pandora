@@ -7,7 +7,7 @@ use pandora_transport::EndpointConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
@@ -307,7 +307,10 @@ impl Cal72SessionCheckpoint {
             return Ok(None);
         }
         let raw = fs::read_to_string(&path)?;
-        let parsed: Self = serde_json::from_str(&raw)?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        let (upgraded, _) = crate::record_upgrade::upgrade_checkpoint_value(value)
+            .map_err(|e| Cal72Error::Parse(e.to_string()))?;
+        let parsed: Self = serde_json::from_value(upgraded)?;
         Ok(Some(parsed))
     }
 }
@@ -392,7 +395,7 @@ fn fmt_opt_sci(v: Option<f64>, prec: usize) -> String {
 }
 
 /// Number of columns in the slot CSV before the trailing `temp_imputed` column was added.
-const CAL72_CSV_LEGACY_COLUMNS: usize = 23;
+pub(crate) const CAL72_CSV_LEGACY_COLUMNS: usize = 23;
 
 impl Cal72Sample {
     /// One slot CSV row including the trailing `temp_imputed` column (`1` / `0`).
@@ -1250,10 +1253,11 @@ fn detect_slot_csv_layout(text: &str) -> SlotCsvLayout {
     }
 }
 
-/// Rewrites a legacy-header slot CSV so that its header and every data row have the current
-/// column count (short rows are padded with empty fields, then `temp_imputed = 0`). No existing
-/// value changes. Returns `Ok(false)` without touching the file if any row is wider than the
-/// legacy layout.
+/// Rewrites a legacy-header slot CSV (version 1) to the current version with the same step chain
+/// that reads use (`record_upgrade`): header and every data row get the current column count
+/// (short rows are padded with empty fields, then `temp_imputed = 0`) and the file gets its
+/// version comment. No existing value changes. Returns `Ok(false)` without touching the file if
+/// any row is wider than the legacy layout.
 ///
 /// Before the file is replaced, its original bytes are copied once to `<file name>.pre-migration`
 /// (an existing copy is never overwritten). If that copy cannot be made, nothing is migrated:
@@ -1263,28 +1267,11 @@ fn migrate_legacy_slot_csv(
     text: &str,
     notes: &mut Vec<String>,
 ) -> Result<bool, Cal72Error> {
-    let mut out = String::with_capacity(text.len() + text.lines().count() * 4 + 64);
-    let mut header_done = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') {
-            out.push_str(line);
-        } else if !header_done {
-            header_done = true;
-            out.push_str(CAL72_CSV_HEADER);
-        } else {
-            let n = split_delimited_line(t, ',').len();
-            if n > CAL72_CSV_LEGACY_COLUMNS {
-                return Ok(false);
-            }
-            out.push_str(t);
-            for _ in n..CAL72_CSV_LEGACY_COLUMNS {
-                out.push(',');
-            }
-            out.push_str(",0");
-        }
-        out.push('\n');
-    }
+    // The version steps live in `record_upgrade`; this keeps the in-place replacement and the
+    // `.pre-migration` copy of the original.
+    let Ok((out, _)) = crate::record_upgrade::upgrade_slot_csv_text(text) else {
+        return Ok(false);
+    };
     let mut backup_name = csv_path.file_name().unwrap_or_default().to_os_string();
     backup_name.push(".pre-migration");
     let backup = csv_path.with_file_name(backup_name);
@@ -1338,6 +1325,23 @@ pub fn append_sample_csv_noted(
         }
     }
     let write_header = !csv_path.exists() || fs::metadata(csv_path)?.len() == 0;
+    // Never append to (or mix widths in) a file written by a newer release.
+    if !write_header {
+        if let Ok(text) = fs::read_to_string(csv_path) {
+            if let Some(found) = crate::record_upgrade::slot_csv_version(&text) {
+                if found > crate::record_upgrade::SLOT_CSV_SCHEMA_VERSION {
+                    return Err(Cal72Error::Parse(
+                        crate::record_upgrade::UpgradeError::Newer {
+                            what: "The slot file",
+                            found,
+                            supported: crate::record_upgrade::SLOT_CSV_SCHEMA_VERSION,
+                        }
+                        .to_string(),
+                    ));
+                }
+            }
+        }
+    }
     // An existing file keeps one consistent layout: a legacy-header file is migrated to the
     // current layout first (header and rows padded, nothing else changed); if that is not
     // possible, rows are written in the legacy layout so the file never mixes widths.
@@ -1360,6 +1364,12 @@ pub fn append_sample_csv_noted(
         .append(true)
         .open(csv_path)?;
     if write_header {
+        writeln!(
+            f,
+            "{}{}",
+            crate::record_upgrade::SLOT_CSV_VERSION_PREFIX,
+            crate::record_upgrade::SLOT_CSV_SCHEMA_VERSION
+        )?;
         writeln!(f, "{CAL72_CSV_HEADER}")?;
     }
     if legacy_rows {
@@ -1383,6 +1393,12 @@ pub fn write_all_samples_csv(csv_path: &Path, samples: &[Cal72Sample]) -> Result
     let tmp = csv_path.with_extension("csv.tmp");
     {
         let mut f = File::create(&tmp)?;
+        writeln!(
+            f,
+            "{}{}",
+            crate::record_upgrade::SLOT_CSV_VERSION_PREFIX,
+            crate::record_upgrade::SLOT_CSV_SCHEMA_VERSION
+        )?;
         writeln!(f, "{CAL72_CSV_HEADER}")?;
         for s in samples {
             writeln!(f, "{}", s.to_csv_line())?;
@@ -1395,7 +1411,7 @@ pub fn write_all_samples_csv(csv_path: &Path, samples: &[Cal72Sample]) -> Result
 }
 
 /// Splits a delimited CSV/DSV line honoring RFC-4180 double-quoted fields.
-fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
+pub(crate) fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = line.chars().peekable();
@@ -1434,12 +1450,23 @@ pub fn load_slot_csv(
     if !csv_path.exists() {
         return Ok(Vec::new());
     }
-    let f = File::open(csv_path)?;
-    let reader = BufReader::new(f);
+    let mut text = fs::read_to_string(csv_path)?;
+    // An older slot file is upgraded in memory (the file itself is only rewritten by the append
+    // path, which keeps a `.pre-migration` copy); a newer one is refused. A file the chain cannot
+    // upgrade (a row wider than its version allows) is read as it is, as before.
+    if crate::record_upgrade::slot_csv_version(&text).is_some() {
+        match crate::record_upgrade::upgrade_slot_csv_text(&text) {
+            Ok((upgraded, _)) => text = upgraded,
+            Err(e @ crate::record_upgrade::UpgradeError::Newer { .. }) => {
+                return Err(Cal72Error::Parse(e.to_string()))
+            }
+            Err(_) => {}
+        }
+    }
     let mut first_non_empty = None;
     let mut raw_lines = Vec::new();
-    for line_res in reader.lines() {
-        let line = line_res?;
+    for line in text.lines() {
+        let line = line.to_string();
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -4948,6 +4975,7 @@ CAL? 176 = 39.56
         fs::read_to_string(path)
             .unwrap()
             .lines()
+            .filter(|l| !l.starts_with('#'))
             .map(|l| split_delimited_line(l, ',').len())
             .collect()
     }
@@ -4980,7 +5008,7 @@ CAL? 176 = 39.56
         assert!(fs::read_to_string(&path)
             .unwrap()
             .lines()
-            .next()
+            .nth(1)
             .unwrap()
             .ends_with(",annotation,temp_imputed"));
 
@@ -5028,7 +5056,8 @@ CAL? 176 = 39.56
         append_sample_csv(&path, &new_sample).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with(CAL72_CSV_HEADER));
+        assert_eq!(text.lines().next(), Some("# pandora_schema_version=2"));
+        assert_eq!(text.lines().nth(1), Some(CAL72_CSV_HEADER));
         let widths = data_line_widths(&path);
         assert_eq!(widths, vec![24, 24, 24, 24]);
         let reloaded = load_slot_csv(&path, "slot_1").unwrap();
@@ -5087,9 +5116,9 @@ CAL? 176 = 39.56
                 fs::read(dir.join("slot_1.csv.pre-migration")).unwrap(),
                 original
             );
-            assert!(fs::read_to_string(&path)
-                .unwrap()
-                .starts_with(CAL72_CSV_HEADER));
+            let migrated = fs::read_to_string(&path).unwrap();
+            assert_eq!(migrated.lines().next(), Some("# pandora_schema_version=2"));
+            assert_eq!(migrated.lines().nth(1), Some(CAL72_CSV_HEADER));
             assert!(!dir.join("slot_1.csv.tmp").exists());
             let _ = fs::remove_dir_all(&dir);
         }
@@ -5105,9 +5134,8 @@ CAL? 176 = 39.56
         let s = sample_for_append(&path);
         append_sample_csv(&path, &s).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), b"older backup");
-        assert!(fs::read_to_string(&path)
-            .unwrap()
-            .starts_with(CAL72_CSV_HEADER));
+        let migrated = fs::read_to_string(&path).unwrap();
+        assert_eq!(migrated.lines().nth(1), Some(CAL72_CSV_HEADER));
         let _ = fs::remove_dir_all(&dir);
     }
 

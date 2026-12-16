@@ -1110,6 +1110,7 @@ mod tests {
         app.cal72_recent_table_open = false;
         let snap = app.build_snapshot_for_store();
         let store = crate::presets::UserProfilesStore {
+            schema_version: pandora_core::record_upgrade::SETTINGS_SCHEMA_VERSION,
             bench_presets: Vec::new(),
             workflow_presets: Vec::new(),
             last_session: Some(snap),

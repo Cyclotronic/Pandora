@@ -180,6 +180,9 @@ pub struct Datron4708Driver<'a, S: GpibSession + ?Sized = dyn GpibSession> {
     timeout: Duration,
     detected_model: Option<DatronModel>,
     resistance_base: Option<DatronResistanceRangeBase>,
+    /// Set when `O1=` has been sent and no verified `O0=` has followed; `Drop` then parks the
+    /// output with `O0=`.
+    output_engaged: bool,
 }
 
 impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
@@ -189,6 +192,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             timeout: DEFAULT_DATRON_TIMEOUT,
             detected_model: None,
             resistance_base: None,
+            output_engaged: false,
         }
     }
 
@@ -198,6 +202,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             timeout: timeout.max(DEFAULT_DATRON_TIMEOUT),
             detected_model: None,
             resistance_base: None,
+            output_engaged: false,
         }
     }
 
@@ -230,6 +235,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 status.raw
             )));
         }
+        self.output_engaged = false;
         Ok(status)
     }
 
@@ -266,6 +272,17 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         if let Some(err) = first_err {
             return Err(err);
         }
+        self.output_engaged = false;
         Ok(())
+    }
+}
+
+impl<S: GpibSession + ?Sized> Drop for Datron4708Driver<'_, S> {
+    /// Parks the output with the documented native `O0=` standby if `O1=` was sent during this
+    /// driver's lifetime and no verified standby followed (abort, error or early scope exit).
+    fn drop(&mut self) {
+        if self.output_engaged {
+            let _ = self.write_single_r2d2("O0=");
+        }
     }
 }

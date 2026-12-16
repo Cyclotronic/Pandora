@@ -2,7 +2,7 @@
 
 ## Current status
 
-`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` release binaries published from `Pandora`
+`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` release binaries published from `Pandora`
 do not carry commercial Authenticode EV or Apple Developer ID certificates
 (macOS ARM64 binaries carry only the standard linker/ad-hoc signature required
 by Apple Silicon). Windows may show a Microsoft Defender SmartScreen prompt, and
@@ -15,6 +15,7 @@ asset:
 Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
 Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
 Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
+Get-FileHash Pandora-PPA-windows-amd64.exe -Algorithm SHA256
 ```
 
 ```sh
@@ -22,8 +23,9 @@ Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
 shasum -a 256 -c Pandora-57xx-macos-arm64.sha256
 shasum -a 256 -c Pandora-Datron-macos-arm64.sha256
 shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
-chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
-xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64
+shasum -a 256 -c Pandora-PPA-macos-arm64.sha256
+chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
+xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
 ```
 
 ```sh
@@ -31,6 +33,7 @@ xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-maco
 sha256sum -c Pandora-57xx-linux-amd64.sha256
 sha256sum -c Pandora-Datron-linux-amd64.sha256
 sha256sum -c Pandora-3458A-linux-amd64.sha256
+sha256sum -c Pandora-PPA-linux-amd64.sha256
 ```
 
 ```sh
@@ -38,6 +41,7 @@ sha256sum -c Pandora-3458A-linux-amd64.sha256
 sha256sum -c Pandora-57xx-linux-arm64.sha256
 sha256sum -c Pandora-Datron-linux-arm64.sha256
 sha256sum -c Pandora-3458A-linux-arm64.sha256
+sha256sum -c Pandora-PPA-linux-arm64.sha256
 ```
 
 The 32-bit files (`*-windows-i386.exe`, `*-linux-i386`, `*-linux-armhf`) are verified the

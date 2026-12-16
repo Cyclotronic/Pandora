@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-03-14T08:00:00Z",
+  "model": "Fluke5720A",
+  "serial": "0000000",
+  "firmware": "1.8",
+  "options": [
+    "-C"
+  ],
+  "cal_dates": {
+    "CAL": "2026-01-15"
+  },
+  "cal_temps_c": {},
+  "cal_interval_days": 365,
+  "active_constants": {
+    "CAL_ZERO": 0.0012,
+    "TW1": 1.0
+  },
+  "previous_constants": {
+    "TW1": 1.0
+  },
+  "setup_parameters": {
+    "CAL_INTERVAL": "365"
+  },
+  "raw_eeprom_bin_sha256": null,
+  "payload_sha256": "657285231a231892f8f2467162c7a7d7f547303adb2a72bd640c16ba344699b7"
+}

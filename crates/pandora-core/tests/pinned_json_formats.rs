@@ -10,9 +10,10 @@ mod common;
 
 use common::{fixed_time, fixture_path, sample_result, scratch_dir, sorted_keys};
 use pandora_core::protocol::{
-    load_calibration_results_file, save_calibration_results_file, InstrumentUserTags,
+    load_calibration_results_file, point_id_for, save_calibration_results_file, InstrumentUserTags,
     RunConfiguration,
 };
+use pandora_core::record_upgrade::{DATASET_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION};
 use pandora_core::report::export_results_json;
 use pandora_core::{CalibrationDatasetFile, SpecGrade};
 
@@ -44,6 +45,7 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "pct_of_spec_post",
     "pct_of_spec_pre",
     "phase",
+    "point_id",
     "point_label",
     "post_attempt",
     "post_grade",
@@ -52,6 +54,7 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "pre_grade",
     "pre_stats",
     "range_token",
+    "readback_at",
     "readback_source",
     "ref_uncert_ppm",
     "run_id",
@@ -106,6 +109,7 @@ const EXPORT_BUNDLE_KEYS: &[&str] = &[
     "generated_at_utc",
     "lab_env_summary",
     "results",
+    "schema_version",
     "total_points",
 ];
 
@@ -134,6 +138,18 @@ fn assert_fixture_points(ds: &CalibrationDatasetFile) {
         assert_eq!(r.post_attempt, None);
         assert!(r.superseded_post.is_empty());
         assert_eq!(r.env_age_secs, None);
+        // Loading an older file fills the point id from the point itself.
+        assert_eq!(
+            r.point_id,
+            point_id_for(
+                &r.function,
+                &r.range_token,
+                r.nominal_setpoint.unwrap_or(r.nominal),
+                r.freq_hz
+            )
+        );
+        assert_eq!(r.readback_at, None);
+        assert!(r.failed_attempts.is_empty());
     }
 
     let r0 = &ds.results[0];
@@ -192,7 +208,7 @@ fn assert_fixture_points(ds: &CalibrationDatasetFile) {
 #[test]
 fn dataset_form_fixture_still_loads() {
     let ds = load_calibration_results_file(&fixture_path("dataset_v1.json")).unwrap();
-    assert_eq!(ds.schema_version, 1);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
     assert_eq!(ds.saved_at_utc, fixed_time(10, 0, 0));
     assert_eq!(ds.calibrator_id, "CAL-EXAMPLE");
     assert_eq!(ds.meter_id, "0000000");
@@ -208,7 +224,7 @@ fn dataset_form_fixture_still_loads() {
 fn export_bundle_form_fixture_still_loads() {
     let ds = load_calibration_results_file(&fixture_path("export_bundle.json")).unwrap();
     // The bundle form carries no ids; the tags come from its embedded configuration.
-    assert_eq!(ds.schema_version, 1);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
     assert_eq!(ds.saved_at_utc, fixed_time(10, 0, 0));
     assert_eq!(ds.calibrator_id, "");
     assert_eq!(ds.meter_id, "");
@@ -222,7 +238,7 @@ fn export_bundle_form_fixture_still_loads() {
 #[test]
 fn bare_array_fixture_still_loads() {
     let ds = load_calibration_results_file(&fixture_path("results_bare_array.json")).unwrap();
-    assert_eq!(ds.schema_version, 1);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
     assert_eq!(ds.calibrator_id, "");
     assert_eq!(ds.meter_id, "");
     assert_eq!(ds.user_tags, InstrumentUserTags::default());
@@ -257,7 +273,7 @@ fn saved_dataset_file_keeps_its_shape_and_round_trips() {
     let text = std::fs::read_to_string(&written).unwrap();
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_keys("the saved dataset file", sorted_keys(&value), DATASET_KEYS);
-    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["schema_version"], DATASET_SCHEMA_VERSION);
 
     let loaded = load_calibration_results_file(&written).unwrap();
     assert_eq!(loaded.calibrator_id, "CAL-EXAMPLE");
@@ -610,12 +626,16 @@ const POINT_DEFAULTED_KEYS: &[&str] = &[
     "attempt",
     "capture_stage",
     "units_basis",
+    "readback_at",
     "readback_source",
     "instrument_roles",
     "post_run_id",
     "post_attempt",
     "superseded_post",
     "env_age_secs",
+    "point_id",
+    "readback_at",
+    "failed_attempts",
 ];
 
 const STATS_DEFAULTED_KEYS: &[&str] = &[
@@ -666,7 +686,7 @@ fn dataset_still_loads_when_every_defaulted_member_is_absent() {
     let ds = load_calibration_results_file(&path).unwrap();
     // Parsed as the dataset form (not by falling through to a later shape).
     assert_eq!(ds.saved_at_utc, fixed_time(10, 0, 0));
-    assert_eq!(ds.schema_version, 1);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
     assert_eq!(ds.calibrator_id, "");
     assert_eq!(ds.results.len(), 4);
     assert_eq!(ds.results[0].point_label, "10 V");
@@ -683,6 +703,7 @@ const JOURNAL_RUN_START_KEYS: &[&str] = &[
     "kind",
     "run_id",
     "schema",
+    "schema_version",
     "started_at",
 ];
 
@@ -733,7 +754,7 @@ fn record_journal_line_kinds_keep_their_shape() {
         .collect();
     assert_eq!(lines.len(), 4);
     for line in &lines {
-        assert_eq!(line["schema"], 1);
+        assert_eq!(line["schema"], JOURNAL_SCHEMA_VERSION);
     }
 
     assert_eq!(lines[0]["kind"], "run_start");

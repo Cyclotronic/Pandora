@@ -908,7 +908,7 @@ pub fn interactive_plot(id_str: &'static str, nonce: u64) -> egui_plot::Plot<'st
 }
 
 /// Applies initial preset/custom `[X, Y]` bounds, and enables direct mouse-wheel zoom
-/// (`Wheel` = 2D zoom, `Shift+Wheel` = X-only zoom, `Alt+Wheel` = Y-only zoom) when hovering the plot.
+/// (`Wheel` = Y-only zoom, `Shift+Wheel` = X-only zoom) when hovering the plot.
 pub fn apply_plot_zoom_and_preset_bounds(
     plot_ui: &mut egui_plot::PlotUi<'_>,
     id_str: &'static str,

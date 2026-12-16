@@ -8,6 +8,7 @@
 use crate::protocol::{
     AcFlatnessPointRecord, AcFlatnessSweepConfig, CalCheckHistoryRow, CalCheckSummary,
     LabEnvSummary, LinearityPointRecord, LinearitySweepConfig, RangePointResult, RunConfiguration,
+    SupersededPostStage,
 };
 use crate::{SampleBurstStats, SpecGrade};
 use chrono::Utc;
@@ -75,12 +76,19 @@ impl CertificateStage {
 
 #[derive(Serialize, Deserialize)]
 struct JsonBundle {
+    /// Same version series as the dataset file (`record_upgrade::DATASET_SCHEMA_VERSION`).
+    #[serde(default = "bundle_default_schema_version")]
+    schema_version: u32,
     generated_at_utc: chrono::DateTime<chrono::Utc>,
     config: RunConfiguration,
     #[serde(default)]
     lab_env_summary: Option<LabEnvSummary>,
     total_points: usize,
     results: Vec<RangePointResult>,
+}
+
+fn bundle_default_schema_version() -> u32 {
+    1
 }
 
 pub fn export_results_json(
@@ -104,6 +112,7 @@ pub fn export_results_json(
         .or_else(|| LabEnvSummary::from_results(results));
     safe_config.lab_env_summary = lab_env_summary.clone();
     let bundle = JsonBundle {
+        schema_version: crate::record_upgrade::DATASET_SCHEMA_VERSION,
         generated_at_utc: Utc::now(),
         config: safe_config,
         lab_env_summary,
@@ -124,6 +133,45 @@ fn esc_csv(s: &str) -> String {
     }
 }
 
+/// CSV line for an As-Returned result that a later run replaced on row `r`: the same columns as
+/// the row itself with the As-Found columns left empty and `row_kind` set to `superseded`.
+fn superseded_csv_row(r: &RangePointResult, stage: &SupersededPostStage) -> String {
+    let mut f: Vec<String> = vec![String::new(); 49];
+    f[0] = (r.index + 1).to_string();
+    f[1] = stage.completed_at.to_rfc3339();
+    f[2] = format!("{:?}", r.phase);
+    f[3] = esc_csv(r.human_function_name());
+    f[4] = esc_csv(&r.clean_test_point(false));
+    f[5] = esc_csv(&r.human_cal_range(false));
+    f[6] = pandora_instruments::units::format_trimmed_value(r.nominal, 9);
+    f[7] = esc_csv(pandora_instruments::units::display_unit_symbol(&r.unit));
+    f[8] = r.freq_hz.to_string();
+    f[15] = r.spec_ppm.to_string();
+    f[18] = stage.tur.map(|v| format!("{v:.3}")).unwrap_or_default();
+    let st = &stage.stats;
+    f[22] = st.mean.to_string();
+    f[23] = format!("{:.4}", st.mean_ppm);
+    f[24] = r
+        .measurement_uncert_ppm(st)
+        .map(|v| format!("{v:.4}"))
+        .unwrap_or_default();
+    f[25] = format!("{:.4}", r.total_uncertainty_ppm(st));
+    f[26] = format!("{:.2}", r.stage_pct_of_total_uncert(st));
+    f[27] = format!("{:?}", r.stage_grade_by_total_uncert(st));
+    let verdict = r.stage_verdict(st).short_label();
+    f[29] = verdict.to_string();
+    f[30] = verdict.to_string();
+    f[31] = esc_csv(&r.spec_source);
+    f[33] = st.effective_kept_count().to_string();
+    f[34] = st.effective_discarded_count().to_string();
+    f[41] = esc_csv("Replaced As-Returned result");
+    f[43] = "superseded".to_string();
+    f[44] = esc_csv(&r.effective_point_id());
+    f[45] = esc_csv(stage.run_id.as_deref().unwrap_or(""));
+    f[46] = stage.attempt.map(|a| a.to_string()).unwrap_or_default();
+    f.join(",")
+}
+
 pub fn export_results_csv(
     results: &[RangePointResult],
     csv_path: &Path,
@@ -137,7 +185,7 @@ pub fn export_results_csv(
     let mut w = BufWriter::new(File::create(&actual_csv_path)?);
     writeln!(
         w,
-        "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation"
+        "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation,row_kind,point_id,run_id,attempt,readback_at_utc,failed_attempts"
     )?;
 
     for r in results {
@@ -205,8 +253,7 @@ pub fn export_results_csv(
             ),
         };
 
-        writeln!(
-            w,
+        let line = format!(
             "{},{},{:?},{},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.index + 1,
             r.completed_at.to_rfc3339(),
@@ -259,7 +306,32 @@ pub fn export_results_csv(
                 .unwrap_or_default(),
             esc_csv(&r.notes),
             esc_csv(r.annotation.as_deref().unwrap_or("")),
+        );
+        let failed = r
+            .failed_attempts
+            .iter()
+            .map(|f| {
+                format!(
+                    "try {} at {}: {}",
+                    f.attempt,
+                    f.failed_at.to_rfc3339(),
+                    f.reason
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        writeln!(
+            w,
+            "{line},result,{},{},{},{},{}",
+            esc_csv(&r.effective_point_id()),
+            esc_csv(r.run_id.as_deref().unwrap_or("")),
+            r.attempt.map(|a| a.to_string()).unwrap_or_default(),
+            r.readback_at.map(|t| t.to_rfc3339()).unwrap_or_default(),
+            esc_csv(&failed),
         )?;
+        for stage in &r.superseded_post {
+            writeln!(w, "{}", superseded_csv_row(r, stage))?;
+        }
     }
     w.flush()?;
     Ok(())
@@ -3256,6 +3328,9 @@ mod tests {
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         }
     }
@@ -3312,6 +3387,62 @@ mod tests {
                 text.matches("/Type/Page").count() + text.matches("/Type /Page").count();
             assert!(page_count >= 13);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn csv_lists_superseded_stages_as_marked_rows_and_new_columns() {
+        let mut row = make_result(0);
+        row.point_id = "DCV_R1_1e1_0.000HZ".into();
+        row.run_id = Some("run-2".into());
+        row.attempt = Some(2);
+        row.readback_at = Some(row.completed_at);
+        row.failed_attempts = vec![crate::protocol::FailedAttempt {
+            attempt: 1,
+            failed_at: row.completed_at,
+            reason: "read timeout, retried".into(),
+        }];
+        let old_at = row.completed_at - chrono::Duration::minutes(30);
+        row.superseded_post = vec![SupersededPostStage {
+            completed_at: old_at,
+            run_id: Some("run-1".into()),
+            attempt: Some(1),
+            stats: sample_burst(7.5, false),
+            grade: SpecGrade::Weak,
+            pct_of_spec: 50.0,
+            tur: None,
+        }];
+        let plain = make_result(1);
+        let dir = std::env::temp_dir().join("pandora_csv_superseded_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("r.csv");
+        export_results_csv(&[row, plain], &path).unwrap();
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "header, row, its superseded row, next row");
+        let header: Vec<&str> = lines[0].split(',').collect();
+        assert_eq!(
+            &header[43..],
+            [
+                "row_kind",
+                "point_id",
+                "run_id",
+                "attempt",
+                "readback_at_utc",
+                "failed_attempts"
+            ]
+        );
+        assert!(lines[1].contains(",result,DCV_R1_1e1_0.000HZ,run-2,2,"));
+        assert!(lines[1].contains("try 1 at"));
+        assert!(
+            lines[1].contains("\"read timeout, retried\"")
+                || lines[1].contains("read timeout, retried")
+        );
+        assert!(lines[2].contains(",superseded,DCV_R1_1e1_0.000HZ,run-1,1,"));
+        assert!(lines[2].contains(&old_at.to_rfc3339()));
+        assert!(lines[3].contains(",result,"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -23,7 +23,7 @@ All of these change stored calibration and need the matching write gate to be un
 
 - External artifact adjustments: `CAL 0` (zero, with a low-thermal short on the active terminals), `CAL` with a `10 V` standard, and `CAL` with a `10 kΩ` standard. Each takes the meter's security code when one is set. The application prompts for each connection before it sends the command.
 - Calibration string: `CALSTR` with a message of 1 to 75 printable ASCII characters. An empty message and the characters `'`, `"` and `;` are rejected.
-- Calibration memory image write: a validated 2048-byte image is first staged in the meter's settings RAM, then written to calibration memory in four phases, checksum words last. The write does not verify itself. It ends by telling the operator to run Verify, which is a separate action that reads every byte back and lists any differing offsets. The firmware major version is read first, and a firmware outside revisions 2 to 9 is refused. The write can be cancelled between steps.
+- Calibration memory image write: a validated 2048-byte image is first staged in the meter's settings RAM, then written to calibration memory in four phases, checksum words last. Before writing, the application reads the current image and saves it as a timestamped backup; if the backup cannot be read or saved, nothing is written. After writing, it reads every byte back and compares; a difference is reported as an error with the first differing offset and the backup path. The separate Verify action remains available. The firmware major version is read first, and a firmware outside revisions 2 to 9 is refused. The write can be cancelled between steps.
 
 Autocalibration (`ACAL`) also updates stored constants. It is described in the Operation tab.
 

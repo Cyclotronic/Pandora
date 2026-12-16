@@ -673,3 +673,207 @@ fn service_footprint_selftest_and_calram_write_verify_roundtrip() {
         .unwrap();
     assert!(diffs.is_empty(), "expected 0 byte diffs, got {diffs:?}");
 }
+
+/// Wraps a simulated 3458A session: records every command, optionally corrupts the `MREAD` reply
+/// for one address, and notes whether a backup file already existed when the first write
+/// command (`MWRITE`/`JSR`) was sent.
+struct CalRamProbeSession {
+    inner: pandora_transport::SimSession,
+    cmds: Arc<Mutex<Vec<String>>>,
+    corrupt_mread_addr: Option<u32>,
+    backup_dir: std::path::PathBuf,
+    backup_present_at_first_write: Arc<Mutex<Option<bool>>>,
+    last_cmd: String,
+}
+
+impl GpibSession for CalRamProbeSession {
+    fn target_name(&self) -> &str {
+        self.inner.target_name()
+    }
+    fn endpoint(&self) -> &EndpointConfig {
+        self.inner.endpoint()
+    }
+    fn gate_mode(&self) -> WriteGateMode {
+        self.inner.gate_mode()
+    }
+    fn set_gate_mode(&mut self, mode: WriteGateMode) {
+        self.inner.set_gate_mode(mode);
+    }
+    fn is_desync_suspected(&self) -> bool {
+        self.inner.is_desync_suspected()
+    }
+    fn write(
+        &mut self,
+        cmd: &str,
+        timeout: Duration,
+    ) -> Result<(), pandora_transport::TransportError> {
+        self.cmds.lock().unwrap().push(cmd.to_string());
+        if cmd.starts_with("MWRITE") || cmd.starts_with("JSR") {
+            let mut slot = self.backup_present_at_first_write.lock().unwrap();
+            if slot.is_none() {
+                let present = std::fs::read_dir(&self.backup_dir)
+                    .map(|d| {
+                        d.flatten()
+                            .any(|e| e.file_name().to_string_lossy().ends_with(".bin"))
+                    })
+                    .unwrap_or(false);
+                *slot = Some(present);
+            }
+        }
+        self.last_cmd = cmd.to_string();
+        self.inner.write(cmd, timeout)
+    }
+    fn read_to_eoi(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<String, pandora_transport::TransportError> {
+        let reply = self.inner.read_to_eoi(timeout)?;
+        if let (Some(addr), Some(a)) = (
+            self.corrupt_mread_addr,
+            self.last_cmd
+                .strip_prefix("MREAD ")
+                .and_then(|s| s.trim().parse::<u32>().ok()),
+        ) {
+            if a == addr {
+                return Ok("0".to_string());
+            }
+        }
+        Ok(reply)
+    }
+    fn read_stb(&mut self) -> Result<u8, pandora_transport::TransportError> {
+        self.inner.read_stb()
+    }
+    fn clear(&mut self) -> Result<(), pandora_transport::TransportError> {
+        self.inner.clear()
+    }
+}
+
+type CalRamProbe = (
+    Hp3458ADriver,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Option<bool>>>,
+);
+
+fn calram_probe_driver(
+    corrupt_mread_addr: Option<u32>,
+    backup_dir: &std::path::Path,
+) -> CalRamProbe {
+    use pandora_transport::SimSession;
+    let bench = Arc::new(parking_lot::Mutex::new(pandora_transport::SimBench::new()));
+    let inner = SimSession::with_monitor(
+        "HP3458A",
+        EndpointConfig::Simulated {
+            profile: "hp3458a".into(),
+            pad: 22,
+        },
+        WriteGateMode::Meter3458ACalRamWriteUnlocked,
+        bench,
+        22,
+        None,
+    );
+    let cmds = Arc::new(Mutex::new(Vec::new()));
+    let present = Arc::new(Mutex::new(None));
+    let probe = CalRamProbeSession {
+        inner,
+        cmds: cmds.clone(),
+        corrupt_mread_addr,
+        backup_dir: backup_dir.to_path_buf(),
+        backup_present_at_first_write: present.clone(),
+        last_cmd: String::new(),
+    };
+    (Hp3458ADriver::new(Box::new(probe)), cmds, present)
+}
+
+fn calram_test_image() -> Vec<u8> {
+    let mut img = vec![0x5Au8; 2048];
+    img[0..8].copy_from_slice(&40_000.123_4_f64.to_be_bytes());
+    img[8..16].copy_from_slice(&7.148_250_f64.to_be_bytes());
+    let stamp = b"20261215~36.2~TESTUNIT\0";
+    img[0x5CA..0x5CA + stamp.len()].copy_from_slice(stamp);
+    img
+}
+
+fn calram_tmp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("pandora_calram_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn calram_write_with_backup_saves_backup_before_first_write_and_verifies() {
+    let dir = calram_tmp_dir("ok");
+    let (mut dmm, cmds, present) = calram_probe_driver(None, &dir);
+    // Capture what the meter holds before the write.
+    let before = dmm.dump_cal_nvram_u132(|_, _| {}).unwrap();
+    let img = calram_test_image();
+    let path = dmm
+        .write_calram_u132_with_backup(&img, &dir, "slot1", || false, |_, _| {})
+        .unwrap();
+    assert_eq!(
+        *present.lock().unwrap(),
+        Some(true),
+        "backup must exist before first write"
+    );
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    assert!(
+        name.starts_with("slot1_calram_u132_prewrite_") && name.ends_with(".bin"),
+        "{name}"
+    );
+    assert_eq!(path.parent().unwrap(), dir.as_path());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "backup holds the pre-write image"
+    );
+    // Whole image was read back after the write: 2048 MREADs in the verify pass at minimum.
+    let c = cmds.lock().unwrap();
+    let last_write = c.iter().rposition(|s| s.starts_with("JSR")).unwrap();
+    let after = c[last_write..]
+        .iter()
+        .filter(|s| s.starts_with("MREAD"))
+        .count();
+    assert!(
+        after >= 2048,
+        "readback must cover all 2048 bytes, got {after}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn calram_write_with_backup_refuses_to_write_when_backup_cannot_be_saved() {
+    let dir = calram_tmp_dir("fail");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A plain file where the backup directory should be: create_dir_all cannot succeed.
+    let blocker = dir.join("not_a_dir");
+    std::fs::write(&blocker, b"x").unwrap();
+    let (mut dmm, cmds, _present) = calram_probe_driver(None, &blocker);
+    let err = dmm
+        .write_calram_u132_with_backup(&calram_test_image(), &blocker, "slot1", || false, |_, _| {})
+        .unwrap_err();
+    assert!(err.to_string().contains("write not attempted"), "{err}");
+    let c = cmds.lock().unwrap();
+    assert!(
+        !c.iter()
+            .any(|s| s.starts_with("MWRITE") || s.starts_with("JSR")),
+        "no write command may be sent when the backup fails: {c:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn calram_write_with_backup_reports_first_mismatch_offset_and_backup_path() {
+    let dir = calram_tmp_dir("mismatch");
+    // Byte offset 100 (image value 0x5A) is read back as 0 by the corrupting session.
+    let (mut dmm, _cmds, _present) = calram_probe_driver(Some(0x60000 + 100 * 2), &dir);
+    let err = dmm
+        .write_calram_u132_with_backup(&calram_test_image(), &dir, "slot1", || false, |_, _| {})
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("readback mismatch"), "{msg}");
+    assert!(msg.contains("first at offset 0x0064"), "{msg}");
+    assert!(
+        msg.contains("_calram_u132_prewrite_"),
+        "backup path must be in message: {msg}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

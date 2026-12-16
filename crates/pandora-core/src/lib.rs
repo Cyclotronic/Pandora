@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod pps;
 pub mod protocol;
 pub mod record_journal;
+pub mod record_upgrade;
 pub mod report;
 pub mod vault;
 pub mod vi_export;

@@ -1,7 +1,7 @@
 # Pandora
 
 MIT-licensed Rust desktop and headless web electrical metrology suite providing
-three standalone tools:
+four standalone tools:
 
 - `Pandora - 5700A / 5720A / 5730A Metrology` (`Pandora-57xx`): closed-loop range
   trimming, artifact transfer, multi-point verification (`Service Manual` or
@@ -22,6 +22,9 @@ three standalone tools:
   `CAL? 1,1..253,1` constant snapshots, temperature coefficient, short-term
   noise, `NPLC` aperture linearity, external log ingestion, and `2x2` per-unit
   stability lab.
+- `Pandora Parametric Analyzer` (`Pandora-PPA`): source-measure unit I-V sweeps and
+  device characterization with Keithley 2400 Series and 2600 Series SMUs (up to
+  four stacked units), virtual channel mapping, and PDF and Excel export.
 
 See [PANDORA.md](PANDORA.md) for the story behind the name (and the Greek and
 Ukrainian folklore of lifting the lid on the seventh and eighth digits).
@@ -49,9 +52,9 @@ standalone binaries with `.sha256` checksums are published on the
 > closed-loop `INCR` trims to `0.5%`, and guarantee `STBY` transmission after
 > timeouts.
 
-## The three tools and where they live
+## The tools and where they live
 
-`crates/pandora-gui` builds three self-contained single-file executables (with
+`crates/pandora-gui` builds four self-contained single-file executables (with
 all help guides, vector diagrams, web UI assets, and service installers compiled
 in) so Fluke 57xx calibration, Datron 4708/4808 calibration, and long-running
 3458A stability studies stay separated in their own windows and configuration
@@ -262,7 +265,7 @@ or `uucp` (Arch) group (`sudo usermod -aG dialout "$USER"`).
 
 ### Command-line options
 
-All three binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accept the same flags:
+The three calibration binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accept the same flags:
 
 | Option | Behavior |
 | :--- | :--- |
@@ -344,7 +347,12 @@ single binary.
   browsers open in Read-Only Viewer mode: live telemetry, charts, Deep Analyzer
   windowing, and CSV downloads work without logging in, while mutating actions
   require unlocking with the PIN (`POST /api/auth`, returning an
-  `X-Cal5700-Token` session header).
+  `X-Pandora-Token` session header; the legacy name `X-Cal5700-Token` is still accepted).
+- Every control request (start, poll-now, bench connect/disconnect, session reset, gate
+  resolution) must also carry the command sequence last seen in `/api/state`
+  (`control_seq`) in an `X-Pandora-Seq` header. A stale or replayed request is refused with
+  409 "This tab is out of date — reload". Stop, Emergency Standby and gate abort are always
+  accepted. MCP `pandora_resolve_operator_gate` requires `gate_id`.
 - Physical Emergency Standby (`POST /api/emergency-standby`) is never gated by
   the PIN so any viewer can immediately drop an energized calibrator to `STBY`.
 
@@ -531,7 +539,7 @@ linearity methodology.
 
 ## Host requirements
 
-All three tools are built as self-contained single-file executables with
+All four tools are built as self-contained single-file executables with
 embedded fonts, vector wiring guides, web console assets, pure-Rust TLS
 (`rustls`), vector PDF certificate rendering (`printpdf`), and analytical +
 JCGM 101:2008 Monte Carlo uncertainty engines statically compiled in. Release

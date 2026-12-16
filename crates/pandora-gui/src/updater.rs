@@ -14,6 +14,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_VERSION_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const APP_GIT_HASH: &str = env!("CAL5700_GIT_HASH");
 
+/// Published binary stem of the standalone parametric analyzer.
+pub const PPA_BIN_NAME: &str = "Pandora-PPA";
+
 pub const REPO_WEB_URL: &str = "https://github.com/Cyclotronic/Pandora";
 pub const RELEASES_WEB_URL: &str = "https://github.com/Cyclotronic/Pandora/releases";
 pub const LATEST_RELEASE_API_URL: &str =
@@ -112,62 +115,41 @@ pub fn platform_label() -> &'static str {
     }
 }
 
-pub fn expected_asset_name_for_target(
-    flavor: AppFlavor,
-    target_os: &str,
-    target_arch: &str,
-) -> Option<&'static str> {
+/// Platform tail shared by every release asset name (`Pandora-<app>-<tail>`).
+fn asset_platform_tail(target_os: &str, target_arch: &str) -> Option<&'static str> {
     match (target_os, target_arch) {
-        ("windows", "x86_64") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-windows-amd64.exe",
-            AppFlavor::Study3458a => "Pandora-3458A-windows-amd64.exe",
-            AppFlavor::Datron4708 => "Pandora-Datron-windows-amd64.exe",
-        }),
-        ("windows", "aarch64") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-windows-arm64.exe",
-            AppFlavor::Study3458a => "Pandora-3458A-windows-arm64.exe",
-            AppFlavor::Datron4708 => "Pandora-Datron-windows-arm64.exe",
-        }),
-        ("linux", "x86_64") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-linux-amd64",
-            AppFlavor::Study3458a => "Pandora-3458A-linux-amd64",
-            AppFlavor::Datron4708 => "Pandora-Datron-linux-amd64",
-        }),
-        ("linux", "aarch64") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-linux-arm64",
-            AppFlavor::Study3458a => "Pandora-3458A-linux-arm64",
-            AppFlavor::Datron4708 => "Pandora-Datron-linux-arm64",
-        }),
-        ("windows", "x86") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-windows-i386.exe",
-            AppFlavor::Study3458a => "Pandora-3458A-windows-i386.exe",
-            AppFlavor::Datron4708 => "Pandora-Datron-windows-i386.exe",
-        }),
-        ("linux", "x86") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-linux-i386",
-            AppFlavor::Study3458a => "Pandora-3458A-linux-i386",
-            AppFlavor::Datron4708 => "Pandora-Datron-linux-i386",
-        }),
-        ("linux", "arm") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-linux-armhf",
-            AppFlavor::Study3458a => "Pandora-3458A-linux-armhf",
-            AppFlavor::Datron4708 => "Pandora-Datron-linux-armhf",
-        }),
-        ("macos", "aarch64") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-macos-arm64",
-            AppFlavor::Study3458a => "Pandora-3458A-macos-arm64",
-            AppFlavor::Datron4708 => "Pandora-Datron-macos-arm64",
-        }),
-        ("macos", "x86_64") => Some(match flavor {
-            AppFlavor::Cal57xx => "Pandora-57xx-macos-amd64",
-            AppFlavor::Study3458a => "Pandora-3458A-macos-amd64",
-            AppFlavor::Datron4708 => "Pandora-Datron-macos-amd64",
-        }),
+        ("windows", "x86_64") => Some("windows-amd64.exe"),
+        ("windows", "aarch64") => Some("windows-arm64.exe"),
+        ("linux", "x86_64") => Some("linux-amd64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        ("windows", "x86") => Some("windows-i386.exe"),
+        ("linux", "x86") => Some("linux-i386"),
+        ("linux", "arm") => Some("linux-armhf"),
+        ("macos", "aarch64") => Some("macos-arm64"),
+        ("macos", "x86_64") => Some("macos-amd64"),
         _ => None,
     }
 }
 
-pub fn expected_asset_name(flavor: AppFlavor) -> Option<&'static str> {
+/// Release asset name for the app whose published binary stem is `stem` (for example
+/// `Pandora-PPA`), on the given target.
+pub fn expected_asset_name_for_stem_target(
+    stem: &str,
+    target_os: &str,
+    target_arch: &str,
+) -> Option<String> {
+    asset_platform_tail(target_os, target_arch).map(|tail| format!("{stem}-{tail}"))
+}
+
+pub fn expected_asset_name_for_target(
+    flavor: AppFlavor,
+    target_os: &str,
+    target_arch: &str,
+) -> Option<String> {
+    expected_asset_name_for_stem_target(flavor.bin_name(), target_os, target_arch)
+}
+
+pub fn expected_asset_name(flavor: AppFlavor) -> Option<String> {
     expected_asset_name_for_target(flavor, std::env::consts::OS, std::env::consts::ARCH)
 }
 
@@ -324,12 +306,17 @@ pub fn parse_github_release_json(
 
 /// Synchronously queries GitHub Releases for the latest published version of `cal5700`.
 pub fn fetch_latest_release(flavor: AppFlavor) -> Result<UpdateCheckReport, String> {
+    fetch_latest_release_for_stem(flavor.bin_name())
+}
+
+/// Same query for an app identified only by its published binary stem (`Pandora-PPA`).
+pub fn fetch_latest_release_for_stem(stem: &str) -> Result<UpdateCheckReport, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(10))
         .build();
 
-    let ua = format!("{}/{} (+{})", flavor.bin_name(), APP_VERSION, REPO_WEB_URL);
+    let ua = format!("{stem}/{APP_VERSION} (+{REPO_WEB_URL})");
 
     let response = agent
         .get(LATEST_RELEASE_API_URL)
@@ -358,12 +345,22 @@ pub fn fetch_latest_release(flavor: AppFlavor) -> Result<UpdateCheckReport, Stri
         &body,
         APP_VERSION,
         APP_GIT_HASH,
-        expected_asset_name(flavor),
+        expected_asset_name_for_stem_target(stem, std::env::consts::OS, std::env::consts::ARCH)
+            .as_deref(),
     )
 }
 
 /// Spawns a non-blocking background thread to query GitHub Releases and repaint the egui window.
 pub fn spawn_update_check(flavor: AppFlavor, slot: Arc<Mutex<UpdateUiState>>, ctx: egui::Context) {
+    spawn_update_check_for_stem(flavor.bin_name(), slot, ctx);
+}
+
+/// As [`spawn_update_check`], for an app identified by its published binary stem.
+pub fn spawn_update_check_for_stem(
+    stem: &'static str,
+    slot: Arc<Mutex<UpdateUiState>>,
+    ctx: egui::Context,
+) {
     {
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*guard, UpdateUiState::Checking) {
@@ -374,7 +371,7 @@ pub fn spawn_update_check(flavor: AppFlavor, slot: Arc<Mutex<UpdateUiState>>, ct
     ctx.request_repaint();
 
     std::thread::spawn(move || {
-        let next_state = match fetch_latest_release(flavor) {
+        let next_state = match fetch_latest_release_for_stem(stem) {
             Ok(report) => UpdateUiState::Checked(Box::new(report)),
             Err(message) => UpdateUiState::Failed {
                 message,
@@ -448,23 +445,23 @@ mod tests {
     fn maps_release_assets_for_arm64_and_intel_targets() {
         assert_eq!(
             expected_asset_name_for_target(AppFlavor::Cal57xx, "linux", "aarch64"),
-            Some("Pandora-57xx-linux-arm64")
+            Some("Pandora-57xx-linux-arm64".to_string())
         );
         assert_eq!(
             expected_asset_name_for_target(AppFlavor::Study3458a, "linux", "aarch64"),
-            Some("Pandora-3458A-linux-arm64")
+            Some("Pandora-3458A-linux-arm64".to_string())
         );
         assert_eq!(
             expected_asset_name_for_target(AppFlavor::Datron4708, "linux", "aarch64"),
-            Some("Pandora-Datron-linux-arm64")
+            Some("Pandora-Datron-linux-arm64".to_string())
         );
         assert_eq!(
             expected_asset_name_for_target(AppFlavor::Cal57xx, "macos", "x86_64"),
-            Some("Pandora-57xx-macos-amd64")
+            Some("Pandora-57xx-macos-amd64".to_string())
         );
         assert_eq!(
             expected_asset_name_for_target(AppFlavor::Study3458a, "windows", "aarch64"),
-            Some("Pandora-3458A-windows-arm64.exe")
+            Some("Pandora-3458A-windows-arm64.exe".to_string())
         );
     }
 
@@ -476,15 +473,15 @@ mod tests {
             (AppFlavor::Datron4708, "Pandora-Datron"),
         ] {
             assert_eq!(
-                expected_asset_name_for_target(flavor, "windows", "x86").map(str::to_string),
+                expected_asset_name_for_target(flavor, "windows", "x86"),
                 Some(format!("{stem}-windows-i386.exe"))
             );
             assert_eq!(
-                expected_asset_name_for_target(flavor, "linux", "x86").map(str::to_string),
+                expected_asset_name_for_target(flavor, "linux", "x86"),
                 Some(format!("{stem}-linux-i386"))
             );
             assert_eq!(
-                expected_asset_name_for_target(flavor, "linux", "arm").map(str::to_string),
+                expected_asset_name_for_target(flavor, "linux", "arm"),
                 Some(format!("{stem}-linux-armhf"))
             );
         }
@@ -496,6 +493,52 @@ mod tests {
         assert_ne!(
             expected_asset_name_for_target(AppFlavor::Cal57xx, "windows", "x86"),
             expected_asset_name_for_target(AppFlavor::Cal57xx, "windows", "x86_64")
+        );
+    }
+
+    #[test]
+    fn maps_ppa_release_assets_for_all_nine_targets() {
+        for (os, arch, tail) in [
+            ("windows", "x86_64", "windows-amd64.exe"),
+            ("windows", "aarch64", "windows-arm64.exe"),
+            ("windows", "x86", "windows-i386.exe"),
+            ("linux", "x86_64", "linux-amd64"),
+            ("linux", "aarch64", "linux-arm64"),
+            ("linux", "x86", "linux-i386"),
+            ("linux", "arm", "linux-armhf"),
+            ("macos", "aarch64", "macos-arm64"),
+            ("macos", "x86_64", "macos-amd64"),
+        ] {
+            assert_eq!(
+                expected_asset_name_for_stem_target("Pandora-PPA", os, arch),
+                Some(format!("Pandora-PPA-{tail}"))
+            );
+        }
+        assert_eq!(
+            expected_asset_name_for_stem_target("Pandora-PPA", "freebsd", "x86_64"),
+            None
+        );
+    }
+
+    #[test]
+    fn ppa_release_payload_matches_ppa_asset_not_another_app() {
+        let sample = r###"{
+            "tag_name": "v9.0.0",
+            "assets": [
+                {"name": "Pandora-57xx-linux-amd64", "size": 1, "browser_download_url": "https://example.invalid/57xx"},
+                {"name": "Pandora-PPA-linux-amd64", "size": 2, "browser_download_url": "https://example.invalid/ppa"},
+                {"name": "Pandora-PPA-linux-amd64.sha256", "size": 3, "browser_download_url": "https://example.invalid/ppa.sha"}
+            ]
+        }"###;
+        let expected = expected_asset_name_for_stem_target("Pandora-PPA", "linux", "x86_64");
+        let rep = parse_github_release_json(sample, "0.1.0", "abc", expected.as_deref()).unwrap();
+        assert_eq!(
+            rep.matched_asset.unwrap().download_url,
+            "https://example.invalid/ppa"
+        );
+        assert_eq!(
+            rep.sha256_asset_url.as_deref(),
+            Some("https://example.invalid/ppa.sha")
         );
     }
 }

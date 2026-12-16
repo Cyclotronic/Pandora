@@ -24,6 +24,8 @@ pub enum VaultError {
     Json(#[from] serde_json::Error),
     #[error("Backup integrity check failed: expected SHA-256 {expected}, computed {actual}")]
     IntegrityMismatch { expected: String, actual: String },
+    #[error("{0}")]
+    Schema(String),
     #[error("Safety policy refused restore: {0}")]
     RestoreRefused(String),
 }
@@ -119,7 +121,7 @@ pub fn capture_calibrator_backup(
     }
 
     let mut manifest = CalibratorBackupManifest {
-        schema_version: 1,
+        schema_version: crate::record_upgrade::VAULT_SCHEMA_VERSION,
         captured_at: Utc::now(),
         model: id_state.model,
         serial: id_state.serial.clone(),
@@ -155,7 +157,13 @@ pub fn capture_calibrator_backup(
 
 pub fn load_calibrator_backup(path: &Path) -> Result<CalibratorBackupManifest, VaultError> {
     let json_str = std::fs::read_to_string(path)?;
-    let manifest: CalibratorBackupManifest = serde_json::from_str(&json_str)?;
+    let raw: serde_json::Value = serde_json::from_str(&json_str)?;
+    // A backup from a newer release is refused before anything else is checked. The digest below
+    // covers the schema version, so a future step that changes a hashed field must also reseal
+    // `payload_sha256` (see docs/RECORD-FORMATS.md).
+    let (upgraded, _) = crate::record_upgrade::upgrade_vault_value(raw)
+        .map_err(|e| VaultError::Schema(e.to_string()))?;
+    let manifest: CalibratorBackupManifest = serde_json::from_value(upgraded)?;
     let actual = compute_manifest_sha256(&manifest);
     if !actual.eq_ignore_ascii_case(&manifest.payload_sha256) {
         return Err(VaultError::IntegrityMismatch {
@@ -510,11 +518,20 @@ mod tests {
 
         // Tamper
         let mut json = std::fs::read_to_string(&path).unwrap();
-        json = json.replace("\"schema_version\": 1", "\"schema_version\": 2");
-        std::fs::write(&path, json).unwrap();
+        let serial = format!("\"serial\": \"{}\"", manifest.serial);
+        assert!(json.contains(&serial));
+        json = json.replace(&serial, "\"serial\": \"TAMPERED\"");
+        std::fs::write(&path, &json).unwrap();
 
         let err = load_calibrator_backup(&path).unwrap_err();
         assert!(matches!(err, VaultError::IntegrityMismatch { .. }));
+
+        // A backup from a newer release is refused, not loaded.
+        let newer = json.replace("\"schema_version\": 1", "\"schema_version\": 2");
+        std::fs::write(&path, newer).unwrap();
+        let err = load_calibrator_backup(&path).unwrap_err();
+        assert!(matches!(err, VaultError::Schema(_)), "{err}");
+        assert!(err.to_string().contains("newer version of Pandora"));
     }
 
     #[test]

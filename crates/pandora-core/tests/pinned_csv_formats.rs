@@ -117,17 +117,22 @@ fn cal72_fixture_is_reproduced_by_the_writer_plus_trailing_flag_column() {
     for s in &samples {
         append_sample_csv(&out, s).unwrap();
     }
-    // The fixture has no `temp_imputed` column; the writer adds exactly that one trailing column.
-    let expected: String = read_lf(&fixture)
-        .lines()
-        .enumerate()
-        .map(|(i, l)| {
-            if i == 0 {
-                format!("{CAL72_CSV_HEADER}\n")
-            } else {
-                format!("{l},0\n")
-            }
-        })
+    // The fixture has no `temp_imputed` column; the writer adds exactly that one trailing column,
+    // and a version comment as the first line of a new file.
+    let expected: String = std::iter::once("# pandora_schema_version=2\n".to_string())
+        .chain(
+            read_lf(&fixture)
+                .lines()
+                .enumerate()
+                .map(|(i, l)| {
+                    if i == 0 {
+                        format!("{CAL72_CSV_HEADER}\n")
+                    } else {
+                        format!("{l},0\n")
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
         .collect();
     assert_eq!(read_lf(&out), expected);
     let _ = std::fs::remove_dir_all(dir);
@@ -137,7 +142,7 @@ fn cal72_fixture_is_reproduced_by_the_writer_plus_trailing_flag_column() {
 // Results CSV
 // ---------------------------------------------------------------------------------------------
 
-const RESULTS_CSV_HEADER: &str = "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation";
+const RESULTS_CSV_HEADER: &str = "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation,row_kind,point_id,run_id,attempt,readback_at_utc,failed_attempts";
 
 #[test]
 fn results_csv_header_is_pinned() {
@@ -156,10 +161,10 @@ fn results_csv_header_is_pinned() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0], RESULTS_CSV_HEADER);
-    assert_eq!(RESULTS_CSV_HEADER.split(',').count(), 43);
+    assert_eq!(RESULTS_CSV_HEADER.split(',').count(), 49);
     // Every data row keeps the same number of columns as the header.
-    assert_eq!(field_count(lines[1], ','), 43);
-    assert_eq!(field_count(lines[2], ','), 43);
+    assert_eq!(field_count(lines[1], ','), 49);
+    assert_eq!(field_count(lines[2], ','), 49);
 
     // Column positions that spreadsheets and scripts rely on.
     let cols: Vec<&str> = RESULTS_CSV_HEADER.split(',').collect();

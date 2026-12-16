@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.41] - 2026-12-16
+
+### Added
+- **Older record files are upgraded, never changed**: Every saved record format now carries a schema version. Results files, record journals and stability-monitor slot CSVs from earlier releases are upgraded step by step when read; a field that cannot be worked out from the old file stays empty and is shown as unknown. `--upgrade-records <file-or-folder>` (all four applications) and an **Upgrade file...** button in the results window write an upgraded copy named `<name>.v<N>.<ext>` beside the original, which is left byte-for-byte unchanged. A file written by a newer Pandora is refused with a clear message. `docs/RECORD-FORMATS.md` lists every format and the procedure for the next change.
+- **More in each measurement record**: a stable point ID (the same across runs of the same plan), the time of the readback, and every failed attempt with its time and reason.
+- **Earlier As-Returned results are shown**: a row whose As-Returned stage was rerun is marked `R×N` and lists the earlier results on hover; the results CSV writes them as extra rows marked `superseded`.
+- **3458A CalRAM write takes a backup first and verifies afterwards**: the current image is saved before anything is written (no write if the backup fails), and all 2048 bytes are read back and compared after the write; a mismatch names the first differing offset and the backup file.
+- **`Pandora-PPA` update check**: the About window can check for a newer release, like the other applications.
+- **Stale browser tabs cannot send commands**: the web page's control commands carry a sequence number; a request from an out-of-date tab, or a replayed Start, is refused with "This tab is out of date - reload". Stop and emergency stop are always accepted.
+
+### Changed
+- **One flight log per session**: the always-on bus flight log is now `<app>_flight_<UTC start>.jsonl`, one file per session, never rotated or overwritten (previously one file, rotated at 25 MB).
+- **Storage failures are reported, and a campaign pauses if its record cannot be written**: failed journal, flight-log and diagnostics writes now show a lasting `STORAGE ERROR` in the header and an Error log entry. If the record journal cannot be written, the campaign pauses; points not yet written are kept and written on Resume.
+- **Automatic diagnostics bundles are saved in `diagnostics/` next to the executable.**
+- **Datron 4708 / 4808 output is put in standby when its driver is dropped** after the output was engaged, so an unexpected exit does not leave the output on.
+- **Results CSV**: six columns added at the end (`row_kind`, `point_id`, `run_id`, `attempt`, `readback_at_utc`, `failed_attempts`).
+- **Stability-monitor slot CSVs** begin with a `# pandora_schema_version=2` line.
+- **Web token header** is now `X-Pandora-Token`; `X-Cal5700-Token` is still accepted. Scripts that call the web control API directly must send the `X-Pandora-Seq` value from the latest state snapshot.
+- **Retries column** reads "Retries (attempts = retries + 1)".
+- **Documentation**: `DESIGN.md`, `README.md` and the design principles now describe four applications, the retry count, and the rule that an instrument is set up for one application at a time; `Pandora-PPA` is added to the release checksum instructions.
+
 ## [0.6.40] - 2026-12-16
 
 ### Added

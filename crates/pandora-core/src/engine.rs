@@ -14,10 +14,10 @@ use crate::{
         fluke_5790a_granular_acv_points, recompute_ac_flatness_relative_metrics,
         truncate_to_source_digits, AcFlatnessPointRecord, AcFlatnessSweepConfig, CalCheckSummary,
         CalibratorFamily, CaptureStageMode, CurrentPostChoice, EngineChannels, EngineCommand,
-        EngineEvent, EnvSensorConfig, GateCalibrator, GateContext, GateDecision, InstrumentRoles,
-        LabEnvSummary, LinearityPointRecord, LinearityRefMeter, LinearitySweepConfig,
-        LiveSampleEvent, LogLevel, ManualBusOp, OperatorGate, PointDetectorChoice,
-        RangePointResult, ReadbackSource, RunConfiguration, SampleStage,
+        EngineEvent, EnvSensorConfig, FailedAttempt, GateCalibrator, GateContext, GateDecision,
+        InstrumentRoles, LabEnvSummary, LinearityPointRecord, LinearityRefMeter,
+        LinearitySweepConfig, LiveSampleEvent, LogLevel, ManualBusOp, OperatorGate,
+        PointDetectorChoice, RangePointResult, ReadbackSource, RunConfiguration, SampleStage,
     },
     record_journal::{journal_file_name, RecordJournal},
     report, vault, CableHarnessMode, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
@@ -115,6 +115,16 @@ fn new_run_id() -> String {
 }
 
 /// Source label for readings taken with the HP 3458A of this run (the simulator when its endpoint is simulated).
+/// The record of a try that failed: `attempt_index` counts from 0 as the retry loops do, the stored
+/// attempt number from 1.
+fn failed_attempt(attempt_index: usize, reason: &str) -> FailedAttempt {
+    FailedAttempt {
+        attempt: u32::try_from(attempt_index + 1).unwrap_or(u32::MAX),
+        failed_at: Utc::now(),
+        reason: reason.to_string(),
+    }
+}
+
 fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
     if matches!(config.meter_endpoint, EndpointConfig::Simulated { .. }) {
         ReadbackSource::SimulatedHp3458A
@@ -818,6 +828,10 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         current_capture_stage: None,
         current_instrument_roles: None,
         journal: std::sync::Mutex::new(None),
+        journal_want: std::sync::Mutex::new(None),
+        journal_backlog: std::sync::Mutex::new(Vec::new()),
+        journal_fault_active: AtomicBool::new(false),
+        diag_bundle_fault_active: AtomicBool::new(false),
         last_calibrator_ep: None,
         last_config: RunConfiguration::default(),
         last_phase_status,
@@ -869,6 +883,26 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     }
 }
 
+/// What the record journal of one run needs to be opened (again).
+#[derive(Debug, Clone)]
+struct JournalWant {
+    dir: PathBuf,
+    run_id: String,
+    capture_stage: CaptureStageMode,
+    roles: InstrumentRoles,
+}
+
+/// Names the record journal in storage-fault reports.
+const RECORD_JOURNAL_SOURCE: &str = "Record journal";
+
+/// Test-only: `(run output folder, bundle base folder)` pairs read by `auto_bundle_base_dir`.
+#[cfg(test)]
+static TEST_BUNDLE_BASE_OVERRIDES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Names the automatic diagnostics bundle in storage-fault reports.
+const DIAG_BUNDLE_SOURCE: &str = "Diagnostics bundle";
+
 struct EngineWorker {
     hub: TransportHub,
     cmd_rx: Receiver<EngineCommand>,
@@ -901,6 +935,16 @@ struct EngineWorker {
     /// Record journal of the campaign run in progress; `None` when there is none or it was dropped
     /// after an error (see `journal_point`).
     journal: std::sync::Mutex<Option<RecordJournal>>,
+    /// Where and how the current run's record journal is to be written; `None` when the run has no
+    /// journal. Kept so a journal that could not be opened or written can be retried.
+    journal_want: std::sync::Mutex<Option<JournalWant>>,
+    /// Point records that were emitted but are not yet in the journal file (its writes failed).
+    /// Retried, oldest first, before anything newer is written.
+    journal_backlog: std::sync::Mutex<Vec<RangePointResult>>,
+    /// True while the record journal has a standing write failure the operator was told about.
+    journal_fault_active: AtomicBool,
+    /// True while the last automatic diagnostics bundle could not be written.
+    diag_bundle_fault_active: AtomicBool,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
     #[allow(dead_code)]
@@ -1577,6 +1621,7 @@ impl EngineWorker {
                     } else {
                         let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
                         let _ = datron.restore_safe_idle_state();
+                        drop(datron);
                         let _ = sess.go_local();
                     }
                 }
@@ -2177,8 +2222,8 @@ impl EngineWorker {
                 let mut bundle_path = None;
                 if aborted {
                     let recent_bus = self.hub.monitor.all_events_chronological();
-                    if let Ok(bundle) = crate::diagnostics::write_debug_capture_bundle_in_dir(
-                        Some(&self.last_config.output_dir),
+                    match crate::diagnostics::write_debug_capture_bundle_in_dir(
+                        self.auto_bundle_base_dir().as_deref(),
                         self.last_config.calibrator_family.short_label(),
                         env!("CARGO_PKG_VERSION"),
                         env!("CARGO_PKG_VERSION"),
@@ -2189,7 +2234,27 @@ impl EngineWorker {
                         abort_reason.as_deref(),
                         &recent_bus,
                     ) {
-                        bundle_path = Some(bundle.json_path);
+                        Ok(bundle) => {
+                            bundle_path = Some(bundle.json_path);
+                            if self.diag_bundle_fault_active.swap(false, Ordering::SeqCst) {
+                                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                    source: DIAG_BUNDLE_SOURCE.to_string(),
+                                    message: None,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            let message = format!("Diagnostics bundle not written: {e}");
+                            self.log(
+                                LogLevel::Error,
+                                format!("{message}. The abort itself is unaffected."),
+                            );
+                            self.diag_bundle_fault_active.store(true, Ordering::SeqCst);
+                            let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                source: DIAG_BUNDLE_SOURCE.to_string(),
+                                message: Some(message),
+                            });
+                        }
                     }
                     let reason_str = abort_reason.clone().unwrap_or_default();
                     let _ = self.ev_tx.send(EngineEvent::PhaseStatus {
@@ -4929,6 +4994,9 @@ impl EngineWorker {
                 post_run_id: None,
                 post_attempt: None,
                 superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: Some(Utc::now()),
+                failed_attempts: Vec::new(),
                 env_age_secs: None,
             });
         }
@@ -5474,6 +5542,9 @@ impl EngineWorker {
                             post_run_id: None,
                             post_attempt: None,
                             superseded_post: Vec::new(),
+                            point_id: String::new(),
+                            readback_at: None,
+                            failed_attempts: Vec::new(),
                             env_age_secs: None,
                         });
                     };
@@ -5618,7 +5689,8 @@ impl EngineWorker {
                 let handle_point_err = |this: &mut Self,
                                         fluke_drv: &mut Fluke5700Driver,
                                         pc: &mut usize,
-                                        err_msg: String|
+                                        err_msg: String,
+                                        failed: Vec<FailedAttempt>|
                  -> Result<(), CampaignAbort> {
                     // Always attempt calibrator STANDBY first (even on timeout/transport errors),
                     // then clear the bus if desynchronized or standby failed, and drain faults.
@@ -5688,6 +5760,9 @@ impl EngineWorker {
                             post_run_id: None,
                             post_attempt: None,
                             superseded_post: Vec::new(),
+                            point_id: String::new(),
+                            readback_at: None,
+                            failed_attempts: failed,
                             env_age_secs: None,
                         });
                         Ok(())
@@ -5783,6 +5858,8 @@ impl EngineWorker {
                     let mut final_latest_5790_freq_hz: Option<f64> = None;
                     let mut final_err: Option<String> = None;
                     let mut final_attempt: u32 = 1;
+                    let mut failed_attempts: Vec<FailedAttempt> = Vec::new();
+                    let mut final_readback_at: Option<chrono::DateTime<Utc>> = None;
 
                     for attempt in 0..max_attempts {
                         if attempt > 0 {
@@ -5818,6 +5895,7 @@ impl EngineWorker {
                             if let Some(ref st5) = m5790.live_state {
                                 let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
                             }
+                            failed_attempts.push(failed_attempt(attempt, &err_s));
                             final_err = Some(err_s);
                             continue;
                         }
@@ -5872,6 +5950,7 @@ impl EngineWorker {
                         if let Err(err_s) = prog_5790_res {
                             let _ = fluke.standby();
                             let _ = fluke.drain_faults();
+                            failed_attempts.push(failed_attempt(attempt, &err_s));
                             final_err = Some(err_s);
                             continue;
                         }
@@ -6003,6 +6082,7 @@ impl EngineWorker {
                         }
 
                         if let Some(err_s) = burst_err {
+                            failed_attempts.push(failed_attempt(attempt, &err_s));
                             final_err = Some(err_s);
                             if attempt + 1 < max_attempts {
                                 if let Some(ref mut m5) = meter_5790a {
@@ -6020,6 +6100,7 @@ impl EngineWorker {
                         final_live_5790_u = live_5790_u;
                         final_latest_5790_freq_hz = latest_5790_freq_hz;
                         final_attempt = u32::try_from(attempt + 1).unwrap_or(u32::MAX);
+                        final_readback_at = Some(Utc::now());
                         final_err = None;
                         break;
                     }
@@ -6066,7 +6147,7 @@ impl EngineWorker {
                                 let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
                             }
                         }
-                        handle_point_err(self, fluke, point_counter, err_s)?;
+                        handle_point_err(self, fluke, point_counter, err_s, failed_attempts)?;
                         continue;
                     }
 
@@ -6177,6 +6258,9 @@ impl EngineWorker {
                         post_run_id: None,
                         post_attempt: None,
                         superseded_post: Vec::new(),
+                        point_id: String::new(),
+                        readback_at: final_readback_at,
+                        failed_attempts,
                         env_age_secs: None,
                     });
                     continue;
@@ -6292,7 +6376,7 @@ impl EngineWorker {
                     ) {
                         match e {
                             CampaignAbort::Error(msg) => {
-                                handle_point_err(self, fluke, point_counter, msg)?;
+                                handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
                                 continue;
                             }
                             other => return Err(other),
@@ -6313,7 +6397,7 @@ impl EngineWorker {
                         ) {
                             match e {
                                 CampaignAbort::Error(msg) => {
-                                    handle_point_err(self, fluke, point_counter, msg)?;
+                                    handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
                                     continue;
                                 }
                                 other => return Err(other),
@@ -6415,7 +6499,7 @@ impl EngineWorker {
                 let scale = match scale_res {
                     Ok(s) => s,
                     Err(msg) => {
-                        handle_point_err(self, fluke, point_counter, msg)?;
+                        handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
                         continue;
                     }
                 };
@@ -6494,7 +6578,7 @@ impl EngineWorker {
                 let ref_nominal = match prog_res {
                     Ok(v) => v,
                     Err(msg) => {
-                        handle_point_err(self, fluke, point_counter, msg)?;
+                        handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
                         continue;
                     }
                 };
@@ -6631,7 +6715,7 @@ impl EngineWorker {
                                 .session_mut()
                                 .write("RANGELCK OFF; *WAI", config.io_timeout());
                         }
-                        handle_point_err(self, fluke, point_counter, msg)?;
+                        handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
                         continue;
                     }
                     Err(other) => return Err(other),
@@ -6740,6 +6824,9 @@ impl EngineWorker {
                     post_run_id: None,
                     post_attempt: None,
                     superseded_post: Vec::new(),
+                    point_id: String::new(),
+                    readback_at: Some(Utc::now()),
+                    failed_attempts: Vec::new(),
                     env_age_secs: None,
                 });
             }
@@ -11248,6 +11335,9 @@ impl EngineWorker {
                         post_run_id: None,
                         post_attempt: None,
                         superseded_post: Vec::new(),
+                        point_id: String::new(),
+                        readback_at: None,
+                        failed_attempts: Vec::new(),
                         env_age_secs: None,
                     });
                     completed_pts += 1;
@@ -11403,6 +11493,9 @@ impl EngineWorker {
                             post_run_id: None,
                             post_attempt: None,
                             superseded_post: Vec::new(),
+                            point_id: String::new(),
+                            readback_at: None,
+                            failed_attempts: Vec::new(),
                             env_age_secs: None,
                         });
                         *cp_cnt += 1;
@@ -11922,6 +12015,9 @@ impl EngineWorker {
                     post_run_id: None,
                     post_attempt: None,
                     superseded_post: Vec::new(),
+                    point_id: String::new(),
+                    readback_at: Some(Utc::now()),
+                    failed_attempts: Vec::new(),
                     env_age_secs: None,
                 });
                 completed_pts += 1;
@@ -11964,6 +12060,7 @@ impl EngineWorker {
         result.capture_stage = self.current_capture_stage;
         result.instrument_roles = self.current_instrument_roles.clone();
         result.units_basis = Some(result.pre_stats.units_basis());
+        result.point_id = result.effective_point_id();
         if result.env_temp_c.is_some() {
             result.env_age_secs = self.latest_env_read_at.map(|read_at| {
                 ((result.completed_at - read_at).num_milliseconds() as f64 / 1000.0).max(0.0)
@@ -11982,22 +12079,119 @@ impl EngineWorker {
         self.journal.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Warns once that the record journal could not be written; the caller drops the journal so
-    /// nothing further is attempted for the run, which carries on without it.
-    fn journal_warn(&self, path: &Path, error: &std::io::Error) {
-        self.log(
-            LogLevel::Warn,
-            format!(
-                "Record journal not written ({}): {error}. The run continues without it.",
-                path.display()
-            ),
-        );
+    /// Base folder of the automatic diagnostics bundle. `None` means the application folder, so the
+    /// bundle lands in `<exe_dir>/diagnostics/` next to the flight logs. Unit tests may redirect a
+    /// run (by its output folder) to prove the failure path without touching the shared folder.
+    fn auto_bundle_base_dir(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        {
+            let overrides = TEST_BUNDLE_BASE_OVERRIDES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((_, base)) = overrides
+                .iter()
+                .find(|(out, _)| *out == self.last_config.output_dir)
+            {
+                return Some(base.clone());
+            }
+        }
+        None
     }
 
-    /// Opens the record journal of the run that just started and writes its `run_start` line. No
-    /// journal is kept when the run has no output folder or the folder or file cannot be written.
+    /// Reports a record journal write failure: an Error entry in the activity log, the standing
+    /// storage fault flag for the header, and (`pause`) a pause of the campaign, so no further
+    /// point is taken until the record can be written. Resume retries the write.
+    fn journal_fail(&self, path: &Path, error: &std::io::Error, pause: bool) {
+        let message = format!("Record journal not written ({}): {error}", path.display());
+        let unrecorded = self.journal_backlog.lock().map(|b| b.len()).unwrap_or(0);
+        if pause {
+            self.log(
+                LogLevel::Error,
+                format!(
+                    "{message}. {unrecorded} point(s) are not recorded yet. The campaign is PAUSED: \
+                     fix the folder or disk, then press Resume to retry the write."
+                ),
+            );
+        } else {
+            self.log(
+                LogLevel::Error,
+                format!(
+                    "{message}. {unrecorded} point(s) of this run are NOT in the record journal."
+                ),
+            );
+        }
+        self.journal_fault_active.store(true, Ordering::SeqCst);
+        let _ = self.ev_tx.send(EngineEvent::StorageFault {
+            source: RECORD_JOURNAL_SOURCE.to_string(),
+            message: Some(message),
+        });
+        if pause {
+            self.paused.store(true, Ordering::SeqCst);
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::PausedStateChanged { paused: true });
+        }
+    }
+
+    /// Clears the standing record journal fault after a write worked again.
+    fn journal_recovered(&self) {
+        if self.journal_fault_active.swap(false, Ordering::SeqCst) {
+            self.log(
+                LogLevel::Success,
+                "Record journal is being written again.".to_string(),
+            );
+            let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                source: RECORD_JOURNAL_SOURCE.to_string(),
+                message: None,
+            });
+        }
+    }
+
+    /// Opens the journal if it is not open (writing its `run_start` line) and writes every point
+    /// still in the backlog. On failure the unwritten points stay in the backlog.
+    fn journal_flush(&self) -> Result<(), (PathBuf, std::io::Error)> {
+        let Some(want) = self.journal_want.lock().ok().and_then(|w| w.clone()) else {
+            return Ok(());
+        };
+        let mut slot = self.journal_slot();
+        if slot.is_none() {
+            let path = want.dir.join(journal_file_name(&want.run_id));
+            let mut journal =
+                RecordJournal::open(&want.dir, &want.run_id).map_err(|e| (path, e))?;
+            journal
+                .write_run_start(want.capture_stage, &want.roles)
+                .map_err(|e| (journal.path().to_path_buf(), e))?;
+            self.log(
+                LogLevel::Info,
+                format!("Record journal: {}", journal.path().display()),
+            );
+            *slot = Some(journal);
+        }
+        let mut backlog = self
+            .journal_backlog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while let Some(record) = backlog.first() {
+            let Some(journal) = slot.as_mut() else { break };
+            journal
+                .write_point(record)
+                .map_err(|e| (journal.path().to_path_buf(), e))?;
+            backlog.remove(0);
+        }
+        Ok(())
+    }
+
+    /// Prepares the record journal of the run that just started and writes its `run_start` line.
+    /// No journal is kept when the run has no output folder. A folder or file that cannot be
+    /// written pauses the campaign before its first point is recorded.
     fn journal_begin(&self, config: &RunConfiguration, run_id: &str) {
         *self.journal_slot() = None;
+        if let Ok(mut b) = self.journal_backlog.lock() {
+            b.clear();
+        }
+        if let Ok(mut w) = self.journal_want.lock() {
+            *w = None;
+        }
         if config.output_dir.as_os_str().is_empty() {
             return;
         }
@@ -12007,51 +12201,57 @@ impl EngineWorker {
         if config.output_dir == RunConfiguration::default().output_dir {
             return;
         }
-        match RecordJournal::open(&config.output_dir, run_id) {
-            Ok(mut journal) => {
-                match journal.write_run_start(config.capture_stage, &config.instrument_roles()) {
-                    Ok(()) => {
-                        self.log(
-                            LogLevel::Info,
-                            format!("Record journal: {}", journal.path().display()),
-                        );
-                        *self.journal_slot() = Some(journal);
-                    }
-                    Err(e) => self.journal_warn(journal.path(), &e),
-                }
-            }
-            Err(e) => self.journal_warn(&config.output_dir.join(journal_file_name(run_id)), &e),
+        if let Ok(mut w) = self.journal_want.lock() {
+            *w = Some(JournalWant {
+                dir: config.output_dir.clone(),
+                run_id: run_id.to_string(),
+                capture_stage: config.capture_stage,
+                roles: config.instrument_roles(),
+            });
+        }
+        match self.journal_flush() {
+            Ok(()) => self.journal_recovered(),
+            Err((path, e)) => self.journal_fail(&path, &e, true),
         }
     }
 
-    /// Appends one emitted point record to the journal of the current run, if there is one. The
-    /// first error drops the journal (after one warning) and nothing is ever returned to the run.
+    /// Appends one emitted point record to the journal of the current run, if there is one. A
+    /// failed write keeps the record in memory, reports the failure and pauses the campaign.
     fn journal_point(&self, record: &RangePointResult) {
-        let failed = {
-            let mut slot = self.journal_slot();
-            match slot
-                .as_mut()
-                .map(|j| (j.write_point(record), j.path().to_path_buf()))
-            {
-                Some((Err(e), path)) => {
-                    *slot = None;
-                    Some((path, e))
-                }
-                _ => None,
-            }
-        };
-        if let Some((path, e)) = failed {
-            self.journal_warn(&path, &e);
+        if self
+            .journal_want
+            .lock()
+            .map(|w| w.is_none())
+            .unwrap_or(true)
+        {
+            return;
+        }
+        if let Ok(mut b) = self.journal_backlog.lock() {
+            b.push(record.clone());
+        }
+        match self.journal_flush() {
+            Ok(()) => self.journal_recovered(),
+            Err((path, e)) => self.journal_fail(&path, &e, true),
         }
     }
 
-    /// Writes the `run_end` line and closes the journal of the run that just ended.
+    /// Writes the `run_end` line and closes the journal of the run that just ended. The run is
+    /// over, so a failure here is reported but there is nothing left to pause.
     fn journal_end(&self, aborted: bool) {
-        let journal = self.journal_slot().take();
-        if let Some(mut journal) = journal {
-            if let Err(e) = journal.write_run_end(aborted) {
-                self.journal_warn(journal.path(), &e);
+        if let Err((path, e)) = self.journal_flush() {
+            self.journal_fail(&path, &e, false);
+        } else if let Some(mut journal) = self.journal_slot().take() {
+            match journal.write_run_end(aborted) {
+                Ok(()) => self.journal_recovered(),
+                Err(e) => self.journal_fail(journal.path(), &e, false),
             }
+        }
+        *self.journal_slot() = None;
+        if let Ok(mut w) = self.journal_want.lock() {
+            *w = None;
+        }
+        if let Ok(mut b) = self.journal_backlog.lock() {
+            b.clear();
         }
     }
 
@@ -12101,16 +12301,28 @@ impl EngineWorker {
             return Ok(());
         }
         self.emit_phase(None, "PAUSED — click RESUME to continue", 0.5, false);
-        while self.paused.load(Ordering::SeqCst) {
+        loop {
+            while self.paused.load(Ordering::SeqCst) {
+                if self.is_aborted_flag_or_epoch() {
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
             if self.is_aborted_flag_or_epoch() {
                 return Err(CampaignAbort::EmergencyStop);
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            // A pause caused by a failed record journal write ends only when the write works.
+            if !self.journal_fault_active.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            match self.journal_flush() {
+                Ok(()) => {
+                    self.journal_recovered();
+                    return Ok(());
+                }
+                Err((path, e)) => self.journal_fail(&path, &e, true),
+            }
         }
-        if self.is_aborted_flag_or_epoch() {
-            return Err(CampaignAbort::EmergencyStop);
-        }
-        Ok(())
     }
 }
 // Dedicated Concurrent Background Worker: Multi-Unit HP 3458A `CAL? 72` Monitor
@@ -12667,7 +12879,7 @@ impl Cal72MonitorWorker {
 
     fn save_checkpoint(&self) {
         let ckpt = Cal72SessionCheckpoint {
-            schema_version: 1,
+            schema_version: crate::record_upgrade::CHECKPOINT_SCHEMA_VERSION,
             updated_at_utc: Utc::now(),
             monitoring_active: self.active,
             last_cycle_utc: self.last_cycle_utc,
@@ -16229,6 +16441,47 @@ mod tests {
     }
 
     #[test]
+    fn failed_attempt_numbers_from_one() {
+        let f = failed_attempt(0, "timeout");
+        assert_eq!((f.attempt, f.reason.as_str()), (1, "timeout"));
+        assert_eq!(failed_attempt(2, "x").attempt, 3);
+    }
+
+    #[test]
+    fn point_records_carry_point_id_and_readback_time_and_clean_points_have_no_failures() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_pointid_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let mut cfg = sim_config(&out_dir);
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.custom_points = one_dcv_point();
+        cfg.enabled_functions = vec!["DCV".into()];
+        let first = collect_points(&ch, cfg.clone());
+        let second = collect_points(&ch, cfg);
+        assert!(!first.is_empty() && first.len() == second.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert!(!a.point_id.is_empty());
+            assert_eq!(a.point_id, b.point_id, "same plan, same point id");
+            assert_eq!(
+                a.point_id,
+                crate::protocol::point_id_for(
+                    &a.function,
+                    &a.range_token,
+                    a.nominal_setpoint.unwrap_or(a.nominal),
+                    a.freq_hz
+                )
+            );
+            let at = a.readback_at.expect("readback time");
+            assert!(at <= a.completed_at + chrono::Duration::seconds(5));
+            assert!(a.failed_attempts.is_empty());
+        }
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
     fn point_records_carry_run_id_attempt_and_capture_stage() {
         let ch = spawn_engine();
         let out_dir = std::env::temp_dir().join("pandora_record_ids_test");
@@ -16530,9 +16783,16 @@ mod tests {
         let lines = read_journal(&out_dir, &run_id);
         assert_eq!(lines.len(), points.len() + 2);
         for line in &lines {
-            assert_eq!(line["schema"], 1);
+            assert_eq!(
+                line["schema"],
+                crate::record_upgrade::JOURNAL_SCHEMA_VERSION
+            );
         }
         assert_eq!(lines[0]["kind"], "run_start");
+        assert_eq!(
+            lines[0]["schema_version"],
+            crate::record_upgrade::JOURNAL_SCHEMA_VERSION
+        );
         assert_eq!(lines[0]["run_id"], run_id.as_str());
         assert_eq!(lines[0]["capture_stage"], "as_found");
         assert_eq!(lines[0]["instrument_roles"]["source"], "Fluke 5720A");
@@ -16639,8 +16899,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 
+    /// Reads engine events until `pred` accepts one; fails the test after 30 s.
+    fn wait_for_event(ch: &EngineChannels, what: &str, mut pred: impl FnMut(&EngineEvent) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                if pred(&ev) {
+                    return;
+                }
+            }
+        }
+        panic!("timed out waiting for {what}");
+    }
+
     #[test]
-    fn unwritable_journal_folder_warns_once_and_the_run_completes() {
+    fn unwritable_journal_folder_pauses_the_campaign_until_the_record_can_be_written() {
         let ch = spawn_engine();
         let blocker = std::env::temp_dir().join("pandora_record_journal_blocker");
         let _ = std::fs::remove_dir_all(&blocker);
@@ -16656,35 +16929,192 @@ mod tests {
                 phases: vec![CalibrationPhase::PerformanceVerification],
             })
             .unwrap();
+
+        // The failure is an Error entry, a standing storage fault, and a pause.
+        let mut saw_error = false;
+        let mut saw_fault = false;
         let mut points = 0usize;
-        let mut warnings = Vec::new();
-        let mut finished = None;
-        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(30)) {
+        wait_for_event(&ch, "the campaign pausing", |ev| {
             match ev {
-                EngineEvent::PointCompleted(_) => points += 1,
                 EngineEvent::Log { level, message, .. }
-                    if level == LogLevel::Warn && message.contains("Record journal") =>
+                    if *level == LogLevel::Error
+                        && message.contains("Record journal not written")
+                        && message.contains("PAUSED") =>
                 {
-                    warnings.push(message)
+                    saw_error = true
                 }
-                EngineEvent::CampaignFinished { aborted, summary } => {
-                    finished = Some((aborted, summary));
-                    break;
+                EngineEvent::StorageFault { source, message } => {
+                    assert_eq!(source, "Record journal");
+                    saw_fault = message.is_some();
+                }
+                EngineEvent::PointCompleted(_) => points += 1,
+                EngineEvent::PausedStateChanged { paused: true } => return true,
+                _ => {}
+            }
+            false
+        });
+        assert!(saw_error && saw_fault);
+        assert_eq!(points, 0, "no point may be taken before the journal works");
+
+        // Resume without fixing anything: the write is retried, fails again, and the run stays
+        // paused instead of carrying on unrecorded.
+        ch.cmd_tx
+            .send(EngineCommand::SetPaused { paused: false })
+            .unwrap();
+        wait_for_event(&ch, "the second failure to pause again", |ev| {
+            if let EngineEvent::PointCompleted(_) = ev {
+                points += 1;
+            }
+            matches!(ev, EngineEvent::PausedStateChanged { paused: true })
+        });
+        assert_eq!(points, 0);
+
+        // Fix the folder and resume: the campaign completes and every point is in the journal.
+        std::fs::remove_file(&blocker).unwrap();
+        ch.cmd_tx
+            .send(EngineCommand::SetPaused { paused: false })
+            .unwrap();
+        let mut run_id = None;
+        let mut recovered = false;
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline && finished.is_none() {
+            match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(EngineEvent::PointCompleted(r)) => {
+                    points += 1;
+                    run_id = r.run_id.clone();
+                }
+                Ok(EngineEvent::StorageFault { message: None, .. }) => recovered = true,
+                Ok(EngineEvent::CampaignFinished { aborted, summary }) => {
+                    finished = Some((aborted, summary))
                 }
                 _ => {}
             }
         }
         let (aborted, summary) = finished.expect("campaign did not finish");
+        assert!(!aborted, "{summary}");
         assert!(
-            !aborted,
-            "a journal problem must not abort the run: {summary}"
+            recovered,
+            "the fault must clear once the journal is written"
         );
         assert!(points >= 3, "got {points} point(s)");
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(!out_dir.exists());
+        let lines = read_journal(&out_dir, &run_id.expect("run id"));
+        assert_eq!(lines.first().unwrap()["kind"], "run_start");
+        assert_eq!(lines.len(), points + 2);
+        assert_eq!(lines.last().unwrap()["kind"], "run_end");
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&blocker);
+    }
+
+    #[test]
+    fn failed_automatic_diagnostics_bundle_is_reported_as_an_error_and_a_fault() {
+        let ch = spawn_engine();
+        // The bundle folder cannot be created: its parent is a regular file.
+        let out_dir = std::env::temp_dir().join("pandora_diag_bundle_fault_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let blocker = std::env::temp_dir().join("pandora_diag_bundle_fault_blocker");
+        let _ = std::fs::remove_dir_all(&blocker);
+        std::fs::write(&blocker, b"a regular file, not a folder").unwrap();
+        TEST_BUNDLE_BASE_OVERRIDES
+            .lock()
+            .unwrap()
+            .push((out_dir.clone(), blocker.clone()));
+        let mut cfg = sim_config(&out_dir);
+        cfg.sim_fast_settle = false;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        let mut slow = stage_a_dcv_point("DC11V", 5.0, None);
+        slow.soak_delay_secs = Some(20.0);
+        cfg.custom_points = vec![slow];
+        cfg.enabled_functions = vec!["DCV".into()];
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+        wait_for_event(
+            &ch,
+            "the settling wait",
+            |ev| matches!(ev, EngineEvent::SettlingCountdown { total_secs, .. } if *total_secs >= 5.0),
+        );
+        ch.trigger_emergency_standby();
+
+        let mut saw_error = false;
+        let mut saw_fault = false;
+        let mut aborted_without_bundle = false;
+        wait_for_event(&ch, "the abort", |ev| {
+            match ev {
+                EngineEvent::Log { level, message, .. }
+                    if *level == LogLevel::Error
+                        && message.contains("Diagnostics bundle not written") =>
+                {
+                    saw_error = true
+                }
+                EngineEvent::StorageFault { source, message } => {
+                    saw_fault = source == "Diagnostics bundle" && message.is_some()
+                }
+                EngineEvent::CampaignAborted {
+                    auto_bundle_path, ..
+                } => aborted_without_bundle = auto_bundle_path.is_none(),
+                EngineEvent::CampaignFinished { .. } => return true,
+                _ => {}
+            }
+            false
+        });
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_file(&blocker);
+        let _ = std::fs::remove_dir_all(&out_dir);
+        assert!(saw_error, "no Error entry for the failed bundle");
+        assert!(saw_fault, "no standing storage fault for the failed bundle");
+        assert!(aborted_without_bundle);
+    }
+
+    #[test]
+    fn automatic_diagnostics_bundle_goes_next_to_the_executable() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_diag_bundle_location_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let mut cfg = sim_config(&out_dir);
+        cfg.sim_fast_settle = false;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        let mut slow = stage_a_dcv_point("DC11V", 5.0, None);
+        slow.soak_delay_secs = Some(20.0);
+        cfg.custom_points = vec![slow];
+        cfg.enabled_functions = vec!["DCV".into()];
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+        wait_for_event(
+            &ch,
+            "the settling wait",
+            |ev| matches!(ev, EngineEvent::SettlingCountdown { total_secs, .. } if *total_secs >= 5.0),
+        );
+        ch.trigger_emergency_standby();
+        let mut bundle = None;
+        wait_for_event(&ch, "the abort", |ev| match ev {
+            EngineEvent::CampaignAborted {
+                auto_bundle_path, ..
+            } => {
+                bundle = auto_bundle_path.clone();
+                true
+            }
+            _ => false,
+        });
+        let bundle = bundle.expect("an aborted run leaves a bundle");
+        let expected = pandora_transport::resolve_app_path(Path::new("diagnostics"));
+        assert_eq!(bundle.parent().unwrap(), expected.as_path());
+        assert!(!out_dir.join("diagnostics").exists());
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 
     #[test]

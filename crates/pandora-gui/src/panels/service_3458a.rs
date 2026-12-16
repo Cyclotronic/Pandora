@@ -61,6 +61,7 @@ pub enum Service3458aWorkerMsg {
     },
     CalRamWriteDone {
         slot_id: String,
+        backup_path: PathBuf,
     },
     CalRamVerifyDone {
         slot_id: String,
@@ -271,12 +272,16 @@ impl Service3458aPanel {
                         summary: detail,
                     });
                 }
-                Service3458aWorkerMsg::CalRamWriteDone { slot_id } => {
+                Service3458aWorkerMsg::CalRamWriteDone {
+                    slot_id,
+                    backup_path,
+                } => {
                     app.service_3458a.op_busy = false;
                     app.service_3458a.op_progress = 1.0;
-                    let detail =
-                        "CalRAM 2048 B WRITE COMPLETE — click Verify CalRAM to confirm readback."
-                            .to_string();
+                    let detail = format!(
+                        "CalRAM 2048 B WRITE COMPLETE — readback of all 2048 bytes matched. Pre-write backup: {}",
+                        backup_path.display()
+                    );
                     app.service_3458a.op_status = detail.clone();
                     app.service_3458a.calram_status_banner = Some((true, detail.clone()));
                     app.service_3458a.history.push(ServiceFaultRecord {
@@ -2015,6 +2020,11 @@ impl Service3458aPanel {
     ) {
         let (tx, abort, tmo) =
             Self::start_worker_guard(app, "Starting 4-phase staged CalRAM Write...");
+        let backup_dir = pandora_transport::resolve_app_path(std::path::Path::new(
+            app.cal72_log_dir_text.trim(),
+        ))
+        .join("calram_backups");
+        let stem = pandora_instruments::hp3458a::sanitize_slot_dsv_stem(&lbl);
         let hub = pandora_transport::TransportHub::new();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
@@ -2028,8 +2038,10 @@ impl Service3458aPanel {
             ) {
                 Ok(sess) => {
                     let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
-                    let res = dmm.write_calram_u132_cancellable(
+                    let res = dmm.write_calram_u132_with_backup(
                         &bytes,
+                        &backup_dir,
+                        &stem,
                         || abort.load(Ordering::SeqCst),
                         |frac, txt| {
                             let _ = tx.send(Service3458aWorkerMsg::Progress {
@@ -2040,9 +2052,11 @@ impl Service3458aPanel {
                     );
                     dmm.release_to_free_run();
                     match res {
-                        Ok(()) => {
-                            let _ =
-                                tx.send(Service3458aWorkerMsg::CalRamWriteDone { slot_id: sid });
+                        Ok(backup_path) => {
+                            let _ = tx.send(Service3458aWorkerMsg::CalRamWriteDone {
+                                slot_id: sid,
+                                backup_path,
+                            });
                         }
                         Err(e) => {
                             let _ = tx.send(Service3458aWorkerMsg::Error {

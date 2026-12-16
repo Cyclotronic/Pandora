@@ -454,6 +454,9 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         });
 
@@ -512,6 +515,9 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         });
 
@@ -570,6 +576,9 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         });
 
@@ -668,6 +677,9 @@ fn print_help(flavor: AppFlavor) {
     println!("  --sim                      Start with simulated instruments");
     println!(
         "  --fresh-session            Archive prior session logs and start a clean Day-0 session"
+    );
+    println!(
+        "  --upgrade-records <PATH>   Write upgraded copies (<name>.v<N>.<ext>) of older saved record files in <PATH> (file or folder); originals are not changed"
     );
     println!(
         "  --web [ADDR:PORT]          Enable embedded HTTP/JSON Web UI (default 127.0.0.1:{DEFAULT_WEB_PORT})"
@@ -787,6 +799,7 @@ pub(crate) fn cli_args_need_console(args: &[String]) -> bool {
                 | "--version"
                 | "--smoke"
                 | "--export-qa-pack"
+                | "--upgrade-records"
                 | "--headless"
                 | "--mcp"
                 | "--attach"
@@ -798,6 +811,40 @@ pub(crate) fn cli_args_need_console(args: &[String]) -> bool {
                 | "--service-status"
         )
     })
+}
+
+/// Handles `--upgrade-records <file-or-folder>`: writes upgraded copies of older record files next
+/// to them (originals untouched) and returns the process exit code, or `None` when the flag is not
+/// among `args`.
+pub(crate) fn handle_upgrade_records_flag(args: &[String]) -> Option<i32> {
+    let pos = args.iter().position(|a| a == "--upgrade-records")?;
+    match args.get(pos + 1).filter(|a| !a.starts_with("--")) {
+        Some(path) => Some(pandora_core::record_upgrade::run_upgrade_records_cli(
+            std::path::Path::new(path),
+        )),
+        None => {
+            eprintln!("--upgrade-records needs a file or folder to upgrade");
+            Some(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod upgrade_flag_tests {
+    use super::handle_upgrade_records_flag;
+
+    #[test]
+    fn upgrade_records_flag_is_recognised_and_needs_a_path() {
+        let none: Vec<String> = vec!["--sim".into()];
+        assert_eq!(handle_upgrade_records_flag(&none), None);
+        let missing: Vec<String> = vec!["--upgrade-records".into()];
+        assert_eq!(handle_upgrade_records_flag(&missing), Some(2));
+        let absent: Vec<String> = vec![
+            "--upgrade-records".into(),
+            "no-such-folder-for-this-test".into(),
+        ];
+        assert_eq!(handle_upgrade_records_flag(&absent), Some(2));
+    }
 }
 
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
@@ -814,6 +861,10 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
+
+    if let Some(code) = handle_upgrade_records_flag(&args) {
+        std::process::exit(code);
+    }
 
     let mut is_smoke = false;
     let mut cli_fullscreen = false;

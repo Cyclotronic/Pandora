@@ -689,11 +689,11 @@ impl GpibMonitor {
             ui.separator();
             ui.label("Replay (.jsonl / .diag.json):");
             if app.replay_file_path_text.trim().is_empty() {
-                app.replay_file_path_text =
-                    pandora_transport::resolve_app_path(std::path::Path::new(&format!(
-                        "diagnostics/{}_flight_latest.jsonl",
-                        app.flavor.bin_name()
-                    )))
+                // This session's flight log (one file per session lives in the same folder).
+                app.replay_file_path_text = pandora_transport::BusMonitor::global_flight_log_path()
+                    .unwrap_or_else(|| {
+                        pandora_transport::resolve_app_path(std::path::Path::new("diagnostics"))
+                    })
                     .display()
                     .to_string();
             }

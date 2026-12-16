@@ -92,6 +92,9 @@ pub fn sample_result() -> RangePointResult {
         post_run_id: None,
         post_attempt: None,
         superseded_post: Vec::new(),
+        point_id: String::new(),
+        readback_at: None,
+        failed_attempts: Vec::new(),
         env_age_secs: None,
     }
 }

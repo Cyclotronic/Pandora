@@ -471,6 +471,14 @@ pub struct Cal5700App {
     pub result_selection_anchor: Option<usize>,
     pub simulated_adjustment_steps: Vec<pandora_core::protocol::SimulatedAdjustmentStep>,
     pub header_toast: Option<HeaderToast>,
+    /// Standing storage faults reported by the engine (record journal, automatic diagnostics
+    /// bundle), keyed by source. The header shows them until they clear.
+    pub engine_storage_faults: std::collections::BTreeMap<String, String>,
+    /// Standing storage faults of the bus journals (flight log, session recording, bus journal),
+    /// refreshed every frame from the transport layer.
+    pub bus_storage_faults: Vec<pandora_transport::StorageFault>,
+    /// Highest bus storage fault already written to the activity log.
+    pub storage_fault_seen: u64,
     pub results_func_filter: String,
     pub results_grade_filter: usize,
     pub results_stage_as_returned: bool,
@@ -1069,6 +1077,9 @@ impl Cal5700App {
             results_grade_filter: 0,
             results_stage_as_returned: false,
             last_export_banner: None,
+            engine_storage_faults: std::collections::BTreeMap::new(),
+            bus_storage_faults: Vec::new(),
+            storage_fault_seen: 0,
             suncal_reports: BTreeMap::new(),
             suncal_running_point: None,
             plot_tab: PlotsPanel::OVERVIEW,
@@ -1931,7 +1942,7 @@ impl Cal5700App {
     pub fn import_config_bundle(&mut self, path: &Path) -> Result<(), String> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-        let loaded: UserProfilesStore = serde_json::from_str(&raw)
+        let loaded = UserProfilesStore::parse_text(&raw)
             .map_err(|e| format!("Invalid configuration JSON in {}: {e}", path.display()))?;
         // Preserve local Web bind & Control PIN posture so importing an untrusted portable bundle
         // cannot strip PIN authentication or silently expose `0.0.0.0` on the LAN.
@@ -1965,15 +1976,14 @@ impl Cal5700App {
         self.profiles_path = Some(path);
         self.apply_loaded_store(store, force_sim, reload_engine_cal72);
 
-        let flight_log_path = resolve_app_path(Path::new(&format!(
-            "diagnostics/{}_flight_latest.jsonl",
-            self.flavor.bin_name()
-        )));
-        if let Some(parent) = flight_log_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Enable process-wide always-on flight log next to executable
-        BusMonitor::set_global_flight_log_path(Some(flight_log_path));
+        // Enable the process-wide always-on flight log next to the executable: one file per
+        // session, named after the session start, never overwriting an earlier session. A folder
+        // that cannot be written is reported through the storage-fault state (polled each frame).
+        BusMonitor::start_flight_log_session(
+            Path::new("diagnostics"),
+            self.flavor.bin_name(),
+            Utc::now(),
+        );
     }
 
     pub fn persist_local_state(&mut self) {
@@ -2759,7 +2769,16 @@ impl Cal5700App {
         path: &Path,
         append: bool,
     ) -> Result<usize, String> {
-        let dataset = pandora_core::load_calibration_results_file(path)?;
+        let (dataset, file_version) = pandora_core::load_calibration_results_file_upgraded(path)?;
+        if file_version < pandora_core::record_upgrade::DATASET_SCHEMA_VERSION {
+            self.push_log(
+                LogLevel::Info,
+                format!(
+                    "{} was saved in an older file format (version {file_version}) and was upgraded in memory; the file itself is unchanged. Use 'Upgrade file...' to write an upgraded copy.",
+                    path.display()
+                ),
+            );
+        }
         let loaded_count = dataset.results.len();
         if !append {
             self.completed_results = dataset.results;
@@ -2963,6 +2982,31 @@ impl Cal5700App {
         #[cfg(not(any(target_os = "windows", unix)))]
         {
             let _ = path;
+        }
+    }
+
+    /// Puts each newly failed bus journal write in the activity log as an Error (once per fault)
+    /// and refreshes the standing fault list the header shows.
+    pub fn poll_bus_storage_faults(&mut self) {
+        for fault in pandora_transport::storage_faults_since(self.storage_fault_seen) {
+            self.storage_fault_seen = self.storage_fault_seen.max(fault.seq);
+            self.push_log(LogLevel::Error, fault.message);
+        }
+        self.bus_storage_faults = pandora_transport::storage_fault_snapshot();
+    }
+
+    /// One line naming every standing storage fault, or `None` when storage is healthy.
+    pub fn storage_fault_summary(&self) -> Option<String> {
+        let mut parts: Vec<&str> = self
+            .engine_storage_faults
+            .values()
+            .map(String::as_str)
+            .collect();
+        parts.extend(self.bus_storage_faults.iter().map(|f| f.message.as_str()));
+        if parts.is_empty() {
+            None
+        } else {
+            Some(format!("STORAGE ERROR: {}", parts.join(" | ")))
         }
     }
 
@@ -3224,6 +3268,9 @@ impl Cal5700App {
                 post_run_id: None,
                 post_attempt: None,
                 superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: None,
+                failed_attempts: Vec::new(),
                 env_age_secs: None,
             });
         }
@@ -4924,6 +4971,7 @@ impl Cal5700App {
         }
 
         self.poll_service_op_results();
+        self.poll_bus_storage_faults();
 
         let mut received_any = false;
         while let Ok(ev) = self.channels.event_rx.try_recv() {
@@ -6048,6 +6096,14 @@ impl Cal5700App {
             EngineEvent::PausedStateChanged { paused } => {
                 self.campaign_paused = paused;
             }
+            EngineEvent::StorageFault { source, message } => match message {
+                Some(m) => {
+                    self.engine_storage_faults.insert(source, m);
+                }
+                None => {
+                    self.engine_storage_faults.remove(&source);
+                }
+            },
             EngineEvent::ResetAllCompleted { summary } => {
                 self.campaign_paused = false;
                 self.service_op_progress = None;
@@ -7477,6 +7533,9 @@ mod tests {
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
@@ -7755,6 +7814,7 @@ mod tests {
             err_txt.contains("Option 40"),
             "Expected Option 40 diagnostic in error, got: {err_txt}"
         );
+        drop(drv);
         drop(sess);
 
         // 9. Replay the three 2026-12-12 Fluke 57xx + 5790A captures:
@@ -8384,6 +8444,81 @@ mod tests {
             }
             assert!(app.pending_gate.is_some());
         }
+    }
+
+    #[test]
+    fn storage_faults_reach_the_activity_log_once_and_stay_in_the_header_until_cleared() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        let marker = format!("gui_storage_fault_test_{}", std::process::id());
+        let dir = std::env::temp_dir().join(&marker);
+        let _ = std::fs::remove_dir_all(&dir);
+        // A folder where the flight log file should be, so every append fails.
+        let flight = dir.join("flight.jsonl");
+        std::fs::create_dir_all(&flight).unwrap();
+        let monitor = pandora_transport::BusMonitor::new();
+        monitor.set_flight_log_path(Some(flight.clone()));
+        monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "sim".to_string(),
+            target: "FL5720A".to_string(),
+            direction: BusDirection::Tx,
+            payload: "*IDN?".to_string(),
+            eoi: true,
+            stb: None,
+            elapsed_us: 5,
+        });
+
+        app.poll_bus_storage_faults();
+        app.poll_bus_storage_faults();
+        let entries = |app: &Cal5700App| {
+            app.activity_log
+                .iter()
+                .filter(|(_, l, m)| *l == LogLevel::Error && m.contains(&marker))
+                .count()
+        };
+        assert_eq!(entries(&app), 1, "one Error entry per fault, not per poll");
+        let summary = app.storage_fault_summary().expect("flag is set");
+        assert!(summary.starts_with("STORAGE ERROR") && summary.contains(&marker));
+
+        // Engine-reported faults (record journal) join the flag and clear independently.
+        app.handle_event(EngineEvent::StorageFault {
+            source: "Record journal".into(),
+            message: Some("Record journal not written".into()),
+        });
+        assert!(app
+            .storage_fault_summary()
+            .unwrap()
+            .contains("Record journal not written"));
+        app.handle_event(EngineEvent::StorageFault {
+            source: "Record journal".into(),
+            message: None,
+        });
+        assert!(!app
+            .storage_fault_summary()
+            .unwrap()
+            .contains("Record journal"));
+
+        // Once writes work again the bus fault clears.
+        std::fs::remove_dir_all(&flight).unwrap();
+        monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "sim".to_string(),
+            target: "FL5720A".to_string(),
+            direction: BusDirection::Tx,
+            payload: "*IDN?".to_string(),
+            eoi: true,
+            stb: None,
+            elapsed_us: 5,
+        });
+        app.poll_bus_storage_faults();
+        assert!(app
+            .bus_storage_faults
+            .iter()
+            .all(|f| !f.source.contains(&marker)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,0 +1,343 @@
+//! Golden-file tests of the record upgrade chains. Every saved record format has one small sample
+//! file per old version under `tests/fixtures/records/`; each is loaded through the chain to the
+//! current version, and the original is checked to be left byte-identical.
+
+mod common;
+
+use common::scratch_dir;
+use pandora_core::protocol::{load_calibration_results_file_upgraded, point_id_for};
+use pandora_core::record_upgrade::*;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+fn records_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("records")
+        .join(name)
+}
+
+/// Copies a fixture into a scratch folder under a plain name and returns the new path.
+fn copy_fixture(dir: &Path, fixture: &str, as_name: &str) -> PathBuf {
+    let to = dir.join(as_name);
+    std::fs::copy(records_fixture(fixture), &to).unwrap();
+    to
+}
+
+#[test]
+fn every_old_version_of_every_format_has_a_fixture() {
+    // (format, fixture stem + extension, current version). A fixture `<stem>.v<N>.<ext>` is
+    // required for every version below the current one (and for version 1 of a format that is
+    // still at version 1).
+    let formats: [(&str, &str, u32); 7] = [
+        ("dataset", "json", DATASET_SCHEMA_VERSION),
+        ("journal", "jsonl.txt", JOURNAL_SCHEMA_VERSION),
+        ("slot_csv", "csv", SLOT_CSV_SCHEMA_VERSION),
+        ("vault", "json", VAULT_SCHEMA_VERSION),
+        ("checkpoint", "json", CHECKPOINT_SCHEMA_VERSION),
+        ("settings", "json", SETTINGS_SCHEMA_VERSION),
+        ("ppa_settings", "json", PPA_SETTINGS_SCHEMA_VERSION),
+    ];
+    for (stem, ext, current) in formats {
+        for n in 1..=current.saturating_sub(1).max(1) {
+            let path = records_fixture(&format!("{stem}.v{n}.{ext}"));
+            assert!(
+                path.is_file(),
+                "missing fixture {} (a format version needs one sample file of every old version)",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn dataset_v1_is_upgraded_with_derived_fields_and_the_original_is_untouched() {
+    let dir = scratch_dir("upgrade_dataset");
+    let src = copy_fixture(&dir, "dataset.v1.json", "results.json");
+    let before = std::fs::read(&src).unwrap();
+
+    let (ds, found) = load_calibration_results_file_upgraded(&src).unwrap();
+    assert_eq!(found, 1);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
+    assert_eq!(ds.results.len(), 2);
+    assert_eq!(
+        ds.results[0].point_id,
+        point_id_for("DCV", "R10V", 10.0, 0.0)
+    );
+    assert_eq!(ds.results[1].point_id, "ACV_RR1V_1e0_1000.000HZ");
+    for r in &ds.results {
+        // Not derivable from an old record: stays unknown / none.
+        assert_eq!(r.readback_at, None);
+        assert!(r.failed_attempts.is_empty());
+    }
+
+    // The explicit action writes a copy next to it and leaves the original alone.
+    let outcome = upgrade_file(&src);
+    let UpgradeOutcome::Upgraded {
+        copy,
+        from_version,
+        to_version,
+        ..
+    } = outcome
+    else {
+        panic!("expected an upgraded copy, got {outcome:?}");
+    };
+    assert_eq!((from_version, to_version), (1, DATASET_SCHEMA_VERSION));
+    assert_eq!(copy, dir.join("results.v2.json"));
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+
+    let copy_value: Value = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(copy_value["schema_version"], DATASET_SCHEMA_VERSION);
+    assert_eq!(
+        copy_value["results"][1]["point_id"],
+        "ACV_RR1V_1e0_1000.000HZ"
+    );
+    assert!(copy_value["results"][0].get("readback_at").is_none());
+    // The copy is a current file: loading it needs no upgrade, and it holds the same records.
+    let (again, found) = load_calibration_results_file_upgraded(&copy).unwrap();
+    assert_eq!(found, DATASET_SCHEMA_VERSION);
+    assert_eq!(
+        serde_json::to_value(&again.results).unwrap(),
+        serde_json::to_value(&ds.results).unwrap()
+    );
+    assert!(matches!(
+        upgrade_file(&copy),
+        UpgradeOutcome::AlreadyCurrent { .. }
+    ));
+    // A second upgrade of the original never overwrites the first copy.
+    let second = upgrade_file(&src);
+    assert!(
+        matches!(&second, UpgradeOutcome::Failed { message, .. } if message.contains("already exists")),
+        "{second:?}"
+    );
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_stored_point_id_is_kept() {
+    let dir = scratch_dir("upgrade_dataset_keep_id");
+    let text = std::fs::read_to_string(records_fixture("dataset.v1.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["results"][0]["point_id"] = Value::String("STORED".into());
+    let path = dir.join("results.json");
+    std::fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    let (ds, _) = load_calibration_results_file_upgraded(&path).unwrap();
+    assert_eq!(ds.results[0].point_id, "STORED");
+    assert_eq!(ds.results[1].point_id, "ACV_RR1V_1e0_1000.000HZ");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn journal_v1_is_upgraded_on_read_and_a_new_copy_is_written() {
+    let dir = scratch_dir("upgrade_journal");
+    let src = copy_fixture(&dir, "journal.v1.jsonl.txt", "pandora_records_run.jsonl");
+    let before = std::fs::read(&src).unwrap();
+    let text = String::from_utf8(before.clone()).unwrap();
+
+    let j = upgrade_journal_text(&text).unwrap();
+    assert_eq!(j.found_version, 1);
+    assert!(!j.partial_last_line);
+    assert_eq!(j.lines.len(), 4);
+    for line in &j.lines {
+        assert_eq!(line["schema"], JOURNAL_SCHEMA_VERSION);
+    }
+    assert_eq!(j.lines[0]["schema_version"], JOURNAL_SCHEMA_VERSION);
+    assert_eq!(j.lines[1]["record"]["point_id"], "DCV_RR10V_1e1_0.000HZ");
+    assert_eq!(j.lines[2]["record"]["point_id"], "ACV_RR1V_1e0_1000.000HZ");
+    assert_eq!(j.lines[3]["kind"], "run_end");
+    assert_eq!(j.lines[3]["points_written"], 2);
+
+    // A journal that stopped in the middle of its last line is still read.
+    let torn = &text[..text.len() - 20];
+    let j = upgrade_journal_text(torn).unwrap();
+    assert!(j.partial_last_line);
+    assert_eq!(j.lines.len(), 3);
+
+    // The journal itself is append-only and never rewritten: the action writes a new file.
+    let UpgradeOutcome::Upgraded { copy, .. } = upgrade_file(&src) else {
+        panic!("expected a copy");
+    };
+    assert_eq!(copy, dir.join("pandora_records_run.v2.jsonl"));
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+    let copy_text = std::fs::read_to_string(&copy).unwrap();
+    assert_eq!(copy_text.lines().count(), 4);
+    assert_eq!(upgrade_journal_text(&copy_text).unwrap().found_version, 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn slot_csv_v1_is_upgraded_in_memory_and_as_a_copy() {
+    let dir = scratch_dir("upgrade_slot_csv");
+    let src = copy_fixture(&dir, "slot_csv.v1.csv", "slot_1_cal72.csv");
+    let before = std::fs::read(&src).unwrap();
+    let text = String::from_utf8(before.clone()).unwrap();
+    assert_eq!(slot_csv_version(&text), Some(1));
+
+    // Reading it works and leaves the file as it is.
+    let samples = pandora_core::load_slot_csv(&src, "slot_1").unwrap();
+    assert_eq!(samples.len(), 3);
+    assert!(samples.iter().all(|s| !s.temp_imputed));
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+
+    let UpgradeOutcome::Upgraded { copy, .. } = upgrade_file(&src) else {
+        panic!("expected a copy");
+    };
+    assert_eq!(copy, dir.join("slot_1_cal72.v2.csv"));
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+    let up = std::fs::read_to_string(&copy).unwrap();
+    assert_eq!(up.lines().next(), Some("# pandora_schema_version=2"));
+    assert_eq!(slot_csv_version(&up), Some(2));
+    let widths: Vec<usize> = up
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split(',').count())
+        .collect();
+    assert_eq!(widths, vec![24; 4]);
+    assert!(up
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("timestamp_utc"))
+        .all(|l| l.ends_with(",0")));
+    let again = pandora_core::load_slot_csv(&copy, "slot_1").unwrap();
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        serde_json::to_value(&samples).unwrap()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn formats_still_at_version_one_load_unchanged_and_are_already_current() {
+    let dir = scratch_dir("upgrade_v1_current");
+    for (fixture, name) in [
+        ("vault.v1.json", "backup.json"),
+        ("checkpoint.v1.json", "cal72_monitor_checkpoint.json"),
+        ("settings.v1.json", "Pandora-57xx.local.json"),
+        ("ppa_settings.v1.json", "Pandora-PPA.local.json"),
+    ] {
+        let src = copy_fixture(&dir, fixture, name);
+        let before = std::fs::read(&src).unwrap();
+        assert!(
+            matches!(
+                upgrade_file(&src),
+                UpgradeOutcome::AlreadyCurrent { version: 1, .. }
+            ),
+            "{name}"
+        );
+        assert_eq!(std::fs::read(&src).unwrap(), before);
+    }
+    // The vault fixture still verifies; the checkpoint still loads.
+    let manifest = pandora_core::vault::load_calibrator_backup(&dir.join("backup.json")).unwrap();
+    assert_eq!(manifest.schema_version, 1);
+    pandora_core::Cal72SessionCheckpoint::load(&dir)
+        .unwrap()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_from_a_newer_version_is_refused_and_not_loaded() {
+    let dir = scratch_dir("upgrade_newer");
+    let newer = |v: &Value| serde_json::to_string_pretty(v).unwrap();
+    let with_version = |fixture: &str, n: u64| -> Value {
+        let mut v: Value =
+            serde_json::from_str(&std::fs::read_to_string(records_fixture(fixture)).unwrap())
+                .unwrap();
+        v["schema_version"] = n.into();
+        v
+    };
+
+    // Dataset: loader and action both refuse.
+    let ds = dir.join("results.json");
+    std::fs::write(&ds, newer(&with_version("dataset.v1.json", 99))).unwrap();
+    let err = load_calibration_results_file_upgraded(&ds).unwrap_err();
+    assert!(err.contains("newer version of Pandora"), "{err}");
+    assert!(err.contains("99"), "{err}");
+    assert!(matches!(upgrade_file(&ds), UpgradeOutcome::Failed { .. }));
+
+    // Backup and checkpoint.
+    let vault = dir.join("backup.json");
+    std::fs::write(&vault, newer(&with_version("vault.v1.json", 7))).unwrap();
+    let err = pandora_core::vault::load_calibrator_backup(&vault).unwrap_err();
+    assert!(
+        err.to_string().contains("newer version of Pandora"),
+        "{err}"
+    );
+    let ckdir = scratch_dir("upgrade_newer_ck");
+    std::fs::write(
+        ckdir.join("cal72_monitor_checkpoint.json"),
+        newer(&with_version("checkpoint.v1.json", 7)),
+    )
+    .unwrap();
+    let err = pandora_core::Cal72SessionCheckpoint::load(&ckdir).unwrap_err();
+    assert!(
+        err.to_string().contains("newer version of Pandora"),
+        "{err}"
+    );
+
+    // Journal.
+    let journal = std::fs::read_to_string(records_fixture("journal.v1.jsonl.txt"))
+        .unwrap()
+        .replacen("\"schema\":1", "\"schema\":1,\"schema_version\":99", 1);
+    let err = upgrade_journal_text(&journal).unwrap_err();
+    assert!(
+        matches!(err, UpgradeError::Newer { found: 99, .. }),
+        "{err}"
+    );
+
+    // Slot CSV: read and append both refuse, and nothing is appended.
+    let csv = dir.join("slot_1_cal72.csv");
+    let text = std::fs::read_to_string(records_fixture("slot_csv.v1.csv")).unwrap();
+    std::fs::write(&csv, set_slot_csv_version(&text, 99)).unwrap();
+    let before = std::fs::read(&csv).unwrap();
+    let err = pandora_core::load_slot_csv(&csv, "slot_1").unwrap_err();
+    assert!(
+        err.to_string().contains("newer version of Pandora"),
+        "{err}"
+    );
+    let sample = pandora_core::load_slot_csv(&records_fixture("slot_csv.v1.csv"), "slot_1")
+        .unwrap()
+        .remove(0);
+    assert!(pandora_core::append_sample_csv(&csv, &sample).is_err());
+    assert_eq!(std::fs::read(&csv).unwrap(), before);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(ckdir);
+}
+
+#[test]
+fn folder_upgrade_handles_each_format_and_skips_the_rest() {
+    let dir = scratch_dir("upgrade_folder");
+    copy_fixture(&dir, "dataset.v1.json", "results.json");
+    copy_fixture(&dir, "journal.v1.jsonl.txt", "pandora_records_run.jsonl");
+    copy_fixture(&dir, "slot_csv.v1.csv", "slot_1_cal72.csv");
+    copy_fixture(&dir, "vault.v1.json", "backup.json");
+    std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+    std::fs::write(dir.join("other.json"), "{\"a\":1}").unwrap();
+    std::fs::write(dir.join("slot_1_cal72.csv.pre-migration"), "x").unwrap();
+
+    let outcomes = upgrade_path(&dir);
+    let upgraded = outcomes
+        .iter()
+        .filter(|o| matches!(o, UpgradeOutcome::Upgraded { .. }))
+        .count();
+    let current = outcomes
+        .iter()
+        .filter(|o| matches!(o, UpgradeOutcome::AlreadyCurrent { .. }))
+        .count();
+    let skipped = outcomes
+        .iter()
+        .filter(|o| matches!(o, UpgradeOutcome::NotARecord { .. }))
+        .count();
+    assert_eq!((upgraded, current, skipped), (3, 1, 2), "{outcomes:#?}");
+    assert!(outcomes.iter().all(|o| !o.is_failure()));
+    // Running again does not process the copies it made, and refuses to overwrite them.
+    let again = upgrade_path(&dir);
+    assert_eq!(
+        again.iter().filter(|o| o.is_failure()).count(),
+        3,
+        "{again:#?}"
+    );
+    assert_eq!(run_upgrade_records_cli(&dir.join("nothing-here")), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}

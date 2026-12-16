@@ -4,7 +4,9 @@
 //! in the run's output folder: a `run_start` line, one `point` line for every point record as it
 //! is emitted, and a `run_end` line. Each line is flushed (and synced on a best-effort basis) as it
 //! is written, so a crash, a power cut or a later rerun never loses a record that was already
-//! emitted. Nothing in the apps reads the journal back; it is a safety copy for the operator.
+//! emitted. The apps do not load the journal back into a run; it is a safety copy for the operator.
+//! A reader of it (a script, or `record_upgrade::upgrade_journal_text`) upgrades older versions
+//! on read: see `docs/RECORD-FORMATS.md`.
 //!
 //! Writing the journal must never disturb a run: the writer never panics, and the engine drops
 //! the journal after the first error (see `engine.rs`).
@@ -16,8 +18,8 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Version of the line layout written by this module.
-pub const JOURNAL_SCHEMA: u32 = 1;
+/// Version of the line layout written by this module (see [`crate::record_upgrade`]).
+pub const JOURNAL_SCHEMA: u32 = crate::record_upgrade::JOURNAL_SCHEMA_VERSION;
 
 /// File-name prefix of a record journal: `pandora_records_<run id>.jsonl`.
 pub const JOURNAL_FILE_PREFIX: &str = "pandora_records_";
@@ -34,6 +36,7 @@ pub fn journal_file_name(run_id: &str) -> String {
 #[derive(Serialize)]
 struct RunStartLine<'a> {
     schema: u32,
+    schema_version: u32,
     kind: &'static str,
     run_id: &'a str,
     started_at: DateTime<Utc>,
@@ -102,6 +105,7 @@ impl RecordJournal {
         let run_id = self.run_id.clone();
         self.write_line(&RunStartLine {
             schema: JOURNAL_SCHEMA,
+            schema_version: JOURNAL_SCHEMA,
             kind: "run_start",
             run_id: &run_id,
             started_at: Utc::now(),

@@ -91,7 +91,14 @@ fn web_request_headers_are_pinned_in_source() {
         "web_server.rs",
         &format!("\"x-{STEM}-pin\""),
     );
-    assert_source_contains(WEB_UI_HTML, "web_ui.html", &format!("X-{STEM_CAP}-Token"));
+    // The page now sends the product-named token header; the server keeps accepting the legacy
+    // name above so scripts and already-open old pages still authenticate.
+    assert_source_contains(WEB_SERVER_SRC, "web_server.rs", "\"x-pandora-token\"");
+    assert_source_contains(WEB_UI_HTML, "web_ui.html", "X-Pandora-Token");
+    assert!(
+        !WEB_UI_HTML.contains(&format!("X-{STEM_CAP}-Token")),
+        "page should send the primary X-Pandora-Token header"
+    );
 }
 
 #[test]

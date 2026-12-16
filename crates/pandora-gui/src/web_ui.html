@@ -220,6 +220,7 @@
 <header class="topbar">
   <span class="brand" id="app-brand">Pandora</span>
   <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.6.0</button>
+  <span id="hdr-stale-tab" class="chip chip-bad" style="display:none" role="alert" aria-live="assertive">This tab is out of date — reload</span>
   <span id="hdr-host-offline" class="chip chip-bad" style="display:none" role="status" aria-live="polite">Offline, missing connection to the host app</span>
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
@@ -344,6 +345,8 @@ let S = {
   isoTol: 0.055,
   state: null,
   hostOffline: false,
+  controlSeq: 0,
+  staleTab: false,
   activityLogFull: [],
   activityLogSeq: null,
   deep: null,
@@ -456,7 +459,8 @@ function verdictLabel(v) {
 
 async function api(path, method='GET', body=null) {
   const opts = { method, headers: {} };
-  if (S.token) opts.headers['X-Cal5700-Token'] = S.token;
+  if (S.token) opts.headers['X-Pandora-Token'] = S.token;
+  if (method !== 'GET') opts.headers['X-Pandora-Seq'] = String(S.controlSeq);
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -466,10 +470,32 @@ async function api(path, method='GET', body=null) {
     openPinModal();
     throw new Error('PIN required');
   }
+  if (res.status === 409) {
+    // The server refuses a control request whose sequence is not the current one.
+    let info = null;
+    try { info = await res.clone().json(); } catch (_) {}
+    if (info && (info.code === 'stale_control_seq' || info.code === 'missing_control_seq')) {
+      S.staleTab = true;
+      updateStaleTabBanner();
+      throw new Error('STALE_TAB');
+    }
+  }
   if (!res.ok) {
     throw new Error('HTTP ' + res.status);
   }
-  return res.json();
+  const out = await res.json();
+  if (out && typeof out.control_seq === 'number') noteControlSeq(out.control_seq);
+  return out;
+}
+
+function noteControlSeq(n) {
+  // Sequence numbers only move forward; a late poll must not move the tab backwards.
+  if (n > S.controlSeq) S.controlSeq = n;
+}
+
+function updateStaleTabBanner() {
+  const el = document.getElementById('hdr-stale-tab');
+  if (el) el.style.display = S.staleTab ? 'inline-flex' : 'none';
 }
 
 function toggleTheme() {
@@ -781,6 +807,11 @@ async function pollState() {
       st.activity_log = S.activityLogFull;
     }
     S.state = st;
+    if (st && typeof st.control_seq === 'number' && !S.staleTab) {
+      // A page that keeps polling has seen the current state; one that was asleep or is
+      // replaying an old request has not, and the server rejects it.
+      noteControlSeq(st.control_seq);
+    }
     S.hostOffline = false;
     updateHostOfflineBanner();
     updateHeader();
@@ -2087,7 +2118,7 @@ async function resolveGate(decision, cable_harness) {
   setTimeout(pollState, 200);
 }
 async function exportConfigBundle() {
-  const res = await fetch('/api/config/export', { headers: S.token ? {'X-Cal5700-Token': S.token} : {} });
+  const res = await fetch('/api/config/export', { headers: S.token ? {'X-Pandora-Token': S.token} : {} });
   if (res.status === 401) { openPinModal(); return; }
   const blob = await res.blob();
   const a = document.createElement('a');

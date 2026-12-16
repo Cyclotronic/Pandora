@@ -2658,7 +2658,7 @@ impl SequencerPanel {
                             "DMM Range",
                             "Samples",
                             "Reject",
-                            "Retries",
+                            "Retries (attempts = retries + 1)",
                             "Gate",
                             "Action",
                         ];
@@ -2806,7 +2806,7 @@ impl SequencerPanel {
                             .column(Column::initial(76.0))
                             .column(Column::initial(72.0))
                             .column(Column::initial(68.0))
-                            .column(Column::initial(62.0))
+                            .column(Column::initial(200.0))
                             .column(Column::initial(128.0))
                             .column(Column::remainder());
 
@@ -3144,7 +3144,7 @@ impl SequencerPanel {
                                                 .range(0..=pandora_core::protocol::MAX_POINT_RETRIES),
                                         )
                                         .on_hover_text(
-                                            "Number of retries on a failed measurement before aborting (default: 2)",
+                                            "Retries (attempts = retries + 1): extra tries after a failed measurement before the point is given up. The default of 2 retries means up to 3 attempts per point. Every failed attempt is recorded on the result row.",
                                         );
                                     });
                                     grid.cell(&resp, i, 13);

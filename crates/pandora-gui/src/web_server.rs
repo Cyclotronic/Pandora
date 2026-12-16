@@ -6,7 +6,7 @@
 //! - Read-only telemetry (`/api/state`), Deep Analyzer slicing (`/api/deep`), CSV downloads, and
 //!   physical `EMERGENCY STANDBY` (`/api/emergency-standby`) are always accessible.
 //! - Mutating operations (starting/stopping polls, importing files, bench connect/disconnect,
-//!   resolving gates, importing/exporting config) require `X-Cal5700-Token` whenever a Control PIN
+//!   resolving gates, importing/exporting config) require `X-Pandora-Token` (legacy alias `X-Cal5700-Token`) whenever a Control PIN
 //!   is configured in `WebSecurityConfig`.
 
 use crate::presets::UserProfilesStore;
@@ -63,6 +63,68 @@ pub struct WebSlotView {
     pub analysis: Cal72SlotAnalysis,
 }
 
+/// Why a control request was refused by the command-sequence check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlSeqError {
+    /// The request carried no sequence number at all.
+    Missing,
+    /// The request carried a sequence other than the current one (stale tab or replay).
+    Stale { current: u64 },
+}
+
+impl ControlSeqError {
+    fn body(self, current_hint: u64) -> String {
+        match self {
+            Self::Missing => serde_json::json!({
+                "error": "This tab is out of date — reload",
+                "code": "missing_control_seq",
+                "control_seq": current_hint,
+            }),
+            Self::Stale { current } => serde_json::json!({
+                "error": "This tab is out of date — reload",
+                "code": "stale_control_seq",
+                "control_seq": current,
+            }),
+        }
+        .to_string()
+    }
+}
+
+/// Claims the control sequence for a request, or writes the 409 and returns `None`.
+fn claim_seq_or_reject(
+    stream: &mut TcpStream,
+    shared: &Arc<RwLock<SharedWebSnapshot>>,
+    client_seq: Option<u64>,
+) -> std::io::Result<Option<u64>> {
+    let outcome = {
+        let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+        g.claim_control_seq(client_seq)
+            .map_err(|e| (e, g.control_seq))
+    };
+    match outcome {
+        Ok(next) => Ok(Some(next)),
+        Err((err, cur)) => {
+            write_json(stream, 409, &err.body(cur))?;
+            Ok(None)
+        }
+    }
+}
+
+fn bump_seq(shared: &Arc<RwLock<SharedWebSnapshot>>) -> u64 {
+    shared
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .bump_control_seq()
+}
+
+fn write_ok_with_seq(stream: &mut TcpStream, seq: u64) -> std::io::Result<()> {
+    write_json(
+        stream,
+        200,
+        &format!(r#"{{"ok":true,"control_seq":{seq}}}"#),
+    )
+}
+
 /// Thread-safe live state mirror shared between the Engine/Desktop loop and the Web Server.
 #[derive(Debug, Clone)]
 pub struct SharedWebSnapshot {
@@ -94,6 +156,10 @@ pub struct SharedWebSnapshot {
     pub cal72_slots: Vec<WebSlotView>,
     pub config_export_json: String,
     pub cached_update_check: Option<(Instant, Result<UpdateCheckReport, String>)>,
+    /// Monotonic control-command sequence. Starts at 1, advances on every accepted control
+    /// request (web or MCP) and is published in the state snapshot; a control request must
+    /// carry the value its page last saw, so stale tabs and replayed requests are rejected.
+    pub control_seq: u64,
 }
 
 impl SharedWebSnapshot {
@@ -158,7 +224,30 @@ impl SharedWebSnapshot {
             cal72_slots,
             config_export_json: "{}".into(),
             cached_update_check: None,
+            control_seq: 1,
         }
+    }
+
+    /// Validates the sequence a control request carried against the current one and, when it
+    /// matches, advances it. Returns the new sequence the client must use next.
+    pub fn claim_control_seq(&mut self, client_seq: Option<u64>) -> Result<u64, ControlSeqError> {
+        match client_seq {
+            None => Err(ControlSeqError::Missing),
+            Some(n) if n == self.control_seq => {
+                self.control_seq += 1;
+                Ok(self.control_seq)
+            }
+            Some(_) => Err(ControlSeqError::Stale {
+                current: self.control_seq,
+            }),
+        }
+    }
+
+    /// Advances the sequence for a command that is always accepted (Stop, emergency stop) so
+    /// that other open tabs learn the state changed under them.
+    pub fn bump_control_seq(&mut self) -> u64 {
+        self.control_seq += 1;
+        self.control_seq
     }
 
     pub fn apply_engine_event(&mut self, ev: &EngineEvent) {
@@ -659,6 +748,7 @@ struct ApiStateResponse<'a> {
     phase_progress: f32,
     phase_running: bool,
     settling_countdown: &'a Option<(String, f64, f64)>,
+    control_seq: u64,
     pending_gate_id: Option<u64>,
     pending_gate: Option<&'a OperatorGate>,
     pending_gate_context: pandora_core::GateContext,
@@ -787,6 +877,7 @@ fn handle_http_connection(
 
     let mut content_len = 0usize;
     let mut client_token = String::new();
+    let mut client_seq: Option<u64> = None;
     let mut client_pin = String::new();
     let mut host_header = String::new();
     let mut origin_header: Option<String> = None;
@@ -795,8 +886,11 @@ fn handle_http_connection(
             let kl = k.trim().to_ascii_lowercase();
             if kl == "content-length" {
                 content_len = v.trim().parse::<usize>().unwrap_or(0);
-            } else if kl == "x-cal5700-token" {
+            } else if kl == "x-pandora-token" || kl == "x-cal5700-token" {
+                // `X-Pandora-Token` is the primary name; `X-Cal5700-Token` is the legacy alias.
                 client_token = v.trim().to_string();
+            } else if kl == "x-pandora-seq" {
+                client_seq = v.trim().parse::<u64>().ok();
             } else if kl == "x-pandora-pin" || kl == "x-cal5700-pin" {
                 client_pin = v.trim().to_string();
             } else if kl == "host" {
@@ -822,6 +916,7 @@ fn handle_http_connection(
     // D5: Reset All / Emergency standby is always allowed without PIN and reads 0 body bytes
     if method == "POST" && (path == "/api/emergency-standby" || path == "/api/reset-all") {
         channels.trigger_emergency_standby();
+        bump_seq(shared);
         return write_json(&mut stream, 200, r#"{"ok":true,"action":"reset_all"}"#);
     }
 
@@ -962,6 +1057,7 @@ fn handle_http_connection(
                 phase_progress: g.phase_status.2,
                 phase_running: g.phase_status.3,
                 settling_countdown: &g.settling_countdown,
+                control_seq: g.control_seq,
                 pending_gate_id: g.pending_gate.as_ref().map(|(id, _)| *id),
                 pending_gate: g.pending_gate.as_ref().map(|(_, gate)| gate),
                 pending_gate_context: g.pending_gate_context,
@@ -1171,6 +1267,10 @@ fn handle_http_connection(
                 });
                 return write_json(&mut stream, 200, &err_body.to_string());
             }
+            if !pandora_core::mcp::McpEngineSession::is_readonly_or_emergency_request(&req_val) {
+                // An MCP control action changes state under any open browser tab.
+                bump_seq(shared);
+            }
             let (flavor, default_fam) = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
                 (g.app_flavor, g.run_config.calibrator_family)
@@ -1190,6 +1290,7 @@ fn handle_http_connection(
         // Physical safety: Reset All / Emergency Standby is ALWAYS allowed even without PIN unlock!
         ("POST", "/api/emergency-standby") | ("POST", "/api/reset-all") => {
             channels.trigger_emergency_standby();
+            bump_seq(shared);
             write_json(&mut stream, 200, r#"{"ok":true,"action":"reset_all"}"#)
         }
         // All remaining mutating endpoints require PIN unlock when a PIN is configured:
@@ -1199,6 +1300,9 @@ fn handle_http_connection(
             r#"{"error":"Control locked — enter your configured PIN to unlock"}"#,
         ),
         ("POST", "/api/cal72/start") => {
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
             let cfg = shared
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1208,13 +1312,18 @@ fn handle_http_connection(
                 config: cfg,
                 capture_immediately: true,
             });
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/cal72/stop") => {
+            // Safety: Stop is always accepted, whatever sequence the tab carries.
             let _ = channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            let seq = bump_seq(shared);
+            write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/cal72/poll-now") => {
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
             let cfg = shared
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1223,7 +1332,7 @@ fn handle_http_connection(
             let _ = channels
                 .cmd_tx
                 .send(EngineCommand::TriggerCal72PollNow { config: cfg });
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/cal72/annotate") => {
             #[derive(Deserialize)]
@@ -1304,6 +1413,9 @@ fn handle_http_connection(
             write_json(&mut stream, 200, r#"{"ok":true}"#)
         }
         ("POST", "/api/bench/connect") => {
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
             let cfg = shared
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1312,9 +1424,12 @@ fn handle_http_connection(
             let _ = channels
                 .cmd_tx
                 .send(EngineCommand::ConnectAndPoll { config: cfg });
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/bench/disconnect") => {
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
             let cfg = shared
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1323,7 +1438,7 @@ fn handle_http_connection(
             let _ = channels
                 .cmd_tx
                 .send(EngineCommand::DisconnectBench { config: cfg });
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/gate/resolve") => {
             let Ok(req) = serde_json::from_slice::<GateResolveReq>(body_bytes) else {
@@ -1338,7 +1453,7 @@ fn handle_http_connection(
                 "skip" => GateDecision::SkipStep,
                 _ => GateDecision::AbortToStandby,
             };
-            let active_gate_id = {
+            let (active_gate_id, seq) = {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
                 let Some(&(expected_id, _)) = g.pending_gate.as_ref() else {
                     return write_json(
@@ -1354,19 +1469,36 @@ fn handle_http_connection(
                         r#"{"error":"Stale or missing gate_id for active operator gate"}"#,
                     );
                 }
+                // Aborting to standby is a safety action and is always accepted; any other
+                // decision must carry the current control sequence.
+                let seq = if matches!(dec, GateDecision::AbortToStandby) {
+                    g.bump_control_seq()
+                } else {
+                    match g.claim_control_seq(client_seq) {
+                        Ok(next) => next,
+                        Err(err) => {
+                            let body = err.body(g.control_seq);
+                            drop(g);
+                            return write_json(&mut stream, 409, &body);
+                        }
+                    }
+                };
                 if let Some(h_mode) = req.cable_harness {
                     g.run_config.cable_harness = h_mode;
                 }
                 g.pending_gate = None;
-                expected_id
+                (expected_id, seq)
             };
             let _ = channels.cmd_tx.send(EngineCommand::ResolveGate {
                 gate_id: active_gate_id,
                 decision: dec,
             });
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/session/reset") => {
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
             let req =
                 serde_json::from_slice::<SessionResetReq>(body_bytes).unwrap_or(SessionResetReq {
                     start_immediately: false,
@@ -1406,7 +1538,7 @@ fn handle_http_connection(
                     });
                 }
             }
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_ok_with_seq(&mut stream, seq)
         }
         ("GET", "/api/config/export") => {
             let (raw_js, dl_name) = {
@@ -1731,15 +1863,43 @@ mod tests {
         token: Option<&str>,
         body: &str,
     ) -> (u16, String) {
+        let hdr = token.map(|t| format!("X-Pandora-Token: {t}\r\n"));
+        raw_http_call_hdr(addr, method, path, hdr.as_deref().unwrap_or(""), body)
+    }
+
+    fn raw_http_call_seq(
+        addr: &str,
+        path: &str,
+        token: Option<&str>,
+        seq: Option<u64>,
+        body: &str,
+    ) -> (u16, String) {
+        let mut hdr = token
+            .map(|t| format!("X-Pandora-Token: {t}\r\n"))
+            .unwrap_or_default();
+        if let Some(n) = seq {
+            hdr.push_str(&format!("X-Pandora-Seq: {n}\r\n"));
+        }
+        raw_http_call_hdr(addr, "POST", path, &hdr, body)
+    }
+
+    fn seq_of(shared: &Arc<RwLock<SharedWebSnapshot>>) -> u64 {
+        shared.read().unwrap().control_seq
+    }
+
+    fn raw_http_call_hdr(
+        addr: &str,
+        method: &str,
+        path: &str,
+        extra_headers: &str,
+        body: &str,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(addr).expect("connect to test web server");
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("set read timeout");
-        let tok_hdr = token
-            .map(|t| format!("X-Cal5700-Token: {t}\r\n"))
-            .unwrap_or_default();
         let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{tok_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(req.as_bytes()).expect("write request");
@@ -1850,19 +2010,25 @@ mod tests {
             .to_string();
         assert!(!tok.is_empty());
 
-        // 5. Mutating command + config export succeed with valid X-Cal5700-Token
-        let (c_start, _) = raw_http_call(&addr, "POST", "/api/cal72/start", Some(&tok), "{}");
+        // 5. Mutating command + config export succeed with valid X-Pandora-Token
+        let (c_start, _) = raw_http_call_seq(
+            &addr,
+            "/api/cal72/start",
+            Some(&tok),
+            Some(seq_of(&shared)),
+            "{}",
+        );
         assert_eq!(c_start, 200);
         let cmd = cmd_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("engine received StartCal72Monitor");
         assert!(matches!(cmd, EngineCommand::StartCal72Monitor { .. }));
 
-        let (c_reset, _) = raw_http_call(
+        let (c_reset, _) = raw_http_call_seq(
             &addr,
-            "POST",
             "/api/session/reset",
             Some(&tok),
+            Some(seq_of(&shared)),
             r#"{"start_immediately":true}"#,
         );
         assert_eq!(c_reset, 200);
@@ -1905,11 +2071,11 @@ mod tests {
             r#"{"gate_id":41,"decision":"proceed"}"#,
         );
         assert_eq!(c_stale_gate, 409);
-        let (c_ok_gate, _) = raw_http_call(
+        let (c_ok_gate, _) = raw_http_call_seq(
             &addr,
-            "POST",
             "/api/gate/resolve",
             Some(&tok),
+            Some(seq_of(&shared)),
             r#"{"gate_id":42,"decision":"proceed"}"#,
         );
         assert_eq!(c_ok_gate, 200);
@@ -1924,6 +2090,206 @@ mod tests {
             }
         ));
 
+        srv.stop();
+    }
+
+    type CmdRecv = Box<dyn Fn(u64) -> Option<EngineCommand>>;
+
+    fn spawn_unlocked_test_server() -> (WebServerHandle, Arc<RwLock<SharedWebSnapshot>>, CmdRecv) {
+        let (channels, cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+        shared.write().unwrap().security.clear_pin();
+        let srv = spawn_web_server("127.0.0.1:0", shared.clone(), channels)
+            .expect("spawn ephemeral web server");
+        let recv = move |ms: u64| cmd_rx.recv_timeout(Duration::from_millis(ms)).ok();
+        (srv, shared, Box::new(recv))
+    }
+
+    #[test]
+    fn control_seq_is_published_and_fresh_request_is_accepted_and_advances() {
+        let (mut srv, shared, recv) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+
+        let (_, st) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        let st: serde_json::Value = serde_json::from_str(&st).unwrap();
+        let seq = st["control_seq"]
+            .as_u64()
+            .expect("state publishes control_seq");
+        assert_eq!(seq, seq_of(&shared));
+
+        let (code, body) = raw_http_call_seq(&addr, "/api/cal72/start", None, Some(seq), "{}");
+        assert_eq!(code, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["control_seq"].as_u64(), Some(seq + 1));
+        assert_eq!(seq_of(&shared), seq + 1);
+        assert!(matches!(
+            recv(1000).unwrap(),
+            EngineCommand::StartCal72Monitor { .. }
+        ));
+        srv.stop();
+    }
+
+    #[test]
+    fn stale_control_seq_is_rejected_with_reload_message_and_sends_nothing() {
+        let (mut srv, shared, recv) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        let old = seq_of(&shared);
+        // Another tab acts, so `old` is now stale.
+        let (c, _) = raw_http_call_seq(&addr, "/api/cal72/poll-now", None, Some(old), "{}");
+        assert_eq!(c, 200);
+        let _ = recv(1000).unwrap();
+
+        for path in [
+            "/api/cal72/start",
+            "/api/cal72/poll-now",
+            "/api/bench/connect",
+            "/api/bench/disconnect",
+            "/api/session/reset",
+        ] {
+            let (code, body) = raw_http_call_seq(&addr, path, None, Some(old), "{}");
+            assert_eq!(code, 409, "{path}: {body}");
+            assert!(body.contains("This tab is out of date"), "{path}: {body}");
+            assert!(body.contains("stale_control_seq"), "{path}: {body}");
+        }
+        assert!(recv(200).is_none());
+        assert_eq!(
+            seq_of(&shared),
+            old + 1,
+            "rejections must not advance the sequence"
+        );
+
+        // A request without any sequence is refused too, as is one from the future.
+        let (code, body) = raw_http_call_seq(&addr, "/api/cal72/start", None, None, "{}");
+        assert_eq!(code, 409);
+        assert!(body.contains("missing_control_seq"));
+        let (code, _) = raw_http_call_seq(&addr, "/api/cal72/start", None, Some(old + 50), "{}");
+        assert_eq!(code, 409);
+        assert!(recv(200).is_none());
+        srv.stop();
+    }
+
+    #[test]
+    fn replayed_start_is_rejected() {
+        let (mut srv, shared, recv) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        let seq = seq_of(&shared);
+        let (first, _) = raw_http_call_seq(&addr, "/api/cal72/start", None, Some(seq), "{}");
+        assert_eq!(first, 200);
+        assert!(matches!(
+            recv(1000).unwrap(),
+            EngineCommand::StartCal72Monitor { .. }
+        ));
+        // The identical request, byte for byte, a second time.
+        let (replay, body) = raw_http_call_seq(&addr, "/api/cal72/start", None, Some(seq), "{}");
+        assert_eq!(replay, 409, "{body}");
+        assert!(recv(200).is_none());
+        srv.stop();
+    }
+
+    #[test]
+    fn stop_and_emergency_stop_are_accepted_whatever_the_sequence() {
+        let (mut srv, shared, recv) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        let start = seq_of(&shared);
+
+        for seq in [None, Some(0), Some(start + 99)] {
+            let (code, body) = raw_http_call_seq(&addr, "/api/cal72/stop", None, seq, "{}");
+            assert_eq!(code, 200, "{seq:?}: {body}");
+            assert!(matches!(
+                recv(1000).unwrap(),
+                EngineCommand::StopCal72Monitor
+            ));
+        }
+        let (code, _) = raw_http_call_seq(&addr, "/api/emergency-standby", None, Some(0), "{}");
+        assert_eq!(code, 200);
+        assert!(matches!(
+            recv(1000).unwrap(),
+            EngineCommand::EmergencyStandby
+        ));
+        assert!(
+            seq_of(&shared) > start,
+            "accepted stops advance the sequence"
+        );
+
+        // Aborting a pending gate is a safety action and is also always accepted.
+        shared.write().unwrap().pending_gate = Some((
+            9,
+            pandora_core::OperatorGate::ConfirmCalStore {
+                shift_report: "DC10V +0.4 ppm".into(),
+            },
+        ));
+        let (code, body) = raw_http_call_seq(
+            &addr,
+            "/api/gate/resolve",
+            None,
+            Some(0),
+            r#"{"gate_id":9,"decision":"abort"}"#,
+        );
+        assert_eq!(code, 200, "{body}");
+        srv.stop();
+    }
+
+    #[test]
+    fn stale_seq_cannot_resolve_a_gate_with_a_non_abort_decision() {
+        let (mut srv, shared, recv) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        shared.write().unwrap().pending_gate = Some((
+            9,
+            pandora_core::OperatorGate::ConfirmCalStore {
+                shift_report: "DC10V +0.4 ppm".into(),
+            },
+        ));
+        let (code, body) = raw_http_call_seq(
+            &addr,
+            "/api/gate/resolve",
+            None,
+            Some(seq_of(&shared) + 5),
+            r#"{"gate_id":9,"decision":"proceed"}"#,
+        );
+        assert_eq!(code, 409, "{body}");
+        assert!(body.contains("This tab is out of date"));
+        assert!(shared.read().unwrap().pending_gate.is_some());
+        assert!(recv(200).is_none());
+        srv.stop();
+    }
+
+    #[test]
+    fn pandora_token_header_is_primary_and_legacy_cal5700_header_still_works() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+        shared.write().unwrap().security.set_pin("7391");
+        shared.write().unwrap().config_export_json = r#"{"bench_presets":[]}"#.to_string();
+        let mut srv = spawn_web_server("127.0.0.1:0", shared.clone(), channels)
+            .expect("spawn ephemeral web server");
+        let addr = srv.bound_addr.clone();
+        let (_, auth) = raw_http_call(&addr, "POST", "/api/auth", None, r#"{"pin":"7391"}"#);
+        let auth: serde_json::Value = serde_json::from_str(&auth).unwrap();
+        let tok = auth["token"].as_str().unwrap().to_string();
+
+        let (c, _) = raw_http_call_hdr(
+            &addr,
+            "GET",
+            "/api/config/export",
+            &format!("X-Pandora-Token: {tok}\r\n"),
+            "",
+        );
+        assert_eq!(c, 200);
+        let (c, _) = raw_http_call_hdr(
+            &addr,
+            "GET",
+            "/api/config/export",
+            &format!("X-Cal5700-Token: {tok}\r\n"),
+            "",
+        );
+        assert_eq!(c, 200, "legacy alias must keep working");
+        let (c, _) = raw_http_call_hdr(&addr, "GET", "/api/config/export", "", "");
+        assert_eq!(c, 401);
         srv.stop();
     }
 

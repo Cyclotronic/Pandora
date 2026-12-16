@@ -16,7 +16,10 @@ use crate::characterization::multi_vi::{
     draw_multi_vi_workspace, ViDisplayLayout, ViMultiDisplayConfig,
 };
 use crate::theme::{self, Palette, ThemeMode};
-use crate::updater::APP_VERSION_TAG;
+use crate::updater::{
+    UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG, PPA_BIN_NAME,
+    RELEASES_WEB_URL,
+};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 use pandora_core::vi_export::{export_family_pdf, export_family_xlsx};
 use pandora_core::vi_tracer::{
@@ -35,6 +38,7 @@ use pandora_instruments::HardwareStateCertainty;
 use pandora_transport::{resolve_app_path, BusEvent, EndpointConfig};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharWorkspace {
@@ -112,6 +116,8 @@ pub struct CharacterizationApp {
     pub doc_family: SmuFamily,
     pub doc_tab: DocTab,
     pub about_modal_open: bool,
+    /// Result of the operator-initiated "Check for Updates" query (never run automatically).
+    pub update_check_state: Arc<Mutex<UpdateUiState>>,
     // Endpoint editing buffers
     endpoint_kind: EndpointKindUi,
     visa_resource: String,
@@ -202,6 +208,7 @@ impl CharacterizationApp {
             bus_filter: String::new(),
             doc_tab: DocTab::Operation,
             about_modal_open: false,
+            update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             channels,
         };
         app.sync_endpoint_buffers_from_config();
@@ -216,14 +223,27 @@ impl CharacterizationApp {
     fn load_local_config() -> Option<ViTracerConfig> {
         let primary = Self::store_path();
         if let Ok(text) = std::fs::read_to_string(&primary) {
-            if let Ok(cfg) = serde_json::from_str(&text) {
+            if let Some(cfg) = Self::parse_config_text(&text) {
                 return Some(cfg);
             }
         }
         // Migrate legacy Pandora-Characterization.local.json if present
         let legacy = resolve_app_path(std::path::Path::new("Pandora-Characterization.local.json"));
         let text = std::fs::read_to_string(legacy).ok()?;
-        serde_json::from_str(&text).ok()
+        Self::parse_config_text(&text)
+    }
+
+    /// Reads the saved setup: an older layout is upgraded in memory; a newer one is refused (and
+    /// reported), so the setup falls back to the defaults rather than a half-read file.
+    fn parse_config_text(text: &str) -> Option<ViTracerConfig> {
+        let raw: serde_json::Value = serde_json::from_str(text).ok()?;
+        match pandora_core::record_upgrade::upgrade_ppa_settings_value(raw) {
+            Ok((v, _)) => serde_json::from_value(v).ok(),
+            Err(e) => {
+                eprintln!("Pandora-PPA.local.json: not loaded: {e}");
+                None
+            }
+        }
     }
 
     fn save_local_config(&self) {
@@ -896,6 +916,70 @@ impl CharacterizationApp {
                                 "(published teardowns, calibration notes, and instrument documentation).",
                             )
                             .color(pal.text_secondary),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    let upd_snapshot = self
+                        .update_check_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Update Status:").strong());
+                        let (text, color) = match &upd_snapshot {
+                            UpdateUiState::Idle => ("NOT CHECKED".to_string(), pal.text_secondary),
+                            UpdateUiState::Checking => ("CHECKING GITHUB…".to_string(), pal.accent),
+                            UpdateUiState::Checked(rep) => match rep.availability {
+                                UpdateAvailability::UpdateAvailable => {
+                                    (format!("UPDATE AVAILABLE ({})", rep.latest_tag), pal.weak)
+                                }
+                                UpdateAvailability::UpToDate
+                                | UpdateAvailability::AheadOfRelease => {
+                                    (format!("UP TO DATE ({APP_VERSION_TAG})"), pal.good)
+                                }
+                            },
+                            UpdateUiState::Failed { .. } => ("CHECK FAILED".to_string(), pal.fail),
+                        };
+                        ui.label(RichText::new(text).strong().color(color));
+                    });
+                    if let UpdateUiState::Failed { message, .. } = &upd_snapshot {
+                        ui.label(RichText::new(message).size(11.5).color(pal.bad));
+                    } else if let UpdateUiState::Checked(rep) = &upd_snapshot {
+                        if rep.availability == UpdateAvailability::UpdateAvailable
+                            && ui
+                                .link(
+                                    RichText::new(format!(
+                                        "Open {} Release Page on GitHub ↗",
+                                        rep.latest_tag
+                                    ))
+                                    .strong()
+                                    .color(pal.accent),
+                                )
+                                .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(RELEASES_WEB_URL));
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let is_checking = matches!(upd_snapshot, UpdateUiState::Checking);
+                        if ui
+                            .add_enabled(
+                                !is_checking,
+                                egui::Button::new(RichText::new("Check for Updates Now").strong()),
+                            )
+                            .clicked()
+                        {
+                            crate::updater::spawn_update_check_for_stem(
+                                PPA_BIN_NAME,
+                                Arc::clone(&self.update_check_state),
+                                ctx.clone(),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(format!("{PPA_BIN_NAME} {APP_VERSION_TAG} (git {APP_GIT_HASH})"))
+                                .monospace()
+                                .size(12.0)
+                                .color(pal.text_muted),
                         );
                     });
                     ui.add_space(8.0);
@@ -2638,6 +2722,9 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         println!("  -h, --help      Print help information");
         println!("  -V, --version   Print version information");
         println!("  --smoke         Run headless UI smoke verification");
+        println!(
+            "  --upgrade-records <PATH>  Write upgraded copies of older saved record files (file or folder); originals are not changed"
+        );
         return Ok(());
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
@@ -2649,6 +2736,9 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         );
         println!("{}", crate::CLI_CREDITS_LINE);
         return Ok(());
+    }
+    if let Some(code) = crate::handle_upgrade_records_flag(&args) {
+        std::process::exit(code);
     }
     if args.iter().any(|a| a == "--smoke") {
         run_characterization_smoke();

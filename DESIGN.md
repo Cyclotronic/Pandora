@@ -50,11 +50,11 @@ flowchart LR
     Vault -.-> VaultPane
 ```
 
-`eframe` / `egui` owns the main thread and never blocks on I/O. Each application's worker thread owns its GPIB sessions and checks an `AtomicBool` (`emergency_stby`) and command channel between every sub-step and before/between every `TARM SGL` sample via a `std::ops::ControlFlow<()>` callback that breaks out of `read_burst_streaming` immediately on `Break`. An out-of-band safety path monitors `emergency_stby` and asserts `STBY` (and `5790A` `RANGE 1000` park) directly without waiting for a stalled read to unwind. `Context::request_repaint()` wakes the UI only when events arrive or a phase is running.
+`eframe` / `egui` owns the main thread and never blocks on I/O. Each application's worker thread owns its GPIB sessions and checks an `AtomicBool` (`emergency_stop`) and command channel between every sub-step and before/between every `TARM SGL` sample via a `std::ops::ControlFlow<()>` callback that breaks out of `read_burst_streaming` immediately on `Break`. An out-of-band safety path monitors `emergency_stby` and asserts `STBY` (and `5790A` `RANGE 1000` park) directly without waiting for a stalled read to unwind. `Context::request_repaint()` wakes the UI only when events arrive or a phase is running.
 
 ## 3. Target crate structure and shared libraries
 
-All three applications compile from one Rust workspace and statically link only the libraries they need into each standalone executable.
+All four applications compile from one Rust workspace and statically link only the libraries they need into each standalone executable.
 
 ### 3.1 Crate naming migration (`cal5700-*` → `pandora-*`)
 
@@ -65,7 +65,7 @@ The migration was completed in release 0.6.28. First-party Cargo packages and di
 | `cal5700-transport` | `pandora-transport` | `pandora_transport` | Transports (VISA, VXI-11, Prologix TCP/USB, SimBench), write/HV safety gate, per-session `.jsonl` journal. |
 | `cal5700-instruments` | `pandora-instruments` | `pandora_instruments` | Per-family instrument drivers, capabilities, specs, readback/recovery, service routines, and co-located offline reference docs. |
 | `cal5700-core` | `pandora-core` | `pandora_core` | Measurement records, metrology/uncertainty math, calibration & stability engines, PPS, vault, diagnostics, and PDF/CSV/JSON reports. |
-| `cal5700-gui` | `pandora-gui` | `pandora_gui` | Desktop shell, panels, theme, opt-in web server, and the three standalone binaries. |
+| `cal5700-gui` | `pandora-gui` | `pandora_gui` | Desktop shell, panels, theme, opt-in web server, and the four standalone binaries. |
 | *(new crate)* | `pandora-datavisualization` | `pandora_datavisualization` | Renderer-independent table model (typed cells, selection rules, summaries, clipboard text builders; `serde` only). Virtualized rendering and scientific plots stay in `pandora-gui` for now. |
 
 Future domain crates follow the same `pandora-` convention (`pandora-metrology`, `pandora-calibration`, `pandora-stability`, `pandora-web`) only where dependency or test isolation genuinely benefits — starting as clean modules before extracting crates.
@@ -75,7 +75,7 @@ Future domain crates follow the same `pandora-` convention (`pandora-metrology`,
 Each instrument family owns a dedicated folder keeping driver code, capability metadata, tests, and operator documentation together so offline help embeds directly into every binary with **zero HTTP listener** and **zero instrument traffic** on help browsing:
 
 ```text
-crates/pandora-instruments/src/<family>/   # e.g. hp3458a/, fluke5700/, datron4708/, fluke5790a/, keithley2002/
+crates/pandora-instruments/src/<family>/   # e.g. hp3458a/, fluke5700/, datron4708/, fluke5790a/, smu/keithley237/
     mod.rs                  Public typed operations and model identity
     capabilities.rs         Ranges, options, limits, and firmware differences
     protocol.rs             Commands, replies, framing, and completion rules
@@ -111,7 +111,7 @@ Tables and scientific plots share a single visualization boundary (originating f
 
 ## 4. Operator workspace and electrical metrology UX
 
-`crates/pandora-gui` builds three standalone executables with independent state files (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, `Pandora-3458A.local.json`) and opt-in web interfaces (off by default; stepping ports `6380..=6389` when enabled so all three tools can run concurrently).
+`crates/pandora-gui` builds four standalone executables with independent state files (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, `Pandora-3458A.local.json`, and `Pandora-PPA.local.json` for the `Pandora-PPA` characterization tool) and opt-in web interfaces (off by default; stepping ports `6380..=6389` when enabled so all three tools can run concurrently).
 
 On startup, each tool provides explicit **Resume** and **New Fresh Session** controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
 
@@ -139,7 +139,7 @@ On startup, each tool provides explicit **Resume** and **New Fresh Session** con
 
 ### 4.2 Electrical metrology UX directives
 
-All three applications follow an Instrument-Centric State and Telemetry UX model for electrical engineers and metrology scientists:
+All Pandora applications follow an Instrument-Centric State and Telemetry UX model for electrical engineers and metrology scientists:
 
 1. **Explicit hardware state-machine truthfulness (`HardwareStateCertainty`)**:
    - Every instrument bezel reflects its verified hardware state (`STANDBY`, `ARMED`, `MEASURING`, `OPERATE`, `HV >100 V`, `COMPLIANCE / LIMIT`, `ABORTED`).
@@ -194,12 +194,12 @@ Use proportional type for navigation and labels, and monospace for readings wher
 
 ### 5.3 Opt-in remote operation and fault / retry policy
 
-- **Opt-in web server**: Disabled by default on launch (`web_security.enabled = false`). The browser acts as a remote view/controller for the running host application; desktop and web actions enter the same local command handler, and monotonic sequence IDs and unique gate IDs reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. If the browser disconnects, it retains the last known state and shows `Offline, missing connection to the host app` in the header, then resyncs to the current host state on reconnect. The host application continues its protocol and acquisition regardless of whether a browser is connected.
+- **Opt-in web server**: Disabled by default on launch (`web_security.enabled = false`). The browser acts as a remote view/controller for the running host application; desktop and web actions enter the same local command handler, and a server-issued monotonic control sequence (`control_seq` in the state snapshot, echoed back in `X-Pandora-Seq`; Stop, Emergency Standby and gate abort are always accepted) and unique gate IDs (mandatory on MCP gate resolution) reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. If the browser disconnects, it retains the last known state and shows `Offline, missing connection to the host app` in the header, then resyncs to the current host state on reconnect. The host application continues its protocol and acquisition regardless of whether a browser is connected.
 - **Fault and disconnect response**:
   - Stop normal campaign execution immediately on fault or out-of-band transport error.
   - Execute approved shutdown (`STBY`, `5790A` `RANGE 1000` park, optional interface clear) only while control of that device is trustworthy; if communication is lost, mark hardware `STATE UNKNOWN`, isolate the resource, and require operator reconciliation without issuing blindly queued commands or clearing a shared bus held by another job.
   - Engine restarts never automatically replay outputs or persistent writes.
-- **Bounded read retries (`Maximum attempts`)**: Support a configurable per-point **Maximum attempts** limit (default `2` total attempts) strictly for eligible transient measurement reads, recording every attempt. Never automatically retry persistent writes, output changes, protection faults, or commands of unknown outcome.
+- **Bounded read retries (`Retries`)**: Support a configurable per-point **Retries** limit (default `2` retries, so up to `3` attempts) strictly for eligible transient measurement reads, recording every attempt. Never automatically retry persistent writes, output changes, protection faults, or commands of unknown outcome.
 
 ## 6. Transport backends and shared-gateway multiplexing
 
@@ -229,7 +229,7 @@ Unlike IEEE-488.2 SCPI instruments, the HP 3458A speaks HPL (`ID?` rather than `
 
 1. **Standard GPIB backup (`.cal5700.json`)**: Reads `CAL_CLST? CAL`, `CAL_CLST? PREV`, `CAL_SLST? CAL`, `CAL_DATE? CAL`, `CAL_DATE? ZERO`, `CAL_TEMP? CAL`, `CAL_INTV?`, `CAL_CONF?`, `*OPT?`, and `*IDN?`, and records a canonical SHA-256 digest.
 2. **Guarded `SETCCO` restore**: Verifies the manifest SHA-256 digest, refuses simulator manifests (`serial == "0"`) on physical hardware, checks model and serial match unless cross-serial override is explicitly armed, verifies rear `CALIBRATION` switch `ENABLE`, captures a pre-restore backup, writes `SETCCO <name>, <val>`, reads back `EEPROM` via `GETCCO`, and relocks with `WIZARD X` on scope exit.
-3. **HP 3458A backup (`.3458a.json` and optional `.u132.bin`)**: Reads all 253 `CAL?` constants, `CALNUM?`, `TEMP?`, and `OPT?`, plus an optional read-only 2 KB `MREAD` dump of `U132` calibration NVRAM (extracting the 68000 upper data byte `(word >> 8) & 0xFF`). Any future CalRAM write capability requires separate bench qualification, readback verification, and explicit operator password authorization.
+3. **HP 3458A backup (`.3458a.json` and optional `.u132.bin`)**: Reads all 253 `CAL?` constants, `CALNUM?`, `TEMP?`, and `OPT?`, plus an optional read-only 2 KB `MREAD` dump of `U132` calibration NVRAM (extracting the 68000 upper data byte `(word >> 8) & 0xFF`). CalRAM write is available only behind the CalRAM write unlock gate (explicit operator authorization): before writing, the current `U132` image is read and saved automatically as a timestamped `.bin` backup (a failed backup prevents the write), and after writing, the whole image is read back and compared, with any mismatch reported as an error naming the first differing offset and the backup path.
 
 ## 8. Metrology safeguards and platform qualification
 

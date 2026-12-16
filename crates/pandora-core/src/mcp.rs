@@ -920,17 +920,22 @@ impl McpEngineSession {
                     "abort" => GateDecision::AbortToStandby,
                     other => return Err(format!("Invalid gate `decision` `{other}`")),
                 };
+                // A control call must name the gate it answers: an implicit "whatever is
+                // pending" would let a late or replayed call resolve a newer gate.
+                let id = args.get("gate_id").and_then(Value::as_u64).ok_or_else(|| {
+                    "Missing `gate_id`: read it from `pandora_get_status` (pending operator gate) \
+                     and pass it back"
+                        .to_string()
+                })?;
+                self.drain_events();
                 let gate_id = {
                     let mut g = self.state.lock().map_err(|e| e.to_string())?;
-                    let id = if let Some(explicit_id) = args.get("gate_id").and_then(Value::as_u64)
-                    {
-                        explicit_id
-                    } else if let Some((id, _)) = g.pending_gate {
-                        id
-                    } else {
-                        return Err("No pending operator gate to resolve".to_string());
-                    };
-                    if g.pending_gate.as_ref().is_some_and(|(pid, _)| *pid == id) {
+                    if let Some((pending_id, _)) = g.pending_gate {
+                        if pending_id != id {
+                            return Err(format!(
+                                "Stale `gate_id` {id}: the pending operator gate is {pending_id}"
+                            ));
+                        }
                         g.pending_gate = None;
                     }
                     self.push_external_if_any(&g);
@@ -1252,9 +1257,9 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             "description": "Resolves a pending operator safety/wiring gate (`confirm`, `skip_point`, `skip_wiring_group`, or `abort`).",
             "inputSchema": {
                 "type": "object",
-                "required": ["decision"],
+                "required": ["gate_id", "decision"],
                 "properties": {
-                    "gate_id": { "type": "integer" },
+                    "gate_id": { "type": "integer", "description": "Id of the pending operator gate, as reported by pandora_get_status" },
                     "decision": { "type": "string", "enum": ["proceed", "confirm", "acal", "skip", "abort"] }
                 }
             }
@@ -1534,6 +1539,51 @@ mod tests {
         let parsed: Value = serde_json::from_str(json_body).unwrap();
         assert_eq!(parsed["id"], json!(99));
         assert_eq!(parsed["result"]["structuredContent"]["ok"], json!(true));
+        let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    fn call_resolve_gate(sess: &McpEngineSession, args: Value) -> Value {
+        sess.handle_jsonrpc_value(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "pandora_resolve_operator_gate", "arguments": args }
+        }))
+        .expect("tools/call always replies")
+    }
+
+    #[test]
+    fn mcp_resolve_gate_requires_gate_id_and_rejects_a_stale_one() {
+        let sess = McpEngineSession::spawn_standalone(
+            "Pandora-57xx",
+            "0.6.5",
+            CalibratorFamily::Fluke5720A,
+            false,
+        );
+        sess.state.lock().unwrap().pending_gate = Some((
+            7,
+            OperatorGate::ConfirmCalStore {
+                shift_report: "DC10V +0.4 ppm".into(),
+            },
+        ));
+
+        // No gate_id: refused even though exactly one gate is pending.
+        let missing = call_resolve_gate(&sess, json!({ "decision": "proceed" }));
+        assert_eq!(missing["result"]["isError"], json!(true));
+        let text = missing["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("gate_id"), "{text}");
+        assert!(sess.state.lock().unwrap().pending_gate.is_some());
+
+        // A gate_id that is not the pending one: refused, pending gate untouched.
+        let stale = call_resolve_gate(&sess, json!({ "gate_id": 6, "decision": "proceed" }));
+        assert_eq!(stale["result"]["isError"], json!(true));
+        assert!(sess.state.lock().unwrap().pending_gate.is_some());
+
+        // The exact gate_id resolves it.
+        let ok = call_resolve_gate(&sess, json!({ "gate_id": 7, "decision": "proceed" }));
+        assert_ne!(ok["result"]["isError"], json!(true), "{ok}");
+        assert!(sess.state.lock().unwrap().pending_gate.is_none());
+
         let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
     }
 }

@@ -228,6 +228,9 @@ impl Default for DeltaModeConfig {
 /// Complete Parametric Analyzer (PPA) setup persisted per bench.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViTracerConfig {
+    /// Version of the saved layout (see `record_upgrade`); a file without it is version 1.
+    #[serde(default = "default_ppa_settings_schema_version")]
+    pub schema_version: u32,
     pub family: SmuFamily,
     pub endpoint: EndpointConfig,
     #[serde(default)]
@@ -250,6 +253,10 @@ pub struct ViTracerConfig {
     pub secondary: ViStepChannelConfig,
     pub allow_hv_above_100v: bool,
     pub interlock_state: SmuInterlockState,
+}
+
+fn default_ppa_settings_schema_version() -> u32 {
+    1
 }
 
 impl Default for ViTracerConfig {
@@ -457,6 +464,7 @@ impl ViTracerConfig {
         };
 
         Self {
+            schema_version: crate::record_upgrade::PPA_SETTINGS_SCHEMA_VERSION,
             family,
             endpoint: EndpointConfig::Simulated {
                 profile: family.short_label().to_string(),

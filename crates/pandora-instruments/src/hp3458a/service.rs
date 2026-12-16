@@ -10,6 +10,7 @@ use chrono::Utc;
 use pandora_transport::{EndpointConfig, GpibSession};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -772,11 +773,96 @@ impl Hp3458ADriver {
             self.write_calram_block(cfg, cs_idx, 1)?;
         }
 
-        on_progress(
-            1.0,
-            "CalRAM write complete — run Verify to confirm all 2048 bytes.",
-        );
+        on_progress(1.0, "CalRAM write complete.");
         Ok(())
+    }
+
+    /// Safe CalRAM write: backs up the current `U132` image first, writes `image`, then reads
+    /// the whole image back and compares it.
+    ///
+    /// 1. The current 2048-byte `U132` image is read with [`Self::dump_cal_nvram_u132`] and saved to
+    ///    `backup_dir` via [`save_calram_u132_backup`]. If reading or saving fails nothing is
+    ///    written to the meter.
+    /// 2. The image is written with [`Self::write_calram_u132_cancellable`].
+    /// 3. The image is read back with [`Self::verify_calram_u132_cancellable`]. Any difference is
+    ///    returned as an error naming the first differing offset.
+    ///
+    /// Errors after the backup exists include the backup path. Returns the backup path on success.
+    /// Requires `WriteGateMode::Meter3458ACalRamWriteUnlocked`.
+    pub fn write_calram_u132_with_backup<S, P>(
+        &mut self,
+        image: &[u8],
+        backup_dir: &Path,
+        stem: &str,
+        mut should_abort: S,
+        mut on_progress: P,
+    ) -> Result<PathBuf, MeterError>
+    where
+        S: FnMut() -> bool,
+        P: FnMut(f32, &str),
+    {
+        validate_calram_image(image).map_err(MeterError::Parse)?;
+
+        // Step 1: back up the current image. Failure here aborts before any write.
+        let current = self
+            .dump_cal_nvram_u132(|done, total| {
+                if done % 32 == 0 || done == total {
+                    on_progress(
+                        0.15 * done as f32 / total as f32,
+                        &format!("Backup: reading current U132 CalRAM ({done}/{total} B)..."),
+                    );
+                }
+            })
+            .map_err(|e| {
+                MeterError::Parse(format!(
+                    "CalRAM backup read failed, write not attempted: {e}"
+                ))
+            })?;
+        let backup_path = save_calram_u132_backup(backup_dir, stem, "_prewrite", &current)
+            .map_err(|e| {
+                MeterError::Parse(format!(
+                    "CalRAM backup could not be saved to {}, write not attempted: {e}",
+                    backup_dir.display()
+                ))
+            })?;
+        if should_abort() {
+            return Err(MeterError::Cancelled);
+        }
+
+        // Step 2: write.
+        self.write_calram_u132_cancellable(image, &mut should_abort, |frac, txt| {
+            on_progress(0.15 + frac * 0.65, txt);
+        })
+        .map_err(|e| match e {
+            MeterError::Cancelled => MeterError::Cancelled,
+            other => MeterError::Parse(format!(
+                "CalRAM write failed: {other}; pre-write backup: {}",
+                backup_path.display()
+            )),
+        })?;
+
+        // Step 3: read the whole image back and compare.
+        let diffs = self
+            .verify_calram_u132_cancellable(image, &mut should_abort, |frac, txt| {
+                on_progress(0.80 + frac * 0.20, txt);
+            })
+            .map_err(|e| match e {
+                MeterError::Cancelled => MeterError::Cancelled,
+                other => MeterError::Parse(format!(
+                    "CalRAM readback failed after write: {other}; pre-write backup: {}",
+                    backup_path.display()
+                )),
+            })?;
+        if let Some(&(off, exp, act)) = diffs.first() {
+            return Err(MeterError::Parse(format!(
+                "CalRAM readback mismatch: {} byte(s) differ, first at offset {off:#06X} \
+                 (expected {exp:#04X}, read {act:#04X}); pre-write backup: {}",
+                diffs.len(),
+                backup_path.display()
+            )));
+        }
+        on_progress(1.0, "CalRAM written and read back identically.");
+        Ok(backup_path)
     }
 
     fn write_calram_block(
@@ -1029,6 +1115,21 @@ pub fn validate_calram_image(bytes: &[u8]) -> Result<CalRamImageSummary, String>
         ref_7v,
         calstr,
     })
+}
+
+/// Saves a 2048-byte `U132` CalRAM image as `<stem>_calram_u132<tag>_<UTC timestamp>.bin` in
+/// `dir` (created if missing) and returns the path. `tag` is empty for a manual backup.
+pub fn save_calram_u132_backup(
+    dir: &Path,
+    stem: &str,
+    tag: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+    let path = dir.join(format!("{stem}_calram_u132{tag}_{ts}.bin"));
+    std::fs::write(&path, bytes)?;
+    Ok(path)
 }
 
 pub fn sanitize_slot_dsv_stem(slot_label: &str) -> String {

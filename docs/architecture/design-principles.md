@@ -74,10 +74,10 @@ reference routes in the same plan. Show the resolved devices, settings, wiring
 and operator confirmations before Start. Apply the same checks to the editor,
 [PPS](../PPS-SPEC.md) imports and automation.
 
-Detect conflicting local use of a device or controller, including known aliases.
-Explain the conflict and leave the occupied resource alone. Never take over
-automatically. Local coordination cannot exclude a second computer or unrelated
-software accessing the same instrument.
+An instrument is set up for one application at a time; Pandora does not detect
+or arbitrate shared use of a device or controller. Independent tools sharing one
+GPIB controller is normal, so a busy controller is not treated as a special case.
+Never take over a resource automatically.
 
 Distinguish observation, disruptive diagnostics, adjustment and persistent writes.
 Apply authorization and interlocks at execution. Keep emergency controls accessible.

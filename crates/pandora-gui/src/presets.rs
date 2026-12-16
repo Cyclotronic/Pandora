@@ -271,8 +271,12 @@ impl LastSessionSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserProfilesStore {
+    /// Version of the saved layout (see `pandora_core::record_upgrade`); a file without it is
+    /// version 1.
+    #[serde(default = "default_settings_schema_version")]
+    pub schema_version: u32,
     #[serde(default)]
     pub bench_presets: Vec<SavedBenchPreset>,
     #[serde(default)]
@@ -281,7 +285,30 @@ pub struct UserProfilesStore {
     pub last_session: Option<LastSessionSnapshot>,
 }
 
+fn default_settings_schema_version() -> u32 {
+    1
+}
+
+impl Default for UserProfilesStore {
+    fn default() -> Self {
+        Self {
+            schema_version: pandora_core::record_upgrade::SETTINGS_SCHEMA_VERSION,
+            bench_presets: Vec::new(),
+            workflow_presets: Vec::new(),
+            last_session: None,
+        }
+    }
+}
+
 impl UserProfilesStore {
+    /// Reads a settings file's text: upgrades an older layout in memory, refuses a newer one.
+    pub fn parse_text(text: &str) -> Result<Self, String> {
+        let raw: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let (upgraded, _) =
+            pandora_core::record_upgrade::upgrade_settings_value(raw).map_err(|e| e.to_string())?;
+        serde_json::from_value(upgraded).map_err(|e| e.to_string())
+    }
+
     /// Seeds editable starter presets reflecting the two instruments' factory-default
     /// GPIB addresses: Fluke 5700/5720/5730A `REM_ADDR = 4` (or Datron 4708/4808 `PAD = 16`)
     /// and HP 3458A `ADDRESS 22`.
@@ -355,6 +382,7 @@ impl UserProfilesStore {
             ],
             workflow_presets: Vec::new(),
             last_session: None,
+            ..Self::default()
         }
     }
 
@@ -366,13 +394,15 @@ impl UserProfilesStore {
         if !path.exists() {
             return Self::with_factory_defaults_for_flavor(flavor);
         }
-        match std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-        {
-            Some(parsed) => parsed,
-            None => {
-                // Preserve any corrupt or hand-edited JSON before falling back to factory defaults
+        let text = std::fs::read_to_string(path).ok();
+        match text.as_deref().map(Self::parse_text) {
+            Some(Ok(parsed)) => parsed,
+            other => {
+                if let Some(Err(why)) = other {
+                    eprintln!("{}: not loaded: {why}", path.display());
+                }
+                // Preserve any corrupt, hand-edited or newer-version JSON before falling back to
+                // factory defaults
                 let bad = path.with_extension("json.corrupt");
                 let _ = std::fs::copy(path, &bad);
                 Self::with_factory_defaults_for_flavor(flavor)
@@ -538,6 +568,27 @@ pub fn resolve_default_store_path(flavor: AppFlavor) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_without_a_version_load_and_a_newer_version_is_refused() {
+        let old = UserProfilesStore::parse_text(
+            "{\"bench_presets\":[],\"workflow_presets\":[],\"last_session\":null}",
+        )
+        .unwrap();
+        assert_eq!(
+            old.schema_version,
+            pandora_core::record_upgrade::SETTINGS_SCHEMA_VERSION
+        );
+        let err = UserProfilesStore::parse_text("{\"schema_version\":99,\"bench_presets\":[]}")
+            .unwrap_err();
+        assert!(err.contains("newer version of Pandora"), "{err}");
+        // The store writes its version.
+        let json = serde_json::to_value(UserProfilesStore::default()).unwrap();
+        assert_eq!(
+            json["schema_version"],
+            pandora_core::record_upgrade::SETTINGS_SCHEMA_VERSION
+        );
+    }
 
     #[test]
     fn user_presets_upsert_delete_and_roundtrip_json() {

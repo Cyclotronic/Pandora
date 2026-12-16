@@ -1689,8 +1689,8 @@ pub struct RangePointResult {
     #[serde(default)]
     pub post_attempt: Option<u32>,
     /// As-Returned results this row held before a later As-Returned run replaced them, oldest
-    /// first. `post_stats` always holds the latest. Never shown in tables, plots or reports; kept
-    /// so a rerun does not discard the earlier data. Absent in the file when empty.
+    /// first. `post_stats` always holds the latest. Plots and certificates use the latest only; the results table marks the row and the results CSV
+    /// lists them as `superseded` rows. Absent in the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub superseded_post: Vec<SupersededPostStage>,
     /// Seconds between the last environment reading used for this record and `completed_at`: how
@@ -1699,6 +1699,90 @@ pub struct RangePointResult {
     /// environment values, or was written by an earlier release.
     #[serde(default)]
     pub env_age_secs: Option<f64>,
+    /// Stable identifier of the protocol point (function, range, target, frequency), the same on
+    /// every run of the same plan and independent of `index`. Empty means written by an earlier
+    /// release. See [`point_id_for`].
+    #[serde(default)]
+    pub point_id: String,
+    /// When the readings in `pre_stats` were taken. `None` means written by an earlier release,
+    /// or the record holds no readings (skipped or faulted points).
+    #[serde(default)]
+    pub readback_at: Option<DateTime<Utc>>,
+    /// Tries of this point that failed before the one that produced this record (or before the
+    /// point was given up), oldest first. Absent in the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_attempts: Vec<FailedAttempt>,
+}
+
+/// One failed try of a point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FailedAttempt {
+    /// Try number, 1 for the first try (as `RangePointResult::attempt`).
+    pub attempt: u32,
+    /// When the try failed.
+    pub failed_at: DateTime<Utc>,
+    /// Why it failed.
+    pub reason: String,
+}
+
+/// Builds the stable point identifier from the protocol point: function, range, planned target
+/// and frequency. The same inputs give the same text on every run, whatever the row number.
+pub fn point_id_for(function: &str, range_token: &str, target: f64, freq_hz: f64) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_uppercase()
+    };
+    format!(
+        "{}_R{}_{:e}_{:.3}HZ",
+        clean(function),
+        clean(range_token),
+        target,
+        freq_hz
+    )
+}
+
+impl RangePointResult {
+    /// The point id to show or key by: the stored one, or one built from the point's fields for a
+    /// record written by an earlier release.
+    pub fn effective_point_id(&self) -> String {
+        if self.point_id.is_empty() {
+            point_id_for(
+                &self.function,
+                &self.range_token,
+                self.nominal_setpoint.unwrap_or(self.nominal),
+                self.freq_hz,
+            )
+        } else {
+            self.point_id.clone()
+        }
+    }
+}
+
+impl RangePointResult {
+    /// Text listing the As-Returned results a rerun replaced on this row, oldest first, each with
+    /// its run id, time, error and verdict. `None` when the row has no replaced data.
+    pub fn superseded_detail(&self) -> Option<String> {
+        if self.superseded_post.is_empty() {
+            return None;
+        }
+        let mut out = format!(
+            "Earlier As-Returned results replaced by a rerun ({}); the row shows the latest:",
+            self.superseded_post.len()
+        );
+        for st in &self.superseded_post {
+            let run = st.run_id.as_deref().unwrap_or("unknown run");
+            let attempt = st.attempt.map(|a| format!(" try {a}")).unwrap_or_default();
+            out.push_str(&format!(
+                "\n  {} - run {run}{attempt}: error {}, {}",
+                st.completed_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                self.format_error_with_unit(&st.stats, false),
+                self.stage_verdict(&st.stats).short_label()
+            ));
+        }
+        Some(out)
+    }
 }
 
 /// An As-Returned result that a later As-Returned run replaced on the same row of the results.
@@ -3023,7 +3107,7 @@ pub fn save_calibration_results_file(
         }
     }
     let payload = CalibrationDatasetFile {
-        schema_version: 1,
+        schema_version: crate::record_upgrade::DATASET_SCHEMA_VERSION,
         saved_at_utc: Utc::now(),
         calibrator_id: calibrator_id.to_string(),
         meter_id: meter_id.to_string(),
@@ -3040,54 +3124,37 @@ pub fn save_calibration_results_file(
 
 /// Loads captured `RangePointResult` records from either a `CalibrationDatasetFile` JSON
 /// (including `ExportCsvJson` bundles with a `results` array) or a raw `Vec<RangePointResult>` JSON array.
+///
+/// A file from an earlier release is upgraded in memory (the file is not touched); a file from a
+/// newer release is refused. See [`crate::record_upgrade`].
 pub fn load_calibration_results_file(path: &Path) -> Result<CalibrationDatasetFile, String> {
+    load_calibration_results_file_upgraded(path).map(|(ds, _)| ds)
+}
+
+/// Like [`load_calibration_results_file`], and also returns the format version the file was
+/// written in (older than [`crate::record_upgrade::DATASET_SCHEMA_VERSION`] means it was upgraded
+/// in memory).
+pub fn load_calibration_results_file_upgraded(
+    path: &Path,
+) -> Result<(CalibrationDatasetFile, u32), String> {
     let actual_path = pandora_transport::resolve_app_path(path);
     let content = std::fs::read_to_string(&actual_path)
         .map_err(|e| format!("Failed to read {}: {e}", actual_path.display()))?;
-    if let Ok(ds) = serde_json::from_str::<CalibrationDatasetFile>(&content) {
-        return Ok(ds);
-    }
-    #[derive(Deserialize)]
-    struct ExportBundleCompat {
-        #[serde(default)]
-        generated_at_utc: Option<DateTime<Utc>>,
-        #[serde(default)]
-        config: Option<RunConfiguration>,
-        #[serde(default)]
-        lab_env_summary: Option<LabEnvSummary>,
-        results: Vec<RangePointResult>,
-    }
-    if let Ok(bundle) = serde_json::from_str::<ExportBundleCompat>(&content) {
-        let tags = bundle
-            .config
-            .as_ref()
-            .map(|c| c.user_tags.clone())
-            .unwrap_or_default();
-        let env_sum = bundle
-            .lab_env_summary
-            .or_else(|| LabEnvSummary::from_results(&bundle.results));
-        return Ok(CalibrationDatasetFile {
-            schema_version: 1,
-            saved_at_utc: bundle.generated_at_utc.unwrap_or_else(Utc::now),
-            calibrator_id: String::new(),
-            meter_id: String::new(),
-            user_tags: tags,
-            lab_env_summary: env_sum,
-            results: bundle.results,
-        });
-    }
-    let vec_results: Vec<RangePointResult> = serde_json::from_str(&content)
+    let raw: serde_json::Value = serde_json::from_str(&content)
         .map_err(|e| format!("Invalid calibration results JSON: {e}"))?;
-    let env_sum = LabEnvSummary::from_results(&vec_results);
-    Ok(CalibrationDatasetFile {
-        schema_version: 1,
-        saved_at_utc: Utc::now(),
-        calibrator_id: String::new(),
-        meter_id: String::new(),
-        user_tags: InstrumentUserTags::default(),
-        lab_env_summary: env_sum,
-        results: vec_results,
-    })
+    // Only a plain dataset file keeps its stored environment summary as it is; the bundle and
+    // bare-list forms get one computed from the records.
+    let plain_dataset = raw
+        .as_object()
+        .is_some_and(|o| !o.contains_key("config") && !o.contains_key("generated_at_utc"));
+    let (upgraded, found) =
+        crate::record_upgrade::upgrade_dataset_value(raw).map_err(|e| e.to_string())?;
+    let mut ds: CalibrationDatasetFile = serde_json::from_value(upgraded)
+        .map_err(|e| format!("Invalid calibration results JSON: {e}"))?;
+    if !plain_dataset && ds.lab_env_summary.is_none() {
+        ds.lab_env_summary = LabEnvSummary::from_results(&ds.results);
+    }
+    Ok((ds, found))
 }
 
 /// Commands sent from the `egui` UI thread (or headless integration tests) to the Engine worker.
@@ -3455,6 +3522,13 @@ pub enum EngineEvent {
     CampaignAborted {
         reason: String,
         auto_bundle_path: Option<PathBuf>,
+    },
+    /// A file the engine writes for the operator (record journal, automatic diagnostics bundle)
+    /// could not be written (`message` is `Some`), or is being written again (`None`). `source`
+    /// names the file kind and keys the standing fault flag the header shows.
+    StorageFault {
+        source: String,
+        message: Option<String>,
     },
     GpibScanProgress {
         current_pad: u8,
@@ -5124,6 +5198,9 @@ mod tests {
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         };
         assert!(zero_pt.is_zero_point());
@@ -5551,6 +5628,9 @@ mod tests {
             post_run_id: None,
             post_attempt: None,
             superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
             env_age_secs: None,
         }
     }
@@ -5643,6 +5723,77 @@ mod tests {
         assert_eq!(rows.len(), 3, "the As-Returned result merged into a row");
         assert!(rows[1].post_stats.is_some());
         assert_eq!(before, record_key_parts(&rows));
+    }
+
+    #[test]
+    fn point_id_is_stable_and_ignores_row_number_case_and_spacing() {
+        let a = point_id_for("DCV", "DC11V", 10.0, 0.0);
+        assert_eq!(a, point_id_for(" dcv ", "DC 11V", 10.0, 0.0));
+        assert_eq!(a, "DCV_RDC11V_1e1_0.000HZ");
+        assert_ne!(a, point_id_for("DCV", "DC11V", 10.0, 1000.0));
+        assert_ne!(a, point_id_for("DCV", "DC11V", -10.0, 0.0));
+        let mut r1 = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        let mut r2 = r1.clone();
+        r1.index = 3;
+        r2.index = 40;
+        assert_eq!(r1.effective_point_id(), r2.effective_point_id());
+        r1.point_id = "STORED".into();
+        assert_eq!(r1.effective_point_id(), "STORED");
+    }
+
+    #[test]
+    fn new_record_fields_round_trip_and_old_json_still_loads() {
+        let mut r = keyed_point("ACV", "AC2V", 1.0, 1000.0);
+        r.point_id = point_id_for("ACV", "AC2V", 1.0, 1000.0);
+        r.readback_at = Some(Utc::now());
+        r.failed_attempts = vec![FailedAttempt {
+            attempt: 1,
+            failed_at: Utc::now(),
+            reason: "timeout".into(),
+        }];
+        let json = serde_json::to_string(&r).unwrap();
+        let back: RangePointResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.point_id, r.point_id);
+        assert_eq!(back.readback_at, r.readback_at);
+        assert_eq!(back.failed_attempts, r.failed_attempts);
+
+        // A file from before these fields existed.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let o = v.as_object_mut().unwrap();
+        for k in ["point_id", "readback_at", "failed_attempts"] {
+            assert!(o.remove(k).is_some(), "{k}");
+        }
+        let old: RangePointResult = serde_json::from_value(v).unwrap();
+        assert!(old.point_id.is_empty());
+        assert_eq!(old.readback_at, None);
+        assert!(old.failed_attempts.is_empty());
+        assert_eq!(old.effective_point_id(), r.point_id);
+        // Empty failed attempts are not written.
+        assert!(!serde_json::to_string(&old)
+            .unwrap()
+            .contains("failed_attempts"));
+    }
+
+    #[test]
+    fn superseded_detail_lists_earlier_runs_with_time_and_run_id() {
+        let mut rows = Vec::new();
+        let mut found = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        found.run_id = Some("run-a".into());
+        merge_point_result_for_stage(&mut rows, found, CaptureStageMode::AsFound);
+        assert_eq!(rows[0].superseded_detail(), None);
+        for run in ["run-b", "run-c"] {
+            let mut ret = keyed_point("DCV", "DC11V", 10.0, 0.0);
+            ret.run_id = Some(run.into());
+            ret.attempt = Some(1);
+            merge_point_result_for_stage(&mut rows, ret, CaptureStageMode::AsReturned);
+        }
+        assert_eq!(rows.len(), 1);
+        // The first As-Returned filled the empty slot; only the second replaced anything.
+        assert_eq!(rows[0].superseded_post.len(), 1);
+        let d = rows[0].superseded_detail().expect("detail");
+        assert!(d.contains("run run-b try 1"), "{d}");
+        assert!(!d.contains("run-c"), "{d}");
+        assert!(d.contains("UTC"), "{d}");
     }
 
     #[test]

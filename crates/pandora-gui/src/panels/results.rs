@@ -134,6 +134,12 @@ fn format_row_flags_text(
     if !r.notes.is_empty() {
         flg.push_str(&r.notes.replace("DC22V", "22 V"));
     }
+    if !r.superseded_post.is_empty() {
+        if !flg.is_empty() && !flg.ends_with(' ') {
+            flg.push(' ');
+        }
+        flg.push_str(&format!("RERUN({} earlier) ", r.superseded_post.len()));
+    }
     if flg.is_empty() {
         match tur.filter(|&t| t < 4.0) {
             Some(t) => format!("Simple acc. (TUR {t:.2}:1 < 4:1)"),
@@ -545,6 +551,29 @@ impl ResultsPanel {
                         "When checked, 'Load Data...' appends loaded points to existing results instead of replacing them",
                     );
 
+                // Upgrade file...: writes an upgraded copy of an older results file next to it.
+                if ui
+                    .add_enabled(!is_running, egui::Button::new("Upgrade file..."))
+                    .on_hover_text(
+                        "Write a copy of an older saved results file in the current file format, next to the original (named <name>.v<N>.json). The original is not changed. Older files also open directly with 'Load Data...'.",
+                    )
+                    .clicked()
+                {
+                    app.sync_config_from_forms();
+                    let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
+                    if let DialogOutcome::Selected(chosen) = pick_open_dataset_json(Some(&out_dir)) {
+                        let outcome = pandora_core::record_upgrade::upgrade_file(&chosen);
+                        let text = outcome.describe();
+                        let copies = match &outcome {
+                            pandora_core::record_upgrade::UpgradeOutcome::Upgraded {
+                                copy, ..
+                            } => vec![copy.clone()],
+                            _ => Vec::new(),
+                        };
+                        app.last_export_banner = Some((!outcome.is_failure(), text, copies));
+                    }
+                }
+
                 ui.separator();
 
                 // Explicit Clear All Data Results
@@ -850,6 +879,14 @@ impl ResultsPanel {
                                                 .size(12.0)
                                                 .color(pal.text_secondary),
                                         );
+                                    }
+                                    if let Some(detail) = res.superseded_detail() {
+                                        ui.label(
+                                            RichText::new(format!("R\u{d7}{}", res.superseded_post.len()))
+                                                .size(12.0)
+                                                .color(pal.weak),
+                                        )
+                                        .on_hover_text(detail);
                                     }
                                 });
                                 grid.cell(&resp, r, 0);

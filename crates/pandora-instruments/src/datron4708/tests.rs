@@ -1,6 +1,6 @@
 use super::*;
 use pandora_transport::{
-    BusDirection, BusMonitor, EndpointConfig, SimBench, SimSession, WriteGateMode,
+    BusDirection, BusMonitor, EndpointConfig, SimBench, SimSession, TransportError, WriteGateMode,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -630,4 +630,76 @@ fn autocal_preselectors_c2_c3_c0_ohms_without_c1_and_standby_self_diagnostics() 
         assert_eq!(v2_end.function, DatronFunction::DcVolts);
         assert_eq!(v2_end.range_code, 6);
     }
+}
+
+/// Records every write; replies are never needed by the drop-parking tests.
+struct WriteLogSession {
+    ep: EndpointConfig,
+    writes: Arc<Mutex<Vec<String>>>,
+}
+
+impl GpibSession for WriteLogSession {
+    fn target_name(&self) -> &str {
+        "write-log"
+    }
+    fn endpoint(&self) -> &EndpointConfig {
+        &self.ep
+    }
+    fn gate_mode(&self) -> WriteGateMode {
+        WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        }
+    }
+    fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
+    fn is_desync_suspected(&self) -> bool {
+        false
+    }
+    fn write(&mut self, cmd: &str, _t: Duration) -> Result<(), TransportError> {
+        self.writes.lock().push(cmd.to_string());
+        Ok(())
+    }
+    fn read_to_eoi(&mut self, _t: Duration) -> Result<String, TransportError> {
+        Ok(String::new())
+    }
+    fn read_stb(&mut self) -> Result<u8, TransportError> {
+        Ok(0)
+    }
+    fn clear(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+fn write_log_session() -> (WriteLogSession, Arc<Mutex<Vec<String>>>) {
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    (
+        WriteLogSession {
+            ep: EndpointConfig::Simulated {
+                profile: "4808".into(),
+                pad: 16,
+            },
+            writes: writes.clone(),
+        },
+        writes,
+    )
+}
+
+#[test]
+fn dropping_driver_with_engaged_output_sends_o0_standby() {
+    let (mut sess, writes) = write_log_session();
+    {
+        let mut drv = Datron4708Driver::new(&mut sess);
+        drv.write_single_r2d2("O1=").unwrap();
+        assert_eq!(*writes.lock(), vec!["O1=".to_string()]);
+    }
+    assert_eq!(*writes.lock(), vec!["O1=".to_string(), "O0=".to_string()]);
+}
+
+#[test]
+fn dropping_driver_that_never_engaged_output_sends_nothing() {
+    let (mut sess, writes) = write_log_session();
+    {
+        let mut drv = Datron4708Driver::new(&mut sess);
+        drv.write_single_r2d2("F0R5=").unwrap();
+    }
+    assert_eq!(*writes.lock(), vec!["F0R5=".to_string()]);
 }
