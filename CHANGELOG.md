@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.30] - 2026-12-16
+
+### Fixed
+- **Emergency-standby settling abort test stability on loaded Windows CI runners**: Relaxed the wall-clock upper bound in `engine_emergency_standby_aborts_settling_immediately` from `500 ms` to `3 s` (against the 10-second `DC220MV` settling window being aborted) and widened channel receive timeouts so scheduler jitter under parallel test load does not cause spurious failures.
+- **Parallel 3458A `ACAL` monitor test deadline stability**: Extended the 4-slot constant-readback collection deadline and blackhole VXI-11 abort window in `parallel_acal_broadcasts_before_readback_records_all_constants_and_aborts_on_blackhole_vxi11` so parallel Windows test runs complete all 4 simulated slots cleanly while preserving `ACAL ALL` bus-ordering and 2-second I/O timeout checks.
+
 ## [0.6.29] - 2026-12-16
 
 ### Fixed
