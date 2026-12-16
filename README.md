@@ -28,8 +28,7 @@ Ukrainian folklore of lifting the lid on the seventh and eighth digits).
 
 > **Credits:** Special thanks to the awesome team at
 > [instock901.com](http://instock901.com/) and a huge shoutout to **BCC** —
-> Pandora would not exist without them. Made possible by open metrology
-> research and bench craft from [xDevs.com](https://xdevs.com/).
+> Pandora would not exist without them.
 
 Prebuilt Windows (`x86-64`), macOS (`ARM64` Apple Silicon), and Linux (`x86-64`)
 standalone binaries with `.sha256` checksums are published on the
@@ -605,10 +604,10 @@ hardware.
 - **[instock901.com](http://instock901.com/)**: Special thanks to the awesome
   team at [instock901.com](http://instock901.com/) with a huge shoutout to
   **BCC** — this project would not exist without them.
-- **[xDevs.com](https://xdevs.com/)**: Made possible by the open sub-ppm
-  metrology documentation, teardowns, long-term `3458A` drift captures, and
-  restoration notes published by Illya Tsemenko (`TiN`) and contributors at
-  [xDevs.com](https://xdevs.com/).
+- **Technical References ([xDevs.com](https://xdevs.com/))**: Published
+  metrology articles, teardowns, `3458A` drift studies, and calibration
+  documentation referenced during development (see [PANDORA.md](PANDORA.md)
+  for the list of cited articles).
 
 ## Project policies
 

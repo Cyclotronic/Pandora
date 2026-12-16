@@ -745,7 +745,7 @@ impl ConfigModal {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new("Made possible by open metrology research and bench craft from")
+                                RichText::new("Technical references & metrology articles:")
                                     .color(pal.text_secondary),
                             );
                             if ui
@@ -754,7 +754,12 @@ impl ConfigModal {
                             {
                                 ctx.open_url(egui::OpenUrl::new_tab("https://xdevs.com/"));
                             }
-                            ui.label(RichText::new(".").color(pal.text_secondary));
+                            ui.label(
+                                RichText::new(
+                                    "(published teardowns, calibration procedures, and 3458A drift studies).",
+                                )
+                                .color(pal.text_secondary),
+                            );
                         });
                     });
                 ui.add_space(8.0);

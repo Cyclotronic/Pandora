@@ -731,7 +731,7 @@ impl CharacterizationApp {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new("Made possible by open metrology research and bench craft from")
+                            RichText::new("Technical references & metrology articles:")
                                 .color(pal.text_secondary),
                         );
                         if ui
@@ -740,7 +740,12 @@ impl CharacterizationApp {
                         {
                             ctx.open_url(egui::OpenUrl::new_tab("https://xdevs.com/"));
                         }
-                        ui.label(RichText::new(".").color(pal.text_secondary));
+                        ui.label(
+                            RichText::new(
+                                "(published teardowns, calibration notes, and instrument documentation).",
+                            )
+                            .color(pal.text_secondary),
+                        );
                     });
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
@@ -1471,9 +1476,7 @@ pub fn run_characterization_smoke() {
 
 /// Canonical window title and CLI banner for `Pandora - Characterization`.
 pub fn characterization_window_title() -> String {
-    format!(
-        "Pandora - Characterization {APP_VERSION_TAG} — Made possible by xDevs.com & instock901.com"
-    )
+    format!("Pandora - Characterization {APP_VERSION_TAG} — Made possible by instock901.com")
 }
 
 /// Entrypoint for the standalone `Pandora-Characterization` binary.

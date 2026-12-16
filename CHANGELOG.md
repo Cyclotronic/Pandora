@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.24] - 2026-12-15
+
+### Changed
+- **Refined Attribution & Technical Reference Placement Across All Pandora Applications (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`, Web UI, README)**:
+  - Removed `xDevs.com` from desktop window title bars, browser `<title>` / `document.title`, Web UI About badge chips, CLI startup/help/version/headless banners, and the top `README.md` banner, keeping `instock901.com` (and BCC shoutout) in those placements.
+  - Scoped `xDevs.com` mentions in the desktop/Web `About` dialogs and `README.md` to citing used technical reference materials and published metrology articles (matching `PANDORA.md`).
+
 ## [0.6.23] - 2026-12-15
 
 ### Added

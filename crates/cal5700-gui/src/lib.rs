@@ -62,7 +62,7 @@ impl AppFlavor {
 
     pub fn window_title(self) -> String {
         format!(
-            "{} {} — Made possible by xDevs.com & instock901.com",
+            "{} {} — Made possible by instock901.com",
             self.display_name(),
             updater::APP_VERSION_TAG
         )
@@ -623,7 +623,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
 
 /// Compact CLI attribution line printed alongside startup, help, and version banners.
 pub const CLI_CREDITS_LINE: &str =
-    "Made possible by xDevs.com (https://xdevs.com/) & the awesome team at instock901.com (http://instock901.com/) — shoutout to BCC!";
+    "Made possible by the awesome team at instock901.com (http://instock901.com/) — shoutout to BCC!";
 
 fn print_help(flavor: AppFlavor) {
     println!("{}", flavor.window_title());
@@ -786,7 +786,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             }
             "-V" | "--version" => {
                 println!(
-                    "{} [{}] {} (git {}, {}) — Made possible by xDevs.com & instock901.com",
+                    "{} [{}] {} (git {}, {}) — Made possible by instock901.com",
                     flavor.display_name(),
                     flavor.bin_name(),
                     updater::APP_VERSION_TAG,
