@@ -12,10 +12,10 @@ Run the same checks as CI before opening a pull request:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p cal5700-gui --bin Pandora-57xx --locked -- --smoke
-cargo run -p cal5700-gui --bin Pandora-Datron --locked -- --smoke
-cargo run -p cal5700-gui --bin Pandora-3458A --locked -- --smoke
-cargo build --release --locked -p cal5700-gui --bins
+cargo run -p pandora-gui --bin Pandora-57xx --locked -- --smoke
+cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
+cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
+cargo build --release --locked -p pandora-gui --bins
 ```
 
 Do not commit build output, runtime logs or data dumps, credentials, private

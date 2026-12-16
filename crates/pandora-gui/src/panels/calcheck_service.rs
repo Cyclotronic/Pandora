@@ -1,0 +1,3243 @@
+//! Calibrator Service Diagnostics (`CAL_CHK`, `*TST?`, Historical Drift Trends, Fault Queue)
+//! and Automated DAC Linearity / AC Flatness Sweep Panels (`57xxCal` & `DatronCal`).
+
+use crate::app::EndpointFormState;
+use crate::theme::{card_frame, draw_pill, Palette};
+use chrono::Utc;
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use egui_extras::{Column, TableBuilder};
+use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Points};
+use pandora_core::{
+    compute_best_fit_inl_ppm_fs, export_linearity_records, load_calcheck_csv, model_display_str,
+    protocol::Meter5790AInputChoice, truncate_to_source_digits, write_calcheck_pdf_report,
+    write_linearity_pdf_report, CalCheckHistoryRow, CalCheckSummary, EngineChannels, EngineCommand,
+    LinearityAuxMeter, LinearityPointRecord, LinearityPreAcal, LinearityRefMeter,
+    LinearitySweepConfig, RangePointResult, RunConfiguration,
+};
+use pandora_instruments::{
+    format_3458a_range_label, format_5790a_range_label, CalFunction, CalibratorLiveState,
+    Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS, HP3458A_ACI_RANGES_A,
+    HP3458A_ACV_RANGES_V, HP3458A_DCI_RANGES_A, HP3458A_DCV_RANGES_V, HP3458A_OHM_RANGES,
+};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn open_file_in_os(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// Self-contained UI panel for internal `CAL_CHK` (`CalCheck`), `*TST?` self-diagnostics,
+/// `<model>_<serial>_calcheck_history.csv` drift visualization, PDF export, and Fault Queue inspection.
+#[derive(Debug, Clone)]
+pub struct ServiceFunctionsPanel {
+    pub last_calcheck: Option<CalCheckSummary>,
+    pub history_rows: Vec<CalCheckHistoryRow>,
+    pub history_csv_path: Option<PathBuf>,
+    pub last_self_test: Option<(i32, Vec<(u16, String)>)>,
+    pub fault_queue_log: Vec<(String, u16, String)>,
+    pub constant_filter: String,
+    pub attach_verification_results: bool,
+    pub status_banner: Option<(bool, String, Option<PathBuf>)>,
+    pub last_5790_self_test: Option<pandora_instruments::Fluke5790ASelfTestResult>,
+    pub last_5790_cal_report: Option<pandora_instruments::Fluke5790ACalReport>,
+    pub last_5790_dc_zero: Option<pandora_instruments::Fluke5790ADcZeroResult>,
+}
+
+impl Default for ServiceFunctionsPanel {
+    fn default() -> Self {
+        Self {
+            last_calcheck: None,
+            history_rows: Vec::new(),
+            history_csv_path: None,
+            last_self_test: None,
+            fault_queue_log: Vec::new(),
+            constant_filter: String::new(),
+            attach_verification_results: true,
+            status_banner: None,
+            last_5790_self_test: None,
+            last_5790_cal_report: None,
+            last_5790_dc_zero: None,
+        }
+    }
+}
+
+/// Filters out legacy corrupted CalCheck CSV rows (such as 7-digit serial numbers accidentally
+/// parsed into `shift_ppm_or_val` in older CSV files) where `|shift| > 100_000.0` (#26).
+pub(crate) fn sanitize_calcheck_history_rows(
+    rows: Vec<CalCheckHistoryRow>,
+) -> Vec<CalCheckHistoryRow> {
+    rows.into_iter()
+        .filter(|r| r.shift_ppm_or_val.is_finite() && r.shift_ppm_or_val.abs() <= 100_000.0)
+        .collect()
+}
+
+impl ServiceFunctionsPanel {
+    /// Ingests an `EngineEvent::CalCheckCompleted` event and refreshes the CSV drift history.
+    pub fn on_calcheck_completed(&mut self, mut summary: CalCheckSummary, output_dir: &Path) {
+        summary
+            .shifts
+            .retain(|s| s.shift_ppm_or_val.is_finite() && s.shift_ppm_or_val.abs() <= 100_000.0);
+        let ts = summary.captured_at_utc.clone();
+        for (code, expl) in &summary.faults {
+            self.fault_queue_log.push((ts.clone(), *code, expl.clone()));
+        }
+        if let Some(ref csv_path) = summary.history_csv_path {
+            if let Ok(rows) = load_calcheck_csv(csv_path) {
+                self.history_rows = sanitize_calcheck_history_rows(rows);
+                self.history_csv_path = Some(csv_path.clone());
+            }
+        } else {
+            self.load_history_from_dir(output_dir, Some(&summary.serial));
+        }
+        let ok = summary.faults.is_empty();
+        let label = if summary.report_title.trim().is_empty() {
+            "CAL_CHK"
+        } else {
+            summary.report_title.trim()
+        };
+        let msg = format!(
+            "{label} completed for {} SN {} ({} entries, {} faults)",
+            summary.model,
+            summary.serial,
+            summary.shifts.len(),
+            summary.faults.len()
+        );
+        let link_p = summary
+            .report_txt_path
+            .clone()
+            .or_else(|| self.history_csv_path.clone());
+        self.last_calcheck = Some(summary);
+        self.status_banner = Some((ok, msg, link_p));
+    }
+
+    /// Ingests an `EngineEvent::SelfTestCompleted` event and appends any faults/findings to the viewer.
+    pub fn on_self_test_completed(&mut self, status_code: i32, faults: Vec<(u16, String)>) {
+        let ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        for (code, expl) in &faults {
+            self.fault_queue_log.push((ts.clone(), *code, expl.clone()));
+        }
+        let ok = status_code == 0 && faults.iter().all(|(code, _)| *code == 0);
+        let msg = if status_code == 0 && faults.is_empty() {
+            "Self-Diagnostics PASSED (code 0, 0 faults queued).".to_string()
+        } else if ok {
+            format!(
+                "Remote Standby & Option Diagnostics PASSED (code 0, {} finding(s) recorded).",
+                faults.len()
+            )
+        } else {
+            format!(
+                "Self-Diagnostics reported status {status_code} ({} fault/finding entry(s)).",
+                faults.len()
+            )
+        };
+        self.last_self_test = Some((status_code, faults));
+        self.status_banner = Some((ok, msg, None));
+    }
+
+    /// Scans `dir` for `<model>_<serial>_calcheck_history.csv` and loads all valid rows.
+    pub fn load_history_from_dir(&mut self, dir: &Path, serial_hint: Option<&str>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut candidates: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|de| de.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with("_calcheck_history.csv"))
+            })
+            .collect();
+        candidates.sort();
+        let chosen = if let Some(sn) = serial_hint.filter(|s| !s.trim().is_empty()) {
+            candidates
+                .iter()
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.contains(sn.trim()))
+                })
+                .cloned()
+                .or_else(|| candidates.last().cloned())
+        } else {
+            candidates.last().cloned()
+        };
+        if let Some(path) = chosen {
+            if let Ok(rows) = load_calcheck_csv(&path) {
+                self.history_rows = sanitize_calcheck_history_rows(rows);
+                self.history_csv_path = Some(path);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        completed_results: &[RangePointResult],
+        is_busy: bool,
+    ) {
+        let mut dismiss_banner = false;
+        if let Some((ok, ref msg, ref opt_path)) = self.status_banner {
+            let border = if ok { pal.good } else { pal.hv_danger };
+            Frame::NONE
+                .fill(border.gamma_multiply(if pal.is_dark { 0.16 } else { 0.11 }))
+                .stroke(Stroke::new(1.2_f32, border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(
+                            ui,
+                            if ok { "SERVICE OK" } else { "FAULT / ALERT" },
+                            Color32::WHITE,
+                            border,
+                        );
+                        ui.label(RichText::new(msg).strong().color(pal.text_primary));
+                        if let Some(ref p) = opt_path {
+                            if p.exists() && ui.small_button("Open File").clicked() {
+                                open_file_in_os(p);
+                            }
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            dismiss_banner = true;
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
+        if dismiss_banner {
+            self.status_banner = None;
+        }
+
+        // Dedicated Datron 4708 / 4808 Diagnostics & Self-Test Card when `!is_fluke`
+        if !config.calibrator_family.is_fluke() {
+            card_frame(pal).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Datron 4708 / 4808 Diagnostics & Self-Test")
+                            .size(16.5)
+                            .strong(),
+                    );
+                    draw_pill(
+                        ui,
+                        config.calibrator_family.short_label(),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
+                    if let Some((code, ref items)) = self.last_self_test {
+                        let ok = code == 0 && items.iter().all(|(c, _)| *c == 0);
+                        draw_pill(
+                            ui,
+                            &format!(
+                                "Last Remote Check: {} (status {code})",
+                                if ok { "PASS" } else { "FAULT" }
+                            ),
+                            Color32::WHITE,
+                            if ok { pal.good } else { pal.hv_danger },
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Maintenance Handbook §2.3 Note: Datron Stage 1 Watchdog / High-Voltage Trip / Cal-RAM Self-Test (front-panel TEST key -> SAFEtY -> Reset -> PASS) is hardware-inhibited while IEEE-488 REM is asserted. Run Remote Standby & Option Diagnostics over GPIB below, or release to Local first to execute front-panel TEST.",
+                    )
+                    .size(12.2)
+                    .color(pal.text_secondary),
+                );
+                ui.add_space(8.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    let diag_btn = egui::Button::new(
+                        RichText::new("Run Remote Standby & Option Diagnostics")
+                            .size(13.8)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.good)
+                    .min_size(egui::vec2(290.0, 38.0));
+                    if ui
+                        .add_enabled(!is_busy, diag_btn)
+                        .on_hover_text(
+                            "Commands O0= Standby, queries V3= firmware identity, V2= status word, STB error bits, and X0..X8 option/RAM store readability without modifying NVM",
+                        )
+                        .clicked()
+                    {
+                        let _ = channels.cmd_tx.send(EngineCommand::RunSelfTest {
+                            config: config.clone(),
+                        });
+                    }
+
+                    let local_btn = egui::Button::new(
+                        RichText::new("Release to Local for Front-Panel TEST (Sec. 2.3)")
+                            .size(13.4)
+                            .strong(),
+                    )
+                    .min_size(egui::vec2(310.0, 38.0));
+                    if ui
+                        .add_enabled(!is_busy, local_btn)
+                        .on_hover_text(
+                            "Places the Datron in O0= Standby and sends IEEE-488 GTL (Go-To-Local) so REM is cleared and the front-panel TEST key (SAFEtY -> Reset -> PASS) is unlocked",
+                        )
+                        .clicked()
+                    {
+                        let _ = channels.cmd_tx.send(EngineCommand::DisconnectBench {
+                            config: config.clone(),
+                        });
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Configured Options:").size(12.2).strong());
+                    for opt in config.effective_datron_options() {
+                        draw_pill(ui, opt.label(), pal.text_primary, pal.card_alt_bg);
+                    }
+                    if let Some(cs) = calibrator_state {
+                        draw_pill(
+                            ui,
+                            &format!("FW: {}", cs.firmware),
+                            pal.accent_fg(),
+                            pal.accent_soft_bg,
+                        );
+                    }
+                });
+
+                if let Some((status_code, ref findings)) = self.last_self_test {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Diagnostic & Option/RAM Findings (Status Code: {status_code})"
+                        ))
+                        .size(13.2)
+                        .strong(),
+                    );
+                    if findings.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "O0= Standby verified, V3=/V2= status word clean, STB syntax/error bits clear (0x00), and Cal-RAM readback nominal.",
+                            )
+                            .size(12.2)
+                            .color(pal.good),
+                        );
+                    } else {
+                        for (code, msg) in findings {
+                            let col = if *code == 0 { pal.good } else { pal.hv_danger };
+                            ui.label(
+                                RichText::new(format!("• [#{code}] {msg}"))
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(col),
+                            );
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        // 1. Service Action Controls & KPI Strip
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let chk_btn = egui::Button::new(
+                    RichText::new("Run CAL_CHK (CalCheck)")
+                        .size(14.5)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent)
+                .min_size(egui::vec2(205.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, chk_btn)
+                    .on_hover_text(
+                        "Places calibrator in STBY, runs internal CAL_CHK (~3-4 min on hardware), drains FAULT?/EXPLAIN?, and appends <model>_<serial>_calcheck_history.csv",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunCalCheck {
+                        config: config.clone(),
+                    });
+                }
+
+                let tst_btn = egui::Button::new(
+                    RichText::new("Run Full Self-Diagnostics (*TST? + DIAG)")
+                        .size(13.8)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.good)
+                .min_size(egui::vec2(280.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, tst_btn)
+                    .on_hover_text(
+                        "Places calibrator in STBY, sets DIAGFLT CONT so all faults are captured, runs digital *TST? plus analog DIAG (~12 min without 5725A, ~20 min with 5725A), and logs faults per calibrator",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunSelfTest {
+                        config: config.clone(),
+                    });
+                }
+
+                let dv5725_btn = egui::Button::new(
+                    RichText::new("5725A Voltage Diag (DV5725)")
+                        .size(12.8)
+                        .strong(),
+                )
+                .min_size(egui::vec2(210.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, dv5725_btn)
+                    .on_hover_text(
+                        "Runs Fluke 5725A High-Voltage Amplifier diagnostics (`DIAGFLT CONT` + `DIAG DV5725`, ~7 min) in STBY and logs any faults",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunFlukeDiagnostics {
+                        config: config.clone(),
+                        scope: pandora_instruments::FlukeDiagScope::Amp5725Voltage,
+                    });
+                }
+
+                let di5725_btn = egui::Button::new(
+                    RichText::new("5725A Current Diag (DI5725)")
+                        .size(12.8)
+                        .strong(),
+                )
+                .min_size(egui::vec2(205.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, di5725_btn)
+                    .on_hover_text(
+                        "Runs Fluke 5725A High-Current Amplifier diagnostics (`DIAGFLT CONT` + `DIAG DI5725`, ~7 min) in STBY and logs any faults",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunFlukeDiagnostics {
+                        config: config.clone(),
+                        scope: pandora_instruments::FlukeDiagScope::Amp5725Current,
+                    });
+                }
+
+                let rpt_chk_btn = egui::Button::new(
+                    RichText::new("Read CAL_RPT? CHECK")
+                        .size(13.2)
+                        .strong(),
+                )
+                .min_size(egui::vec2(162.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, rpt_chk_btn)
+                    .on_hover_text(
+                        "Reads the stored last CalCheck report from calibrator NVM (`CAL_RPT? CHECK`) without running a 4-minute check, and saves `.txt` + `.csv`",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::ReadCalReport {
+                        config: config.clone(),
+                        check_set: true,
+                    });
+                }
+
+                let rpt_cal_btn = egui::Button::new(
+                    RichText::new("Read CAL_RPT? CAL")
+                        .size(13.2)
+                        .strong(),
+                )
+                .min_size(egui::vec2(150.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, rpt_cal_btn)
+                    .on_hover_text(
+                        "Reads the stored active calibration constants report (`CAL_RPT? CAL`) from calibrator NVM and saves `.txt`",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::ReadCalReport {
+                        config: config.clone(),
+                        check_set: false,
+                    });
+                }
+
+                let zero_btn = egui::Button::new(
+                    RichText::new("Run CAL_ZERO (Zero Adjust)")
+                        .size(13.4)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.weak)
+                .min_size(egui::vec2(198.0, 38.0));
+                if ui
+                    .add_enabled(!is_busy, zero_btn)
+                    .on_hover_text(
+                        "Runs routine internal zero calibration (`CAL_ZERO; *OPC`, ~4-5 min on hardware). Per Fluke Operators Manual p. 5-25, CAL_ZERO does not require the rear CALIBRATION switch or unlock password.",
+                    )
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::RunZeroAdjustment {
+                        config: config.clone(),
+                    });
+                }
+
+                if ui
+                    .add_sized([145.0, 38.0], egui::Button::new("Load History CSV"))
+                    .clicked()
+                {
+                    let sn_hint = calibrator_state
+                        .map(|s| s.serial.as_str())
+                        .or(config.serial_override.as_deref());
+                    self.load_history_from_dir(&config.output_dir, sn_hint);
+                }
+
+                ui.checkbox(
+                    &mut self.attach_verification_results,
+                    format!("Attach Verify Pts ({})", completed_results.len()),
+                );
+
+                let can_pdf = self.last_calcheck.is_some() || !self.history_rows.is_empty();
+                let pdf_btn = egui::Button::new(
+                    RichText::new("Export CalCheck PDF")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.pass)
+                .min_size(egui::vec2(165.0, 38.0));
+                if ui.add_enabled(can_pdf, pdf_btn).clicked() {
+                    let mut summary = self.last_calcheck.clone().unwrap_or_else(|| {
+                        let last = self.history_rows.last().unwrap();
+                        CalCheckSummary {
+                            captured_at_utc: last.captured_at_utc.clone(),
+                            model: last.model.clone(),
+                            serial: last.serial.clone(),
+                            firmware: last.firmware.clone(),
+                            cal_date: last.cal_date.clone(),
+                            zero_date: last.zero_date.clone(),
+                            cal_days: last.cal_days,
+                            cal_temp_c: last.cal_temp_c,
+                            raw_report: String::new(),
+                            shifts: Vec::new(),
+                            faults: Vec::new(),
+                            history_csv_path: self.history_csv_path.clone(),
+                            report_title: String::new(),
+                            report_txt_path: None,
+                        }
+                    });
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let out_path = config.output_dir.join(format!(
+                        "{}_{}_calcheck_{ts}.pdf",
+                        summary.model, summary.serial
+                    ));
+                    let cal_tag = config.user_tags.calibrator.trim();
+                    if !cal_tag.is_empty() && !summary.model.contains(cal_tag) {
+                        summary.model = format!("{} [{cal_tag}]", summary.model);
+                    }
+                    let attached = if self.attach_verification_results && !completed_results.is_empty()
+                    {
+                        Some(completed_results)
+                    } else {
+                        None
+                    };
+                    let clean_hist = sanitize_calcheck_history_rows(self.history_rows.clone());
+                    match write_calcheck_pdf_report(&summary, &clean_hist, attached, &out_path)
+                    {
+                        Ok(p) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Saved CalCheck PDF report to {}", p.display()),
+                                Some(p),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner = Some((
+                                false,
+                                format!("CalCheck PDF export failed: {e}"),
+                                None,
+                            ));
+                        }
+                    }
+                }
+
+                let stby_btn = egui::Button::new(
+                    RichText::new("ABORT (STBY)").strong().color(Color32::WHITE),
+                )
+                .fill(pal.hv_danger)
+                .min_size(egui::vec2(125.0, 38.0));
+                if ui.add(stby_btn).clicked() {
+                    channels.trigger_emergency_standby();
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Note: Analog DIAG self-diagnostics run non-invasively in STBY, stream live step progress via STATE?, and prompt Continue / Abort if any diagnostic step halts on a fault.",
+                )
+                .size(12.0)
+                .color(pal.text_muted),
+            );
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+            let m5790_label = config.fluke_5790_model.display_name();
+            let has_5790_ep = config.meter_5790a_endpoint.is_some();
+            ui.label(
+                RichText::new(format!(
+                    "{m5790_label} Maintenance — Self-Test, Calibration Report & DC Zero"
+                ))
+                .size(14.0)
+                .strong(),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                let st_btn = egui::Button::new(
+                    RichText::new(format!("{m5790_label} Self-Test (*TST? + DIAG)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(215.0, 34.0));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, st_btn)
+                    .on_hover_text(
+                        "Runs IEEE-488.2 *TST? and analog/digital self-diagnostics (DIAG ALL with DIAGFLT CONT) on the configured Fluke 5790A/5790B",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Run5790ASelfTest {
+                        config: config.clone(),
+                        include_full_diag: true,
+                    });
+                }
+
+                let rpt_btn = egui::Button::new(
+                    RichText::new(format!("Read {m5790_label} Cal Report (CAL_RPT?)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(235.0, 34.0));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, rpt_btn)
+                    .on_hover_text(
+                        "Reads CAL_DATE? and CAL_RPT? from the Fluke 5790A/5790B and saves a .txt report (caution: may take up to 2 minutes on real hardware)",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Read5790ACalReport {
+                        config: config.clone(),
+                    });
+                }
+
+                let zero_btn = egui::Button::new(
+                    RichText::new(format!("{m5790_label} DC Zero (CAL_ZERO)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(195.0, 34.0));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, zero_btn)
+                    .on_hover_text(
+                        "Runs the internal DC Zero calibration routine (CAL_ZERO) on the Fluke 5790A/5790B",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Run5790ADcZero {
+                        config: config.clone(),
+                    });
+                }
+            });
+            if let Some(ref st) = self.last_5790_self_test {
+                ui.add_space(4.0);
+                let col = if st.passed { pal.good } else { pal.bad };
+                ui.label(
+                    RichText::new(format!(
+                        "{} Self-Test {}: *TST?={}, DIAG={}, {} fault(s) ({:.1}s)",
+                        st.model,
+                        if st.passed { "PASS" } else { "FAIL" },
+                        st.tst_code,
+                        if st.diag_ran { "ran" } else { "skipped" },
+                        st.faults.len(),
+                        st.elapsed_secs
+                    ))
+                    .size(12.2)
+                    .strong()
+                    .color(col),
+                );
+            }
+            if let Some(ref dz) = self.last_5790_dc_zero {
+                ui.add_space(2.0);
+                let col = if dz.passed { pal.good } else { pal.bad };
+                ui.label(
+                    RichText::new(format!(
+                        "{} DC Zero (CAL_ZERO) {}: {} fault(s) ({:.1}s)",
+                        dz.model,
+                        if dz.passed { "PASS" } else { "FAIL" },
+                        dz.faults.len(),
+                        dz.elapsed_secs
+                    ))
+                    .size(12.2)
+                    .strong()
+                    .color(col),
+                );
+            }
+            if let Some(ref rpt) = self.last_5790_cal_report {
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(
+                    RichText::new(format!(
+                        "{} Calibration Report (Cal Date: {}, {:.1}s)",
+                        rpt.model, rpt.cal_date, rpt.elapsed_secs
+                    ))
+                    .strong(),
+                )
+                .id_salt("svc_5790_cal_rpt_viewer")
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("svc_5790_cal_rpt_scroll")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&rpt.report_text).monospace().size(11.5),
+                                )
+                                .selectable(true),
+                            );
+                        });
+                });
+            }
+
+            if let Some(ref cc) = self.last_calcheck {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    draw_pill(
+                        ui,
+                        &format!("{} SN {} (FW {})", cc.model, cc.serial, cc.firmware),
+                        Color32::WHITE,
+                        pal.accent,
+                    );
+                    if !config.user_tags.calibrator.trim().is_empty() {
+                        draw_pill(
+                            ui,
+                            config.user_tags.calibrator.trim(),
+                            pal.accent_fg(),
+                            pal.accent_soft_bg,
+                        );
+                    }
+                    draw_pill(
+                        ui,
+                        &format!("CAL_DATE: {}", cc.cal_date),
+                        pal.text_primary,
+                        pal.card_alt_bg,
+                    );
+                    draw_pill(
+                        ui,
+                        &format!("ZERO_DATE: {}", cc.zero_date),
+                        pal.text_primary,
+                        pal.card_alt_bg,
+                    );
+                    draw_pill(
+                        ui,
+                        &format!("CAL_DAYS: {} d", cc.cal_days),
+                        pal.text_primary,
+                        pal.card_alt_bg,
+                    );
+                    if cc.cal_temp_c.is_finite() {
+                        draw_pill(
+                            ui,
+                            &format!("CAL_TEMP: {:.2} °C", cc.cal_temp_c),
+                            pal.text_primary,
+                            pal.card_alt_bg,
+                        );
+                    }
+                });
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // 2. CalCheck Drift Plot (Historical multi-run trends or latest shift bars)
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("CalCheck Constant & Range Shift Trends")
+                        .size(15.5)
+                        .strong(),
+                );
+                ui.label("Filter:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.constant_filter)
+                        .hint_text("e.g. DC11V, OHM10K")
+                        .desired_width(150.0),
+                );
+                if let Some(ref p) = self.history_csv_path {
+                    ui.monospace(p.display().to_string());
+                }
+            });
+            ui.add_space(4.0);
+
+            let filt = self.constant_filter.trim().to_ascii_uppercase();
+            let valid_hist: Vec<&CalCheckHistoryRow> = self
+                .history_rows
+                .iter()
+                .filter(|r| r.shift_ppm_or_val.is_finite() && r.shift_ppm_or_val.abs() <= 100_000.0)
+                .collect();
+
+            let mut y_lo = -100.0_f64;
+            let mut y_hi = 100.0_f64;
+            let mut bar_items: Vec<(String, f64, f64, f64)> = Vec::new();
+
+            if !valid_hist.is_empty() {
+                let mut grouped: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+                for r in &valid_hist {
+                    if !filt.is_empty() && !r.constant_or_range.to_ascii_uppercase().contains(&filt)
+                    {
+                        continue;
+                    }
+                    grouped
+                        .entry(r.constant_or_range.clone())
+                        .or_default()
+                        .push(r.shift_ppm_or_val);
+                }
+                for (name, vals) in grouped {
+                    if vals.is_empty() {
+                        continue;
+                    }
+                    let latest = *vals.last().unwrap_or(&0.0);
+                    let v_min = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                    let v_max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    y_lo = y_lo.min(v_min);
+                    y_hi = y_hi.max(v_max);
+                    bar_items.push((name, latest, v_min, v_max));
+                }
+            } else if let Some(ref cc) = self.last_calcheck {
+                for s in cc.shifts.iter().filter(|s| {
+                    s.shift_ppm_or_val.is_finite()
+                        && s.shift_ppm_or_val.abs() <= 100_000.0
+                        && (filt.is_empty()
+                            || s.constant_or_range.to_ascii_uppercase().contains(&filt))
+                }) {
+                    let v = s.shift_ppm_or_val;
+                    y_lo = y_lo.min(v);
+                    y_hi = y_hi.max(v);
+                    bar_items.push((s.constant_or_range.clone(), v, v, v));
+                }
+            }
+
+            let mut single_bars: Vec<Bar> = Vec::with_capacity(bar_items.len());
+            let mut span_segments: Vec<([f64; 2], [f64; 2])> = Vec::new();
+            for (i, (name, latest, v_min, v_max)) in bar_items.iter().enumerate() {
+                let x = (i + 1) as f64;
+                let col = if latest.abs() >= 100.0 {
+                    pal.bad
+                } else if latest.abs() >= 75.0 {
+                    pal.weak
+                } else {
+                    pal.accent
+                };
+                single_bars.push(Bar::new(x, *latest).width(0.62).name(name).fill(col));
+                if (*v_max - *v_min).abs() > 1e-9 {
+                    span_segments.push(([x, *v_min], [x, *v_max]));
+                }
+            }
+            let x_max = (single_bars.len().max(4) as f64) + 1.0;
+            let y_span = (y_hi - y_lo).abs();
+            let y_pad = (y_span * 0.14).max(12.0);
+            let static_y_bounds = (y_lo - y_pad, y_hi + y_pad);
+            let mut filter_hash = 0u64;
+            for b in filt.bytes() {
+                filter_hash = filter_hash.wrapping_mul(131).wrapping_add(b as u64);
+            }
+            let calcheck_nonce =
+                ((valid_hist.len() as u64) << 16) ^ ((single_bars.len() as u64) << 4) ^ filter_hash;
+            let bar_labels: Vec<String> = bar_items.iter().map(|(n, _, _, _)| n.clone()).collect();
+
+            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                crate::theme::interactive_plot("service_calcheck_drift_plot", calcheck_nonce)
+                    .height(220.0)
+                    .legend(Legend::default())
+                    .auto_bounds([false, false])
+                    .x_axis_label("Constant / Range")
+                    .y_axis_label("Shift (% Spec / ppm)")
+                    .x_axis_formatter(move |mark, _range| {
+                        let idx = mark.value.round() as isize - 1;
+                        if (mark.value - mark.value.round()).abs() < 0.05
+                            && idx >= 0
+                            && (idx as usize) < bar_labels.len()
+                        {
+                            bar_labels[idx as usize].clone()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .show(ui, |plot_ui| {
+                        crate::theme::apply_time_plot_zoom_and_bounds(
+                            plot_ui,
+                            "service_calcheck_drift_plot",
+                            calcheck_nonce,
+                            (0.0, x_max),
+                            static_y_bounds,
+                            None,
+                            None,
+                        );
+                        plot_ui.hline(
+                            HLine::new(0.0)
+                                .color(pal.border_strong)
+                                .style(LineStyle::Dashed { length: 5.0 }),
+                        );
+                        plot_ui.hline(
+                            HLine::new(100.0)
+                                .name("+100% Spec Limit")
+                                .color(pal.bad)
+                                .width(1.6_f32)
+                                .style(LineStyle::Dashed { length: 6.0 }),
+                        );
+                        plot_ui.hline(
+                            HLine::new(-100.0)
+                                .name("-100% Spec Limit")
+                                .color(pal.bad)
+                                .width(1.6_f32)
+                                .style(LineStyle::Dashed { length: 6.0 }),
+                        );
+                        if !single_bars.is_empty() {
+                            plot_ui.bar_chart(BarChart::new(single_bars).name("CAL_CHK Shift"));
+                        }
+                        for (idx_s, (lo_pt, hi_pt)) in span_segments.into_iter().enumerate() {
+                            let x = lo_pt[0];
+                            let cap_w = 0.18_f64;
+                            let mut line = Line::new(vec![lo_pt, hi_pt])
+                                .color(pal.text_primary)
+                                .width(1.8_f32);
+                            if idx_s == 0 {
+                                line = line.name("Min/Max History Span");
+                            }
+                            plot_ui.line(line);
+                            plot_ui.line(
+                                Line::new(vec![[x - cap_w, lo_pt[1]], [x + cap_w, lo_pt[1]]])
+                                    .color(pal.text_primary)
+                                    .width(1.6_f32),
+                            );
+                            plot_ui.line(
+                                Line::new(vec![[x - cap_w, hi_pt[1]], [x + cap_w, hi_pt[1]]])
+                                    .color(pal.text_primary)
+                                    .width(1.6_f32),
+                            );
+                        }
+                    });
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // 3. CalCheck History Records (full-width) + Instrument Fault Queue Viewer below it
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!(
+                    "CalCheck History Records ({})",
+                    self.history_rows.len()
+                ))
+                .size(15.0)
+                .strong(),
+            );
+            ui.add_space(4.0);
+            let filt = self.constant_filter.trim().to_ascii_uppercase();
+            let filtered: Vec<&CalCheckHistoryRow> = self
+                .history_rows
+                .iter()
+                .filter(|r| {
+                    filt.is_empty() || r.constant_or_range.to_ascii_uppercase().contains(&filt)
+                })
+                .collect();
+
+            use crate::grid::Grid;
+            use std::hash::{Hash, Hasher};
+
+            let ids: Vec<u64> = filtered
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    r.captured_at_utc.hash(&mut hasher);
+                    r.constant_or_range.hash(&mut hasher);
+                    (i as u64).hash(&mut hasher);
+                    hasher.finish()
+                })
+                .collect();
+
+            let mut grid = Grid::new(
+                ui,
+                "calcheck_history_grid",
+                &CALCHECK_HISTORY_HEADERS,
+                ids,
+                |r, c| Self::build_calcheck_history_cell(filtered[r], c).0,
+            );
+            grid.toolbar(ui);
+            ui.add_space(2.0);
+
+            let avail_w = ui.available_width().max(500.0);
+            let mut table = TableBuilder::new(ui)
+                .id_salt("calcheck_history_records_tbl")
+                .striped(true)
+                .resizable(true)
+                .max_scroll_height(240.0)
+                .column(Column::initial((avail_w * 0.22).max(150.0)))
+                .column(Column::initial((avail_w * 0.16).max(110.0)))
+                .column(Column::initial((avail_w * 0.14).max(96.0)))
+                .column(Column::initial((avail_w * 0.12).max(84.0)))
+                .column(Column::remainder());
+
+            if let Some(target) = grid.scroll_target() {
+                table = table.scroll_to_row(target, None);
+            }
+
+            let out = table
+                .header(22.0, |mut h| {
+                    for (c, title) in CALCHECK_HISTORY_HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*title).strong());
+                        });
+                        grid.header(&resp, c);
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, filtered.len(), |mut row| {
+                        let r = row.index();
+                        row.set_selected(grid.selected_row(r));
+                        for c in 0..CALCHECK_HISTORY_HEADERS.len() {
+                            let resp = grid.column(&mut row, false, |ui| {
+                                let (_, text) = Self::build_calcheck_history_cell(filtered[r], c);
+                                ui.label(RichText::new(text).monospace());
+                            });
+                            grid.cell(&resp, r, c);
+                        }
+                    });
+                });
+
+            let _ = grid.finish(ui, out.inner_rect);
+        });
+
+        ui.add_space(10.0);
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Instrument Fault Queue Viewer ({})",
+                        self.fault_queue_log.len()
+                    ))
+                    .size(15.0)
+                    .strong(),
+                );
+                if let Some((code, ref f)) = self.last_self_test {
+                    draw_pill(
+                        ui,
+                        &format!("*TST? / DIAG = {code} ({} faults)", f.len()),
+                        Color32::WHITE,
+                        if code == 0 && f.is_empty() {
+                            pal.good
+                        } else {
+                            pal.bad
+                        },
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !self.fault_queue_log.is_empty() && ui.small_button("Clear").clicked() {
+                        self.fault_queue_log.clear();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+
+            if self.fault_queue_log.is_empty() {
+                ui.label(
+                    RichText::new("No faults queued (`FAULT?` returned `0`).")
+                        .color(pal.text_muted),
+                );
+            } else {
+                let avail_w = ui.available_width().max(500.0);
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .max_scroll_height(200.0)
+                    .column(Column::initial((avail_w * 0.20).max(145.0)))
+                    .column(Column::initial((avail_w * 0.10).max(72.0)))
+                    .column(Column::remainder())
+                    .header(22.0, |mut h| {
+                        for c in ["Timestamp", "Code", "EXPLAIN? Description"] {
+                            h.col(|ui| {
+                                ui.label(RichText::new(c).strong());
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, self.fault_queue_log.len(), |mut row| {
+                            let (ts, code, expl) = &self.fault_queue_log[row.index()];
+                            row.col(|ui| {
+                                ui.monospace(ts);
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(code.to_string())
+                                        .monospace()
+                                        .strong()
+                                        .color(pal.bad),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(expl);
+                            });
+                        });
+                    });
+            }
+
+            if let Some(ref cc) = self.last_calcheck {
+                if !cc.raw_report.trim().is_empty() {
+                    ui.add_space(6.0);
+                    let hdr = if cc.report_title.trim().is_empty() {
+                        "Raw CAL_RPT? Output".to_string()
+                    } else {
+                        format!("Raw Output — {}", cc.report_title.trim())
+                    };
+                    egui::CollapsingHeader::new(hdr)
+                        .id_salt("svc_raw_cal_rpt")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            if let Some(ref tp) = cc.report_txt_path {
+                                ui.horizontal(|ui| {
+                                    ui.monospace(tp.display().to_string());
+                                    if tp.exists() && ui.small_button("Open .txt").clicked() {
+                                        open_file_in_os(tp);
+                                    }
+                                });
+                            }
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    ui.monospace(&cc.raw_report);
+                                });
+                        });
+                }
+            }
+        });
+    }
+
+    pub fn build_calcheck_history_cell(
+        r: &CalCheckHistoryRow,
+        col: usize,
+    ) -> (crate::grid::Cell, String) {
+        use crate::grid::Cell;
+        match col {
+            0 => (Cell::text(&r.captured_at_utc), r.captured_at_utc.clone()),
+            1 => (
+                Cell::text(&r.constant_or_range),
+                r.constant_or_range.clone(),
+            ),
+            2 => {
+                let (shift_s, unit) = if r.shift_ppm_or_val.abs() >= 1_000.0 {
+                    (format!("{:+.4} %", r.shift_ppm_or_val / 10_000.0), "%")
+                } else {
+                    (format!("{:+.4} ppm", r.shift_ppm_or_val), "ppm")
+                };
+                let raw_val = if unit == "%" {
+                    r.shift_ppm_or_val / 10_000.0
+                } else {
+                    r.shift_ppm_or_val
+                };
+                (Cell::number(&shift_s, raw_val, unit), shift_s)
+            }
+            3 => {
+                let temp_s = if r.cal_temp_c.is_finite() {
+                    format!("{:.2}", r.cal_temp_c)
+                } else {
+                    "—".to_string()
+                };
+                let cell = if r.cal_temp_c.is_finite() {
+                    Cell::number(&temp_s, r.cal_temp_c, "°C")
+                } else {
+                    Cell::empty(&temp_s)
+                };
+                (cell, temp_s)
+            }
+            4 => {
+                let days_s = r.cal_days.to_string();
+                (Cell::number(&days_s, r.cal_days as f64, "days"), days_s)
+            }
+            _ => (Cell::empty(""), String::new()),
+        }
+    }
+}
+
+pub const CALCHECK_HISTORY_HEADERS: [&str; 5] =
+    ["Captured UTC", "Constant", "Shift", "Temp °C", "CAL_DAYS"];
+
+type SuncalPendingSlot = std::sync::Arc<
+    std::sync::Mutex<Option<Result<pandora_core::gum_mc::SuncalHostArtifacts, String>>>,
+>;
+
+/// Self-contained UI panel for DUT Linearity (`-FS..+FS`) and AC Flatness sweeps,
+/// supporting multi-meter fleets (up to 8 HP 3458A DMMs), human-readable range selection,
+/// Pre-Sweep `ACAL`, `±1σ` repeatability error bars, physical `-FS..+FS` X-axis, full-viewport
+/// resizable chart/table split, THP environment logging, and vector chart `.pdf` / `.csv` / `.dsv` export.
+#[derive(Debug, Clone)]
+pub struct LinearitySweepPanel {
+    pub sweep: LinearitySweepConfig,
+    pub aux_forms: Vec<EndpointFormState>,
+    pub show_aux_meters_drawer: bool,
+    pub records: Vec<LinearityPointRecord>,
+    pub running: bool,
+    pub plot_raw_error_instead_of_inl: bool,
+    pub plot_x_pct_fs: bool,
+    pub show_error_bars: bool,
+    pub custom_y_bounds: bool,
+    pub y_min_ppm: f64,
+    pub y_max_ppm: f64,
+    pub reset_bounds_nonce: u64,
+    pub status_banner: Option<(bool, String, Option<PathBuf>)>,
+    pub selected_record_idx: Option<usize>,
+    pub suncal_reports: std::collections::BTreeMap<usize, (PathBuf, PathBuf)>,
+    pub suncal_pending: Option<(usize, SuncalPendingSlot)>,
+    pub last_table_panel_rect: Option<egui::Rect>,
+}
+
+impl Default for LinearitySweepPanel {
+    fn default() -> Self {
+        Self {
+            sweep: LinearitySweepConfig::default(),
+            aux_forms: Vec::new(),
+            show_aux_meters_drawer: false,
+            records: Vec::new(),
+            running: false,
+            plot_raw_error_instead_of_inl: false,
+            plot_x_pct_fs: false,
+            show_error_bars: true,
+            custom_y_bounds: false,
+            y_min_ppm: -0.25,
+            y_max_ppm: 0.25,
+            reset_bounds_nonce: 0,
+            status_banner: None,
+            selected_record_idx: None,
+            suncal_reports: std::collections::BTreeMap::new(),
+            suncal_pending: None,
+            last_table_panel_rect: None,
+        }
+    }
+}
+
+fn range_presets_for(
+    func: &str,
+    is_datron: bool,
+) -> &'static [(&'static str, &'static str, f64, &'static str)] {
+    match (is_datron, func) {
+        (false, "DCV") => &[
+            ("220 mV (DC220MV)", "DC220MV", 0.2, "V"),
+            ("2.2 V (DC2.2V)", "DC2.2V", 2.0, "V"),
+            ("11 V (±10 V FS)", "DC11V", 10.0, "V"),
+            ("22 V (DC22V)", "DC22V", 20.0, "V"),
+            ("220 V (DC220V)", "DC220V", 200.0, "V"),
+            ("1100 V (±1000 V FS)", "DC1100V", 1000.0, "V"),
+        ],
+        (false, "ACV") => &[
+            ("2.2 mV (AC2.2MV)", "AC2.2MV", 0.002, "V"),
+            ("22 mV (AC22MV)", "AC22MV", 0.02, "V"),
+            ("220 mV (AC220MV)", "AC220MV", 0.2, "V"),
+            ("2.2 V (AC2.2V)", "AC2.2V", 2.0, "V"),
+            ("22 V (10 V FS)", "AC22V", 10.0, "V"),
+            ("220 V (100 V FS)", "AC220V", 100.0, "V"),
+            ("1100 V (700 V FS)", "AC1100V", 700.0, "V"),
+        ],
+        (false, "OHM") => &[
+            ("10 Ω (OHM10)", "OHM10", 10.0, "OHM"),
+            ("100 Ω (OHM100)", "OHM100", 100.0, "OHM"),
+            ("1 kΩ (OHM1K)", "OHM1K", 1_000.0, "OHM"),
+            ("10 kΩ (OHM10K)", "OHM10K", 10_000.0, "OHM"),
+            ("100 kΩ (OHM100K)", "OHM100K", 100_000.0, "OHM"),
+            ("1 MΩ (OHM1M)", "OHM1M", 1_000_000.0, "OHM"),
+            ("10 MΩ (OHM10M)", "OHM10M", 10_000_000.0, "OHM"),
+            ("100 MΩ (OHM100M)", "OHM100M", 100_000_000.0, "OHM"),
+        ],
+        (false, "DCI") => &[
+            ("220 µA (DC220UA)", "DC220UA", 0.0002, "A"),
+            ("2.2 mA (DC2.2MA)", "DC2.2MA", 0.002, "A"),
+            ("22 mA (±10 mA FS)", "DC22MA", 0.01, "A"),
+            ("220 mA (±100 mA FS)", "DC220MA", 0.1, "A"),
+            ("2.2 A (±1 A FS)", "DC2.2A", 1.0, "A"),
+        ],
+        (false, _) => &[
+            ("220 µA (AC220UA)", "AC220UA", 0.0002, "A"),
+            ("2.2 mA (AC2.2MA)", "AC2.2MA", 0.002, "A"),
+            ("22 mA (10 mA FS)", "AC22MA", 0.01, "A"),
+            ("220 mA (100 mA FS)", "AC220MA", 0.1, "A"),
+            ("2.2 A (1 A FS)", "AC2.2A", 1.0, "A"),
+        ],
+        (true, "DCV") => &[
+            ("100 µV", "R1", 100e-6, "V"),
+            ("1 mV", "R2", 1e-3, "V"),
+            ("10 mV", "R3", 10e-3, "V"),
+            ("100 mV", "R4", 0.1, "V"),
+            ("1 V", "R5", 1.0, "V"),
+            ("10 V", "R6", 10.0, "V"),
+            ("100 V", "R7", 100.0, "V"),
+            ("1000 V", "R8", 1000.0, "V"),
+        ],
+        (true, "ACV") => &[
+            ("10 mV (R3)", "R3", 0.01, "V"),
+            ("100 mV (R4)", "R4", 0.1, "V"),
+            ("1 V (R5)", "R5", 1.0, "V"),
+            ("10 V (R6)", "R6", 10.0, "V"),
+            ("100 V (R7)", "R7", 100.0, "V"),
+            ("700 V / 1 kV (R8)", "R8", 700.0, "V"),
+        ],
+        (true, "OHM") => &[
+            ("10 Ω (R1)", "R1", 10.0, "OHM"),
+            ("100 Ω (R2)", "R2", 100.0, "OHM"),
+            ("1 kΩ (R3)", "R3", 1_000.0, "OHM"),
+            ("10 kΩ (R4)", "R4", 10_000.0, "OHM"),
+            ("100 kΩ (R5)", "R5", 100_000.0, "OHM"),
+            ("1 MΩ (R6)", "R6", 1_000_000.0, "OHM"),
+            ("10 MΩ (R7)", "R7", 10_000_000.0, "OHM"),
+            ("100 MΩ (R8)", "R8", 100_000_000.0, "OHM"),
+        ],
+        (true, _) => &[
+            ("100 µA (R1)", "R1", 0.0001, "A"),
+            ("1 mA (R2)", "R2", 0.001, "A"),
+            ("10 mA (R3)", "R3", 0.01, "A"),
+            ("100 mA (R4)", "R4", 0.1, "A"),
+            ("1 A (R5)", "R5", 1.0, "A"),
+        ],
+    }
+}
+
+fn smooth_series(pts: &[[f64; 2]], win: usize) -> Vec<[f64; 2]> {
+    let w = win.max(1);
+    if w <= 1 || pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let half = w / 2;
+    pts.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let lo = i.saturating_sub(half);
+            let hi = (i + half + 1).min(pts.len());
+            let slice = &pts[lo..hi];
+            let mean_y = slice.iter().map(|q| q[1]).sum::<f64>() / (slice.len() as f64);
+            [p[0], mean_y]
+        })
+        .collect()
+}
+
+impl LinearitySweepPanel {
+    pub fn on_point_completed(&mut self, record: LinearityPointRecord) {
+        self.records.push(record);
+        compute_best_fit_inl_ppm_fs(&mut self.records, self.sweep.full_scale_value);
+        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+    }
+
+    pub fn on_sweep_completed(&mut self, mut records: Vec<LinearityPointRecord>, aborted: bool) {
+        compute_best_fit_inl_ppm_fs(&mut records, self.sweep.full_scale_value);
+        self.records = records;
+        self.running = false;
+        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+        self.status_banner = Some((
+            !aborted,
+            if aborted {
+                format!(
+                    "Linearity sweep aborted ({} points captured).",
+                    self.records.len()
+                )
+            } else {
+                format!("Linearity sweep completed ({} points).", self.records.len())
+            },
+            None,
+        ));
+    }
+
+    fn apply_function_defaults(&mut self, func: &str, is_datron: bool) {
+        self.sweep.function = func.to_string();
+        self.sweep.dmm_range_override = None;
+        if matches!(func, "OHM" | "DCI") {
+            self.sweep.ref_meter = LinearityRefMeter::Hp3458A;
+        }
+        match func {
+            "DCV" => {
+                self.sweep.range_token = if is_datron { "R6" } else { "DC11V" }.to_string();
+                self.sweep.full_scale_value = 10.0;
+                self.sweep.unit = "V".to_string();
+                self.sweep.freq_hz = 0.0;
+                self.sweep.start_pct_fs = -100.0;
+                self.sweep.stop_pct_fs = 100.0;
+            }
+            "ACV" => {
+                self.sweep.range_token = if is_datron { "R6" } else { "AC22V" }.to_string();
+                self.sweep.full_scale_value = 10.0;
+                self.sweep.unit = "V".to_string();
+                self.sweep.freq_hz = 1_000.0;
+                self.sweep.start_pct_fs = 10.0;
+                self.sweep.stop_pct_fs = 100.0;
+            }
+            "OHM" => {
+                self.sweep.range_token = if is_datron { "R4" } else { "OHM10K" }.to_string();
+                self.sweep.full_scale_value = 10_000.0;
+                self.sweep.unit = "OHM".to_string();
+                self.sweep.freq_hz = 0.0;
+                self.sweep.start_pct_fs = 10.0;
+                self.sweep.stop_pct_fs = 100.0;
+            }
+            "DCI" => {
+                self.sweep.range_token = if is_datron { "R3" } else { "DC22MA" }.to_string();
+                self.sweep.full_scale_value = 0.01;
+                self.sweep.unit = "A".to_string();
+                self.sweep.freq_hz = 0.0;
+                self.sweep.start_pct_fs = -100.0;
+                self.sweep.stop_pct_fs = 100.0;
+            }
+            "ACI" => {
+                self.sweep.range_token = if is_datron { "R3" } else { "AC22MA" }.to_string();
+                self.sweep.full_scale_value = 0.01;
+                self.sweep.unit = "A".to_string();
+                self.sweep.freq_hz = 1_000.0;
+                self.sweep.start_pct_fs = 10.0;
+                self.sweep.stop_pct_fs = 100.0;
+            }
+            _ => {}
+        }
+        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_linearity_only(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
+        meter_5790a_state: Option<&Fluke5790ALiveState>,
+        is_busy: bool,
+        campaign_paused: bool,
+    ) {
+        self.show(
+            ui,
+            pal,
+            config,
+            channels,
+            calibrator_state,
+            meter_state,
+            meter_5790a_state,
+            is_busy,
+            campaign_paused,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
+        meter_5790a_state: Option<&Fluke5790ALiveState>,
+        is_busy: bool,
+        campaign_paused: bool,
+    ) {
+        let is_datron = config.calibrator_family.is_datron();
+        if is_datron && self.sweep.range_token == "DC11V" {
+            self.sweep.range_token = "R6".to_string();
+        }
+        if !is_datron && self.sweep.range_token == "R6" {
+            self.sweep.range_token = "DC11V".to_string();
+        }
+
+        let mut clear_banner = false;
+        if let Some((ok, ref msg, ref opt_path)) = self.status_banner {
+            let border = if ok { pal.good } else { pal.weak };
+            Frame::NONE
+                .fill(border.gamma_multiply(if pal.is_dark { 0.16 } else { 0.11 }))
+                .stroke(Stroke::new(1.2_f32, border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(ui, "LINEARITY SWEEP", Color32::WHITE, border);
+                        ui.label(RichText::new(msg).strong().color(pal.text_primary));
+                        if let Some(ref p) = opt_path {
+                            if p.exists() && ui.small_button("Open File").clicked() {
+                                open_file_in_os(p);
+                            }
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            clear_banner = true;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        if clear_banner {
+            self.status_banner = None;
+        }
+
+        // 1. Compact Sweep Configuration & Multi-Meter Fleet Bar
+        let can_use_5790a = matches!(self.sweep.function.as_str(), "DCV" | "ACV" | "ACI");
+        if !can_use_5790a {
+            self.sweep.ref_meter = LinearityRefMeter::Hp3458A;
+        } else if !config.meter_3458a_enabled {
+            self.sweep.ref_meter = LinearityRefMeter::Fluke5790A;
+        }
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Function:").strong());
+                for f in ["DCV", "ACV", "OHM", "DCI", "ACI"] {
+                    let active = self.sweep.function.eq_ignore_ascii_case(f);
+                    if ui.selectable_label(active, f).clicked() {
+                        self.apply_function_defaults(f, is_datron);
+                        let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
+                            "ACV" => CalFunction::AcVolts,
+                            "OHM" => CalFunction::Resistance4W,
+                            "DCI" => CalFunction::DcCurrent,
+                            "ACI" => CalFunction::AcCurrent,
+                            _ => CalFunction::DcVolts,
+                        };
+                        self.sweep.source_digits =
+                            pandora_instruments::units::default_source_digits(
+                                is_datron,
+                                cal_fn,
+                                &self.sweep.range_token,
+                            );
+                    }
+                }
+                ui.separator();
+
+                // Reference Meter Selector (#9: HP 3458A vs Fluke 5790A when DCV / ACV / ACI)
+                ui.label(RichText::new("Reference Meter:").strong());
+                if can_use_5790a {
+                    for rm in LinearityRefMeter::ALL {
+                        let enabled =
+                            rm != LinearityRefMeter::Hp3458A || config.meter_3458a_enabled;
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(rm.label())
+                                    .selected(self.sweep.ref_meter == rm),
+                            )
+                            .on_disabled_hover_text(
+                                "HP 3458A is disabled in '1. Bench Connection'",
+                            )
+                            .clicked()
+                            && self.sweep.ref_meter != rm
+                        {
+                            self.sweep.ref_meter = rm;
+                            self.sweep.dmm_range_override = None;
+                        }
+                    }
+                } else {
+                    draw_pill(ui, "HP 3458A", pal.accent_fg(), pal.accent_soft_bg);
+                }
+
+                ui.separator();
+                ui.label(RichText::new("Cal Range:").strong());
+                let presets = range_presets_for(&self.sweep.function, is_datron);
+                let cur_range_lbl = presets
+                    .iter()
+                    .find(|(_, tok, _, _)| *tok == self.sweep.range_token)
+                    .map(|(lbl, _, _, _)| (*lbl).to_string())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{} ({} {})",
+                            self.sweep.range_token, self.sweep.full_scale_value, self.sweep.unit
+                        )
+                    });
+                egui::ComboBox::from_id_salt("linearity_range_dropdown")
+                    .selected_text(cur_range_lbl)
+                    .width(168.0)
+                    .show_ui(ui, |ui| {
+                        for &(lbl, tok, fs_v, u_str) in presets {
+                            let selected = self.sweep.range_token == tok;
+                            if ui.selectable_label(selected, lbl).clicked() {
+                                self.sweep.range_token = tok.to_string();
+                                self.sweep.full_scale_value = fs_v;
+                                self.sweep.unit = u_str.to_string();
+                                let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str()
+                                {
+                                    "ACV" => CalFunction::AcVolts,
+                                    "OHM" => CalFunction::Resistance4W,
+                                    "DCI" => CalFunction::DcCurrent,
+                                    "ACI" => CalFunction::AcCurrent,
+                                    _ => CalFunction::DcVolts,
+                                };
+                                self.sweep.source_digits =
+                                    pandora_instruments::units::default_source_digits(
+                                        is_datron,
+                                        cal_fn,
+                                        &self.sweep.range_token,
+                                    );
+                                self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                            }
+                        }
+                    });
+                ui.checkbox(
+                    &mut self.sweep.range_lock,
+                    if is_datron { "Fixed Range" } else { "Range Lock" },
+                );
+
+                ui.separator();
+                ui.label(RichText::new("Meter Range:").strong());
+                let cal_fn_for_mtr = match self.sweep.function.to_ascii_uppercase().as_str() {
+                    "ACV" => CalFunction::AcVolts,
+                    "OHM" => CalFunction::Resistance4W,
+                    "DCI" => CalFunction::DcCurrent,
+                    "ACI" => CalFunction::AcCurrent,
+                    _ => CalFunction::DcVolts,
+                };
+                if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
+                    let sel_mtr = self
+                        .sweep
+                        .dmm_range_override
+                        .map(format_5790a_range_label)
+                        .unwrap_or_else(|| "Auto".to_string());
+                    egui::ComboBox::from_id_salt("lin_5790a_rng_ovr")
+                        .selected_text(sel_mtr)
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.sweep.dmm_range_override,
+                                None,
+                                "Auto",
+                            );
+                            for &(rv, lbl) in FLUKE_5790A_RANGE_LABELS {
+                                ui.selectable_value(
+                                    &mut self.sweep.dmm_range_override,
+                                    Some(rv),
+                                    lbl,
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("lin_5790a_input")
+                        .selected_text(self.sweep.meter_5790a_input.label())
+                        .width(86.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.sweep.meter_5790a_input,
+                                Meter5790AInputChoice::Input1,
+                                "INPUT 1 (Type-N)",
+                            );
+                            ui.selectable_value(
+                                &mut self.sweep.meter_5790a_input,
+                                Meter5790AInputChoice::Input2,
+                                "INPUT 2 (Posts)",
+                            );
+                        });
+                    ui.checkbox(&mut self.sweep.meter_5790a_ext_guard, "Ext Guard");
+                    ui.checkbox(&mut self.sweep.meter_5790a_hires, "HIRES");
+                } else {
+                    let m3458a_ranges: &[(f64, &str)] = match self.sweep.function.as_str() {
+                        "ACV" => HP3458A_ACV_RANGES_V,
+                        "OHM" => HP3458A_OHM_RANGES,
+                        "DCI" => HP3458A_DCI_RANGES_A,
+                        "ACI" => HP3458A_ACI_RANGES_A,
+                        _ => HP3458A_DCV_RANGES_V,
+                    };
+                    let sel_mtr = self
+                        .sweep
+                        .dmm_range_override
+                        .map(|rv| format_3458a_range_label(cal_fn_for_mtr, rv))
+                        .unwrap_or_else(|| "Auto-lock FS".to_string());
+                    egui::ComboBox::from_id_salt("lin_dmm_rng_ovr")
+                        .selected_text(sel_mtr)
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.sweep.dmm_range_override,
+                                None,
+                                "Auto-lock FS",
+                            );
+                            for &(rv, rlbl) in m3458a_ranges {
+                                ui.selectable_value(
+                                    &mut self.sweep.dmm_range_override,
+                                    Some(rv),
+                                    rlbl,
+                                );
+                            }
+                        });
+                }
+
+                ui.separator();
+                ui.label("Source Digits:");
+                egui::ComboBox::from_id_salt("lin_src_dig")
+                    .selected_text(format!("{:.1}", self.sweep.source_digits))
+                    .width(56.0)
+                    .show_ui(ui, |ui| {
+                        for d in [4.5_f32, 5.5, 6.5, 7.5, 8.5] {
+                            ui.selectable_value(
+                                &mut self.sweep.source_digits,
+                                d,
+                                format!("{d:.1}"),
+                            );
+                        }
+                    });
+                ui.separator();
+                ui.label("FS:");
+                let max_fs = match self.sweep.function.as_str() {
+                    "ACV" => 700.0,
+                    "OHM" => 1.0e9,
+                    "DCI" | "ACI" => 1.05,
+                    _ => 1000.0,
+                };
+                if self.sweep.full_scale_value > max_fs {
+                    self.sweep.full_scale_value = max_fs;
+                }
+                ui.add(
+                    egui::DragValue::new(&mut self.sweep.full_scale_value)
+                        .speed(0.1)
+                        .range(1e-7..=max_fs)
+                        .max_decimals(7),
+                );
+                ui.monospace(pandora_instruments::units::display_unit_symbol(
+                    &self.sweep.unit,
+                ));
+                if self.sweep.function == "ACV" || self.sweep.function == "ACI" {
+                    ui.label("Freq:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sweep.freq_hz)
+                            .speed(10.0)
+                            .range(10.0..=1_000_000.0)
+                            .suffix(" Hz"),
+                    );
+                }
+
+                if self.sweep.ref_meter == LinearityRefMeter::Hp3458A {
+                    ui.separator();
+                    ui.label("Pre-ACAL:");
+                    egui::ComboBox::from_id_salt("lin_pre_acal")
+                        .selected_text(self.sweep.pre_acal.label())
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                LinearityPreAcal::Off,
+                                LinearityPreAcal::Dcv,
+                                LinearityPreAcal::All,
+                            ] {
+                                ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
+                            }
+                        });
+
+                    let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
+                    let fleet_lbl = format!("Meters ({} active) v", 1 + aux_en);
+                    if ui
+                        .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
+                        .on_hover_text(
+                            "Configure up to 8 HP 3458A DMMs in parallel (1 Primary + up to 7 Auxiliary meters)",
+                        )
+                        .clicked()
+                    {
+                        self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
+                    }
+                }
+            });
+
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Span:");
+                ui.add(
+                    egui::DragValue::new(&mut self.sweep.start_pct_fs)
+                        .speed(1.0)
+                        .range(-110.0..=110.0)
+                        .fixed_decimals(1)
+                        .suffix("% FS"),
+                );
+                ui.label("..");
+                ui.add(
+                    egui::DragValue::new(&mut self.sweep.stop_pct_fs)
+                        .speed(1.0)
+                        .range(-110.0..=110.0)
+                        .fixed_decimals(1)
+                        .suffix("% FS"),
+                );
+                ui.label("Steps:");
+                ui.add(egui::DragValue::new(&mut self.sweep.step_count).range(3..=401));
+                ui.selectable_value(&mut self.sweep.randomized_order, false, "Sequential");
+                ui.selectable_value(
+                    &mut self.sweep.randomized_order,
+                    true,
+                    "Continuous Random in Span",
+                )
+                .on_hover_text(
+                    "Draws continuous uniform random points across [Start %FS .. Stop %FS] truncated to Source Digits resolution (#24)",
+                );
+                {
+                    let sample_raw = 0.549_281_895 * self.sweep.full_scale_value.abs().max(1e-9);
+                    let sample_trunc = truncate_to_source_digits(
+                        sample_raw,
+                        self.sweep.full_scale_value,
+                        self.sweep.source_digits,
+                    );
+                    let disp_u =
+                        pandora_instruments::units::display_unit_symbol(&self.sweep.unit);
+                    ui.label(
+                        RichText::new(format!(
+                            "(LSD preview: {} {disp_u})",
+                            pandora_instruments::units::format_trimmed_value(sample_trunc, 8)
+                        ))
+                        .size(12.0)
+                        .color(pal.text_muted),
+                    );
+                }
+
+                ui.separator();
+                ui.label("Soak:");
+                ui.add(
+                    egui::DragValue::new(&mut self.sweep.soak_secs)
+                        .speed(0.5)
+                        .range(0.0..=600.0)
+                        .fixed_decimals(1)
+                        .suffix(" s"),
+                );
+                let lin_nplc_enabled = self.sweep.ref_meter == LinearityRefMeter::Hp3458A;
+                ui.label(RichText::new("NPLC:").color(if lin_nplc_enabled {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                }));
+                ui.add_enabled(
+                    lin_nplc_enabled,
+                    egui::DragValue::new(&mut self.sweep.nplc)
+                        .speed(0.5)
+                        .range(0.001..=1000.0)
+                        .fixed_decimals(2),
+                )
+                .on_disabled_hover_text(
+                    "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
+                );
+                ui.label("Samples:");
+                let samples_resp = ui.add(
+                    egui::DragValue::new(&mut self.sweep.samples_per_step).range(1..=1_000_000),
+                );
+                let max_rej = self.sweep.samples_per_step.saturating_sub(1);
+                if !samples_resp.has_focus() && self.sweep.reject_first_samples > max_rej {
+                    self.sweep.reject_first_samples = max_rej;
+                }
+                ui.label("Reject:");
+                ui.add_enabled(
+                    max_rej > 0,
+                    egui::DragValue::new(&mut self.sweep.reject_first_samples).range(0..=max_rej),
+                );
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let start_btn = egui::Button::new(
+                    RichText::new("Start Linearity Sweep")
+                        .size(14.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.good)
+                .min_size(egui::vec2(178.0, 40.0));
+                if ui
+                    .add_enabled(!is_busy && !self.running, start_btn)
+                    .clicked()
+                {
+                    for (m, form) in self.sweep.aux_meters.iter_mut().zip(self.aux_forms.iter()) {
+                        m.endpoint = form.to_endpoint();
+                    }
+                    self.records.clear();
+                    self.selected_record_idx = None;
+                    self.suncal_reports.clear();
+                    self.suncal_pending = None;
+                    self.running = true;
+                    channels.set_paused(false);
+                    let _ = channels.cmd_tx.send(EngineCommand::StartLinearitySweep {
+                        config: config.clone(),
+                        sweep: self.sweep.clone(),
+                    });
+                }
+
+                let can_pause_or_resume = is_busy || self.running || campaign_paused;
+                let pause_lbl = if campaign_paused {
+                    "▶ Resume"
+                } else {
+                    "⏸ Pause"
+                };
+                let (p_fg, p_fill, p_stroke) = if campaign_paused {
+                    (
+                        Color32::WHITE,
+                        Color32::from_rgb(217, 119, 6),
+                        Stroke::new(1.5_f32, Color32::from_rgb(251, 191, 36)),
+                    )
+                } else if is_busy || self.running {
+                    (
+                        if pal.is_dark {
+                            Color32::from_rgb(254, 243, 199)
+                        } else {
+                            Color32::from_rgb(120, 53, 15)
+                        },
+                        if pal.is_dark {
+                            Color32::from_rgb(78, 42, 14)
+                        } else {
+                            Color32::from_rgb(254, 243, 199)
+                        },
+                        Stroke::new(1.2_f32, pal.weak),
+                    )
+                } else {
+                    (
+                        pal.text_muted,
+                        pal.card_alt_bg,
+                        Stroke::new(1.0_f32, pal.border),
+                    )
+                };
+                let pause_btn = egui::Button::new(
+                    RichText::new(pause_lbl).size(14.0).strong().color(p_fg),
+                )
+                .fill(p_fill)
+                .stroke(p_stroke)
+                .min_size(egui::vec2(148.0, 40.0));
+                if ui
+                    .add_enabled(can_pause_or_resume, pause_btn)
+                    .on_hover_text(
+                        "Finishes the active sweep step cleanly and pauses until you click Resume",
+                    )
+                    .clicked()
+                {
+                    channels.set_paused(!campaign_paused);
+                }
+
+                let is_sweep_running = is_busy || self.running || campaign_paused;
+                let stby_btn = egui::Button::new(
+                    RichText::new("Stop & Standby")
+                        .size(14.0)
+                        .strong()
+                        .color(if is_sweep_running {
+                            Color32::WHITE
+                        } else {
+                            pal.text_muted
+                        }),
+                )
+                .fill(if is_sweep_running {
+                    pal.hv_danger
+                } else {
+                    pal.card_alt_bg
+                })
+                .min_size(egui::vec2(160.0, 40.0));
+                if ui
+                    .add_enabled(is_sweep_running, stby_btn)
+                    .on_hover_text("Aborts the active linearity sweep and places the calibrator in Standby")
+                    .clicked()
+                {
+                    self.running = false;
+                    channels.trigger_emergency_standby();
+                }
+
+                ui.separator();
+
+                if ui
+                    .add_enabled(
+                        !self.records.is_empty(),
+                        egui::Button::new("Export CSV").min_size(egui::vec2(92.0, 38.0)),
+                    )
+                    .clicked()
+                {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let path = config.output_dir.join(format!(
+                        "linearity_{}_{}_{ts}.csv",
+                        self.sweep.function, self.sweep.range_token
+                    ));
+                    match export_linearity_records(&self.records, &path, false) {
+                        Ok(()) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Exported CSV to {}", path.display()),
+                                Some(path),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("CSV export failed: {e}"), None));
+                        }
+                    }
+                }
+
+                if ui
+                    .add_enabled(
+                        !self.records.is_empty(),
+                        egui::Button::new("Export DSV").min_size(egui::vec2(92.0, 38.0)),
+                    )
+                    .clicked()
+                {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let path = config.output_dir.join(format!(
+                        "linearity_{}_{}_{ts}.dsv",
+                        self.sweep.function, self.sweep.range_token
+                    ));
+                    match export_linearity_records(&self.records, &path, true) {
+                        Ok(()) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Exported semicolon DSV to {}", path.display()),
+                                Some(path),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("DSV export failed: {e}"), None));
+                        }
+                    }
+                }
+
+                if ui
+                    .add_enabled(
+                        !self.records.is_empty(),
+                        egui::Button::new(RichText::new("Export PDF").strong())
+                            .min_size(egui::vec2(106.0, 38.0)),
+                    )
+                    .on_hover_text(
+                        "Generate Landscape A4 PDF with full-page light-theme vector INL chart, ±1σ error bars, user tags, and recorded table",
+                    )
+                    .clicked()
+                {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let path = config.output_dir.join(format!(
+                        "linearity_{}_{}_{ts}.pdf",
+                        self.sweep.function, self.sweep.range_token
+                    ));
+                    let mut cal_id = calibrator_state
+                        .map(|c| format!("{} SN {}", model_display_str(c.model), c.serial))
+                        .unwrap_or_else(|| config.calibrator_family.label().to_string());
+                    if !config.user_tags.calibrator.trim().is_empty() {
+                        cal_id.push_str(&format!(" [{}]", config.user_tags.calibrator.trim()));
+                    }
+                    let mut mtr_id = if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
+                        let base = meter_5790a_state
+                            .map(|m| format!("Fluke {} SN {}", m.model, m.serial))
+                            .unwrap_or_else(|| "Fluke 5790A".to_string());
+                        let tag = config.user_tags.meter_5790a.trim();
+                        if tag.is_empty() {
+                            base
+                        } else {
+                            format!("{base} [{tag}]")
+                        }
+                    } else {
+                        let base = meter_state
+                            .map(|m| m.id_string.clone())
+                            .unwrap_or_else(|| "HP 3458A".to_string());
+                        let tag = config.user_tags.meter_3458a.trim();
+                        if tag.is_empty() {
+                            base
+                        } else {
+                            format!("{base} [{tag}]")
+                        }
+                    };
+                    if mtr_id.is_empty() {
+                        mtr_id = self.sweep.ref_meter.label().to_string();
+                    }
+                    match write_linearity_pdf_report(
+                        &self.sweep,
+                        &self.records,
+                        &cal_id,
+                        &mtr_id,
+                        &path,
+                    ) {
+                        Ok(p) => {
+                            self.status_banner = Some((
+                                true,
+                                format!("Saved Linearity PDF report to {}", p.display()),
+                                Some(p),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("PDF export failed: {e}"), None));
+                        }
+                    }
+                }
+            });
+
+            if self.show_aux_meters_drawer {
+                ui.add_space(6.0);
+                ui.separator();
+                while self.aux_forms.len() < self.sweep.aux_meters.len() {
+                    let ep = &self.sweep.aux_meters[self.aux_forms.len()].endpoint;
+                    self.aux_forms.push(EndpointFormState::from_endpoint(ep));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Parallel Multi-Meter Fleet: Primary 3458A [{}] + up to 7 Auxiliary 3458As",
+                            config.meter_endpoint.bus_summary()
+                        ))
+                        .size(12.2)
+                        .strong()
+                        .color(pal.text_secondary),
+                    );
+                    if self.sweep.aux_meters.len() < 7
+                        && ui.small_button("+ Add Auxiliary 3458A").clicked()
+                    {
+                        let idx = self.sweep.aux_meters.len() + 2;
+                        let mut form = EndpointFormState::from_endpoint(&config.meter_endpoint);
+                        form.prologix_pad = (21 + idx as u8).min(30);
+                        form.vxi11_pad = (21 + idx as u8).min(30);
+                        let ep = form.to_endpoint();
+                        self.aux_forms.push(form);
+                        self.sweep.aux_meters.push(LinearityAuxMeter {
+                            enabled: true,
+                            label: format!("3458A #{idx}"),
+                            endpoint: ep,
+                            nplc: self.sweep.nplc,
+                            range_override: None,
+                            pre_acal: self.sweep.pre_acal,
+                        });
+                    }
+                });
+                let mut remove_idx: Option<usize> = None;
+                let b_names = ["VISA", "Prologix TCP", "Prologix USB", "VXI-11 LAN", "Simulated"];
+                for i in 0..self.sweep.aux_meters.len() {
+                    let m = &mut self.sweep.aux_meters[i];
+                    let f = &mut self.aux_forms[i];
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut m.enabled, "");
+                        ui.add(egui::TextEdit::singleline(&mut m.label).desired_width(95.0));
+                        let cur_b = f.backend_idx.min(4);
+                        egui::ComboBox::from_id_salt(format!("aux_m_bk_{i}"))
+                            .selected_text(b_names[cur_b])
+                            .width(105.0)
+                            .show_ui(ui, |ui| {
+                                for (bi, bl) in b_names.iter().enumerate() {
+                                    ui.selectable_value(&mut f.backend_idx, bi, *bl);
+                                }
+                            });
+                        match f.backend_idx {
+                            0 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.visa_resource)
+                                        .hint_text("GPIB0::23::INSTR")
+                                        .desired_width(145.0),
+                                );
+                            }
+                            1 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.prologix_host)
+                                        .desired_width(110.0),
+                                );
+                                ui.label("PAD:");
+                                ui.add(egui::DragValue::new(&mut f.prologix_pad).range(0..=30));
+                            }
+                            2 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.usb_port_name)
+                                        .desired_width(82.0),
+                                );
+                                ui.label("PAD:");
+                                ui.add(egui::DragValue::new(&mut f.usb_pad).range(0..=30));
+                            }
+                            3 => {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.vxi11_host)
+                                        .desired_width(110.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.vxi11_interface)
+                                        .desired_width(54.0),
+                                );
+                                ui.label("PAD:");
+                                ui.add(egui::DragValue::new(&mut f.vxi11_pad).range(0..=30));
+                            }
+                            _ => {
+                                ui.weak("Sim 3458A");
+                            }
+                        }
+                        ui.label("NPLC:");
+                        ui.add(
+                            egui::DragValue::new(&mut m.nplc)
+                                .speed(0.5)
+                                .range(0.001..=1000.0)
+                                .fixed_decimals(2),
+                        );
+                        egui::ComboBox::from_id_salt(format!("aux_m_acal_{i}"))
+                            .selected_text(m.pre_acal.label())
+                            .width(92.0)
+                            .show_ui(ui, |ui| {
+                                for mode in [
+                                    LinearityPreAcal::Off,
+                                    LinearityPreAcal::Dcv,
+                                    LinearityPreAcal::All,
+                                ] {
+                                    ui.selectable_value(&mut m.pre_acal, mode, mode.label());
+                                }
+                            });
+                        if ui.small_button("Remove").clicked() {
+                            remove_idx = Some(i);
+                        }
+                        m.endpoint = f.to_endpoint();
+                    });
+                }
+                if let Some(ri) = remove_idx {
+                    self.sweep.aux_meters.remove(ri);
+                    if ri < self.aux_forms.len() {
+                        self.aux_forms.remove(ri);
+                    }
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+
+        // 2 & 3. Full-Viewport Resizable Chart + Measurement Records Split (Zero Dead Space!)
+        let avail_total_h = ui.available_height().max(320.0);
+        let default_chart_h = (avail_total_h * 0.64).clamp(240.0, 760.0);
+
+        egui::TopBottomPanel::top("linearity_full_viewport_chart_split")
+            .resizable(true)
+            .default_height(default_chart_h)
+            .height_range(210.0..=(avail_total_h - 115.0).max(220.0))
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 5,
+            }))
+            .show_inside(ui, |ui| {
+                self.show_inl_chart_card(ui, pal, meter_state);
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 5,
+                bottom: 0,
+            }))
+            .show_inside(ui, |ui| {
+                self.last_table_panel_rect = Some(ui.max_rect());
+                self.show_records_table_card(ui, pal, config);
+            });
+    }
+
+    fn show_inl_chart_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        meter_state: Option<&Meter3458ALiveState>,
+    ) {
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_height(ui.available_height());
+
+            let max_inl = self
+                .records
+                .iter()
+                .map(|r| r.inl_residual_ppm_fs.abs())
+                .fold(0.0_f64, f64::max);
+            let pk_pk_inl = if self.records.len() >= 2 {
+                let lo = self
+                    .records
+                    .iter()
+                    .map(|r| r.inl_residual_ppm_fs)
+                    .fold(f64::INFINITY, f64::min);
+                let hi = self
+                    .records
+                    .iter()
+                    .map(|r| r.inl_residual_ppm_fs)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                hi - lo
+            } else {
+                0.0
+            };
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("DUT Linearity (Best-Fit INL)")
+                        .size(14.5)
+                        .strong(),
+                );
+                if ui
+                    .selectable_value(
+                        &mut self.plot_raw_error_instead_of_inl,
+                        false,
+                        "Best-Fit INL (ppm FS)",
+                    )
+                    .changed()
+                    || ui
+                        .selectable_value(
+                            &mut self.plot_raw_error_instead_of_inl,
+                            true,
+                            "Raw Error (ppm FS)",
+                        )
+                        .changed()
+                {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+
+                ui.separator();
+                if ui.checkbox(&mut self.show_error_bars, "±1σ Bars").changed() {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+                if ui
+                    .checkbox(&mut self.plot_x_pct_fs, "X in % FS")
+                    .changed()
+                {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+
+                ui.label("Smooth:");
+                let cur_sm = self.sweep.smoothing_window.max(1);
+                egui::ComboBox::from_id_salt("lin_smooth_win")
+                    .selected_text(if cur_sm <= 1 {
+                        "Raw (1)".to_string()
+                    } else {
+                        format!("{cur_sm}-pt")
+                    })
+                    .width(74.0)
+                    .show_ui(ui, |ui| {
+                        for (w, lbl) in [(1usize, "Raw (1)"), (3, "3-pt"), (5, "5-pt"), (7, "7-pt")]
+                        {
+                            ui.selectable_value(&mut self.sweep.smoothing_window, w, lbl);
+                        }
+                    });
+
+                ui.separator();
+                if ui.checkbox(&mut self.custom_y_bounds, "Lock Y:").changed() {
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+                if self.custom_y_bounds {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.y_min_ppm)
+                                .speed(0.02)
+                                .range(-5000.0..=5000.0)
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                    }
+                    ui.label("..");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.y_max_ppm)
+                                .speed(0.02)
+                                .range(-5000.0..=5000.0)
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                    }
+                }
+                if ui
+                    .small_button("Auto-Fit")
+                    .on_hover_text("Reset plot zoom to tight [min, max] bounds (Wheel = Y zoom, Shift+Wheel = X zoom)")
+                    .clicked()
+                {
+                    self.custom_y_bounds = false;
+                    self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
+                }
+
+                if !self.records.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "Peak |INL|: {max_inl:.3} ppm FS   •   p-p: {pk_pk_inl:.3} ppm FS ({} pts)",
+                            self.records.len()
+                        ))
+                        .size(12.2)
+                        .strong()
+                        .color(if max_inl <= 0.25 { pal.good } else { pal.pass }),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+
+            let mut sorted_pts: Vec<&LinearityPointRecord> = self.records.iter().collect();
+            sorted_pts.sort_by(|a, b| a.nominal.total_cmp(&b.nominal));
+
+            let fs = self.sweep.full_scale_value.abs().max(1e-9);
+            let x_of = |r: &LinearityPointRecord| -> f64 {
+                if self.plot_x_pct_fs {
+                    r.pct_full_scale
+                } else {
+                    r.nominal
+                }
+            };
+
+            let mut x_min_nom = if self.plot_x_pct_fs {
+                self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs)
+            } else {
+                (self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs) / 100.0) * fs
+            };
+            let mut x_max_nom = if self.plot_x_pct_fs {
+                self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs)
+            } else {
+                (self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs) / 100.0) * fs
+            };
+            for r in &sorted_pts {
+                let xv = x_of(r);
+                x_min_nom = x_min_nom.min(xv);
+                x_max_nom = x_max_nom.max(xv);
+            }
+            let x_span = (x_max_nom - x_min_nom).abs().max(1e-6);
+            let x_lo_bound = x_min_nom - x_span * 0.03;
+            let x_hi_bound = x_max_nom + x_span * 0.03;
+
+            let raw_curve: Vec<[f64; 2]> = sorted_pts
+                .iter()
+                .map(|r| {
+                    let y = if self.plot_raw_error_instead_of_inl {
+                        r.raw_error_ppm_fs
+                    } else {
+                        r.inl_residual_ppm_fs
+                    };
+                    [x_of(r), y]
+                })
+                .collect();
+            let curve = smooth_series(&raw_curve, self.sweep.smoothing_window);
+
+            let mut y_lo = f64::INFINITY;
+            let mut y_hi = f64::NEG_INFINITY;
+            for (r, &[_, y]) in sorted_pts.iter().zip(curve.iter()) {
+                let sig = if self.show_error_bars {
+                    r.stdev_ppm_fs.abs()
+                } else {
+                    0.0
+                };
+                y_lo = y_lo.min(y - sig);
+                y_hi = y_hi.max(y + sig);
+                for aux in &r.aux_readings {
+                    let ay = if self.plot_raw_error_instead_of_inl {
+                        aux.raw_error_ppm_fs
+                    } else {
+                        aux.inl_residual_ppm_fs
+                    };
+                    let asig = if self.show_error_bars {
+                        aux.stdev_ppm_fs.abs()
+                    } else {
+                        0.0
+                    };
+                    y_lo = y_lo.min(ay - asig);
+                    y_hi = y_hi.max(ay + asig);
+                }
+            }
+            if !y_lo.is_finite() || !y_hi.is_finite() {
+                y_lo = -0.20;
+                y_hi = 0.20;
+            }
+            // Exact [min_datapoint - 10%, max_datapoint + 10%] vertical bounds without jumping when ±1σ is unchecked
+            let y_pad = ((y_hi - y_lo).abs() * 0.10).max(0.015);
+            let (fit_y0, fit_y1) = if self.custom_y_bounds && self.y_max_ppm > self.y_min_ppm {
+                (self.y_min_ppm, self.y_max_ppm)
+            } else {
+                (y_lo - y_pad, y_hi + y_pad)
+            };
+
+            let lin_plot_nonce = self.reset_bounds_nonce
+                ^ ((self.plot_x_pct_fs as u64) << 16)
+                ^ ((self.show_error_bars as u64) << 17)
+                ^ ((self.plot_raw_error_instead_of_inl as u64) << 18)
+                ^ ((self.sweep.smoothing_window as u64) << 20);
+
+            let plot_h = (ui.available_height() - 4.0).max(165.0);
+            let x_lbl = if self.plot_x_pct_fs {
+                "Nominal Setpoint (% Full Scale)".to_string()
+            } else {
+                format!("Nominal Setpoint ({})", self.sweep.unit)
+            };
+            let primary_name = if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
+                "Fluke 5790A".to_string()
+            } else {
+                meter_state
+                    .map(|m| m.id_string.clone())
+                    .unwrap_or_else(|| "Primary 3458A".to_string())
+            };
+
+            let trace_palette = [
+                Color32::from_rgb(56, 189, 248),  // Cyan (Primary)
+                Color32::from_rgb(52, 211, 153),  // Emerald (Aux 1)
+                Color32::from_rgb(251, 191, 36),  // Amber (Aux 2)
+                Color32::from_rgb(167, 139, 250), // Violet (Aux 3)
+                Color32::from_rgb(251, 113, 133), // Rose (Aux 4)
+                Color32::from_rgb(45, 212, 191),  // Teal (Aux 5)
+                Color32::from_rgb(163, 230, 53),  // Lime (Aux 6)
+                Color32::from_rgb(244, 114, 182), // Pink (Aux 7)
+            ];
+
+            crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+            crate::theme::interactive_plot("linearity_inl_sweep_plot", lin_plot_nonce)
+                .height(plot_h)
+                .legend(
+                    Legend::default()
+                        .position(egui_plot::Corner::LeftTop)
+                        .background_alpha(0.72),
+                )
+                .grid_spacing(13.0..=28.0)
+                .y_grid_spacer(crate::panels::plots::spec_aware_y_grid_spacer(None))
+                .y_axis_formatter(crate::panels::plots::spec_aware_y_axis_formatter(None))
+                .y_axis_min_width(52.0)
+                .x_axis_label(x_lbl)
+                .y_axis_label(if self.plot_raw_error_instead_of_inl {
+                    "Error (ppm FS)"
+                } else {
+                    "INL (ppm FS)"
+                })
+                .show(ui, |plot_ui| {
+                    crate::theme::apply_plot_zoom_and_preset_bounds(
+                        plot_ui,
+                        "linearity_inl_sweep_plot",
+                        lin_plot_nonce,
+                        (x_lo_bound, x_hi_bound),
+                        (fit_y0, fit_y1),
+                        Some((x_lo_bound, x_hi_bound)),
+                        Some((fit_y0, fit_y1)),
+                    );
+                    let b = plot_ui.plot_bounds();
+                    let active_x_span = {
+                        let s = (b.max()[0] - b.min()[0]).abs();
+                        if s.is_finite() && s > 1e-12 {
+                            s
+                        } else {
+                            x_span * 1.06
+                        }
+                    };
+                    let px_to_x =
+                        active_x_span / (plot_ui.response().rect.width().max(120.0) as f64);
+                    // 5 linewidths total horizontal cap width (±2.5 * stroke_width in screen pixels)
+                    let primary_cap_dx = px_to_x * (2.5 * 1.3);
+                    let aux_cap_dx = px_to_x * (2.5 * 1.1);
+                    plot_ui.hline(
+                        HLine::new(0.0)
+                            .color(pal.border_strong)
+                            .style(LineStyle::Dashed { length: 5.0 }),
+                    );
+
+                    if self.show_error_bars {
+                        let bar_col = trace_palette[0].gamma_multiply(0.62);
+                        for (r, &[xv, yv]) in sorted_pts.iter().zip(curve.iter()) {
+                            let sig = r.stdev_ppm_fs.abs();
+                            if sig > 0.0 {
+                                plot_ui.line(
+                                    Line::new(vec![[xv, yv - sig], [xv, yv + sig]])
+                                        .color(bar_col)
+                                        .width(1.3_f32),
+                                );
+                                plot_ui.line(
+                                    Line::new(vec![
+                                        [xv - primary_cap_dx, yv - sig],
+                                        [xv + primary_cap_dx, yv - sig],
+                                    ])
+                                    .color(bar_col)
+                                    .width(1.3_f32),
+                                );
+                                plot_ui.line(
+                                    Line::new(vec![
+                                        [xv - primary_cap_dx, yv + sig],
+                                        [xv + primary_cap_dx, yv + sig],
+                                    ])
+                                    .color(bar_col)
+                                    .width(1.3_f32),
+                                );
+                            }
+                        }
+                    }
+
+                    if !curve.is_empty() {
+                        plot_ui.line(
+                            Line::new(curve.clone())
+                                .name(format!(
+                                    "{} ({} {})",
+                                    primary_name, self.sweep.function, self.sweep.range_token
+                                ))
+                                .color(trace_palette[0])
+                                .width(2.1_f32),
+                        );
+                        plot_ui.points(
+                            Points::new(curve)
+                                .name(format!("{primary_name} Pts"))
+                                .color(trace_palette[0])
+                                .radius(4.8_f32)
+                                .shape(MarkerShape::Diamond),
+                        );
+                    }
+
+                    let aux_cnt = sorted_pts
+                        .first()
+                        .map(|r| r.aux_readings.len())
+                        .unwrap_or(0);
+                    for ai in 0..aux_cnt {
+                        let col = trace_palette[(ai + 1) % trace_palette.len()];
+                        let bar_col = col.gamma_multiply(0.55);
+                        let mut aux_lbl = format!("Aux #{}", ai + 1);
+                        let mut aux_raw: Vec<[f64; 2]> = Vec::new();
+                        let mut aux_sigs: Vec<f64> = Vec::new();
+                        for r in &sorted_pts {
+                            if let Some(ar) = r.aux_readings.get(ai) {
+                                aux_lbl = ar.label.clone();
+                                let ay = if self.plot_raw_error_instead_of_inl {
+                                    ar.raw_error_ppm_fs
+                                } else {
+                                    ar.inl_residual_ppm_fs
+                                };
+                                aux_raw.push([x_of(r), ay]);
+                                aux_sigs.push(ar.stdev_ppm_fs.abs());
+                            }
+                        }
+                        let aux_curve = smooth_series(&aux_raw, self.sweep.smoothing_window);
+                        if self.show_error_bars {
+                            for (&[xv, yv], &sig) in aux_curve.iter().zip(aux_sigs.iter()) {
+                                if sig > 0.0 {
+                                    plot_ui.line(
+                                        Line::new(vec![[xv, yv - sig], [xv, yv + sig]])
+                                            .color(bar_col)
+                                            .width(1.1_f32),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![
+                                            [xv - aux_cap_dx, yv - sig],
+                                            [xv + aux_cap_dx, yv - sig],
+                                        ])
+                                        .color(bar_col)
+                                        .width(1.1_f32),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(vec![
+                                            [xv - aux_cap_dx, yv + sig],
+                                            [xv + aux_cap_dx, yv + sig],
+                                        ])
+                                        .color(bar_col)
+                                        .width(1.1_f32),
+                                    );
+                                }
+                            }
+                        }
+                        if !aux_curve.is_empty() {
+                            plot_ui.line(
+                                Line::new(aux_curve.clone())
+                                    .name(&aux_lbl)
+                                    .color(col)
+                                    .width(1.9_f32),
+                            );
+                            plot_ui.points(
+                                Points::new(aux_curve)
+                                    .name(format!("{aux_lbl} Pts"))
+                                    .color(col)
+                                    .radius(4.2_f32)
+                                    .shape(MarkerShape::Circle),
+                            );
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn show_records_table_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+    ) {
+        if let Some((step_idx, ref slot)) = self.suncal_pending.clone() {
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                self.suncal_pending = None;
+                match res {
+                    Ok(art) => {
+                        let msg = format!(
+                            "Suncal PDF ready ({}) -> {}",
+                            art.backend_used,
+                            art.pdf_path.display()
+                        );
+                        self.suncal_reports
+                            .insert(step_idx, (art.yaml_path, art.pdf_path.clone()));
+                        self.status_banner = Some((true, msg, Some(art.pdf_path)));
+                    }
+                    Err(err_msg) => {
+                        self.status_banner = Some((false, err_msg, None));
+                    }
+                }
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+            }
+        }
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_height(ui.available_height());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Sweep Measurement Records ({} / {} steps) — Click any row for Suncal",
+                        self.records.len(),
+                        self.sweep.step_count
+                    ))
+                    .size(13.5)
+                    .strong(),
+                );
+                if let Some(sel_rec) = self
+                    .selected_record_idx
+                    .and_then(|i| self.records.get(i))
+                    .or_else(|| self.records.last())
+                    .cloned()
+                {
+                    ui.separator();
+                    let fs = self.sweep.full_scale_value.abs().max(1e-9);
+                    let ref_ppm_fs = match config.effective_meter_ref_tier() {
+                        pandora_core::manual_specs::Meter3458ARefTier::Hfl => 0.15,
+                        pandora_core::manual_specs::Meter3458ARefTier::Opt002 => 0.25,
+                        pandora_core::manual_specs::Meter3458ARefTier::Standard => 0.50,
+                    };
+                    if ui
+                        .small_button(format!("Suncal (.yaml, Step #{})", sel_rec.step_index + 1))
+                        .on_hover_text("Export this captured INL step to a Sandia Suncal .yaml project file")
+                        .clicked()
+                    {
+                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                        let yaml_req = config.output_dir.join(format!(
+                            "suncal_inl_step{:03}_{ts}.yaml",
+                            sel_rec.step_index + 1
+                        ));
+                        match pandora_core::gum_mc::export_linearity_suncal_yaml(
+                            &sel_rec, fs, ref_ppm_fs, &yaml_req,
+                        ) {
+                            Ok(written) => {
+                                self.status_banner = Some((
+                                    true,
+                                    format!("Exported Suncal YAML -> {}", written.display()),
+                                    Some(written),
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_banner =
+                                    Some((false, format!("Suncal YAML export failed: {e}"), None));
+                            }
+                        }
+                    }
+                    let busy = self.suncal_pending.is_some();
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(format!(
+                                "Run Suncal PDF (Step #{})",
+                                sel_rec.step_index + 1
+                            ))
+                            .small(),
+                        )
+                        .on_hover_text("Save .yaml, run host Sandia 'suncal', and link the PDF report for this INL step")
+                        .clicked()
+                    {
+                        let out_dir = config.output_dir.clone();
+                        let step_idx = sel_rec.step_index;
+                        let rec_bg = sel_rec.clone();
+                        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+                        let slot_bg = std::sync::Arc::clone(&slot);
+                        std::thread::spawn(move || {
+                            let res = pandora_core::gum_mc::run_host_suncal_linearity_pdf(
+                                &rec_bg, fs, ref_ppm_fs, &out_dir,
+                            );
+                            if let Ok(mut g) = slot_bg.lock() {
+                                *g = Some(res);
+                            }
+                        });
+                        self.suncal_pending = Some((step_idx, slot));
+                    }
+                    if busy {
+                        draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
+                    }
+                    if let Some((yaml_p, pdf_p)) =
+                        self.suncal_reports.get(&sel_rec.step_index).cloned()
+                    {
+                        if pdf_p.exists()
+                            && ui
+                                .add(egui::Link::new(
+                                    RichText::new(format!(
+                                        "📄 Open Suncal PDF (Step #{})",
+                                        sel_rec.step_index + 1
+                                    ))
+                                    .strong()
+                                    .color(pal.accent_fg()),
+                                ))
+                                .on_hover_text(format!(
+                                    "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                    pdf_p.display(),
+                                    yaml_p.display()
+                                ))
+                                .clicked()
+                        {
+                            crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
+                        }
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            use crate::grid::Grid;
+
+            let ids: Vec<u64> = self.records.iter().map(|r| egui::Id::new((r.step_index,r.completed_at)).value()).collect();
+            let records = &self.records;
+            let mut grid = Grid::new(
+                ui,
+                "linearity_sweep_grid",
+                &LINEARITY_HEADERS,
+                ids,
+                |r, c| Self::build_linearity_cell(&records[r], c).0,
+            );
+            grid.state.active_record=self.selected_record_idx;
+            grid.toolbar(ui);
+            ui.add_space(2.0);
+
+            let mut deferred_open_pdf: Option<PathBuf> = None;
+            let tbl_h = (ui.available_height() - 4.0).max(80.0);
+            let mut table = TableBuilder::new(ui)
+                .id_salt("linearity_sweep_records_tbl")
+                .striped(true)
+                .resizable(true)
+
+                .max_scroll_height(tbl_h)
+                .column(Column::initial(42.0))
+                .column(Column::initial(40.0))
+                .column(Column::initial(62.0))
+                .column(Column::initial(112.0))
+                .column(Column::initial(126.0))
+                .column(Column::initial(92.0))
+                .column(Column::initial(92.0))
+                .column(Column::initial(86.0))
+                .column(Column::initial(62.0))
+                .column(Column::remainder().at_least(210.0));
+
+            if let Some(target) = grid.scroll_target() {
+                table = table.scroll_to_row(target, None);
+            }
+
+            let suncal_reports = &self.suncal_reports;
+            let out = table
+                .header(22.0, |mut h| {
+                    for (c, title) in LINEARITY_HEADERS.iter().enumerate() {
+                        let resp = grid.column(&mut h, true, |ui| {
+                            ui.label(RichText::new(*title).size(12.0).strong());
+                        });
+                        grid.header(&resp, c);
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, records.len(), |mut row| {
+                        let r = row.index();
+                        row.set_selected(grid.selected_row(r));
+                        for c in 0..LINEARITY_HEADERS.len() {
+                            let resp = grid.column(&mut row, false, |ui| {
+                                let (_, text) = Self::build_linearity_cell(&records[r], c);
+                                if c == 6 {
+                                    ui.label(
+                                        RichText::new(text)
+                                            .monospace()
+                                            .strong()
+                                            .color(pal.good),
+                                    );
+                                } else if c == 9 {
+                                    ui.horizontal(|ui| {
+                                        if let Some((yaml_p, pdf_p)) =
+                                            suncal_reports.get(&records[r].step_index)
+                                        {
+                                            if pdf_p.exists()
+                                                && ui
+                                                    .add(egui::Link::new(
+                                                        RichText::new("[📄 Suncal PDF]")
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(pal.accent_fg()),
+                                                    ))
+                                                    .on_hover_text(format!(
+                                                        "Open Sandia Suncal PDF report:\nPDF: {}\nYAML: {}",
+                                                        pdf_p.display(),
+                                                        yaml_p.display()
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                deferred_open_pdf = Some(pdf_p.clone());
+                                            }
+                                        }
+                                        ui.label(RichText::new(text).monospace());
+                                    });
+                                } else {
+                                    ui.label(RichText::new(text).monospace());
+                                }
+                            });
+                            grid.cell(&resp, r, c);
+                        }
+                    });
+                });
+
+            if let Some(activated) = grid.finish(ui, out.inner_rect) {
+                self.selected_record_idx = Some(activated);
+            }
+            if let Some(pdf_p) = deferred_open_pdf {
+                crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
+            }
+        });
+    }
+
+    pub fn build_linearity_cell(
+        r: &LinearityPointRecord,
+        col: usize,
+    ) -> (crate::grid::Cell, String) {
+        use crate::grid::Cell;
+        let disp_u = pandora_instruments::units::display_unit_symbol(&r.unit);
+        match col {
+            0 => {
+                let s = (r.step_index + 1).to_string();
+                (Cell::number(&s, (r.step_index + 1) as f64, ""), s)
+            }
+            1 => {
+                let s = (r.sweep_order_index + 1).to_string();
+                (Cell::number(&s, (r.sweep_order_index + 1) as f64, ""), s)
+            }
+            2 => {
+                let s = format!("{:+.1}%", r.pct_full_scale);
+                (Cell::number(&s, r.pct_full_scale, "%"), s)
+            }
+            3 => {
+                let s = format!("{:+.7} {disp_u}", r.nominal);
+                (Cell::number(&s, r.nominal, disp_u), s)
+            }
+            4 => {
+                let s = format!("{:+.8} {disp_u}", r.measured_mean);
+                (Cell::number(&s, r.measured_mean, disp_u), s)
+            }
+            5 => {
+                let s = format!("{:+.3} ppm FS", r.raw_error_ppm_fs);
+                (Cell::number(&s, r.raw_error_ppm_fs, "ppm FS"), s)
+            }
+            6 => {
+                let s = format!("{:+.3} ppm FS", r.inl_residual_ppm_fs);
+                (Cell::number(&s, r.inl_residual_ppm_fs, "ppm FS"), s)
+            }
+            7 => {
+                let s = format!("±{:.3} ppm FS", r.stdev_ppm_fs);
+                (Cell::number(&s, r.stdev_ppm_fs, "ppm FS"), s)
+            }
+            8 => {
+                let t_s = r
+                    .meter_temp_c
+                    .map(|t| format!("{t:.2}"))
+                    .unwrap_or_else(|| "—".into());
+                let cell = if let Some(t) = r.meter_temp_c {
+                    Cell::number(&t_s, t, "°C")
+                } else {
+                    Cell::empty(&t_s)
+                };
+                (cell, t_s)
+            }
+            9 => {
+                let env_str = match (r.env_temp_c, r.env_rh_pct, r.env_pressure_hpa) {
+                    (Some(et), Some(rh), Some(pr)) => {
+                        format!("n={} • {et:.2}°C • {rh:.1}%RH • {pr:.1}hPa", r.kept_samples)
+                    }
+                    (Some(et), Some(rh), None) => {
+                        format!("n={} • {et:.2}°C • {rh:.1}%RH", r.kept_samples)
+                    }
+                    (Some(et), None, _) => {
+                        format!("n={} • Lab {et:.2}°C", r.kept_samples)
+                    }
+                    _ if !r.aux_readings.is_empty() => {
+                        format!("n={} (+{} aux DMMs)", r.kept_samples, r.aux_readings.len())
+                    }
+                    _ => format!("n={}", r.kept_samples),
+                };
+                let cell = Cell::compound(
+                    &env_str,
+                    vec![
+                        ("Samples", Some(r.kept_samples as f64)),
+                        ("Temp (°C)", r.env_temp_c),
+                        ("RH (%)", r.env_rh_pct),
+                        ("Pressure (hPa)", r.env_pressure_hpa),
+                    ],
+                );
+                (cell, env_str)
+            }
+            _ => (Cell::empty(""), String::new()),
+        }
+    }
+}
+
+pub const LINEARITY_HEADERS: [&str; 10] = [
+    "Step",
+    "Ord",
+    "% FS",
+    "Nominal",
+    "Measured Mean",
+    "Raw (ppm FS)",
+    "INL (ppm FS)",
+    "1σ (ppm FS)",
+    "DMM °C",
+    "Kept / Lab THP",
+];
+
+#[cfg(test)]
+mod linearity_grid_regression_tests {
+    use super::*;
+
+    #[test]
+    fn test_linearity_cell_building_including_env() {
+        let rec = LinearityPointRecord {
+            step_index: 0,
+            function: "DCV".into(),
+            range_token: "DC11V".into(),
+            freq_hz: 0.0,
+            measured_median: 10.000012,
+            sweep_order_index: 0,
+            nominal: 10.0,
+            pct_full_scale: 100.0,
+            unit: "V".into(),
+            measured_mean: 10.000012,
+            stdev_ppm_fs: 0.12,
+            raw_error_ppm_fs: 1.2,
+            inl_residual_ppm_fs: -0.3,
+            kept_samples: 20,
+            discarded_samples: 0,
+            meter_temp_c: Some(25.3),
+            env_temp_c: Some(23.1),
+            env_rh_pct: Some(40.5),
+            env_pressure_hpa: Some(1012.8),
+            aux_readings: Vec::new(),
+            completed_at: Utc::now(),
+            annotation: None,
+        };
+
+        // Gutter / column 0
+        let (_, c0) = LinearitySweepPanel::build_linearity_cell(&rec, 0);
+        assert_eq!(c0, "1");
+
+        // Step Ord
+        let (_, c1) = LinearitySweepPanel::build_linearity_cell(&rec, 1);
+        assert_eq!(c1, "1");
+
+        // % FS
+        let (_, c2) = LinearitySweepPanel::build_linearity_cell(&rec, 2);
+        assert_eq!(c2, "+100.0%");
+
+        // DMM temp
+        let (_, c8) = LinearitySweepPanel::build_linearity_cell(&rec, 8);
+        assert_eq!(c8, "25.30");
+
+        // Env THP compound string contains pressure, temp, RH
+        let (_, c9) = LinearitySweepPanel::build_linearity_cell(&rec, 9);
+        assert!(c9.contains("1012.8hPa"));
+        assert!(c9.contains("23.10°C"));
+        assert!(c9.contains("40.5%RH"));
+    }
+
+    #[test]
+    fn test_calcheck_history_cell_building() {
+        let row = CalCheckHistoryRow {
+            captured_at_utc: "2026-12-10T12:00:00Z".into(),
+            model: "5720A".into(),
+            serial: "1234567".into(),
+            firmware: "V1.0".into(),
+            cal_date: "2026-01-01".into(),
+            zero_date: "2026-06-01".into(),
+            cal_days: 180,
+            cal_temp_c: 22.8,
+            constant_or_range: "DC10V".into(),
+            shift_ppm_or_val: 0.85,
+            fault_count: 0,
+        };
+
+        let (_, c0) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 0);
+        assert_eq!(c0, "2026-12-10T12:00:00Z");
+
+        let (_, c1) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 1);
+        assert_eq!(c1, "DC10V");
+
+        let (_, c2) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 2);
+        assert_eq!(c2, "+0.8500 ppm");
+
+        let (_, c3) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 3);
+        assert_eq!(c3, "22.80");
+
+        let (_, c4) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 4);
+        assert_eq!(c4, "180");
+    }
+}
+
+/// Combined workspace view hosting [`ServiceFunctionsPanel`] (`57xxCal` only) and [`LinearitySweepPanel`]
+/// (`57xxCal` & `DatronCal`).
+#[derive(Debug, Clone, Default)]
+pub struct CalCheckAndLinearityWorkspace {
+    pub active_subtab: usize,
+    pub service: ServiceFunctionsPanel,
+    pub linearity: LinearitySweepPanel,
+}
+
+impl CalCheckAndLinearityWorkspace {
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
+        completed_results: &[RangePointResult],
+        is_busy: bool,
+        campaign_paused: bool,
+    ) {
+        let is_datron = config.calibrator_family.is_datron();
+        if is_datron {
+            self.active_subtab = 1;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(if is_datron {
+                    "DUT Linearity & AC Flatness Sweep"
+                } else {
+                    "Service Diagnostics & DUT Linearity"
+                })
+                .size(21.0)
+                .strong(),
+            );
+            if !is_datron {
+                ui.separator();
+                ui.selectable_value(
+                    &mut self.active_subtab,
+                    0,
+                    RichText::new("1. Service Functions & CalCheck")
+                        .size(13.5)
+                        .strong(),
+                );
+                ui.selectable_value(
+                    &mut self.active_subtab,
+                    1,
+                    RichText::new("2. DUT Linearity / AC Flatness Sweep")
+                        .size(13.5)
+                        .strong(),
+                );
+            }
+        });
+        ui.add_space(6.0);
+
+        if self.active_subtab == 0 && !is_datron {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.service.show(
+                        ui,
+                        pal,
+                        config,
+                        channels,
+                        calibrator_state,
+                        completed_results,
+                        is_busy,
+                    );
+                });
+        } else {
+            self.linearity.show(
+                ui,
+                pal,
+                config,
+                channels,
+                calibrator_state,
+                meter_state,
+                None,
+                is_busy,
+                campaign_paused,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_linearity_only(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        calibrator_state: Option<&CalibratorLiveState>,
+        meter_state: Option<&Meter3458ALiveState>,
+        meter_5790a_state: Option<&Fluke5790ALiveState>,
+        is_busy: bool,
+        campaign_paused: bool,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("DUT Linearity Sweep (Best-Fit INL)")
+                    .size(21.0)
+                    .strong(),
+            );
+        });
+        ui.add_space(6.0);
+        self.linearity.show(
+            ui,
+            pal,
+            config,
+            channels,
+            calibrator_state,
+            meter_state,
+            meter_5790a_state,
+            is_busy,
+            campaign_paused,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_calcheck_history_filters_corrupted_outliers() {
+        let rows = vec![
+            CalCheckHistoryRow {
+                captured_at_utc: "2026-12-01T00:00:00Z".into(),
+                model: "5720A".into(),
+                serial: "0000100".into(),
+                firmware: "V1.4".into(),
+                cal_date: "2026-01-01".into(),
+                zero_date: "2026-12-01".into(),
+                cal_days: 100,
+                cal_temp_c: 23.0,
+                constant_or_range: "DC11V".into(),
+                shift_ppm_or_val: 1.42,
+                fault_count: 0,
+            },
+            CalCheckHistoryRow {
+                captured_at_utc: "2026-12-01T00:00:00Z".into(),
+                model: "5720A".into(),
+                serial: "0000100".into(),
+                firmware: "V1.4".into(),
+                cal_date: "2026-01-01".into(),
+                zero_date: "2026-12-01".into(),
+                cal_days: 100,
+                cal_temp_c: 23.0,
+                constant_or_range: "SERIAL_GLITCH".into(),
+                shift_ppm_or_val: 7_500_000.0,
+                fault_count: 0,
+            },
+        ];
+        let cleaned = sanitize_calcheck_history_rows(rows);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].constant_or_range, "DC11V");
+    }
+}

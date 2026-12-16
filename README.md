@@ -51,7 +51,7 @@ standalone binaries with `.sha256` checksums are published on the
 
 ## The three tools and where they live
 
-`crates/cal5700-gui` builds three self-contained single-file executables (with
+`crates/pandora-gui` builds three self-contained single-file executables (with
 all help guides, vector diagrams, web UI assets, and service installers compiled
 in) so Fluke 57xx calibration, Datron 4708/4808 calibration, and long-running
 3458A stability studies stay separated in their own windows and configuration
@@ -292,7 +292,7 @@ All three binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accep
 
 Each binary embeds a zero-dependency pure-Rust HTTP/1.1 + JSON web server,
 printable help manual (`/help`), and background OS service controller
-(`crates/cal5700-gui/src/web_server.rs` and `service_manager.rs`). No external
+(`crates/pandora-gui/src/web_server.rs` and `service_manager.rs`). No external
 files, Node.js runtime, or reverse proxy are required when distributing the
 single binary.
 
@@ -351,8 +351,8 @@ single binary.
 ## Built-in Model Context Protocol (MCP) server
 
 Every Pandora binary (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) is a
-skin over the shared `cal5700-core` engine and includes a built-in Model Context
-Protocol (`MCP`) JSON-RPC 2.0 server (`cal5700_core::mcp`) with no external
+skin over the shared `pandora-core` engine and includes a built-in Model Context
+Protocol (`MCP`) JSON-RPC 2.0 server (`pandora_core::mcp`) with no external
 wrapper scripts or Python dependencies:
 
 1. **Standalone `stdio` mode (`--mcp`)** — spawns the metrology engine directly
@@ -417,17 +417,17 @@ saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
 
 ## Project layout
 
-- [`crates/cal5700-transport/`](crates/cal5700-transport/) provides the Host
+- [`crates/pandora-transport/`](crates/pandora-transport/) provides the Host
   VISA dynamic loader (`visa64.dll` / `libvisa`), shared-socket Prologix
   Ethernet and USB sessions (`++auto 0`, `++eot_enable 1`), a pure-Rust VXI-11
   LAN client (`gpib0,<pad>`), an in-memory simulated bench (`SimBench`), the
   command write gate (`WriteGateMode`), and `.jsonl` bus journaling.
-- [`crates/cal5700-instruments/`](crates/cal5700-instruments/) implements typed
+- [`crates/pandora-instruments/`](crates/pandora-instruments/) implements typed
   drivers for the Fluke 5700/5720/5730A (`Fluke5700Driver` and RAII
   `WizardSession`), Datron / Wavetek 4708 and 4808 (`Datron4708Driver` in native
   R2D2 syntax), HP 3458A (`Hp3458ADriver` in native HPL syntax), and TCP port
   `10001` lab THP environmental sensors (`ThpSensorClient`, `READ?3` / `READ?1`).
-- [`crates/cal5700-core/`](crates/cal5700-core/) runs the background calibration
+- [`crates/pandora-core/`](crates/pandora-core/) runs the background calibration
   and 3458A `CAL? 72` worker thread, Fluke Chapter 3 and Datron Section 7/8 range
   and verification tables, HP 3458A (`Std`, `Opt 002`, `HFL PN 1281487`, and
   custom) and Fluke 5790A Test Uncertainty Ratio (TUR) calculations, `CAL_CHK`
@@ -435,7 +435,7 @@ saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
   stability analysis, salted `SHA-256` Web PIN verification, `SHA-256`
   calibration backup/diff/restore (`vault`), and ISO/IEC 17025 vector PDF/CSV/DSV/JSON
   exporters.
-- [`crates/cal5700-gui/`](crates/cal5700-gui/) provides the `eframe` / `egui`
+- [`crates/pandora-gui/`](crates/pandora-gui/) provides the `eframe` / `egui`
   desktop console and the embedded zero-dependency HTTP/1.1 + JSON web server
   for the `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` binaries
   (`target/release/{Pandora-57xx,Pandora-Datron,Pandora-3458A}`, or `.exe` on Windows).
@@ -563,10 +563,10 @@ are used:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p cal5700-gui --bin Pandora-57xx --locked -- --smoke
-cargo run -p cal5700-gui --bin Pandora-Datron --locked -- --smoke
-cargo run -p cal5700-gui --bin Pandora-3458A --locked -- --smoke
-cargo build --release --locked -p cal5700-gui --bins
+cargo run -p pandora-gui --bin Pandora-57xx --locked -- --smoke
+cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
+cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
+cargo build --release --locked -p pandora-gui --bins
 ```
 
 Cargo writes the compiled release executables to `target/release/Pandora-57xx`,

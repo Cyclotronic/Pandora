@@ -103,7 +103,7 @@ jobs:
       - name: Build, verify standalone linkage, and smoke-check release binaries
         shell: bash
         run: |
-          cargo build --release --locked -p cal5700-gui --bins
+          cargo build --release --locked -p pandora-gui --bins
           for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-Characterization"; do
             src="target/release/${bin}${{ matrix.ext }}"
             if [ "${{ runner.os }}" = "macOS" ]; then
@@ -254,7 +254,7 @@ jobs:
           SmartScreen or macOS Gatekeeper may warn on first run. Verify the SHA-256
           checksum above (and clear `com.apple.quarantine` via `xattr -cr` on macOS
           if downloaded in a browser), or build from source with
-          `cargo build --release --locked -p cal5700-gui --bins`.
+          `cargo build --release --locked -p pandora-gui --bins`.
           """
           footer = "\n".join(ln[10:] if ln.startswith("          ") else ln for ln in footer.splitlines())
           pathlib.Path("release_body.md").write_text(

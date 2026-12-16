@@ -2,7 +2,7 @@
 
 A Pandora Protocol Script (`*.pps`), also called a spell in the UI, is a plain-text, version-controllable file describing a calibration or verification test sequence across a multifunction calibrator (`Fluke 5700A/5720A/5730A` or `Datron 4708/4808`) and one or more reference standards (`HP 3458A` and `Fluke 5790A`).
 
-Implemented in `crates/cal5700-core/src/pps.rs` (`export_pps_spell` and `parse_pps_spell`), `.pps` files load and save directly from `3. Test Point Protocol` (`Import .pps Spell` / `Export .pps Spell`). Every step imported from a `.pps` spell still passes through Pandora's hardware write gate (`WriteGateMode`), high-voltage interlocks (`> 100 V`), wiring confirmation prompts, HP 3458A input-protection envelopes, and Fluke 5790A non-overload range locking before any output is energized.
+Implemented in `crates/pandora-core/src/pps.rs` (`export_pps_spell` and `parse_pps_spell`), `.pps` files load and save directly from `3. Test Point Protocol` (`Import .pps Spell` / `Export .pps Spell`). Every step imported from a `.pps` spell still passes through Pandora's hardware write gate (`WriteGateMode`), high-voltage interlocks (`> 100 V`), wiring confirmation prompts, HP 3458A input-protection envelopes, and Fluke 5790A non-overload range locking before any output is energized.
 
 ## File formats accepted
 

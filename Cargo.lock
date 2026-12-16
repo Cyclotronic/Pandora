@@ -266,69 +266,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "cal5700-core"
-version = "0.6.27"
-dependencies = [
- "cal5700-instruments",
- "cal5700-transport",
- "chrono",
- "crossbeam-channel",
- "hex",
- "lopdf",
- "owned_ttf_parser 0.19.0",
- "parking_lot",
- "printpdf",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cal5700-gui"
-version = "0.6.27"
-dependencies = [
- "cal5700-core",
- "cal5700-instruments",
- "cal5700-transport",
- "chrono",
- "eframe",
- "egui",
- "egui_extras",
- "egui_plot",
- "serde",
- "serde_json",
- "tracing-subscriber",
- "ureq",
-]
-
-[[package]]
-name = "cal5700-instruments"
-version = "0.6.27"
-dependencies = [
- "cal5700-transport",
- "chrono",
- "parking_lot",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cal5700-transport"
-version = "0.6.27"
-dependencies = [
- "chrono",
- "crossbeam-channel",
- "libloading",
- "parking_lot",
- "serde",
- "serde_json",
- "serialport",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2251,6 +2188,69 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser 0.25.1",
+]
+
+[[package]]
+name = "pandora-core"
+version = "0.6.28"
+dependencies = [
+ "chrono",
+ "crossbeam-channel",
+ "hex",
+ "lopdf",
+ "owned_ttf_parser 0.19.0",
+ "pandora-instruments",
+ "pandora-transport",
+ "parking_lot",
+ "printpdf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-gui"
+version = "0.6.28"
+dependencies = [
+ "chrono",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "egui_plot",
+ "pandora-core",
+ "pandora-instruments",
+ "pandora-transport",
+ "serde",
+ "serde_json",
+ "tracing-subscriber",
+ "ureq",
+]
+
+[[package]]
+name = "pandora-instruments"
+version = "0.6.28"
+dependencies = [
+ "chrono",
+ "pandora-transport",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-transport"
+version = "0.6.28"
+dependencies = [
+ "chrono",
+ "crossbeam-channel",
+ "libloading",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "serialport",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

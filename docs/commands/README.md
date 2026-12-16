@@ -19,7 +19,7 @@ For calibrator selection, manual coverage and open source gaps, see the [model m
 
 ## Transport Backends (`EndpointConfig`)
 
-All GPIB drivers in `cal5700-transport` share a unified `GpibSession` trait with four physical backends plus an in-process simulator:
+All GPIB drivers in `pandora-transport` share a unified `GpibSession` trait with four physical backends plus an in-process simulator:
 
 | Backend | Address Example | Framing & Multiplexing Notes |
 | :--- | :--- | :--- |
@@ -51,7 +51,7 @@ Every Prologix Ethernet and USB link is initialized with:
 
 ## Transport-Level Safety Gate (`WriteGateMode`)
 
-Before any byte is transmitted to a physical or simulated GPIB bus, `cal5700-transport::gate::check_gate` parses every semicolon-delimited subcommand against the active `WriteGateMode`:
+Before any byte is transmitted to a physical or simulated GPIB bus, `pandora-transport::gate::check_gate` parses every semicolon-delimited subcommand against the active `WriteGateMode`:
 
 | Mode | Permitted Operations |
 | :--- | :--- |

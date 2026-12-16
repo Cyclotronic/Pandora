@@ -37,7 +37,7 @@ If you prefer not to run an unsigned binary, build from source with the same
 locked command CI runs:
 
 ```sh
-cargo build --release --locked -p cal5700-gui --bins
+cargo build --release --locked -p pandora-gui --bins
 ```
 
 ## Project roles

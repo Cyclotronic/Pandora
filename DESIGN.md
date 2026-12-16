@@ -58,9 +58,9 @@ All three applications compile from one Rust workspace and statically link only 
 
 ### 3.1 Crate naming migration (`cal5700-*` → `pandora-*`)
 
-First-party Cargo packages and directories standardize on the `pandora-` prefix (underscores in Rust imports), while preserving executable names (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`) and backward compatibility with existing local settings, CSV/DSV logs, `.cal5700.json` backups, and `.pps` procedure files:
+The migration was completed in release 0.6.28. First-party Cargo packages and directories standardize on the `pandora-` prefix (underscores in Rust imports), while preserving executable names (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`) and backward compatibility with existing local settings, CSV/DSV logs, `.cal5700.json` backups, and `.pps` procedure files:
 
-| Current package | Target package | Rust import | Responsibility |
+| Former package | Package | Rust import | Responsibility |
 | :--- | :--- | :--- | :--- |
 | `cal5700-transport` | `pandora-transport` | `pandora_transport` | Transports (VISA, VXI-11, Prologix TCP/USB, SimBench), write/HV safety gate, cooperative local device locks, per-session `.jsonl` journal. |
 | `cal5700-instruments` | `pandora-instruments` | `pandora_instruments` | Per-family instrument drivers, capabilities, specs, readback/recovery, service routines, and co-located offline reference docs. |

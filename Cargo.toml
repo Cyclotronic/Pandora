@@ -1,14 +1,14 @@
 [workspace]
 members = [
-    "crates/cal5700-transport",
-    "crates/cal5700-instruments",
-    "crates/cal5700-core",
-    "crates/cal5700-gui",
+    "crates/pandora-transport",
+    "crates/pandora-instruments",
+    "crates/pandora-core",
+    "crates/pandora-gui",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.6.27"
+version = "0.6.28"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
@@ -34,9 +34,9 @@ egui_extras = { version = "0.31", features = ["all_loaders"] }
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 printpdf = "0.7"
 
-cal5700-transport = { path = "crates/cal5700-transport" }
-cal5700-instruments = { path = "crates/cal5700-instruments" }
-cal5700-core = { path = "crates/cal5700-core" }
+pandora-transport = { path = "crates/pandora-transport" }
+pandora-instruments = { path = "crates/pandora-instruments" }
+pandora-core = { path = "crates/pandora-core" }
 
 [profile.release]
 codegen-units = 1

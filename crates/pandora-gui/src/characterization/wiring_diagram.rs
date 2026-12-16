@@ -1,0 +1,355 @@
+//! Interactive `egui::Painter` connection & wiring diagrams for `Pandora - Characterization`
+//! (`VI-Tracer`), tailored to the active SMU family, plug-in module, sense mode (2W / 4W Kelvin),
+//! driven guard / triax shield, and 2-terminal or 3-terminal DUT topology.
+
+use crate::theme::Palette;
+use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
+use pandora_core::vi_tracer::{ViTestTopology, ViTracerConfig};
+use pandora_instruments::smu::{SmuFamily, SmuSenseMode};
+
+/// Draws an interactive, topology-specific instrument-to-DUT wiring diagram and safety checklist.
+pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Palette) {
+    ui.horizontal(|ui| {
+        ui.heading("Test-Specific Connection & Wiring Diagram");
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "{}  •  {}  •  {}",
+                cfg.family.display_name(),
+                cfg.topology.label(),
+                cfg.primary.sense_mode.label()
+            ))
+            .color(pal.cyan)
+            .strong(),
+        );
+    });
+    ui.add_space(6.0);
+
+    // Canvas for the schematic
+    let avail_w = ui.available_width().max(640.0);
+    let canvas_h = 340.0;
+    let (rect, _resp) = ui.allocate_exact_size(Vec2::new(avail_w, canvas_h), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(rect, CornerRadius::same(8), pal.readout_bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0_f32, pal.border_strong),
+        egui::StrokeKind::Inside,
+    );
+
+    // Instrument chassis box on the left
+    let inst_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 24.0, rect.top() + 28.0),
+        Vec2::new(260.0, canvas_h - 56.0),
+    );
+    painter.rect_filled(inst_rect, CornerRadius::same(6), pal.card_bg);
+    painter.rect_stroke(
+        inst_rect,
+        CornerRadius::same(6),
+        Stroke::new(1.5_f32, pal.cyan),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(inst_rect.left() + 12.0, inst_rect.top() + 12.0),
+        egui::Align2::LEFT_TOP,
+        cfg.family.short_label(),
+        FontId::proportional(15.0),
+        pal.text_primary,
+    );
+    painter.text(
+        Pos2::new(inst_rect.left() + 12.0, inst_rect.top() + 32.0),
+        egui::Align2::LEFT_TOP,
+        cfg.family.dialect().label(),
+        FontId::monospace(11.0),
+        pal.text_muted,
+    );
+
+    // DUT fixture box on the right
+    let dut_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 280.0, rect.top() + 28.0),
+        Vec2::new(256.0, canvas_h - 56.0),
+    );
+    painter.rect_filled(dut_rect, CornerRadius::same(6), pal.card_bg);
+    painter.rect_stroke(
+        dut_rect,
+        CornerRadius::same(6),
+        Stroke::new(1.5_f32, pal.source_digits),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(dut_rect.left() + 12.0, dut_rect.top() + 12.0),
+        egui::Align2::LEFT_TOP,
+        "DUT Test Fixture",
+        FontId::proportional(15.0),
+        pal.text_primary,
+    );
+    painter.text(
+        Pos2::new(dut_rect.left() + 12.0, dut_rect.top() + 32.0),
+        egui::Align2::LEFT_TOP,
+        dut_short_name(cfg.topology),
+        FontId::monospace(11.0),
+        pal.source_digits,
+    );
+
+    let is_4w = cfg.primary.sense_mode == SmuSenseMode::FourWireKelvin;
+    let is_3term = cfg.topology.requires_step_channel();
+    let ch1_name = channel_terminal_prefix(cfg.family, cfg.primary.channel_id);
+    let ch2_name = channel_terminal_prefix(cfg.family, cfg.secondary.channel_id);
+
+    let col_force_hi = Color32::from_rgb(248, 113, 113); // crimson HI
+    let col_sense_hi = Color32::from_rgb(251, 191, 36); // amber Sense HI
+    let col_step = Color32::from_rgb(56, 189, 248); // cyan Step / Gate / Base
+    let col_guard = Color32::from_rgb(167, 139, 250); // violet Guard / Triax
+    let col_lo = Color32::from_rgb(148, 163, 184); // slate LO / Common
+
+    let mut y = inst_rect.top() + 74.0;
+    let step_y = 38.0;
+
+    // 1. Primary FORCE HI
+    let dut_hi_label = match cfg.topology {
+        ViTestTopology::TwoTerminalDiode => "Anode (+)",
+        ViTestTopology::TwoTerminalZener => "Cathode (+V / -Vz)",
+        ViTestTopology::TwoTerminalResistor => "Terminal A (+)",
+        ViTestTopology::ThreeTerminalBjtOutput => "Collector (C)",
+        ViTestTopology::ThreeTerminalMosfetOutput | ViTestTopology::ThreeTerminalJfetOutput => {
+            "Drain (D)"
+        }
+    };
+    draw_wire(
+        &painter,
+        inst_rect.right(),
+        dut_rect.left(),
+        y,
+        &format!("{ch1_name} FORCE HI"),
+        dut_hi_label,
+        col_force_hi,
+        2.5,
+        pal,
+    );
+    y += step_y;
+
+    // 2. Primary SENSE HI (4W Kelvin)
+    if is_4w {
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            &format!("{ch1_name} SENSE HI"),
+            &format!("{dut_hi_label} (Kelvin)"),
+            col_sense_hi,
+            1.8,
+            pal,
+        );
+        y += step_y;
+    }
+
+    // 3. Secondary Step Channel (for 3-terminal BJT/MOSFET/JFET)
+    if is_3term {
+        let dut_ctrl = match cfg.topology {
+            ViTestTopology::ThreeTerminalBjtOutput => "Base (B) — Stepped Ib",
+            ViTestTopology::ThreeTerminalMosfetOutput | ViTestTopology::ThreeTerminalJfetOutput => {
+                "Gate (G) — Stepped Vgs"
+            }
+            _ => "Control",
+        };
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            &format!("{ch2_name} FORCE HI"),
+            dut_ctrl,
+            col_step,
+            2.2,
+            pal,
+        );
+        y += step_y;
+    }
+
+    // 4. Driven Guard / Triax Inner Shield
+    if cfg.primary.guard_enabled {
+        let g_label = if matches!(
+            cfg.family,
+            SmuFamily::Keithley2635A | SmuFamily::Keithley237 | SmuFamily::Hp4142B
+        ) {
+            "TRIAX GUARD (Inner Shield)"
+        } else {
+            "GUARD Terminal"
+        };
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            g_label,
+            "Fixture Guard Shield",
+            col_guard,
+            1.6,
+            pal,
+        );
+        y += step_y;
+    }
+
+    // 5. Common LO / GNDU
+    let lo_inst = if cfg.family == SmuFamily::Hp4142B {
+        "GNDU (0 V Common)".to_string()
+    } else if is_3term {
+        format!("{ch1_name} LO + {ch2_name} LO")
+    } else {
+        format!("{ch1_name} FORCE LO")
+    };
+    let dut_lo_label = match cfg.topology {
+        ViTestTopology::TwoTerminalDiode => "Cathode (−)",
+        ViTestTopology::TwoTerminalZener => "Anode (−)",
+        ViTestTopology::TwoTerminalResistor => "Terminal B (−)",
+        ViTestTopology::ThreeTerminalBjtOutput => "Emitter (E) — Common",
+        ViTestTopology::ThreeTerminalMosfetOutput | ViTestTopology::ThreeTerminalJfetOutput => {
+            "Source (S) — Common"
+        }
+    };
+    draw_wire(
+        &painter,
+        inst_rect.right(),
+        dut_rect.left(),
+        y,
+        &lo_inst,
+        dut_lo_label,
+        col_lo,
+        2.5,
+        pal,
+    );
+
+    if is_4w && y + step_y < inst_rect.bottom() - 12.0 {
+        y += step_y;
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            &format!("{ch1_name} SENSE LO"),
+            &format!("{dut_lo_label} (Kelvin)"),
+            col_lo,
+            1.5,
+            pal,
+        );
+    }
+
+    ui.add_space(10.0);
+
+    // Pre-run safety & compliance checklist card
+    egui::Frame::group(ui.style())
+        .fill(pal.card_bg)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Pre-Output Safety & Compliance Checklist")
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.add_space(4.0);
+            ui.label(format!(
+                "• Primary Channel CH{} compliance limit: {:.4E} {} ({}).",
+                cfg.primary.channel_id,
+                cfg.primary.compliance_limit.abs(),
+                if cfg.primary.source_mode == pandora_instruments::smu::SmuSourceMode::Voltage {
+                    "A (I-Limit)"
+                } else {
+                    "V (V-Limit)"
+                },
+                cfg.primary.sense_mode.label()
+            ));
+            if is_3term {
+                ui.label(format!(
+                    "• Secondary Step Channel CH{} ties its LO return to Primary LO / GNDU at the DUT Emitter/Source star point.",
+                    cfg.secondary.channel_id
+                ));
+            }
+            if matches!(
+                cfg.family,
+                SmuFamily::Keithley2635A | SmuFamily::Keithley237 | SmuFamily::Hp4142B
+            ) {
+                ui.label(
+                    egui::RichText::new(
+                        "• Hardware Safety Interlock: close test-fixture lid interlock before sourcing > 40 V (mandatory for 200 V / 1000 V / 1100 V ranges).",
+                    )
+                    .color(pal.source_digits),
+                );
+            }
+            if is_4w {
+                ui.label(
+                    "• 4-Wire Kelvin: connect Sense HI and Sense LO directly at the DUT pins — never leave Sense terminals open while remote sensing is enabled.",
+                );
+            }
+            if cfg.primary.guard_enabled {
+                ui.label(
+                    "• Guarded Low-Current: keep driven Guard isolated from LO and chassis earth; use triax or shielded fixture enclosure for < 1 nA measurements.",
+                );
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wire(
+    painter: &egui::Painter,
+    x_left: f32,
+    x_right: f32,
+    y: f32,
+    left_label: &str,
+    right_label: &str,
+    color: Color32,
+    width: f32,
+    pal: &Palette,
+) {
+    let p1 = Pos2::new(x_left, y);
+    let p2 = Pos2::new(x_right, y);
+    painter.line_segment([p1, p2], Stroke::new(width, color));
+    painter.circle_filled(p1, 4.5, color);
+    painter.circle_filled(p2, 4.5, color);
+
+    painter.text(
+        Pos2::new(x_left - 10.0, y),
+        egui::Align2::RIGHT_CENTER,
+        left_label,
+        FontId::monospace(11.5),
+        pal.text_primary,
+    );
+    painter.text(
+        Pos2::new(x_right + 10.0, y),
+        egui::Align2::LEFT_CENTER,
+        right_label,
+        FontId::monospace(11.5),
+        pal.text_secondary,
+    );
+}
+
+fn channel_terminal_prefix(family: SmuFamily, ch: u8) -> String {
+    match family {
+        SmuFamily::Keithley2400 => "CH1".to_string(),
+        SmuFamily::Hp4142B => format!("SLOT {ch}"),
+        SmuFamily::Keithley2602 => {
+            if ch == 2 {
+                "SMU B".to_string()
+            } else {
+                "SMU A".to_string()
+            }
+        }
+        SmuFamily::Keithley2635A => "SMU A (Triax)".to_string(),
+        SmuFamily::Keithley237 => "CH1 (Triax HV)".to_string(),
+        SmuFamily::KeysightU2722A => format!("CH{ch} (@{ch})"),
+    }
+}
+
+fn dut_short_name(topology: ViTestTopology) -> &'static str {
+    match topology {
+        ViTestTopology::TwoTerminalDiode => "2-Terminal Diode / LED",
+        ViTestTopology::TwoTerminalZener => "2-Terminal Zener Diode",
+        ViTestTopology::TwoTerminalResistor => "2-Terminal Resistor",
+        ViTestTopology::ThreeTerminalBjtOutput => "3-Terminal BJT (C / B / E)",
+        ViTestTopology::ThreeTerminalMosfetOutput => "3-Terminal MOSFET (D / G / S)",
+        ViTestTopology::ThreeTerminalJfetOutput => "3-Terminal JFET (D / G / S)",
+    }
+}

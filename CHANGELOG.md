@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.28] - 2026-12-16
+
+### Changed
+- **Workspace crates renamed to the `pandora-` prefix**: `cal5700-transport`, `cal5700-instruments`, `cal5700-core` and `cal5700-gui` are now `pandora-transport`, `pandora-instruments`, `pandora-core` and `pandora-gui` (Rust imports `pandora_*`), completing the crate naming migration of `DESIGN.md` section 3.1. Executable names, release asset names and application behaviour are unchanged.
+  - Names stored on users' machines are deliberately kept: the `.cal5700.json` backup extension, legacy settings locations, web PIN hashing, request headers, environment variables and default output file names. Existing backups, settings and PINs keep working.
+  - Developers: build and smoke commands now use `-p pandora-gui` (see `CONTRIBUTING.md`).
+
+### Added
+- **Stored-name guard tests**: New tests in `pandora-core` and `pandora-gui` fail if any name stored on users' machines or exchanged with their browsers changes.
+- **Regression tests**: An unselected reference endpoint receives no bus traffic on connect, precheck or run; interrupted runs (emergency standby, transport loss mid-point) keep completed points and leave the source in standby; header controls do not overlap at narrow window widths.
+- **Settings and limits inventory**: New `docs/SETTINGS-AND-LIMITS.md` lists configurable parameters with unit, default, enforced bounds and source location.
+
 ## [0.6.27] - 2026-12-16
 
 ### Added
