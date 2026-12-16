@@ -1,0 +1,4 @@
+timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation
+2026-03-14T08:00:00+00:00,0.000000,slot_1,0000000,PASSIVE,38.250,+9.977000000E-1,+0.0000,+1.000123000E0,+4.00005000E4,+7.12340000E0,12,+1.000000100E1,0.01200,0.00800,0.4000,,,23.100,45.50,1013.20,,
+2026-03-14T09:00:00+00:00,1.000000,slot_1,0000000,ACAL_DCV,38.250,+9.977020000E-1,+2.0046,+1.000123000E0,+4.00005000E4,+7.12340000E0,12,+1.000000100E1,0.01200,0.00800,0.4000,,CAL71_DCV1V=+9.999800000E-1;CAL78_R10k=+1.000050000E0,23.100,45.50,1013.20,EXAMPLE CALSTR,after acal
+2026-03-14T10:00:00+00:00,2.000000,slot_1,0000000,FAULT,38.250,+9.977050000E-1,+5.0115,,,,,,,,,114;205,,,,,,

@@ -1,0 +1,3 @@
+{"seq":0,"timestamp":"2026-03-14T09:00:00.250Z","backend":"visa","target":"FL5720A [192.0.2.10|gpib0|4]","direction":"TX","payload":"*IDN?","eoi":true,"stb":null,"elapsed_us":120}
+{"seq":1,"timestamp":"2026-03-14T09:00:00.500Z","backend":"visa","target":"FL5720A [192.0.2.10|gpib0|4]","direction":"RX","payload":"FLUKE,5720A,0000000,1.0","eoi":true,"stb":null,"elapsed_us":2450}
+{"seq":2,"timestamp":"2026-03-14T09:00:01Z","backend":"visa","target":"FL5720A [192.0.2.10|gpib0|4]","direction":"SPOLL","payload":"","eoi":false,"stb":64,"elapsed_us":310}
