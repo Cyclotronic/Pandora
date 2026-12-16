@@ -95,6 +95,12 @@ pub fn platform_label() -> &'static str {
         "linux-amd64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "linux-arm64"
+    } else if cfg!(all(target_os = "windows", target_arch = "x86")) {
+        "windows-i386"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86")) {
+        "linux-i386"
+    } else if cfg!(all(target_os = "linux", target_arch = "arm")) {
+        "linux-armhf"
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "macos-arm64"
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
@@ -131,6 +137,21 @@ pub fn expected_asset_name_for_target(
             AppFlavor::Cal57xx => "Pandora-57xx-linux-arm64",
             AppFlavor::Study3458a => "Pandora-3458A-linux-arm64",
             AppFlavor::Datron4708 => "Pandora-Datron-linux-arm64",
+        }),
+        ("windows", "x86") => Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-windows-i386.exe",
+            AppFlavor::Study3458a => "Pandora-3458A-windows-i386.exe",
+            AppFlavor::Datron4708 => "Pandora-Datron-windows-i386.exe",
+        }),
+        ("linux", "x86") => Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-linux-i386",
+            AppFlavor::Study3458a => "Pandora-3458A-linux-i386",
+            AppFlavor::Datron4708 => "Pandora-Datron-linux-i386",
+        }),
+        ("linux", "arm") => Some(match flavor {
+            AppFlavor::Cal57xx => "Pandora-57xx-linux-armhf",
+            AppFlavor::Study3458a => "Pandora-3458A-linux-armhf",
+            AppFlavor::Datron4708 => "Pandora-Datron-linux-armhf",
         }),
         ("macos", "aarch64") => Some(match flavor {
             AppFlavor::Cal57xx => "Pandora-57xx-macos-arm64",
@@ -444,6 +465,37 @@ mod tests {
         assert_eq!(
             expected_asset_name_for_target(AppFlavor::Study3458a, "windows", "aarch64"),
             Some("Pandora-3458A-windows-arm64.exe")
+        );
+    }
+
+    #[test]
+    fn maps_release_assets_for_32_bit_targets() {
+        for (flavor, stem) in [
+            (AppFlavor::Cal57xx, "Pandora-57xx"),
+            (AppFlavor::Study3458a, "Pandora-3458A"),
+            (AppFlavor::Datron4708, "Pandora-Datron"),
+        ] {
+            assert_eq!(
+                expected_asset_name_for_target(flavor, "windows", "x86").map(str::to_string),
+                Some(format!("{stem}-windows-i386.exe"))
+            );
+            assert_eq!(
+                expected_asset_name_for_target(flavor, "linux", "x86").map(str::to_string),
+                Some(format!("{stem}-linux-i386"))
+            );
+            assert_eq!(
+                expected_asset_name_for_target(flavor, "linux", "arm").map(str::to_string),
+                Some(format!("{stem}-linux-armhf"))
+            );
+        }
+        // A 32-bit build must never be offered a 64-bit file, and the reverse.
+        assert_ne!(
+            expected_asset_name_for_target(AppFlavor::Cal57xx, "linux", "arm"),
+            expected_asset_name_for_target(AppFlavor::Cal57xx, "linux", "aarch64")
+        );
+        assert_ne!(
+            expected_asset_name_for_target(AppFlavor::Cal57xx, "windows", "x86"),
+            expected_asset_name_for_target(AppFlavor::Cal57xx, "windows", "x86_64")
         );
     }
 }

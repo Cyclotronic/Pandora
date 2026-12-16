@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.40] - 2026-12-16
+
+### Added
+- **32-bit release builds for legacy hosts**: Releases now include 32-bit Windows (`*-windows-i386.exe`), 32-bit x86 Linux (`*-linux-i386`) and 32-bit ARMv7 Linux (`*-linux-armhf`, for a Raspberry Pi 2, 3 or 4 running a 32-bit OS) files for all four applications, each with its `.sha256` file. The two x86 builds run the full test suite as 32-bit code before release; the ARMv7 build is smoke-checked under emulation. The Linux builds need glibc 2.35 or newer. ARMv6 boards (Raspberry Pi 1 and Zero) are not covered. These builds have not yet been tried on real 32-bit hardware. While a platform is new its build cannot hold back a release, so its files appear on a release only when that build passed; check the release's file list.
+- **In-app update check on 32-bit builds**: The update check recognises the three new platforms and offers the matching file.
+- **VISA library search on 32-bit Linux**: The loader also looks in the 32-bit x86 and ARM library folders.
+
+### Fixed
+- **Linux ARM64 files were missing from v0.6.39**: The first Linux ARM64 build stopped on a lint error in a test helper that only exists where C characters are unsigned, so v0.6.39 was published without its `*-linux-arm64` files. The helper is corrected and the files are built from this release on.
+- **Idle-repaint test no longer fails at random**: The test checked a single frame, so a background status query finishing on that frame failed it. It now fails only on a run of immediate repaints, which is what a repaint loop looks like.
+
+### Changed
+- **Platform documentation**: `README.md`, `DESIGN.md` and `CODE_SIGNING_POLICY.md` list the 32-bit files, their baselines and how to verify them.
+
 ## [0.6.39] - 2026-12-16
 
 ### Added

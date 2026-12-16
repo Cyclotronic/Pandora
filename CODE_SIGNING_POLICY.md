@@ -40,6 +40,9 @@ sha256sum -c Pandora-Datron-linux-arm64.sha256
 sha256sum -c Pandora-3458A-linux-arm64.sha256
 ```
 
+The 32-bit files (`*-windows-i386.exe`, `*-linux-i386`, `*-linux-armhf`) are verified the
+same way, each against its own `.sha256` file.
+
 If you prefer not to run an unsigned binary, build from source with the same
 locked command CI runs:
 

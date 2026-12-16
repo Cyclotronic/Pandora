@@ -252,7 +252,7 @@ Release qualification records build, simulator, desktop UI, headless web, and ph
 | Linux ARM64 (incl. Raspberry Pi OS 64-bit Desktop & Lite) | `aarch64-unknown-linux-gnu` | **Built** — release assets `*-linux-arm64` are built and tested on a native ARM64 runner (glibc 2.35 baseline); the VISA FFI uses portable `c_char` and the updater maps the assets. Pi 4/5 Ethernet + headless web validation on real hardware is still to be done. |
 | Intel macOS | `x86_64-apple-darwin` | **Optional** — add native asset & updater mapping when requested and verified. |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | **Optional** — add native build & static CRT target config; qualify vendor VISA separately. |
-| 32-bit systems (Raspberry Pi OS 32-bit & legacy 32-bit PCs) | `armv7-unknown-linux-gnueabihf`, `i686-pc-windows-msvc`, `i686-unknown-linux-gnu` | **Required** — bench requirement for legacy 32-bit-only Raspberry Pi and older PC hosts (build/qualification targets to be added and verified). |
+| 32-bit systems (Raspberry Pi OS 32-bit & legacy 32-bit PCs) | `armv7-unknown-linux-gnueabihf`, `i686-pc-windows-msvc`, `i686-unknown-linux-gnu` | **Built** — required for legacy 32-bit-only Raspberry Pi and older PC hosts. Release assets `*-linux-armhf`, `*-windows-i386.exe` and `*-linux-i386` are cross-built on 64-bit runners; the two x86 builds run the test suite as 32-bit code and the ARMv7 build is smoke-checked under emulation (Linux builds: glibc 2.35 baseline). ARMv6 boards (Raspberry Pi 1 / Zero) are not covered. Validation on real 32-bit hardware, and with a 32-bit vendor VISA, is still to be done. |
 
 ### 8.2 Engineering alignment sequence
 

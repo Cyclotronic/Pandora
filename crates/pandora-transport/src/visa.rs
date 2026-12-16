@@ -164,6 +164,8 @@ impl VisaLibrary {
                 "libvisa.so.24",
                 "/usr/lib/x86_64-linux-gnu/libvisa.so",
                 "/usr/lib/aarch64-linux-gnu/libvisa.so",
+                "/usr/lib/i386-linux-gnu/libvisa.so",
+                "/usr/lib/arm-linux-gnueabihf/libvisa.so",
             ]
         };
 
@@ -829,7 +831,7 @@ mod tests {
             *retCnt = 1;
             *vi = 1;
             let s = b"GPIB0::9::INSTR\0";
-            std::ptr::copy_nonoverlapping(s.as_ptr(), desc as *mut u8, s.len());
+            std::ptr::copy_nonoverlapping(s.as_ptr() as *const c_char, desc, s.len());
             VI_SUCCESS
         }
         unsafe fn viFindNext(&self, _vi: ViFindList, _desc: *mut c_char) -> ViStatus {

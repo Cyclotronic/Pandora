@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build and verify (${{ matrix.os }})
+    name: Build and verify (${{ matrix.artifact_name }})
     runs-on: ${{ matrix.os }}
     # A new platform does not hold back the release of the others until it has proven itself.
     continue-on-error: ${{ matrix.optional == true }}
@@ -42,6 +42,37 @@ jobs:
             ext: ""
             platform_suffix: linux-arm64
             glibc_max: "2.35"
+            file_match: "ARM aarch64"
+            optional: true
+          # 32-bit builds for legacy hosts. They are cross-built on 64-bit runners. The two x86
+          # builds run the test suite; the ARM build is smoke-checked under user-mode emulation.
+          - os: windows-latest
+            artifact_name: pandora-windows-i386
+            ext: ".exe"
+            platform_suffix: windows-i386.exe
+            target: i686-pc-windows-msvc
+            file_match: "PE32 executable"
+            run_tests: true
+            optional: true
+          - os: ubuntu-22.04
+            artifact_name: pandora-linux-i386
+            ext: ""
+            platform_suffix: linux-i386
+            target: i686-unknown-linux-gnu
+            cross_packages: "gcc-multilib"
+            glibc_max: "2.35"
+            file_match: "Intel 80386"
+            run_tests: true
+            optional: true
+          - os: ubuntu-22.04
+            artifact_name: pandora-linux-armhf
+            ext: ""
+            platform_suffix: linux-armhf
+            target: armv7-unknown-linux-gnueabihf
+            cross_packages: "gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user"
+            emulator: "qemu-arm -L /usr/arm-linux-gnueabihf"
+            glibc_max: "2.35"
+            file_match: "ARM, EABI5"
             optional: true
           # Temporarily paused due to GitHub hosted macOS runner capacity timeouts:
           # - os: macos-latest
@@ -69,6 +100,15 @@ jobs:
 
       - name: Select Rust toolchain
         run: rustup default stable
+
+      - name: Install cross-build toolchain
+        if: matrix.target != ''
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.cross_packages }}" ]; then
+            sudo apt-get install --yes ${{ matrix.cross_packages }}
+          fi
+          rustup target add "${{ matrix.target }}"
 
       - name: Set up Python and Sandia SunCAL CLI
         uses: actions/setup-python@v5
@@ -102,20 +142,43 @@ jobs:
           fi
 
       - name: Verify formatting, lints, and tests
+        shell: bash
         env:
           PANDORA_SUNCAL_BIN: suncalf
           PANDORA_REQUIRE_SUNCAL: "1"
+          CROSS_TARGET: ${{ matrix.target }}
+          RUN_TESTS: ${{ matrix.run_tests }}
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
+          if [ -z "$CROSS_TARGET" ]; then
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+            cargo test --workspace --locked
+          elif [ "$RUN_TESTS" = "true" ]; then
+            # Formatting and lints are checked by the native builds; here the tests run as 32-bit code.
+            cargo test --workspace --locked --target "$CROSS_TARGET"
+          else
+            echo "Tests are not run for $CROSS_TARGET (no native execution on this runner); the release binaries are smoke-checked under emulation below."
+          fi
 
       - name: Build, verify standalone linkage, and smoke-check release binaries
         shell: bash
+        env:
+          CROSS_TARGET: ${{ matrix.target }}
+          EMULATOR: ${{ matrix.emulator }}
         run: |
-          cargo build --release --locked -p pandora-gui --bins
+          if [ -n "$CROSS_TARGET" ]; then
+            cargo build --release --locked -p pandora-gui --bins --target "$CROSS_TARGET"
+            out="target/$CROSS_TARGET/release"
+          else
+            cargo build --release --locked -p pandora-gui --bins
+            out="target/release"
+          fi
           for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-PPA"; do
-            src="target/release/${bin}${{ matrix.ext }}"
+            src="$out/${bin}${{ matrix.ext }}"
+            if [ -n "${{ matrix.file_match }}" ]; then
+              file "$src"
+              file "$src" | grep -q "${{ matrix.file_match }}"
+            fi
             if [ "${{ runner.os }}" = "macOS" ]; then
               file "$src" | grep -q "Mach-O 64-bit executable arm64"
               echo "=== otool -L $src ==="
@@ -127,15 +190,24 @@ jobs:
               codesign --force -s - "$src"
               codesign --verify --verbose "$src"
             elif [ "${{ runner.os }}" = "Linux" ]; then
-              echo "=== ldd $src ==="
-              ldd "$src"
-              if ldd "$src" | grep -Ei 'not found|libvisa|libudev|libssl|libcrypto|libgtk'; then
-                echo "::error::Unexpected non-base dynamic library dependency in $src"
-                exit 1
+              if [ -n "$CROSS_TARGET" ]; then
+                # ldd cannot inspect a binary of another architecture; read the ELF header instead.
+                echo "=== readelf -d $src (NEEDED) ==="
+                readelf -d "$src" | grep NEEDED
+                if readelf -d "$src" | grep NEEDED | grep -Ei 'libvisa|libudev|libssl|libcrypto|libgtk'; then
+                  echo "::error::Unexpected non-base dynamic library dependency in $src"
+                  exit 1
+                fi
+              else
+                echo "=== ldd $src ==="
+                ldd "$src"
+                if ldd "$src" | grep -Ei 'not found|libvisa|libudev|libssl|libcrypto|libgtk'; then
+                  echo "::error::Unexpected non-base dynamic library dependency in $src"
+                  exit 1
+                fi
               fi
               if [ -n "${{ matrix.glibc_max }}" ]; then
-                file "$src" | grep -q "ARM aarch64"
-                need="$(objdump -T "$src" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+                need="$(readelf --dyn-syms -W "$src" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
                 echo "newest glibc symbol version needed by $src: $need (limit ${{ matrix.glibc_max }})"
                 if [ "$(printf '%s\n%s\n' "$need" "${{ matrix.glibc_max }}" | sort -V | tail -n 1)" != "${{ matrix.glibc_max }}" ]; then
                   echo "::error::$src needs glibc $need, newer than ${{ matrix.glibc_max }}"
@@ -146,10 +218,10 @@ jobs:
               python -c "import sys; d = open(sys.argv[1], 'rb').read().upper(); assert b'VCRUNTIME140.DLL' not in d and b'MSVCP140.DLL' not in d, 'Dynamic MSVC CRT linked!'" "$src"
             fi
           done
-          ./target/release/Pandora-57xx${{ matrix.ext }} --smoke
-          ./target/release/Pandora-3458A${{ matrix.ext }} --smoke
-          ./target/release/Pandora-Datron${{ matrix.ext }} --smoke
-          ./target/release/Pandora-PPA${{ matrix.ext }} --smoke
+          $EMULATOR "./$out/Pandora-57xx${{ matrix.ext }}" --smoke
+          $EMULATOR "./$out/Pandora-3458A${{ matrix.ext }}" --smoke
+          $EMULATOR "./$out/Pandora-Datron${{ matrix.ext }}" --smoke
+          $EMULATOR "./$out/Pandora-PPA${{ matrix.ext }}" --smoke
 
       - name: Stage release assets and SHA-256 checksums
         shell: bash
@@ -178,8 +250,12 @@ jobs:
               fi
             )
           }
+          out="target/release"
+          if [ -n "${{ matrix.target }}" ]; then
+            out="target/${{ matrix.target }}/release"
+          fi
           for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-PPA"; do
-            src="target/release/${bin}${{ matrix.ext }}"
+            src="$out/${bin}${{ matrix.ext }}"
             stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
           done
 
@@ -276,6 +352,10 @@ jobs:
           sha256sum -c Pandora-3458A-linux-arm64.sha256
           chmod +x Pandora-57xx-linux-arm64 Pandora-Datron-linux-arm64 Pandora-3458A-linux-arm64
           ```
+
+          32-bit files for legacy hosts are named `*-windows-i386.exe`, `*-linux-i386` and
+          `*-linux-armhf` (ARMv7 with hardware floating point, such as a Raspberry Pi 2 or 3
+          running a 32-bit OS). Verify them the same way with their `.sha256` files.
 
           Release binaries carry ad-hoc (macOS ARM64) or unsigned (Windows/Linux)
           metadata rather than commercial EV/Developer ID certificates, so Windows
