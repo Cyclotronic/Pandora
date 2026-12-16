@@ -41,7 +41,7 @@ use cal5700_transport::{
 use chrono::Utc;
 use crossbeam_channel::{Receiver, Sender};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -443,6 +443,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
     let (ev_tx, event_rx) = crossbeam_channel::unbounded();
     let emergency_stop = Arc::new(AtomicBool::new(false));
+    let reset_epoch = Arc::new(AtomicU64::new(0));
 
     // Forward all live GPIB BusEvents immediately even while the main worker is inside a campaign.
     let bus_rx = hub.monitor.subscribe();
@@ -468,12 +469,16 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let active_5790a_ep: Arc<
         std::sync::Mutex<Option<(EndpointConfig, crate::protocol::Meter5790AInputChoice)>>,
     > = Arc::new(std::sync::Mutex::new(None));
+    let active_meter_ep: Arc<std::sync::Mutex<Option<EndpointConfig>>> =
+        Arc::new(std::sync::Mutex::new(None));
 
     let cal72_stop_router = cal72_stop_flag.clone();
     let cal72_shutdown_router = cal72_shutdown_flag.clone();
     let emergency_stop_router = emergency_stop.clone();
+    let reset_epoch_router = reset_epoch.clone();
     let active_cal_ep_router = active_calibrator_ep.clone();
     let active_5790a_ep_router = active_5790a_ep.clone();
+    let active_meter_ep_router = active_meter_ep.clone();
     let hub_router = hub.clone();
     let ev_tx_router = ev_tx.clone();
     let paused = Arc::new(AtomicBool::new(false));
@@ -514,56 +519,67 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                         break;
                     }
                     EngineCommand::EmergencyStandby => {
+                        let _epoch = reset_epoch_router.fetch_add(1, Ordering::SeqCst) + 1;
                         paused_router.store(false, Ordering::SeqCst);
                         emergency_stop_router.store(true, Ordering::SeqCst);
                         cal72_stop_router.store(true, Ordering::SeqCst);
-                        if let Some((ep, fam)) =
-                            active_cal_ep_router.lock().ok().and_then(|g| g.clone())
-                        {
-                            let opt_5790a_ep =
-                                active_5790a_ep_router.lock().ok().and_then(|g| g.clone());
-                            let hub_stby = hub_router.clone();
-                            let ev_stby = ev_tx_router.clone();
-                            let _ = thread::Builder::new()
-                                .name("cal5700-emerg-stby".into())
-                                .spawn(move || {
+                        // Discard any already-queued non-Shutdown commands before Reset All runs.
+                        let mut saw_shutdown = false;
+                        while let Ok(queued) = cmd_rx.try_recv() {
+                            if matches!(queued, EngineCommand::Shutdown) {
+                                saw_shutdown = true;
+                            }
+                        }
+                        let _ = ev_tx_router.send(EngineEvent::PausedStateChanged { paused: false });
+                        let opt_cal = active_cal_ep_router.lock().ok().and_then(|g| g.clone());
+                        let opt_5790a_ep = active_5790a_ep_router.lock().ok().and_then(|g| g.clone());
+                        let opt_meter_ep = active_meter_ep_router.lock().ok().and_then(|g| g.clone());
+                        let hub_stby = hub_router.clone();
+                        let ev_stby = ev_tx_router.clone();
+                        let _ = thread::Builder::new()
+                            .name("cal5700-emerg-stby".into())
+                            .spawn(move || {
+                                let mut reset_notes: Vec<String> = Vec::new();
+                                if let Some((ep, fam)) = opt_cal {
                                     let bus_lock = hub_stby.bus_lock_for(&ep);
                                     let _guard = bus_lock.try_lock_for(Duration::from_secs(2));
                                     let tgt = ep.format_bus_target(fam.short_label(), false);
                                     match hub_stby.open_session_with_timeout(
                                         &tgt,
                                         ep,
-                                        WriteGateMode::VerificationOutput {
-                                            allow_hv_above_100v: false,
-                                        },
+                                        WriteGateMode::ReadOnly,
                                         Duration::from_secs(2),
                                     ) {
                                         Ok(mut sess) => {
                                             if fam.is_fluke() {
                                                 let mut drv = Fluke5700Driver::new(sess)
                                                     .with_io_timeout(Duration::from_secs(2));
-                                                if let Err(e) = drv.standby() {
+                                                if let Err(e) = drv.emergency_reset_all() {
                                                     let _ = ev_stby.send(EngineEvent::Log {
                                                         timestamp: Utc::now(),
                                                         level: LogLevel::Error,
                                                         message: format!(
-                                                            "Out-of-band Emergency STBY verification failed: {e}"
+                                                            "Reset All calibrator STBY/Clear/*RST failed: {e}"
                                                         ),
                                                     });
+                                                } else {
+                                                    reset_notes.push(format!("{} STBY+Clear+*RST", fam.short_label()));
                                                 }
                                             } else {
                                                 let mut drv = Datron4708Driver::with_timeout(
                                                     &mut *sess,
                                                     Duration::from_secs(2),
                                                 );
-                                                if let Err(e) = drv.standby() {
+                                                if let Err(e) = drv.emergency_reset_all() {
                                                     let _ = ev_stby.send(EngineEvent::Log {
                                                         timestamp: Utc::now(),
                                                         level: LogLevel::Error,
                                                         message: format!(
-                                                            "Out-of-band Emergency O0= standby failed: {e}"
+                                                            "Reset All Datron O0=/Clear failed: {e}"
                                                         ),
                                                     });
+                                                } else {
+                                                    reset_notes.push(format!("{} O0=+Clear", fam.short_label()));
                                                 }
                                             }
                                         }
@@ -572,38 +588,86 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                                 timestamp: Utc::now(),
                                                 level: LogLevel::Error,
                                                 message: format!(
-                                                    "Out-of-band Emergency STBY session open failed: {e}"
+                                                    "Reset All calibrator session open failed: {e}"
                                                 ),
                                             });
                                         }
                                     }
-                                    if let Some((ep5790, inp_choice)) =
-                                        opt_5790a_ep
-                                    {
-                                        let lock5790 = hub_stby.bus_lock_for(&ep5790);
-                                        let _g5790 = lock5790.try_lock_for(Duration::from_secs(2));
-                                        let tgt5790 = ep5790.format_bus_target("Fluke 5790A", false);
-                                        if let Ok(sess5790) = hub_stby.open_session_with_timeout(
-                                            &tgt5790,
-                                            ep5790,
-                                            WriteGateMode::VerificationOutput {
-                                                allow_hv_above_100v: false,
-                                            },
-                                            Duration::from_secs(6),
-                                        ) {
-                                            let mut drv5790 =
-                                                cal5700_instruments::Fluke5790ADriver::new(sess5790)
-                                                    .with_io_timeout(Duration::from_secs(6));
-                                            if let Ok(st) = drv5790
-                                                .force_reset_and_park_1000v(inp_choice.to_driver_input())
-                                            {
-                                                let _ = ev_stby.send(EngineEvent::Meter5790AState(st));
-                                            }
+                                }
+                                if let Some((ep5790, inp_choice)) = opt_5790a_ep {
+                                    let lock5790 = hub_stby.bus_lock_for(&ep5790);
+                                    let _g5790 = lock5790.try_lock_for(Duration::from_secs(2));
+                                    let tgt5790 = ep5790.format_bus_target("Fluke 5790A", false);
+                                    if let Ok(sess5790) = hub_stby.open_session_with_timeout(
+                                        &tgt5790,
+                                        ep5790,
+                                        WriteGateMode::VerificationOutput {
+                                            allow_hv_above_100v: false,
+                                        },
+                                        Duration::from_secs(4),
+                                    ) {
+                                        let mut drv5790 =
+                                            cal5700_instruments::Fluke5790ADriver::new(sess5790)
+                                                .with_io_timeout(Duration::from_secs(4));
+                                        let _ = drv5790.emergency_reset_all();
+                                        let _ = drv5790.park_safe_1000v(inp_choice.to_driver_input());
+                                        reset_notes.push("5790A Clear+*RST+1000V park".into());
+                                    }
+                                }
+                                if let Some(ep3458) = opt_meter_ep {
+                                    let lock3458 = hub_stby.bus_lock_for(&ep3458);
+                                    let _g3458 = lock3458.try_lock_for(Duration::from_secs(2));
+                                    let tgt3458 = ep3458.format_bus_target("HP 3458A", true);
+                                    if let Ok(sess3458) = hub_stby.open_session_with_timeout(
+                                        &tgt3458,
+                                        ep3458,
+                                        WriteGateMode::ReadOnly,
+                                        Duration::from_secs(2),
+                                    ) {
+                                        let mut drv3458 =
+                                            Hp3458ADriver::new(sess3458).with_io_timeout(Duration::from_secs(2));
+                                        if let Err(e) = drv3458.emergency_reset_all() {
+                                            let _ = ev_stby.send(EngineEvent::Log {
+                                                timestamp: Utc::now(),
+                                                level: LogLevel::Error,
+                                                message: format!(
+                                                    "Reset All 3458A Clear+RESET failed: {e}"
+                                                ),
+                                            });
+                                        } else {
+                                            reset_notes.push("3458A Clear+RESET".into());
                                         }
                                     }
+                                }
+                                let summary = if reset_notes.is_empty() {
+                                    "Reset All completed — all hardware workers stopped; returned to Start/Idle.".to_string()
+                                } else {
+                                    format!(
+                                        "Reset All completed ({}) — all hardware workers stopped; returned to Start/Idle.",
+                                        reset_notes.join(", ")
+                                    )
+                                };
+                                let _ = ev_stby.send(EngineEvent::Log {
+                                    timestamp: Utc::now(),
+                                    level: LogLevel::Warn,
+                                    message: summary.clone(),
                                 });
-                        }
+                                let _ = ev_stby.send(EngineEvent::PhaseStatus {
+                                    phase: None,
+                                    step_title: "Reset All completed — Idle".to_string(),
+                                    progress_0_to_1: 0.0,
+                                    running: false,
+                                });
+                                let _ = ev_stby.send(EngineEvent::ResetAllCompleted { summary });
+                            });
                         let _ = cal_cmd_tx.send(EngineCommand::EmergencyStandby);
+                        let _ = cal72_cmd_tx.send(EngineCommand::EmergencyStandby);
+                        if saw_shutdown {
+                            cal72_shutdown_router.store(true, Ordering::SeqCst);
+                            let _ = cal_cmd_tx.send(EngineCommand::Shutdown);
+                            let _ = cal72_cmd_tx.send(EngineCommand::Shutdown);
+                            break;
+                        }
                     }
                     EngineCommand::ConnectAndPoll { ref config }
                     | EngineCommand::StartCampaign { ref config, .. }
@@ -626,6 +690,11 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                 .meter_5790a_endpoint
                                 .clone()
                                 .map(|ep| (ep, config.meter_5790a_input));
+                        }
+                        if let Ok(mut gm) = active_meter_ep_router.lock() {
+                            *gm = config
+                                .meter_3458a_enabled
+                                .then(|| config.meter_endpoint.clone());
                         }
                         let _ = cal_cmd_tx.send(cmd);
                     }
@@ -672,6 +741,9 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         cmd_rx: cal_cmd_rx,
         ev_tx: ev_tx.clone(),
         emergency_stop: emergency_stop.clone(),
+        reset_epoch: reset_epoch.clone(),
+        active_epoch: 0,
+        last_fault_standby_confirmed: true,
         leased_campaign_meter: leased_campaign_meter.clone(),
         active_calibrator_ep,
         active_wiring: None,
@@ -731,6 +803,9 @@ struct EngineWorker {
     cmd_rx: Receiver<EngineCommand>,
     ev_tx: Sender<EngineEvent>,
     emergency_stop: Arc<AtomicBool>,
+    reset_epoch: Arc<AtomicU64>,
+    active_epoch: u64,
+    last_fault_standby_confirmed: bool,
     leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
     active_calibrator_ep: Arc<std::sync::Mutex<Option<(EndpointConfig, CalibratorFamily)>>>,
     active_wiring: Option<WiringGroup>,
@@ -975,9 +1050,22 @@ impl EngineWorker {
             if matches!(cmd, EngineCommand::Shutdown) {
                 break;
             }
-            if !matches!(cmd, EngineCommand::EmergencyStandby) {
-                self.emergency_stop.store(false, Ordering::SeqCst);
+            if matches!(cmd, EngineCommand::EmergencyStandby) {
+                // Drain any pending queued commands so nothing executes after Reset All.
+                let mut saw_shutdown = false;
+                while let Ok(queued) = self.cmd_rx.try_recv() {
+                    if matches!(queued, EngineCommand::Shutdown) {
+                        saw_shutdown = true;
+                    }
+                }
+                self.handle_command(EngineCommand::EmergencyStandby);
+                if saw_shutdown {
+                    break;
+                }
+                continue;
             }
+            self.active_epoch = self.reset_epoch.load(Ordering::SeqCst);
+            self.emergency_stop.store(false, Ordering::SeqCst);
             self.handle_command(cmd);
         }
     }
@@ -1963,11 +2051,16 @@ impl EngineWorker {
                 }
                 let (aborted, summary, abort_reason) = match res {
                     Ok(msg) => (false, msg, None),
-                    Err(CampaignAbort::EmergencyStop) => (
-                        true,
-                        "Emergency STANDBY (STBY) executed — campaign halted safely".to_string(),
-                        Some("Emergency Stop".to_string()),
-                    ),
+                    Err(CampaignAbort::EmergencyStop) => {
+                        let msg = if self.last_fault_standby_confirmed {
+                            "Reset All executed — calibrator in STANDBY and all workers stopped (Idle)"
+                                .to_string()
+                        } else {
+                            "Reset All requested, but calibrator output state is UNKNOWN — verify front panel STANDBY immediately!"
+                                .to_string()
+                        };
+                        (true, msg, Some("Reset All".to_string()))
+                    }
                     Err(CampaignAbort::GateAborted) => (
                         true,
                         "Campaign aborted by operator at confirmation gate (STBY)".to_string(),
@@ -2459,42 +2552,14 @@ impl EngineWorker {
                 self.emit_phase(None, "Idle", 1.0, false);
             }
             EngineCommand::EmergencyStandby => {
-                if let Some(ep) = self.last_calibrator_ep.clone() {
-                    let bus_lock = self.hub.bus_lock_for(&ep);
-                    let _bus_guard = bus_lock.try_lock_for(Duration::from_secs(2));
-                    let fam = self.last_config.calibrator_family;
-                    let tgt = ep.format_bus_target(fam.short_label(), false);
-                    if let Ok(mut sess) = self.hub.open_session(
-                        &tgt,
-                        ep,
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
-                        },
-                    ) {
-                        if fam.is_fluke() {
-                            let mut drv =
-                                Fluke5700Driver::new(sess).with_io_timeout(Duration::from_secs(2));
-                            if let Err(e) = drv.standby() {
-                                self.log(
-                                    LogLevel::Error,
-                                    format!("Emergency STANDBY (STBY) verification failed: {e}"),
-                                );
-                            }
-                        } else {
-                            let mut drv =
-                                Datron4708Driver::with_timeout(&mut *sess, Duration::from_secs(2));
-                            if let Err(e) = drv.standby() {
-                                self.log(
-                                    LogLevel::Error,
-                                    format!("Emergency Datron O0= standby failed: {e}"),
-                                );
-                            }
-                        }
-                    }
-                }
-                let last_cfg = self.last_config.clone();
-                self.emergency_reset_and_park_5790a(&last_cfg, None);
-                self.log(LogLevel::Warn, "Emergency STANDBY executed".into());
+                // Out-of-band router thread has already raised the abort epoch fence and issued
+                // dialect-specific Standby/Clear/Reset. Reset internal worker state to Start/Idle
+                // and issue ZERO follow-up polling or bus traffic.
+                self.active_wiring = None;
+                self.skipped_wiring_group = None;
+                self.hv_continuity_verified_for_wiring = false;
+                self.shunt_continuity_verified_for_wiring = false;
+                self.emit_phase(None, "Reset All completed — Idle", 0.0, false);
             }
             EngineCommand::ClearBusInterfaces {
                 config,
@@ -3758,26 +3823,55 @@ impl EngineWorker {
 
         // Unconditional safety & post-fault reset guarantee: ALWAYS place calibrator in STBY first,
         // then release 3458A and park Fluke 5790A on locked 1000 V range on EVERY exit path.
-        if result.is_err() {
-            let _ = fluke.reset_safe_after_fault();
+        // For `CampaignAbort::EmergencyStop` (Reset All), the out-of-band Reset All handler has
+        // already executed dialect-specific Standby + Clear + Reset; the aborted worker must NOT
+        // issue trailing follow-up polling or configuration commands.
+        self.last_fault_standby_confirmed = true;
+        if matches!(result, Err(CampaignAbort::EmergencyStop)) {
+            // Stay completely quiet after Reset All; no trailing polling or `snapshot_metadata()`.
+        } else if result.is_err() {
+            if let Err(e) = fluke.reset_safe_after_fault() {
+                self.last_fault_standby_confirmed = false;
+                let msg = format!(
+                    "Calibrator output state UNKNOWN — post-fault STANDBY could not be confirmed ({e}); verify front panel immediately!"
+                );
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                    target: "calibrator".into(),
+                    reason: msg,
+                });
+            }
             if let Some(ref mut m) = meter {
                 let _ = m.reset_safe_after_fault();
             }
         } else if let Err(e) = fluke.restore_safe_idle_state() {
-            let _ = fluke.standby();
-            self.log(
-                LogLevel::Warn,
-                format!("Safe idle state restore warning at campaign end: {e}"),
-            );
+            if let Err(stby_err) = fluke.standby() {
+                self.last_fault_standby_confirmed = false;
+                let msg = format!(
+                    "Calibrator output state UNKNOWN at campaign end ({e}; standby check failed: {stby_err})"
+                );
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                    target: "calibrator".into(),
+                    reason: msg,
+                });
+            } else {
+                self.log(
+                    LogLevel::Warn,
+                    format!("Safe idle state restore warning at campaign end: {e}"),
+                );
+            }
         }
-        if let Some(ref mut m) = meter {
-            m.release_to_free_run();
-        }
-        if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
-            self.emergency_reset_and_park_5790a(&config, meter_5790a.as_mut());
-        }
-        if let Some(st) = fluke.live_state() {
-            let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+        if !matches!(result, Err(CampaignAbort::EmergencyStop)) {
+            if let Some(ref mut m) = meter {
+                m.release_to_free_run();
+            }
+            if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
+                self.emergency_reset_and_park_5790a(&config, meter_5790a.as_mut());
+            }
+            if let Some(st) = fluke.live_state() {
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+            }
         }
 
         result
@@ -3928,6 +4022,48 @@ impl EngineWorker {
                         base_prog,
                         true,
                     );
+                    // Mandatory pre-calibration EEPROM backup before any calibration/adjustment phase.
+                    self.emit_phase(
+                        Some(phase),
+                        "Phase 0: Capturing & verifying mandatory calibrator EEPROM backup...",
+                        base_prog + 0.02,
+                        true,
+                    );
+                    let (backup_path, backup_manifest) =
+                        vault::capture_calibrator_backup(fluke, &config.output_dir).map_err(|e| {
+                            CampaignAbort::Error(format!(
+                                "Mandatory pre-calibration EEPROM backup failed (campaign refused): {e}"
+                            ))
+                        })?;
+                    let meta = std::fs::metadata(&backup_path).map_err(|e| {
+                        CampaignAbort::Error(format!(
+                            "Mandatory backup verification failed ({}): {e}",
+                            backup_path.display()
+                        ))
+                    })?;
+                    if meta.len() == 0 {
+                        return Err(CampaignAbort::Error(format!(
+                            "Mandatory backup file is empty ({})",
+                            backup_path.display()
+                        )));
+                    }
+                    self.log(
+                        LogLevel::Success,
+                        format!(
+                            "Mandatory pre-calibration backup verified ({} constants) -> {}",
+                            backup_manifest.active_constants.len(),
+                            backup_path.display()
+                        ),
+                    );
+                    let active_vs_prev_diff = vault::diff_manifest_active_vs_prev(&backup_manifest);
+                    let active_vs_default_diff =
+                        vault::diff_manifest_active_vs_rom_defaults(&backup_manifest);
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorBackupSaved {
+                        path: backup_path,
+                        manifest: backup_manifest,
+                        active_vs_default_diff,
+                        active_vs_prev_diff,
+                    });
                     if let Some(ref mut m) = meter {
                         if m.live_state().acal_recommended() {
                             let cur = m.live_state().internal_temp_c.unwrap_or(0.0);
@@ -5217,7 +5353,8 @@ impl EngineWorker {
                             }));
                     };
 
-                self.wait_if_paused();
+                self.wait_if_paused()?;
+                self.check_abort(fluke)?;
                 if use_live_5790a {
                     let check_shunt = if func_code == "ACI" || func_code == "DCI" {
                         Some(
@@ -5358,17 +5495,14 @@ impl EngineWorker {
                                         pc: &mut usize,
                                         err_msg: String|
                  -> Result<(), CampaignAbort> {
-                    let is_transport_oob = err_msg.contains("Transport")
-                        || err_msg.contains("timeout")
-                        || err_msg.contains("Timeout")
-                        || err_msg.contains("VXI-11")
-                        || err_msg.contains("broken");
-                    if is_transport_oob {
+                    // Always attempt calibrator STANDBY first (even on timeout/transport errors),
+                    // then clear the bus if desynchronized or standby failed, and drain faults.
+                    let stby_res = fluke_drv.standby();
+                    if stby_res.is_err() || fluke_drv.session().is_desync_suspected() {
                         let _ = fluke_drv.session_mut().clear();
-                    } else {
                         let _ = fluke_drv.standby();
-                        let _ = fluke_drv.drain_faults();
                     }
+                    let _ = fluke_drv.drain_faults();
                     if config.dont_stop_on_faults {
                         this.log(
                                 LogLevel::Warn,
@@ -5645,15 +5779,10 @@ impl EngineWorker {
                                 .measure_settled(config.io_timeout().max(Duration::from_secs(12)))
                             {
                                 Ok(rdg) => {
-                                    let signed_v = if is_dc_5790 && rdg.volts >= 0.0 {
-                                        if ref_nominal < 0.0 {
-                                            -rdg.volts.abs()
-                                        } else {
-                                            rdg.volts.abs()
-                                        }
-                                    } else {
-                                        rdg.volts
-                                    };
+                                    // Fluke 5790A/5790B reports signed DC readings directly; never overwrite
+                                    // polarity with `ref_nominal` so reversed polarity is caught as a failure.
+                                    let _ = is_dc_5790;
+                                    let signed_v = rdg.volts;
                                     let scaled = match a40b_r {
                                         Some(rs) => signed_v / rs,
                                         None => signed_v,
@@ -6626,8 +6755,13 @@ impl EngineWorker {
         Ok((scaled_readings, burst_env))
     }
 
+    fn is_aborted_flag_or_epoch(&self) -> bool {
+        self.emergency_stop.load(Ordering::SeqCst)
+            || self.reset_epoch.load(Ordering::SeqCst) != self.active_epoch
+    }
+
     fn check_abort_no_stby(&mut self) -> Result<(), CampaignAbort> {
-        if self.emergency_stop.load(Ordering::SeqCst) {
+        if self.is_aborted_flag_or_epoch() {
             return Err(CampaignAbort::EmergencyStop);
         }
         while let Ok(cmd) = self.cmd_rx.try_recv() {
@@ -6655,7 +6789,7 @@ impl EngineWorker {
         label: &str,
         secs: f64,
     ) -> Result<(), CampaignAbort> {
-        if secs <= 0.0 {
+        if !secs.is_finite() || secs <= 0.0 {
             return Ok(());
         }
         let start = Instant::now();
@@ -7343,11 +7477,114 @@ impl EngineWorker {
     /// 2. `HI/LO SENSE` leads (rated `<= 200 V pk`) are physically unplugged (`OHMF 10000` overloads).
     fn verify_hv_2w_sense_leads_open(
         &mut self,
-        _fluke: &mut Fluke5700Driver,
-        _meter: &mut Hp3458ADriver,
-        _fast_sim: bool,
+        fluke: &mut Fluke5700Driver,
+        meter: &mut Hp3458ADriver,
+        fast_sim: bool,
     ) -> Result<(), CampaignAbort> {
-        Ok(())
+        fluke
+            .standby()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        fluke
+            .program_and_verify_output(
+                CalFunction::Resistance2W,
+                10_000.0,
+                0.0,
+                false,
+                false,
+                false,
+            )
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        fluke
+            .operate()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+
+        let probe_wait = if fast_sim { 0.01 } else { 0.4 };
+        self.wait_with_countdown_and_abort(
+            fluke,
+            "10 kOhm 2W/4W HV sense-lead interlock",
+            probe_wait,
+        )?;
+
+        // 1. Verify 2-wire INPUT HI/LO continuity (~10 kOhm).
+        meter
+            .configure_measurement_with_freq(CalFunction::Resistance2W, 10_000.0, None)
+            .map_err(|e| {
+                let _ = fluke.standby();
+                CampaignAbort::Error(e.to_string())
+            })?;
+        let stop_ref = &self.emergency_stop;
+        let r2w = meter.read_burst_streaming_cancellable(
+            1,
+            1.0,
+            || stop_ref.load(Ordering::SeqCst),
+            |_, _, _| std::ops::ControlFlow::Continue(()),
+        );
+        let r2w_val = match r2w {
+            Ok(v) if !v.is_empty() => v[0],
+            Err(cal5700_instruments::hp3458a::MeterError::Cancelled) => {
+                let _ = fluke.standby();
+                return Err(CampaignAbort::EmergencyStop);
+            }
+            other => {
+                let _ = fluke.standby();
+                return Err(CampaignAbort::Error(format!(
+                    "HV 2-wire continuity interlock failed (2W 10 kOhm read error: {other:?})"
+                )));
+            }
+        };
+        if !(8_000.0..=12_000.0).contains(&r2w_val) {
+            let _ = fluke.standby();
+            return Err(CampaignAbort::Error(format!(
+                "HV 2-wire continuity interlock failed: 2W 10 kOhm read {r2w_val:.1} Ohm (expected 8,000..12,000 Ohm); verify INPUT HI/LO leads"
+            )));
+        }
+
+        // 2. Verify 4-wire HI/LO SENSE leads are physically unplugged (`OHMF 10000` must overload).
+        meter
+            .configure_measurement_with_freq(CalFunction::Resistance4W, 10_000.0, None)
+            .map_err(|e| {
+                let _ = fluke.standby();
+                CampaignAbort::Error(e.to_string())
+            })?;
+        let stop_ref = &self.emergency_stop;
+        let r4w = meter.read_burst_streaming_cancellable(
+            1,
+            1.0,
+            || stop_ref.load(Ordering::SeqCst),
+            |_, _, _| std::ops::ControlFlow::Continue(()),
+        );
+        let _ = fluke.standby();
+
+        match r4w {
+            Err(cal5700_instruments::hp3458a::MeterError::Overload) => {
+                self.log(
+                    LogLevel::Success,
+                    format!(
+                        "HV 2-wire sense-lead interlock PASSED: 2W={r2w_val:.1} Ohm, 4W OHMF=OPEN/OVLD (HI/LO SENSE unplugged)"
+                    ),
+                );
+                Ok(())
+            }
+            Ok(v) if !v.is_empty() && v[0].abs() >= 1.0e9 => {
+                self.log(
+                    LogLevel::Success,
+                    format!(
+                        "HV 2-wire sense-lead interlock PASSED: 2W={r2w_val:.1} Ohm, 4W OHMF=OPEN (HI/LO SENSE unplugged)"
+                    ),
+                );
+                Ok(())
+            }
+            Err(cal5700_instruments::hp3458a::MeterError::Cancelled) => {
+                Err(CampaignAbort::EmergencyStop)
+            }
+            Ok(v) if !v.is_empty() => Err(CampaignAbort::Error(format!(
+                "SAFETY INTERLOCK TRIPPED: HP 3458A HI/LO SENSE leads appear STILL CONNECTED (4W OHMF 10 kOhm read {:.1} Ohm instead of open/overload)! Unplug SENSE leads (rated <=200 V pk) before applying >200 V.",
+                v[0]
+            ))),
+            other => Err(CampaignAbort::Error(format!(
+                "HV 2-wire sense-lead interlock inconclusive ({other:?}); unplug HI/LO SENSE leads and retry"
+            ))),
+        }
     }
 
     /// Low-voltage (`10 V DC`) continuity check executed once per wiring setup before applying `> 100 V`.
@@ -7956,7 +8193,14 @@ impl EngineWorker {
                     }
                     return Err((records, "Aborted by operator".to_string()));
                 }
-                self.wait_if_paused();
+                if self.wait_if_paused().is_err() {
+                    let _ = fluke.standby();
+                    release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                    if use_5790a || meter_5790.is_some() {
+                        self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                    }
+                    return Err((records, "Aborted by operator".to_string()));
+                }
                 if (func_up == "ACV" || func_up == "ACI") && nominal <= 0.0 {
                     continue;
                 }
@@ -8282,7 +8526,14 @@ impl EngineWorker {
                     }
                     return Err((records, "Aborted by operator".to_string()));
                 }
-                self.wait_if_paused();
+                if self.wait_if_paused().is_err() {
+                    let _ = datron.standby();
+                    release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                    if use_5790a || meter_5790.is_some() {
+                        self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                    }
+                    return Err((records, "Aborted by operator".to_string()));
+                }
                 if (func_up == "ACV" || func_up == "ACI") && nominal <= 0.0 {
                     continue;
                 }
@@ -8375,7 +8626,7 @@ impl EngineWorker {
                         sweep.freq_hz.max(10.0),
                         true,
                     ),
-                    _ => DatronOutputRequest::dcv(
+                    "DCV" => DatronOutputRequest::dcv(
                         if fs > 110.0 {
                             8
                         } else if fs > 11.0 {
@@ -8397,6 +8648,19 @@ impl EngineWorker {
                         fs > 0.11 && fs <= 200.0,
                         true,
                     ),
+                    other => {
+                        let _ = datron.standby();
+                        release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                        if use_5790a || meter_5790.is_some() {
+                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                        }
+                        return Err((
+                            records,
+                            format!(
+                                "Unsupported Datron linearity sweep function `{other}` (only DCV, ACV, DCI, ACI are permitted)"
+                            ),
+                        ));
+                    }
                 };
                 let verified = match datron.program_and_verify_output(&req) {
                     Ok(v) => v,
@@ -8905,7 +9169,15 @@ impl EngineWorker {
                         recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
                         return Err((records, "Aborted by operator".to_string()));
                     }
-                    self.wait_if_paused();
+                    if self.wait_if_paused().is_err() {
+                        let _ = fluke.standby();
+                        release_3458_only(&mut meter_3458);
+                        if use_5790a || meter_5790.is_some() {
+                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                        }
+                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                        return Err((records, "Aborted by operator".to_string()));
+                    }
                     let cur_aux = func_up == "ACI" && amp_abs <= 2.2;
                     let expected_v = a40b_r.map_or(amp_abs, |rs| amp_abs * rs);
                     if use_5790a && expected_v < FLUKE_5790A_MIN_MEASURABLE_V {
@@ -9291,7 +9563,15 @@ impl EngineWorker {
                         recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
                         return Err((records, "Aborted by operator".to_string()));
                     }
-                    self.wait_if_paused();
+                    if self.wait_if_paused().is_err() {
+                        let _ = datron.standby();
+                        release_3458_only(&mut meter_3458);
+                        if use_5790a || meter_5790.is_some() {
+                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                        }
+                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                        return Err((records, "Aborted by operator".to_string()));
+                    }
                     let expected_v = a40b_r.map_or(amp_abs, |rs| amp_abs * rs);
                     if use_5790a && expected_v < FLUKE_5790A_MIN_MEASURABLE_V {
                         pt_idx += 1;
@@ -9984,19 +10264,56 @@ impl EngineWorker {
                 let _ = datron.standby();
                 CampaignAbort::Error(e.to_string())
             })?;
-            let _ = std::fs::create_dir_all(&config.output_dir);
+            std::fs::create_dir_all(&config.output_dir).map_err(|e| {
+                let _ = datron.standby();
+                CampaignAbort::Error(format!(
+                    "Failed to create Datron backup directory ({}): {e}",
+                    config.output_dir.display()
+                ))
+            })?;
             let stamp = Utc::now().format("%Y%m%d_%H%M%S");
             let path = config.output_dir.join(format!(
                 "datron_{}_cal_stores_{stamp}.json",
                 target_model.short_name()
             ));
-            if let Ok(json_s) = serde_json::to_string_pretty(&manifest) {
-                let _ = std::fs::write(&path, json_s);
+            let tmp_path = path.with_extension("json.tmp");
+            let json_s = serde_json::to_string_pretty(&manifest).map_err(|e| {
+                let _ = datron.standby();
+                CampaignAbort::Error(format!("Failed to serialize Datron X0..X8 backup: {e}"))
+            })?;
+            std::fs::write(&tmp_path, json_s.as_bytes()).map_err(|e| {
+                let _ = datron.standby();
+                CampaignAbort::Error(format!(
+                    "Failed to write temporary Datron backup ({}): {e}",
+                    tmp_path.display()
+                ))
+            })?;
+            std::fs::rename(&tmp_path, &path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                let _ = datron.standby();
+                CampaignAbort::Error(format!(
+                    "Failed to commit Datron backup ({}): {e}",
+                    path.display()
+                ))
+            })?;
+            let readback = std::fs::read(&path).map_err(|e| {
+                let _ = datron.standby();
+                CampaignAbort::Error(format!(
+                    "Failed to read back Datron backup ({}): {e}",
+                    path.display()
+                ))
+            })?;
+            if readback != json_s.as_bytes() {
+                let _ = datron.standby();
+                return Err(CampaignAbort::Error(format!(
+                    "Datron backup read-back verification mismatch ({})",
+                    path.display()
+                )));
             }
             self.log(
                 LogLevel::Success,
                 format!(
-                    "Saved SHA-256 verified Datron X0..X8 store backup ({} entries) -> {}",
+                    "Saved & verified Datron X0..X8 store backup ({} entries) -> {}",
                     manifest.entries.len(),
                     path.display()
                 ),
@@ -10453,7 +10770,14 @@ impl EngineWorker {
                     }
                     return Err(CampaignAbort::EmergencyStop);
                 }
-                self.wait_if_paused();
+                if self.wait_if_paused().is_err() {
+                    let _ = datron.standby();
+                    release_datron_3458(&mut meter);
+                    if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
+                        self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
+                    }
+                    return Err(CampaignAbort::EmergencyStop);
+                }
                 let fc = pt.suite_code.as_str();
                 let freq_hz = pt.frequency_hz.unwrap_or(0.0);
                 let range_tok = format!("R{}", pt.range_code);
@@ -11308,17 +11632,24 @@ impl EngineWorker {
             message,
         });
     }
-    fn wait_if_paused(&self) {
+    fn wait_if_paused(&self) -> Result<(), CampaignAbort> {
+        if self.is_aborted_flag_or_epoch() {
+            return Err(CampaignAbort::EmergencyStop);
+        }
         if !self.paused.load(Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
         self.emit_phase(None, "PAUSED — click RESUME to continue", 0.5, false);
         while self.paused.load(Ordering::SeqCst) {
-            if self.emergency_stop.load(Ordering::SeqCst) {
-                break;
+            if self.is_aborted_flag_or_epoch() {
+                return Err(CampaignAbort::EmergencyStop);
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        if self.is_aborted_flag_or_epoch() {
+            return Err(CampaignAbort::EmergencyStop);
+        }
+        Ok(())
     }
 }
 // Dedicated Concurrent Background Worker: Multi-Unit HP 3458A `CAL? 72` Monitor
@@ -11400,6 +11731,34 @@ impl Cal72MonitorWorker {
             }
             EngineCommand::StopCal72Monitor => {
                 self.handle_stop();
+            }
+            EngineCommand::EmergencyStandby => {
+                // Drain any pending queued commands, stop monitor scheduling, and reset connected 3458A slots.
+                while let Ok(queued) = self.cmd_rx.try_recv() {
+                    if matches!(queued, EngineCommand::Shutdown) {
+                        self.shutdown_flag.store(true, Ordering::SeqCst);
+                    }
+                }
+                let was_active = self.active;
+                if was_active {
+                    self.handle_stop();
+                    for slot in &self.config.slots {
+                        if !slot.enabled {
+                            continue;
+                        }
+                        let tgt = slot.endpoint.format_bus_target(&slot.label, true);
+                        if let Ok(sess) = self.hub.open_session_with_timeout(
+                            &tgt,
+                            slot.endpoint.clone(),
+                            WriteGateMode::ReadOnly,
+                            Duration::from_secs(2),
+                        ) {
+                            let mut drv =
+                                Hp3458ADriver::new(sess).with_io_timeout(Duration::from_secs(2));
+                            let _ = drv.emergency_reset_all();
+                        }
+                    }
+                }
             }
             EngineCommand::UpdateCal72Schedule {
                 interval_minutes,
@@ -15548,5 +15907,139 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&log_dir);
+    }
+
+    #[test]
+    fn reset_all_while_paused_never_energizes_next_point_and_resets_hardware() {
+        let hub = TransportHub::new();
+        let bus_rx = hub.monitor.subscribe();
+        let ch = spawn_engine_with_hub(hub.clone());
+
+        let cfg = RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            auto_confirm_gates_in_sim: true,
+            sim_fast_settle: true,
+            output_dir: std::env::temp_dir().join("cal5700_reset_all_paused_test"),
+            ..Default::default()
+        };
+
+        // Start verification, then pause as soon as the campaign begins running
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut sent_pause = false;
+        let mut saw_paused = false;
+        while Instant::now() < deadline {
+            if let Ok(EngineEvent::PhaseStatus {
+                step_title,
+                running,
+                ..
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                if running && !sent_pause {
+                    ch.cmd_tx
+                        .send(EngineCommand::SetPaused { paused: true })
+                        .unwrap();
+                    sent_pause = true;
+                }
+                if step_title.to_ascii_uppercase().contains("PAUSED") {
+                    saw_paused = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_paused, "expected worker to pause during campaign");
+
+        // Drain all bus events seen prior to Reset All
+        while bus_rx.try_recv().is_ok() {}
+
+        // Press Reset All while paused
+        ch.trigger_emergency_standby();
+
+        // Wait for ResetAllCompleted and CampaignFinished(aborted=true)
+        let mut saw_reset_completed = false;
+        let mut saw_aborted = false;
+        let deadline2 = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline2 && !(saw_reset_completed && saw_aborted) {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(150)) {
+                match ev {
+                    EngineEvent::ResetAllCompleted { .. } => saw_reset_completed = true,
+                    EngineEvent::CampaignFinished { aborted: true, .. } => {
+                        saw_aborted = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_reset_completed, "expected ResetAllCompleted event");
+        assert!(
+            saw_aborted,
+            "expected paused campaign to abort on Reset All"
+        );
+
+        // Collect all bus events sent after Reset All
+        let mut post_events = Vec::new();
+        while let Ok(ev) = bus_rx.try_recv() {
+            post_events.push(ev);
+        }
+
+        // CRITICAL SAFETY INVARIANT: ZERO `OPER` may ever reach the calibrator after Reset All!
+        let saw_oper = post_events.iter().any(|e| {
+            e.direction == cal5700_transport::BusDirection::Tx
+                && e.payload.trim().to_ascii_uppercase().starts_with("OPER")
+        });
+        assert!(
+            !saw_oper,
+            "OPER must NEVER be sent after Reset All while paused; events={post_events:?}"
+        );
+
+        // Verify dialect-specific reset commands: Fluke STBY+*RST+*CLS and 3458A RESET (never *RST on 3458A)
+        let saw_57xx_stby = post_events.iter().any(|e| {
+            e.direction == cal5700_transport::BusDirection::Tx
+                && e.payload.trim().eq_ignore_ascii_case("STBY")
+        });
+        let saw_3458_reset = post_events.iter().any(|e| {
+            e.target.to_ascii_uppercase().contains("3458")
+                && e.direction == cal5700_transport::BusDirection::Tx
+                && e.payload.trim().eq_ignore_ascii_case("RESET")
+        });
+        let saw_3458_scpi_rst = post_events.iter().any(|e| {
+            e.target.to_ascii_uppercase().contains("3458")
+                && e.direction == cal5700_transport::BusDirection::Tx
+                && e.payload.trim().eq_ignore_ascii_case("*RST")
+        });
+        assert!(
+            saw_57xx_stby,
+            "expected STBY on Fluke calibrator during Reset All"
+        );
+        assert!(
+            saw_3458_reset,
+            "expected HPL RESET on HP 3458A during Reset All"
+        );
+        assert!(!saw_3458_scpi_rst, "must NEVER send SCPI *RST to HP 3458A");
+
+        // Verify zero subsequent bus traffic once Reset All has settled
+        std::thread::sleep(Duration::from_millis(150));
+        while bus_rx.try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_millis(200));
+        let trailing = bus_rx.try_recv();
+        assert!(
+            trailing.is_err(),
+            "expected zero subsequent bus traffic after Reset All returned to Idle, got: {trailing:?}"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
     }
 }

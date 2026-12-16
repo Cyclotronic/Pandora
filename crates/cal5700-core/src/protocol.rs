@@ -3277,6 +3277,11 @@ pub enum EngineEvent {
     PausedStateChanged {
         paused: bool,
     },
+    /// Emitted when Reset All has aborted all active workers, issued dialect-specific
+    /// Standby/Clear/Reset on connected hardware, and returned the engine to Start/Idle.
+    ResetAllCompleted {
+        summary: String,
+    },
     ServiceOperationProgress {
         operation: String,
         elapsed_secs: u64,

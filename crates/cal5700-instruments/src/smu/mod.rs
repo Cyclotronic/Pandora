@@ -650,15 +650,64 @@ impl SmuProtocol {
             SmuFamily::Keithley2400 => vec![":ABOR".to_string(), ":OUTP OFF".to_string()],
             SmuFamily::Hp4142B => vec!["CL".to_string()],
             SmuFamily::Keithley2602 => vec![
-                "smua.source.output = smua.OUTPUT_OFF".to_string(),
-                "smub.source.output = smub.OUTPUT_OFF".to_string(),
+                "smua.source.output = 0".to_string(),
+                "smub.source.output = 0".to_string(),
             ],
             SmuFamily::Keithley2635A => {
-                vec!["smua.source.output = smua.OUTPUT_OFF".to_string()]
+                vec!["smua.source.output = 0".to_string()]
             }
             SmuFamily::Keithley237 => vec!["N0X".to_string()],
             SmuFamily::KeysightU2722A => vec!["OUTP OFF, (@1:3)".to_string()],
         }
+    }
+
+    /// Returns the dialect-specific post-`clear()` GPIB reset command(s) for Reset All.
+    pub fn emergency_reset_commands(family: SmuFamily) -> Vec<String> {
+        match family {
+            SmuFamily::Keithley2400 => vec!["*RST".to_string(), "*CLS".to_string()],
+            SmuFamily::KeysightU2722A => vec!["*RST".to_string(), "*CLS".to_string()],
+            SmuFamily::Keithley2602 | SmuFamily::Keithley2635A => vec!["reset()".to_string()],
+            SmuFamily::Keithley237 => vec!["J0X".to_string()],
+            SmuFamily::Hp4142B => vec![
+                "DZ".to_string(),
+                "*RST".to_string(),
+                "*CLS".to_string(),
+                "CL".to_string(),
+            ],
+        }
+    }
+
+    /// Executes the full dialect-specific Reset All sequence on an SMU session:
+    /// Output OFF -> `clear()` -> dialect-specific reset.
+    pub fn emergency_reset_session(
+        session: &mut dyn GpibSession,
+        family: SmuFamily,
+    ) -> Result<(), TransportError> {
+        let t = Duration::from_secs(3);
+        let mut first_err: Option<TransportError> = None;
+        for cmd in Self::emergency_off_commands(family) {
+            if let Err(e) = session.write(&cmd, t) {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        if let Err(e) = session.clear() {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+        for cmd in Self::emergency_reset_commands(family) {
+            if let Err(e) = session.write(&cmd, t) {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Generates the OEM-accurate command sequence to configure a channel before output enable.
@@ -878,11 +927,11 @@ impl<'a> SmuOutputGuard<'a> {
     }
 
     pub fn disarm_and_turn_off(mut self) -> Result<(), TransportError> {
-        self.armed = false;
         self.session.set_gate_mode(WriteGateMode::ReadOnly);
         for cmd in SmuProtocol::emergency_off_commands(self.family) {
             self.session.write(&cmd, Duration::from_secs(3))?;
         }
+        self.armed = false;
         Ok(())
     }
 
@@ -969,5 +1018,56 @@ mod tests {
                 "{fam:?} service.md empty"
             );
         }
+    }
+
+    #[test]
+    fn smu_dialect_specific_reset_all_sequences_match_oem_protocols() {
+        assert_eq!(
+            SmuProtocol::emergency_off_commands(SmuFamily::Keithley2400),
+            vec![":ABOR", ":OUTP OFF"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_reset_commands(SmuFamily::Keithley2400),
+            vec!["*RST", "*CLS"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_off_commands(SmuFamily::KeysightU2722A),
+            vec!["OUTP OFF, (@1:3)"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_reset_commands(SmuFamily::KeysightU2722A),
+            vec!["*RST", "*CLS"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_off_commands(SmuFamily::Keithley2602),
+            vec!["smua.source.output = 0", "smub.source.output = 0"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_reset_commands(SmuFamily::Keithley2602),
+            vec!["reset()"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_off_commands(SmuFamily::Keithley2635A),
+            vec!["smua.source.output = 0"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_reset_commands(SmuFamily::Keithley2635A),
+            vec!["reset()"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_off_commands(SmuFamily::Keithley237),
+            vec!["N0X"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_reset_commands(SmuFamily::Keithley237),
+            vec!["J0X"]
+        );
+        assert_eq!(
+            SmuProtocol::emergency_off_commands(SmuFamily::Hp4142B),
+            vec!["CL"]
+        );
+        assert!(
+            SmuProtocol::emergency_reset_commands(SmuFamily::Hp4142B).contains(&"CL".to_string())
+        );
     }
 }

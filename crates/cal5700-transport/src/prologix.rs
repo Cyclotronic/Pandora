@@ -343,6 +343,102 @@ impl PrologixSession {
             }
         }
     }
+
+    /// Sends Selected Device Clear (`++clr`), and optionally Interface Clear (`++ifc`) when
+    /// explicitly requested, then drains until the adapter has been quiet for at least 50 ms
+    /// (capped at 500 ms) and always restores normal link timeouts. Only clears `desync_suspected`
+    /// if the clear command and quiet drain succeed without I/O errors.
+    pub fn clear_with_ifc(&mut self, send_ifc: bool) -> Result<(), TransportError> {
+        let mut link = self.link.lock();
+        self.ensure_addr(&mut link)?;
+
+        let start = Instant::now();
+        let wire: &[u8] = if send_ifc {
+            b"++ifc\n++clr\n"
+        } else {
+            b"++clr\n"
+        };
+        if let Err(e) = link.handle.write_all(wire) {
+            self.desync_suspected = true;
+            return Err(TransportError::Io(format!("Clear write error: {}", e)));
+        }
+        if let Err(e) = link.handle.flush() {
+            self.desync_suspected = true;
+            return Err(TransportError::Io(format!("Clear flush error: {}", e)));
+        }
+
+        // Drain stale/late bytes until the bus stays quiet for at least 50 ms (bounded at 500 ms).
+        let drain_slice = Duration::from_millis(15);
+        let quiet_target = Duration::from_millis(50);
+        let max_drain = Duration::from_millis(500);
+        let _ = link
+            .handle
+            .set_timeouts(drain_slice, Duration::from_secs(2));
+
+        let mut buf = [0u8; 1024];
+        let drain_start = Instant::now();
+        let mut quiet_since: Option<Instant> = None;
+        let mut drain_err: Option<TransportError> = None;
+
+        while drain_start.elapsed() < max_drain {
+            match link.handle.read(&mut buf) {
+                Ok(0) => {
+                    drain_err = Some(TransportError::Io(
+                        "Prologix gateway closed connection during clear drain".into(),
+                    ));
+                    break;
+                }
+                Ok(_) => {
+                    quiet_since = None;
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                    let since = quiet_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= quiet_target {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    drain_err = Some(TransportError::Io(format!("Clear drain error: {}", e)));
+                    break;
+                }
+            }
+        }
+
+        // Always restore sane link timeouts before returning so the shared adapter is never left at 15 ms.
+        let restore_tmo =
+            Duration::from_millis(link.current_tmo_ms.unwrap_or(2000).max(500) as u64);
+        let _ = link
+            .handle
+            .set_timeouts(restore_tmo, Duration::from_secs(2));
+
+        if let Some(err) = drain_err {
+            self.desync_suspected = true;
+            return Err(err);
+        }
+
+        self.desync_suspected = false;
+        self.monitor.broadcast(BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "prologix".into(),
+            target: self.target_name.clone(),
+            direction: BusDirection::Clear,
+            payload: if send_ifc {
+                "++ifc; ++clr".into()
+            } else {
+                "++clr".into()
+            },
+            eoi: false,
+            stb: None,
+            elapsed_us: start.elapsed().as_micros() as u64,
+        });
+        Ok(())
+    }
+
+    /// Explicitly issues adapter-wide Interface Clear (`++ifc`) followed by Selected Device Clear (`++clr`).
+    pub fn interface_clear(&mut self) -> Result<(), TransportError> {
+        self.clear_with_ifc(true)
+    }
 }
 
 impl GpibSession for PrologixSession {
@@ -540,39 +636,7 @@ impl GpibSession for PrologixSession {
     }
 
     fn clear(&mut self) -> Result<(), TransportError> {
-        let mut link = self.link.lock();
-        self.ensure_addr(&mut link)?;
-
-        let start = Instant::now();
-        link.handle
-            .write_all(b"++ifc\n++clr\n")
-            .map_err(|e| TransportError::Io(format!("Clear write error: {}", e)))?;
-        link.handle.flush().unwrap_or(());
-
-        // Drain
-        link.handle
-            .set_timeouts(Duration::from_millis(10), Duration::from_millis(10))
-            .unwrap_or(());
-        let mut buf = [0u8; 1024];
-        while let Ok(n) = link.handle.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-        }
-
-        self.desync_suspected = false;
-        self.monitor.broadcast(BusEvent {
-            seq: 0,
-            timestamp: Utc::now(),
-            backend: "prologix".into(),
-            target: self.target_name.clone(),
-            direction: BusDirection::Clear,
-            payload: "++ifc; ++clr".into(),
-            eoi: false,
-            stb: None,
-            elapsed_us: start.elapsed().as_micros() as u64,
-        });
-        Ok(())
+        self.clear_with_ifc(false)
     }
 
     fn go_local(&mut self) -> Result<(), TransportError> {

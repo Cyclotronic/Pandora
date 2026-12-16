@@ -750,7 +750,7 @@ impl HeaderPanel {
 
                     if app.cal72_active || app.cal72_polling_now {
                         let stop_btn = egui::Button::new(
-                            RichText::new("STOP ALL (Esc)")
+                            RichText::new("Reset All (Esc)")
                                 .size(12.4)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -760,12 +760,11 @@ impl HeaderPanel {
                         let stop_resp = ui
                             .add(stop_btn)
                             .on_hover_text(
-                                "Immediately aborts any active ACAL wait or scheduled cycle (< 250 ms) and returns 3458As to LOCAL",
+                                "Reset All: immediately aborts all active workers/timers, clears & resets connected hardware, and returns to Start/Idle with zero subsequent bus traffic",
                             );
                         leftmost_right_x = leftmost_right_x.min(stop_resp.rect.left());
                         if stop_resp.clicked() {
                             app.channels.trigger_emergency_standby();
-                            let _ = app.channels.cmd_tx.send(EngineCommand::StopCal72Monitor);
                         }
                     } else {
                         let has_existing = app.cal72_slots.iter().any(|s| !s.samples.is_empty());

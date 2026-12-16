@@ -546,7 +546,7 @@ impl Fluke5790ADriver {
         let (max_allowed, max_input_ceiling) = match input {
             Fluke5790AInput::Shunt => (0.70, 0.70 * (1.0 + 1e-9)),
             Fluke5790AInput::Wbnd => (7.0, 7.0 * (1.0 + 1e-9)),
-            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (1200.0, 1200.0 * (1.0 + 1e-9)),
+            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (1000.0, 1000.0 * (1.0 + 1e-9)),
         };
         if nominal_volts.abs() > max_input_ceiling {
             return Err(Fluke5790AError::Parse(format!(
@@ -912,6 +912,35 @@ impl Fluke5790ADriver {
             .map(|_| ())
     }
 
+    /// Hard Reset All sequence for Fluke 5790A / 5790B (SCPI):
+    /// `clear()` -> `*RST` -> `*CLS` -> park safely on `1000 V` range.
+    pub fn emergency_reset_all(&mut self) -> Result<(), Fluke5790AError> {
+        let t = Duration::from_secs(5);
+        let mut first_err: Option<Fluke5790AError> = None;
+        if let Err(e) = self.link.clear() {
+            first_err = Some(Fluke5790AError::Transport(e));
+        }
+        if let Err(e) = self.link.write("*RST", t) {
+            if first_err.is_none() {
+                first_err = Some(Fluke5790AError::Transport(e));
+            }
+        }
+        if let Err(e) = self.link.write("*CLS", t) {
+            if first_err.is_none() {
+                first_err = Some(Fluke5790AError::Transport(e));
+            }
+        }
+        if let Err(e) = self.park_safe_1000v(Fluke5790AInput::Input2) {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Runs the Fluke 5790A / 5790B internal self-test (`*TST?`) and optional analog/digital
     /// self-diagnostics (`DIAG ALL` with `DIAGFLT CONT` polling `*OPC?` / `ERR?`).
     pub fn run_self_test(
@@ -942,7 +971,9 @@ impl Fluke5790ADriver {
             Duration::from_secs(60)
         };
         let tst_reply = self.link.query("*TST?", tst_timeout)?;
-        let tst_code = tst_reply.trim().parse::<i32>().unwrap_or(-1);
+        let tst_code = tst_reply.trim().parse::<i32>().map_err(|e| {
+            Fluke5790AError::Parse(format!("Unreadable *TST? reply ({tst_reply:?}): {e}"))
+        })?;
 
         let mut diag_ran = false;
         if include_full_diag {
@@ -979,7 +1010,11 @@ impl Fluke5790ADriver {
                     }
                 }
                 if poll_start.elapsed() >= max_wait {
-                    break;
+                    let _ = self.link.write("DIAG ABORT", Duration::from_secs(3));
+                    let _ = self.link.clear();
+                    return Err(Fluke5790AError::Transport(
+                        cal5700_transport::TransportError::Timeout(max_wait),
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
@@ -1090,7 +1125,10 @@ impl Fluke5790ADriver {
                 }
             }
             if poll_start.elapsed() >= max_wait {
-                break;
+                let _ = self.link.clear();
+                return Err(Fluke5790AError::Transport(
+                    cal5700_transport::TransportError::Timeout(max_wait),
+                ));
             }
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -1262,12 +1300,12 @@ mod tests {
         let mut drv = Fluke5790ADriver::new(Box::new(sess_5790));
         let _ = drv.identify().unwrap();
 
-        // 1. Input ceiling rejection: > 1200 V on INPUT1/2 (1200 V RMS allowed), > 7.0 V on WBND, > 0.70 V on SHUNT
+        // 1. Input ceiling rejection: > 1000 V on INPUT1/2 (1000 V RMS/DC max), > 7.0 V on WBND, > 0.70 V on SHUNT
         assert!(drv
-            .configure_ac_measurement(Fluke5790AInput::Input2, 1200.0, 1000.0, false, false)
+            .configure_ac_measurement(Fluke5790AInput::Input2, 1000.0, 1000.0, false, false)
             .is_ok());
         assert!(drv
-            .configure_ac_measurement(Fluke5790AInput::Input2, 1201.0, 1000.0, false, false)
+            .configure_ac_measurement(Fluke5790AInput::Input2, 1001.0, 1000.0, false, false)
             .is_err());
         assert!(drv
             .configure_ac_measurement(Fluke5790AInput::Wbnd, 7.01, 1000.0, false, false)

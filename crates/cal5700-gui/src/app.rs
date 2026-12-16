@@ -4307,7 +4307,7 @@ impl Cal5700App {
     fn show_calibration_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let rail_w = ui.available_width();
         let stby_btn = egui::Button::new(
-            RichText::new("EMERGENCY STOP (Esc)")
+            RichText::new("Reset All (Esc)")
                 .color(Color32::WHITE)
                 .size(13.0)
                 .strong(),
@@ -4319,7 +4319,7 @@ impl Cal5700App {
         if ui
             .add(stby_btn)
             .on_hover_text(
-                "Immediately commands hardware STANDBY (STBY / O0=) on the calibrator and halts any active phase",
+                "Reset All: immediately aborts all running workers, drops outputs to STANDBY, sends dialect-specific GPIB Clear/Reset, and returns the app to Start/Idle",
             )
             .clicked()
         {
@@ -4886,7 +4886,7 @@ impl Cal5700App {
                 }
                 self.push_log(
                     LogLevel::Warn,
-                    "Operator pressed Esc -> Emergency STANDBY (STBY) triggered".to_string(),
+                    "Operator pressed Esc -> Reset All triggered".to_string(),
                 );
             }
         }
@@ -5888,6 +5888,15 @@ impl Cal5700App {
             },
             EngineEvent::PausedStateChanged { paused } => {
                 self.campaign_paused = paused;
+            }
+            EngineEvent::ResetAllCompleted { summary } => {
+                self.campaign_paused = false;
+                self.service_op_progress = None;
+                self.pending_gate = None;
+                self.cal72_active = false;
+                self.cal72_polling_now = false;
+                self.phase_status = (None, "Reset All completed — Idle".to_string(), 0.0, false);
+                self.push_log(LogLevel::Warn, summary);
             }
             EngineEvent::ServiceOperationProgress {
                 operation,

@@ -453,13 +453,22 @@ impl CharacterizationApp {
                     }
 
                     let emg_btn = egui::Button::new(
-                        RichText::new("⚡ ALL OUTPUTS OFF")
+                        RichText::new("Reset All (Esc)")
                             .strong()
                             .color(Color32::WHITE),
                     )
                     .fill(pal.hv_danger);
-                    if ui.add(emg_btn).clicked() {
+                    let esc_pressed = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+                    if ui
+                        .add(emg_btn)
+                        .on_hover_text(
+                            "Reset All: abort sweep, force all SMU outputs OFF, send dialect-specific GPIB Clear/Reset, and return to Start/Idle",
+                        )
+                        .clicked()
+                        || esc_pressed
+                    {
                         self.channels.emergency_stop.store(true, Ordering::SeqCst);
+                        self.running = false;
                         let _ = self
                             .channels
                             .cmd_tx

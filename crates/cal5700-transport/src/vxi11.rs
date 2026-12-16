@@ -158,6 +158,8 @@ pub struct Vxi11Session {
     last_tx: String,
     monitor: BusMonitor,
     stream: TcpStream,
+    core_addr: std::net::SocketAddr,
+    device_name: String,
     host_ip: Option<std::net::IpAddr>,
     abort_port: u16,
     lid: u32,
@@ -290,7 +292,7 @@ impl Vxi11Session {
         }
         let lid = u32::from_be_bytes(reply[4..8].try_into().unwrap());
         let abort_port = u32::from_be_bytes(reply[8..12].try_into().unwrap()) as u16;
-        let max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap());
+        let max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap()).max(1024);
 
         let target_name = target_name.to_string();
         let host_string = if let Some(idx) = host.find(':') {
@@ -313,6 +315,8 @@ impl Vxi11Session {
             last_tx: String::new(),
             monitor,
             stream,
+            core_addr: addr,
+            device_name: device,
             host_ip: Some(addr.ip()),
             abort_port,
             lid,
@@ -398,7 +402,7 @@ impl Vxi11Session {
         }
         let lid = u32::from_be_bytes(reply[4..8].try_into().unwrap());
         let abort_port = u32::from_be_bytes(reply[8..12].try_into().unwrap()) as u16;
-        let max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap());
+        let max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap()).max(1024);
 
         let target_name = format!("VXI11_{}_{}", interface, pad);
         let endpoint = EndpointConfig::Vxi11Lan {
@@ -416,6 +420,8 @@ impl Vxi11Session {
             last_tx: String::new(),
             monitor,
             stream,
+            core_addr: addr,
+            device_name: device,
             host_ip: Some(addr.ip()),
             abort_port,
             lid,
@@ -445,6 +451,48 @@ impl Vxi11Session {
                 }
             }
         }
+    }
+
+    fn reconnect_link(&mut self) -> Result<(), TransportError> {
+        let conn_tmo = Duration::from_secs(5);
+        let mut stream = TcpStream::connect_timeout(&self.core_addr, conn_tmo)
+            .map_err(|e| map_socket_err(e, conn_tmo))?;
+        let _ = stream.set_nodelay(true);
+
+        let mut args = Vec::new();
+        args.extend_from_slice(&1u32.to_be_bytes()); // client_id
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_device = false
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout = 0
+        args.extend_from_slice(&xdr_string(self.device_name.as_bytes()));
+
+        let xid = self.xid.fetch_add(1, Ordering::SeqCst);
+        let reply = send_rpc(
+            &mut stream,
+            xid,
+            CORE_PROG,
+            CORE_VERS,
+            CREATE_LINK,
+            &args,
+            conn_tmo,
+        )?;
+        if reply.len() < 16 {
+            return Err(TransportError::Io(
+                "create_link reconnect reply too short".into(),
+            ));
+        }
+        let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if error != 0 {
+            return Err(TransportError::Io(format!(
+                "create_link reconnect error {}",
+                error
+            )));
+        }
+        self.lid = u32::from_be_bytes(reply[4..8].try_into().unwrap());
+        self.abort_port = u32::from_be_bytes(reply[8..12].try_into().unwrap()) as u16;
+        self.max_recv_size = u32::from_be_bytes(reply[12..16].try_into().unwrap()).max(1024);
+        self.stream = stream;
+        self.io_broken = false;
+        Ok(())
     }
 
     fn rpc_call(
@@ -522,11 +570,11 @@ impl GpibSession for Vxi11Session {
     }
 
     fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError> {
-        let is_emergency_stby = matches!(cmd.trim().to_ascii_uppercase().as_str(), "STBY" | "O0=");
-        if self.desync_suspected && !is_emergency_stby {
+        let is_emergency = crate::gate::is_emergency_safe_command(cmd);
+        if self.desync_suspected && !is_emergency {
             return Err(TransportError::DesyncSuspected);
         }
-        if self.desync_suspected && is_emergency_stby {
+        if self.desync_suspected && is_emergency {
             let _ = self.clear();
         }
         if let Err(e) = check_gate(cmd, self.gate_mode) {
@@ -784,23 +832,46 @@ impl GpibSession for Vxi11Session {
         let start = Instant::now();
         self.try_device_abort();
 
-        if !self.io_broken {
-            let mut args = Vec::new();
-            args.extend_from_slice(&self.lid.to_be_bytes());
-            args.extend_from_slice(&0u32.to_be_bytes()); // flags
-            args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-            args.extend_from_slice(&5000u32.to_be_bytes()); // io_timeout
+        if self.io_broken {
+            if let Err(err) = self.reconnect_link() {
+                self.desync_suspected = true;
+                self.emit(
+                    BusDirection::Error,
+                    &format!("clear reconnect failed: {err}"),
+                    start.elapsed(),
+                );
+                return Err(err);
+            }
+        }
 
-            let reply = self.rpc_call(DEVICE_CLEAR, &args, Duration::from_secs(7))?;
-            if reply.len() < 4 {
-                self.emit(BusDirection::Error, "clear", start.elapsed());
-                return Err(TransportError::Io("device_clear reply too short".into()));
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.lid.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes()); // flags
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+        args.extend_from_slice(&5000u32.to_be_bytes()); // io_timeout
+
+        let reply = match self.rpc_call(DEVICE_CLEAR, &args, Duration::from_secs(7)) {
+            Ok(r) => r,
+            Err(err) => {
+                self.desync_suspected = true;
+                self.emit(
+                    BusDirection::Error,
+                    &format!("clear failed: {err}"),
+                    start.elapsed(),
+                );
+                return Err(err);
             }
-            let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
-            if error != 0 {
-                self.emit(BusDirection::Error, "clear", start.elapsed());
-                return Err(TransportError::Io(format!("device_clear error {}", error)));
-            }
+        };
+        if reply.len() < 4 {
+            self.desync_suspected = true;
+            self.emit(BusDirection::Error, "clear", start.elapsed());
+            return Err(TransportError::Io("device_clear reply too short".into()));
+        }
+        let error = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+        if error != 0 {
+            self.desync_suspected = true;
+            self.emit(BusDirection::Error, "clear", start.elapsed());
+            return Err(TransportError::Io(format!("device_clear error {}", error)));
         }
 
         self.desync_suspected = false;

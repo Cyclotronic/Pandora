@@ -1528,7 +1528,9 @@ impl Hp3458ADriver {
             .unwrap_or(calnum_raw.trim())
             .trim()
             .parse::<u32>()
-            .unwrap_or(0);
+            .map_err(|e| {
+                MeterError::Parse(format!("Unreadable CALNUM? reply ({calnum_raw:?}): {e}"))
+            })?;
         let calstr_raw = self.session.query("CALSTR?", t)?;
         let calstr = calstr_raw
             .trim()
@@ -1537,20 +1539,25 @@ impl Hp3458ADriver {
             .trim()
             .trim_matches('"')
             .to_string();
-        let temp_c = self.query_temp_c().unwrap_or(0.0);
+        let temp_c = self.query_temp_c()?;
 
         let mut constants = BTreeMap::new();
         for &idx in indices {
-            if let Ok(reply) = self.session.query(&format!("CAL? {idx}"), t) {
-                let cleaned = reply
-                    .trim()
-                    .strip_prefix("CAL ")
-                    .unwrap_or(reply.trim())
-                    .trim();
-                if let Ok(v) = cleaned.parse::<f64>() {
-                    constants.insert(idx, v);
-                }
+            let reply = self.session.query(&format!("CAL? {idx}"), t)?;
+            let cleaned = reply
+                .trim()
+                .strip_prefix("CAL ")
+                .unwrap_or(reply.trim())
+                .trim();
+            let v = cleaned.parse::<f64>().map_err(|e| {
+                MeterError::Parse(format!("Unreadable CAL? {idx} reply ({reply:?}): {e}"))
+            })?;
+            if !v.is_finite() {
+                return Err(MeterError::Parse(format!(
+                    "Non-finite CAL? {idx} reply ({reply:?})"
+                )));
             }
+            constants.insert(idx, v);
         }
 
         Ok(Meter3458ABackup {
@@ -1695,8 +1702,29 @@ impl Hp3458ADriver {
             .or_else(|| raw.trim().strip_prefix("AUXERR"))
             .unwrap_or(raw.trim())
             .trim();
-        let bits = cleaned.parse::<u16>().unwrap_or(0);
+        let bits = cleaned
+            .parse::<u16>()
+            .map_err(|e| MeterError::Parse(format!("Unreadable AUXERR? reply ({raw:?}): {e}")))?;
         Ok((bits, decode_auxerr_bits(bits)))
+    }
+
+    /// Hard Reset All sequence for HP / Agilent / Keysight 3458A (HPL, non-SCPI):
+    /// `clear()` -> `RESET` (never `*RST`).
+    pub fn emergency_reset_all(&mut self) -> Result<(), MeterError> {
+        let t = Duration::from_secs(5);
+        let mut first_err: Option<MeterError> = None;
+        if let Err(e) = self.session.clear() {
+            first_err = Some(MeterError::Transport(e));
+        }
+        if let Err(e) = self.session.write("RESET", t) {
+            if first_err.is_none() {
+                first_err = Some(MeterError::Transport(e));
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Reads a complete HP 3458A service footprint & condition snapshot (`ID?`, `REV?`, `OPT?`,

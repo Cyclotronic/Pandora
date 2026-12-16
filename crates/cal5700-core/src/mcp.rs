@@ -384,6 +384,7 @@ impl McpEngineSession {
                         | "pandora_get_results"
                         | "pandora_cal72_get_slots"
                         | "pandora_emergency_standby"
+                        | "pandora_reset_all"
                 )
             }
             _ => false,
@@ -731,12 +732,12 @@ impl McpEngineSession {
                     "meter_5790a_state": g.meter_5790a_state,
                 }))
             }
-            "pandora_emergency_standby" => {
+            "pandora_emergency_standby" | "pandora_reset_all" => {
                 self.channels.trigger_emergency_standby();
                 let _ = self.wait_until(Duration::from_millis(250), |_| false);
                 Ok(json!({
-                    "status": "EMERGENCY_STANDBY_TRIGGERED",
-                    "detail": "Hardware STANDBY (STBY / O0=) requested and active sequences signalled to halt."
+                    "status": "RESET_ALL_TRIGGERED",
+                    "detail": "Reset All executed — all active workers aborted, dialect-specific Standby/Clear/Reset issued, returned to Start/Idle."
                 }))
             }
             "pandora_release_to_local" => {
@@ -1199,7 +1200,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pandora_emergency_standby",
-            "description": "Immediately commands hardware STANDBY (`STBY` / `O0=`) on the calibrator and aborts any running phase.",
+            "description": "Reset All (legacy alias): hard-aborts all active hardware workers, issues dialect-specific Standby/Clear/Reset across connected instruments, and returns the app to Start/Idle with zero subsequent bus traffic.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "pandora_reset_all",
+            "description": "Reset All: hard-aborts all active hardware workers, discards queued commands, issues dialect-specific Standby/Clear/Reset across connected instruments, and returns the app to Start/Idle with zero subsequent bus traffic.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({

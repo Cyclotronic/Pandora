@@ -835,7 +835,10 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                     }
                     ViTracerCommand::EmergencyOutputsOff(family, endpoint) => {
                         stop_clone.store(true, Ordering::SeqCst);
-                        let cmds = SmuProtocol::emergency_off_commands(family);
+                        // Discard any pending queued sweeps/commands before resetting hardware.
+                        while cmd_rx.try_recv().is_ok() {}
+                        let off_cmds = SmuProtocol::emergency_off_commands(family);
+                        let rst_cmds = SmuProtocol::emergency_reset_commands(family);
                         if !matches!(endpoint, EndpointConfig::Simulated { .. }) {
                             let hub = TransportHub::new();
                             if let Ok(mut sess) = hub.open_session(
@@ -843,19 +846,28 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                                 endpoint.clone(),
                                 WriteGateMode::ReadOnly,
                             ) {
-                                for c in &cmds {
-                                    let _ = sess.write(c, Duration::from_secs(2));
-                                }
+                                let _ = SmuProtocol::emergency_reset_session(&mut *sess, family);
                             }
                         }
-                        for c in &cmds {
+                        for c in &off_cmds {
+                            emit_bus(&ev_tx, &mut bus_seq, family, &endpoint, BusDirection::Tx, c);
+                        }
+                        emit_bus(
+                            &ev_tx,
+                            &mut bus_seq,
+                            family,
+                            &endpoint,
+                            BusDirection::Clear,
+                            "DCL / Clear",
+                        );
+                        for c in &rst_cmds {
                             emit_bus(&ev_tx, &mut bus_seq, family, &endpoint, BusDirection::Tx, c);
                         }
                         let _ = ev_tx.send(ViTracerEvent::HardwareState(
                             HardwareStateCertainty::Verified,
                         ));
                         let _ = ev_tx.send(ViTracerEvent::StatusMessage(format!(
-                            "ALL OUTPUTS OFF asserted for {}.",
+                            "Reset All completed for {} — outputs OFF, GPIB clear/reset sent, returned to Idle.",
                             family.short_label()
                         )));
                     }

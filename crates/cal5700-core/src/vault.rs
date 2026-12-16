@@ -321,15 +321,26 @@ where
         });
 
     let res = (|| -> Result<RestoreSummary, VaultError> {
+        let safe_live_serial: String = live_id
+            .serial
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let safe_live_serial = if safe_live_serial.is_empty() {
+            "unknown".to_string()
+        } else {
+            safe_live_serial
+        };
         let pre_restore_filename = format!(
             "pre_restore_{}_{}.cal5700.json",
-            serial,
+            safe_live_serial,
             Utc::now().format("%Y%m%dT%H%M%SZ")
         );
         let pre_restore_backup_path = output_dir.join(pre_restore_filename);
         let current_manifest = match capture_calibrator_backup(fluke, output_dir) {
             Ok((p, m)) => {
-                let _ = std::fs::rename(p, &pre_restore_backup_path);
+                std::fs::rename(&p, &pre_restore_backup_path)?;
                 m
             }
             Err(e) => return Err(e),

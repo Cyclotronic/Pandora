@@ -921,6 +921,31 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         self.standby()
     }
 
+    /// Hard Reset All sequence for Datron / Wavetek 4708 / 4808 (R2D2, non-SCPI):
+    /// `O0=` (Standby) -> `clear()` -> `O0=` (documented native R2D2 safe standby; never `*RST`).
+    pub fn emergency_reset_all(&mut self) -> Result<(), DatronError> {
+        let t = Duration::from_secs(5);
+        let mut first_err: Option<DatronError> = None;
+        if let Err(e) = self.session.write("O0=", t) {
+            first_err = Some(DatronError::Transport(e));
+        }
+        if let Err(e) = self.session.clear() {
+            if first_err.is_none() {
+                first_err = Some(DatronError::Transport(e));
+            }
+        }
+        // Re-assert `O0=` after DCL/SDC so output relays are guaranteed open without ever sending SCPI `*RST`.
+        if let Err(e) = self.session.write("O0=", t) {
+            if first_err.is_none() {
+                first_err = Some(DatronError::Transport(e));
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+
     const fn datron_s1_allowed(func: DatronFunction, range_code: u8) -> bool {
         match func {
             DatronFunction::Resistance => true,

@@ -819,10 +819,10 @@ fn handle_http_connection(
         return write_json(&mut stream, 403, &body);
     }
 
-    // D5: Emergency standby is always allowed without PIN and reads 0 body bytes
-    if method == "POST" && path == "/api/emergency-standby" {
+    // D5: Reset All / Emergency standby is always allowed without PIN and reads 0 body bytes
+    if method == "POST" && (path == "/api/emergency-standby" || path == "/api/reset-all") {
         channels.trigger_emergency_standby();
-        return write_json(&mut stream, 200, r#"{"ok":true}"#);
+        return write_json(&mut stream, 200, r#"{"ok":true,"action":"reset_all"}"#);
     }
 
     // D2/D3/D5: Check authentication BEFORE reading any POST body for protected endpoints
@@ -1187,10 +1187,10 @@ fn handle_http_connection(
                 None => write_response(&mut stream, 202, "application/json", b""),
             }
         }
-        // Physical safety: Emergency Standby is ALWAYS allowed even without PIN unlock!
-        ("POST", "/api/emergency-standby") => {
+        // Physical safety: Reset All / Emergency Standby is ALWAYS allowed even without PIN unlock!
+        ("POST", "/api/emergency-standby") | ("POST", "/api/reset-all") => {
             channels.trigger_emergency_standby();
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_json(&mut stream, 200, r#"{"ok":true,"action":"reset_all"}"#)
         }
         // All remaining mutating endpoints require PIN unlock when a PIN is configured:
         _ if !is_authed => write_json(
@@ -1588,7 +1588,7 @@ fn validate_host_and_origin(
         }
     }
 
-    if method == "POST" && path != "/api/emergency-standby" {
+    if method == "POST" && path != "/api/emergency-standby" && path != "/api/reset-all" {
         if let Some(orig) = origin_header {
             let stripped = orig
                 .strip_prefix("http://")

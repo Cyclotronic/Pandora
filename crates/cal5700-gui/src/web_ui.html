@@ -231,7 +231,7 @@
   <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Now</button>
   <button id="btn-pin" onclick="openPinModal()">PIN Status</button>
   <button onclick="toggleTheme()" id="btn-theme">Light</button>
-  <button id="btn-emg-stby" class="btn-danger" onclick="emergencyStandby()" title="Always active — immediately places calibrator in STANDBY">EMERGENCY STBY</button>
+  <button id="btn-emg-stby" class="btn-danger" onclick="emergencyStandby()" title="Reset All: immediately aborts all workers, drops outputs to STANDBY, sends GPIB Clear/Reset, and returns to Start/Idle">Reset All</button>
 </header>
 
 <div class="shell">
@@ -2060,7 +2060,7 @@ async function toggleMonitor() {
   setTimeout(pollState, 200);
 }
 async function pollMonitorNow() { await api('/api/cal72/poll-now', 'POST', {}); setTimeout(pollState, 200); }
-async function emergencyStandby() { await fetch('/api/emergency-standby', { method: 'POST' }); setTimeout(pollState, 150); }
+async function emergencyStandby() { await fetch('/api/reset-all', { method: 'POST' }); setTimeout(pollState, 150); }
 async function benchConnect() { await api('/api/bench/connect', 'POST', {}); setTimeout(pollState, 250); }
 async function benchDisconnect() { await api('/api/bench/disconnect', 'POST', {}); setTimeout(pollState, 250); }
 async function resolveGate(decision, cable_harness) {

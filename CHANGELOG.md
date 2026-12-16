@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.26] - 2026-12-15
+
+### Changed
+- **Emergency Stop Redesigned into True "Reset All" Across All Pandora Applications (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-Characterization`, Web UI, MCP)**:
+  - Raised a monotonic abort/epoch fence (`reset_epoch`) and discarded pending queued commands in both the calibration/verification and `CAL? 72` monitor workers the instant **Reset All** (or `Esc` / `POST /api/reset-all` / `POST /api/emergency-standby` / `pandora_reset_all`) is triggered, preventing any aborted worker from sending trailing hardware commands.
+  - Issued OEM dialect-specific Standby/Output-OFF -> IEEE-488 Device Clear (`clear()`) -> Reset sequences across every supported instrument family: SCPI (`STBY` / `:OUTP OFF` -> `clear()` -> `*RST` + `*CLS`, parking Fluke 5790A/B safely on `1000 V`), HP 3458A HPL (`clear()` -> `RESET`, never `*RST`), Datron 4708/4808 R2D2 (`O0=` -> `clear()` -> `O0=`, never `*RST`), Keithley 2602/2635A TSP (`smua/smub.source.output = 0` -> `clear()` -> `reset()`), Keithley 237 DDC (`N0X` -> `clear()` -> `J0X`), and HP 4142B (`CL` -> `clear()` -> `DZ` + `*RST` + `*CLS` + `CL`).
+  - Returned application state cleanly to Start/Idle with zero subsequent bus polling or keep-alive traffic and renamed Emergency Stop controls consistently to **Reset All** across desktop headers, left rails, Characterization, Web UI, and MCP.
+
+### Fixed
+- **Hardware Safety, Interlocks, Calibration Backups & Transport Hardening**:
+  - **Paused Emergency Stop Safety (`engine.rs`)**: Made `wait_if_paused()` return `Result<(), CampaignAbort>` and checked abort immediately at all 6 pause sites so pressing Reset All while paused never energizes (`OPER`) the next point.
+  - **Mandatory Pre-Calibration Backups (`engine.rs`, `vault.rs`)**: Enforced actual capture and on-disk verification of mandatory calibrator EEPROM backups inside `PreflightAndBackup` (aborting if backup fails), switched Datron X0..X8 store backups to checked atomic temp-file write + rename + read-back verification, and sanitized pre-restore backup filenames using the live unit's serial with checked `fs::rename`.
+  - **Honest Standby & Post-Fault Verification (`fluke5700.rs`, `engine.rs`)**: Stopped `standby()` from treating unparseable `ISR?` replies as confirmed standby, fixed the real-hardware retry branch, propagated write/readback errors from `reset_safe_after_fault()` so unconfirmed standby reports `InstrumentStateUnknown` instead of "halted safely", and always attempted calibrator `standby()` before clearing the bus on point timeouts even with "Don't stop on faults" enabled.
+  - **Real Electrical HV 2-Wire Sense-Lead Interlock (`engine.rs`)**: Implemented the passive `10 kOhm` 2-wire (`OHM`) vs 4-wire (`OHMF`) electrical interlock before `> 200 V` 2-wire HV energization so connected 3458A `HI/LO SENSE` leads trip a safety abort.
+  - **Self-Test, Zero & 3458A Backup Integrity (`fluke5700.rs`, `fluke5790a.rs`, `hp3458a.rs`)**: Treated unreadable `*TST?` / `AUXERR?` replies and 5790A `DIAG ALL` / `CAL_ZERO` timeouts as errors instead of pass, and failed 3458A calibration backups if `CALNUM?`, `TEMP?`, or any requested `CAL?` constant fails to query or parse.
+  - **Write Gate, Instrument Limits & Polarity (`gate.rs`, `fluke5790a.rs`, `engine.rs`, `smu/mod.rs`)**: Blocked embedded CR/LF newlines inside GPIB commands in `check_gate()`, enforced the Fluke 5790A/B `1000 V` INPUT 1/2 ceiling, preserved true signed DC readings from the 5790A instead of forcing nominal sign, rejected unsupported functions in Datron linearity sweeps instead of falling through to DC volts, and kept `SmuOutputGuard` armed until all output-OFF writes succeed.
+  - **VXI-11 & Prologix `clear()` Recovery (`vxi11.rs`, `prologix.rs`)**: Reconnected broken VXI-11 links inside `clear()` before sending `DEVICE_CLEAR` (never clearing `desync_suspected` on failure), and updated Prologix `clear()` to send `++clr` without bus-wide `++ifc` by default, drain until quiet, restore shared timeouts, and preserve `desync_suspected` on I/O errors.
+
 ## [0.6.25] - 2026-12-15
 
 ### Changed

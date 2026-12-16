@@ -7,6 +7,13 @@ pub fn check_gate(cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> 
     if trimmed.is_empty() {
         return Ok(());
     }
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        return Err(TransportError::GateRefused {
+            cmd: cmd.to_string(),
+            mode,
+            reason: "Embedded CR/LF newline inside command is blocked by the command guard".into(),
+        });
+    }
     for sub in trimmed.split(';') {
         let part = sub.trim();
         if part.is_empty() {
@@ -15,6 +22,26 @@ pub fn check_gate(cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> 
         check_single_subcommand(part, cmd, mode)?;
     }
     Ok(())
+}
+
+/// Returns `true` if `cmd` is an unconditional emergency output-disable or safe-reset command
+/// that must be permitted in every `WriteGateMode` (including `ReadOnly` and after desync).
+pub fn is_emergency_safe_command(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return false;
+    }
+    let uc = trimmed.to_ascii_uppercase();
+    uc == "STBY"
+        || uc == "O0="
+        || uc == "O0"
+        || is_smu_emergency_off(&uc)
+        || is_emergency_reset_command(&uc)
+}
+
+/// Returns `true` for dialect-specific safe hardware reset commands used by Reset All.
+fn is_emergency_reset_command(uc: &str) -> bool {
+    matches!(uc.trim(), "*RST" | "*CLS" | "RESET" | "RESET()" | "J0X")
 }
 
 fn check_single_subcommand(
@@ -71,9 +98,9 @@ fn check_single_subcommand(
         });
     }
 
-    // Pure `STBY` (with no other tokens) and SMU emergency output-off commands are always permitted
-    // as emergency safe-state actions in every gate mode.
-    if uc == "STBY" || is_smu_emergency_off(&uc) {
+    // Pure `STBY` (with no other tokens), SMU emergency output-off commands, and dialect-specific
+    // safe reset commands are always permitted as emergency safe-state actions in every gate mode.
+    if uc == "STBY" || is_smu_emergency_off(&uc) || is_emergency_reset_command(&uc) {
         return Ok(());
     }
 
@@ -769,6 +796,10 @@ fn is_smu_emergency_off(uc: &str) -> bool {
             | "SMUB.SOURCE.OUTPUT = SMUB.OUTPUT_OFF"
             | "SMUA.SOURCE.OUTPUT=SMUA.OUTPUT_OFF"
             | "SMUB.SOURCE.OUTPUT=SMUB.OUTPUT_OFF"
+            | "SMUA.SOURCE.OUTPUT = 0"
+            | "SMUB.SOURCE.OUTPUT = 0"
+            | "SMUA.SOURCE.OUTPUT=0"
+            | "SMUB.SOURCE.OUTPUT=0"
             | "SMUA.ABORT()"
             | "SMUB.ABORT()"
             | "N0X"
@@ -2270,5 +2301,60 @@ mod tests {
         assert!(check_gate("C0X", smu_hv).is_err());
         assert!(check_gate("C1,10.0X", smu_hv).is_err());
         assert!(check_gate("MWRITE 1208832,1234", smu_hv).is_err());
+    }
+
+    #[test]
+    fn embedded_crlf_rejected_and_reset_all_commands_unconditionally_allowed() {
+        let modes = [
+            WriteGateMode::ReadOnly,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::InteractiveConsole {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::SmuCharacterization {
+                allow_hv_above_100v: false,
+            },
+        ];
+        for mode in modes {
+            // Embedded CR or LF smuggling a second command must always be refused
+            assert!(
+                check_gate("ID?\nCAL_STORE", mode).is_err(),
+                "expected LF smuggling refused in {mode:?}"
+            );
+            assert!(
+                check_gate("*IDN?\r\nOUT 1000 V", mode).is_err(),
+                "expected CRLF smuggling refused in {mode:?}"
+            );
+            assert!(
+                check_gate("STBY\rOPER", mode).is_err(),
+                "expected CR smuggling refused in {mode:?}"
+            );
+
+            // Dialect-specific Reset All commands must pass in every mode (including ReadOnly)
+            for safe_cmd in [
+                "STBY",
+                "O0=",
+                ":OUTP OFF",
+                "OUTP OFF, (@1:3)",
+                "CL",
+                "DZ",
+                "N0X",
+                "smua.source.output = 0",
+                "smub.source.output = 0",
+                "*RST",
+                "*CLS",
+                "RESET",
+                "reset()",
+                "J0X",
+            ] {
+                assert!(
+                    check_gate(safe_cmd, mode).is_ok(),
+                    "expected emergency/reset `{safe_cmd}` allowed in {mode:?}"
+                );
+                assert!(is_emergency_safe_command(safe_cmd));
+            }
+        }
     }
 }

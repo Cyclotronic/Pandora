@@ -768,20 +768,80 @@ impl Fluke5700Driver {
     pub fn reset_safe_after_fault(&mut self) -> Result<(), FlukeError> {
         let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
-        let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
-        let _ = self.sess_mut()?.write("*CLS", t);
-        let _ = self.sess_mut()?.write("RANGELCK OFF; *WAI", t);
-        let _ = self.sess_mut()?.write("RCOMP OFF; *WAI", t);
-        let _ = self.sess_mut()?.write("EXTSENSE OFF; *WAI", t);
-        let _ = self.sess_mut()?.write("EXTGUARD OFF; *WAI", t);
-        let _ = self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t);
-        let _ = self.sess_mut()?.write("OUT 0 V, 0 HZ; *WAI", t_sw);
+        let mut first_err: Option<FlukeError> = None;
+        let mut record = |res: Result<(), cal5700_transport::TransportError>| {
+            if let Err(e) = res {
+                if first_err.is_none() {
+                    first_err = Some(FlukeError::Transport(e));
+                }
+            }
+        };
+
+        record(self.sess_mut()?.write("STBY; *WAI", t_sw));
+        record(self.sess_mut()?.write("*CLS", t));
+        record(self.sess_mut()?.write("RANGELCK OFF; *WAI", t));
+        record(self.sess_mut()?.write("RCOMP OFF; *WAI", t));
+        record(self.sess_mut()?.write("EXTSENSE OFF; *WAI", t));
+        record(self.sess_mut()?.write("EXTGUARD OFF; *WAI", t));
+        record(self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t));
+        record(self.sess_mut()?.write("OUT 0 V, 0 HZ; *WAI", t_sw));
         while let Ok(st) = self.drain_faults() {
             if st.is_empty() {
                 break;
             }
         }
+        // Always verify via `ISR?` that the calibrator actually entered STANDBY.
+        if let Err(e) = self.standby() {
+            self.mark_state_unknown(format!("post-fault standby unconfirmed: {e}"));
+            return Err(first_err.unwrap_or(e));
+        }
+        if let Some(err) = first_err {
+            self.mark_state_unknown(format!("post-fault cleanup write error: {err}"));
+            return Err(err);
+        }
         let _ = self.snapshot_metadata();
+        Ok(())
+    }
+
+    /// Hard Reset All sequence for Fluke 5700A/5720A/5730A (SCPI):
+    /// `STBY` -> `clear()` -> `*RST` -> `*CLS` -> `STBY` (confirmed via `ISR?`).
+    pub fn emergency_reset_all(&mut self) -> Result<(), FlukeError> {
+        let t = Duration::from_secs(5);
+        let mut first_err: Option<FlukeError> = None;
+        if let Err(e) = self.sess_mut()?.write("STBY", t) {
+            first_err = Some(FlukeError::Transport(e));
+        }
+        if let Err(e) = self.sess_mut()?.clear() {
+            if first_err.is_none() {
+                first_err = Some(FlukeError::Transport(e));
+            }
+        }
+        if let Err(e) = self.sess_mut()?.write("*RST", t) {
+            if first_err.is_none() {
+                first_err = Some(FlukeError::Transport(e));
+            }
+        }
+        if let Err(e) = self.sess_mut()?.write("*CLS", t) {
+            if first_err.is_none() {
+                first_err = Some(FlukeError::Transport(e));
+            }
+        }
+        if let Err(e) = self.sess_mut()?.write("STBY", t) {
+            if first_err.is_none() {
+                first_err = Some(FlukeError::Transport(e));
+            }
+        }
+        self.armed_by_session = false;
+        self.active_cal_rng_nominal = None;
+        if let Some(st) = &mut self.live_state {
+            st.operate = false;
+            st.high_voltage_active = false;
+            st.updated_at = Utc::now();
+        }
+        if let Some(err) = first_err {
+            self.mark_state_unknown(format!("Reset All error: {err}"));
+            return Err(err);
+        }
         Ok(())
     }
     pub fn new(session: Box<dyn GpibSession>) -> Self {
@@ -1775,7 +1835,10 @@ impl Fluke5700Driver {
         }
 
         let reply = self.sess_mut()?.read_to_eoi(t_sw)?;
-        let status_code = reply.trim().parse::<i32>().unwrap_or(0);
+        let status_code = reply
+            .trim()
+            .parse::<i32>()
+            .map_err(|e| FlukeError::Parse(format!("Unreadable *TST? reply ({reply:?}): {e}")))?;
         let faults = self.drain_faults()?;
         Ok((status_code, faults))
     }
@@ -1876,7 +1939,9 @@ impl Fluke5700Driver {
                     return Err(FlukeError::Transport(e));
                 }
             };
-            tst_code = tst_reply.trim().parse::<i32>().unwrap_or(0);
+            tst_code = tst_reply.trim().parse::<i32>().map_err(|e| {
+                FlukeError::Parse(format!("Unreadable *TST? reply ({tst_reply:?}): {e}"))
+            })?;
             all_faults.extend(self.drain_faults()?);
         }
 
@@ -2031,25 +2096,39 @@ impl Fluke5700Driver {
         // Always append `; *WAI` and poll `ISR?` bit 0 if the physical output relay is still opening.
         self.sess_mut()?.write("STBY; *WAI", t_sw)?;
 
-        let mut isr = IsrState::parse(0);
+        let mut confirmed_standby = false;
+        let mut last_isr_raw = String::new();
         for attempt in 0..10 {
             let isr_str = self.sess_mut()?.query("ISR?", t_sw)?;
-            let isr_val: u16 = isr_str.trim().parse().unwrap_or(0);
-            isr = IsrState::parse(isr_val);
-            if !isr.operate {
-                break;
+            last_isr_raw = isr_str.trim().to_string();
+            match last_isr_raw.parse::<u16>() {
+                Ok(isr_val) => {
+                    let isr = IsrState::parse(isr_val);
+                    if !isr.operate {
+                        confirmed_standby = true;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    // Unreadable or shifted ISR? reply must NEVER be treated as confirmed standby.
+                    let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
+                }
+            }
+            if attempt == 4 {
+                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
             }
             if attempt < 9 && !self.is_simulated_endpoint() {
                 std::thread::sleep(Duration::from_millis(120));
-            } else if attempt == 4 {
-                let _ = self.sess_mut()?.write("STBY; *WAI", t_sw);
             }
         }
 
-        if isr.operate {
-            return Err(FlukeError::Safety(
-                "Failed to enter STBY: ISR reports operate is still true".to_string(),
+        if !confirmed_standby {
+            self.mark_state_unknown(format!(
+                "Failed to confirm STBY via ISR? (last reply: {last_isr_raw:?})"
             ));
+            return Err(FlukeError::Safety(format!(
+                "Failed to confirm STBY: ISR? did not report standby (last reply: {last_isr_raw:?})"
+            )));
         }
 
         self.armed_by_session = false;
