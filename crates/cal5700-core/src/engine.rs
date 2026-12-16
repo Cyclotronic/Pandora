@@ -714,7 +714,9 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     }
                     EngineCommand::UpdateCal72Schedule { .. }
                     | EngineCommand::SetCal72SlotDisplayBlank { .. }
-                    | EngineCommand::SetCal72SampleAnnotation { .. } => {
+                    | EngineCommand::SetCal72SampleAnnotation { .. }
+                    | EngineCommand::StartDatalogger { .. }
+                    | EngineCommand::StopDatalogger => {
                         let _ = cal72_cmd_tx.send(cmd);
                     }
                     EngineCommand::SetMeter3458ADisplayBlank { blank_display, .. } => {
@@ -781,6 +783,12 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         last_cycle_utc: None,
         next_due_utc: None,
         histories: std::collections::BTreeMap::new(),
+        datalog_active: false,
+        datalog_config: None,
+        datalog_started_utc: None,
+        datalog_next_tick: None,
+        datalog_needs_reconfigure: false,
+        datalog_just_resumed_after_acal: false,
     };
 
     thread::Builder::new()
@@ -838,6 +846,12 @@ struct Cal72MonitorWorker {
     last_cycle_utc: Option<chrono::DateTime<Utc>>,
     next_due_utc: Option<chrono::DateTime<Utc>>,
     histories: std::collections::BTreeMap<String, Vec<Cal72Sample>>,
+    datalog_active: bool,
+    datalog_config: Option<crate::datalogger::DatalogSessionConfig>,
+    datalog_started_utc: Option<chrono::DateTime<Utc>>,
+    datalog_next_tick: Option<Instant>,
+    datalog_needs_reconfigure: bool,
+    datalog_just_resumed_after_acal: bool,
 }
 
 #[derive(Debug)]
@@ -855,7 +869,8 @@ pub fn help_anchor_for_wiring_group(group: WiringGroup) -> &'static str {
         WiringGroup::Artifact10V { .. }
         | WiringGroup::ArtifactResistance4W { .. }
         | WiringGroup::Meter3458AArtifact10V
-        | WiringGroup::Meter3458AArtifact10k => "#artifacts",
+        | WiringGroup::Meter3458AArtifact10k
+        | WiringGroup::Meter3458AAcScal => "#artifacts",
         WiringGroup::DmmPentahose5Wire => "#pentahose",
         WiringGroup::DmmHexahose6Wire => "#hexahose",
         WiringGroup::DmmHighResistance2WGuarded => "#high-ohm",
@@ -1000,8 +1015,12 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             "1. Remove the 4-wire short and set the 3458A Front/Rear switch to FRONT.\n2. Connect your certified +10 V DC standard (e.g. Fluke 732B / 732C) to HP 3458A INPUT HI and INPUT LO using low-thermal tellurium-copper leads. Connect 732B GUARD -> 3458A GUARD with the 3458A GUARD switch OPEN, and tie guard to LO at the 732B.\n3. Allow >= 2 minutes thermal stabilization before running `CAL <10V>`.".to_string(),
         ),
         WiringGroup::Meter3458AArtifact10k => (
-            "3458A 10 kOhm Adjustment (CAL 10E3): Connect Certified 10 kOhm Standard (4-Wire Kelvin)".to_string(),
-            "1. Connect your certified 10 kOhm standard (e.g. Fluke 742A-10k or ESI SR104) to HP 3458A Front INPUT HI/LO (current) and HI/LO SENSE (potential).\n2. Connect resistor case guard to 3458A GUARD, with the 3458A GUARD switch OPEN.\n3. Allow >= 2 minutes settling before running `CAL <10E3>`.".to_string(),
+            "3458A 10000 Ohm Resistance External Reference (CAL 10000): Connect Certified 10 kOhm Standard (4-Wire Kelvin)".to_string(),
+            "1. Connect your certified 10 kOhm standard (e.g. Fluke 742A-10k or ESI SR104) to HP 3458A Front INPUT HI/LO (current) and HI/LO SENSE (potential).\n2. Connect resistor case guard to 3458A GUARD, with the 3458A GUARD switch OPEN.\n3. Allow >= 2 minutes settling before running `OCOMP` -> `DELAY` -> `CAL <10000>`.".to_string(),
+        ),
+        WiringGroup::Meter3458AAcScal => (
+            "3458A High-Frequency AC Service Calibration (SCAL — 03458-90017 p. 32)".to_string(),
+            "1. Set the HP 3458A Front/Rear terminal switch to FRONT and the GUARD switch to TO LO.\n2. Connect the characterized RF Synthesizer + short 50 Ohm BNC cable + 50 Ohm resistive load via BNC-to-banana adapter to HP 3458A Front INPUT HI and INPUT LO.\n3. Verify the exact amplitude and frequency shown for this SCAL line before proceeding.".to_string(),
         ),
     }
 }
@@ -7194,28 +7213,172 @@ impl EngineWorker {
                     self.emit_phase(
                         Some(CalibrationPhase::Meter3458AArtifactCal),
                         &format!(
-                            "Running HP 3458A 10 kOhm Adjustment (CAL {:.5})...",
+                            "Running HP 3458A 10000 Ohm Adjustment (OCOMP {}, DELAY {:.4}, CAL {:.5})...",
+                            if a3458.cal_10k_ocomp_on { "ON" } else { "OFF" },
+                            a3458.cal_10k_delay_secs,
                             a3458.exact_10k_ohm
                         ),
-                        0.80,
+                        0.68,
                         true,
                     );
                     meter
-                        .run_artifact_cal_10k(a3458.exact_10k_ohm, sec_opt)
+                        .run_artifact_cal_10k_with_options(
+                            a3458.exact_10k_ohm,
+                            a3458.cal_10k_ocomp_on,
+                            a3458.cal_10k_delay_secs,
+                            sec_opt,
+                        )
                         .map_err(|e| CampaignAbort::Error(e.to_string()))?;
                     steps_done += 1;
-                    completed_steps.push("10 kOhm Gain");
+                    completed_steps.push("10000 Ohm External Reference");
                     self.log(
                         LogLevel::Success,
                         format!(
-                            "Completed 3458A 10 kOhm Adjustment (CAL {:.5})",
+                            "Completed 3458A 10000 Ohm Adjustment (OCOMP {}, DELAY {:.4}, CAL {:.5})",
+                            if a3458.cal_10k_ocomp_on { "ON" } else { "OFF" },
+                            a3458.cal_10k_delay_secs,
                             a3458.exact_10k_ohm
                         ),
                     );
                 }
             }
         } else {
-            skipped_steps.push("10 kOhm Gain (unchecked)");
+            skipped_steps.push("10000 Ohm External Reference (unchecked)");
+        }
+
+        // High-Frequency AC Service Calibration (`SCAL` — 03458-90017 Page 32, Lines A through H),
+        // placed between 10 kOhm 4W External Reference and post-adjustment ACAL ALL.
+        let mut scal_queue: Vec<(
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+        )> = Vec::new();
+        if a3458.scal_freq_1e5_enabled {
+            scal_queue.push((
+                "Line A",
+                "3 V rms (3–10 V rms)",
+                "100 kHz",
+                "1E5",
+                "Frequency Adjustment (internal crystal timebase)",
+            ));
+        }
+        if a3458.scal_10v_enabled {
+            scal_queue.push((
+                "Line B",
+                "3 V rms (3–10 V rms)",
+                "100 kHz",
+                "10",
+                "10 V AC Range Low-Freq. Voltage Reference",
+            ));
+            scal_queue.push((
+                "Line C",
+                "3 V rms (characterized flatness setting)",
+                "2 MHz",
+                "10",
+                "10 V AC Range Time Interpolator & Flatness",
+            ));
+            scal_queue.push((
+                "Line D",
+                "3 V rms (characterized flatness setting)",
+                "8 MHz",
+                "10",
+                "10 V AC Range High-Freq. Flatness Adjustment",
+            ));
+        }
+        if a3458.scal_1v_enabled {
+            scal_queue.push((
+                "Line E",
+                "1 V rms (300 mV–1 V rms)",
+                "100 kHz",
+                "1",
+                "1 V AC Range Low-Freq. Voltage Reference",
+            ));
+            scal_queue.push((
+                "Line F",
+                "1 V rms (characterized flatness setting)",
+                "8 MHz",
+                "1",
+                "1 V AC Range High-Freq. Flatness Adjustment",
+            ));
+        }
+        if a3458.scal_100mv_enabled {
+            scal_queue.push((
+                "Line G",
+                "100 mV rms (30–100 mV rms)",
+                "100 kHz",
+                ".1",
+                "100 mV AC Range Low-Freq. Voltage Reference",
+            ));
+            scal_queue.push((
+                "Line H",
+                "100 mV rms (characterized flatness setting)",
+                "8 MHz",
+                ".1",
+                "100 mV AC Range High-Freq. Flatness Adjustment",
+            ));
+        }
+        let scal_total = scal_queue.len();
+        for (s_idx, (line, amp, freq, scal_val, desc)) in scal_queue.into_iter().enumerate() {
+            self.check_abort_no_stby()?;
+            let grp = WiringGroup::Meter3458AAcScal;
+            let title = format!(
+                "3458A AC Service Cal {line} ({}/{scal_total}): {desc} — Apply {amp} @ {freq} -> SCAL {scal_val}",
+                s_idx + 1
+            );
+            let instructions = format!(
+                "Reference: HP 3458A Calibration Manual 03458-90017, Chapter 3, Page 32 ({line}).\n\
+                 1. Verify HP 3458A Front/Rear switch is set to FRONT and GUARD switch is set to TO LO.\n\
+                 2. Connect your RF Synthesizer through a short 50 Ohm BNC cable + 50 Ohm resistive load + BNC-to-banana adapter to HP 3458A Front INPUT HI and INPUT LO.\n\
+                 3. Set Synthesizer output to: {amp} sinewave at {freq} (using the flatness-characterized voltage recorded with thermal converters per 03458-90017 pp. 28-30).\n\
+                 4. Click Proceed to execute `SCAL {scal_val}` (timeout: 180 s)."
+            );
+            match self.await_meter_only_gate(
+                OperatorGate::WiringChange {
+                    group: grp,
+                    title,
+                    instructions,
+                },
+                auto_gate,
+                self.gate_context(GateCalibrator::NotUsed, false),
+            )? {
+                GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                GateDecision::SkipStep => {
+                    skipped_steps.push(line);
+                }
+                _ => {
+                    if is_sim && auto_gate {
+                        self.hub.sim_bench.lock().meter.front_terminals = true;
+                    }
+                    let is_front = meter
+                        .query_terminals_front()
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    if !is_front {
+                        return Err(CampaignAbort::Error(format!(
+                            "Refused `SCAL {scal_val}` ({line}): HP 3458A Front/Rear switch is set to REAR (TERM? = 2)"
+                        )));
+                    }
+                    let frac = 0.72 + 0.14 * ((s_idx + 1) as f32 / scal_total.max(1) as f32);
+                    self.emit_phase(
+                        Some(CalibrationPhase::Meter3458AArtifactCal),
+                        &format!("Running HP 3458A AC Service Cal {line} (SCAL {scal_val}: {amp} @ {freq})..."),
+                        frac,
+                        true,
+                    );
+                    meter
+                        .run_artifact_scal(scal_val, sec_opt)
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    steps_done += 1;
+                    completed_steps.push(line);
+                    self.log(
+                        LogLevel::Success,
+                        format!(
+                            "Completed 3458A AC Service Cal {line}: SCAL {scal_val} ({amp} @ {freq} — {desc})"
+                        ),
+                    );
+                }
+            }
         }
 
         if a3458.run_acal_all_after && steps_done > 0 {
@@ -11686,8 +11849,8 @@ impl Cal72MonitorWorker {
                 self.handle_stop();
                 continue;
             }
-            let next_cmd = if self.active {
-                match self.cmd_rx.recv_timeout(Duration::from_millis(250)) {
+            let next_cmd = if self.active || self.datalog_active {
+                match self.cmd_rx.recv_timeout(Duration::from_millis(120)) {
                     Ok(cmd) => Some(cmd),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
@@ -11706,10 +11869,48 @@ impl Cal72MonitorWorker {
                     break;
                 }
                 self.handle_command(cmd);
-            } else if self.active {
-                let due = self.next_due_utc.map(|t| Utc::now() >= t).unwrap_or(true);
-                if due {
+            } else {
+                // Priority 1: If ACAL schedule is due, pause datalogging (if running),
+                // execute the full ACAL + constant capture cycle, then flag reconfigure & resume!
+                if self.active && self.next_due_utc.map(|t| Utc::now() >= t).unwrap_or(true) {
+                    if self.datalog_active {
+                        let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
+                            running: true,
+                            paused_for_acal: true,
+                            status:
+                                "Paused for scheduled ACAL & constant capture — will auto-resume..."
+                                    .to_string(),
+                        });
+                        self.log(
+                            LogLevel::Info,
+                            "Datalogger paused for scheduled 3458A ACAL & constant capture"
+                                .to_string(),
+                        );
+                    }
                     self.execute_cycle();
+                    if self.datalog_active {
+                        self.datalog_needs_reconfigure = true;
+                        self.datalog_just_resumed_after_acal = true;
+                        self.datalog_next_tick = Some(Instant::now());
+                        let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
+                            running: true,
+                            paused_for_acal: false,
+                            status:
+                                "ACAL complete — reconfiguring meters & resuming datalogging..."
+                                    .to_string(),
+                        });
+                        self.log(
+                            LogLevel::Success,
+                            "Scheduled ACAL finished; reconfiguring meters and resuming Datalogger"
+                                .to_string(),
+                        );
+                    }
+                } else if self.datalog_active
+                    && self
+                        .datalog_next_tick
+                        .map_or(true, |due| Instant::now() >= due)
+                {
+                    self.execute_datalog_tick();
                 }
             }
         }
@@ -11732,7 +11933,16 @@ impl Cal72MonitorWorker {
             EngineCommand::StopCal72Monitor => {
                 self.handle_stop();
             }
+            EngineCommand::StartDatalogger { config } => {
+                self.handle_start_datalogger(config);
+            }
+            EngineCommand::StopDatalogger => {
+                self.handle_stop_datalogger();
+            }
             EngineCommand::EmergencyStandby => {
+                if self.datalog_active {
+                    self.handle_stop_datalogger();
+                }
                 // Drain any pending queued commands, stop monitor scheduling, and reset connected 3458A slots.
                 while let Ok(queued) = self.cmd_rx.try_recv() {
                     if matches!(queued, EngineCommand::Shutdown) {
@@ -11859,6 +12069,285 @@ impl Cal72MonitorWorker {
                 self.histories.insert(slot.slot_id.clone(), samples);
             }
         }
+    }
+
+    fn handle_start_datalogger(&mut self, config: crate::datalogger::DatalogSessionConfig) {
+        let active_count = config.meters.iter().filter(|m| m.enabled).count();
+        if active_count == 0 {
+            let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
+                running: false,
+                paused_for_acal: false,
+                status: "No active meters enabled for datalogging.".to_string(),
+            });
+            return;
+        }
+        self.datalog_config = Some(config);
+        self.datalog_active = true;
+        if self.datalog_started_utc.is_none() {
+            self.datalog_started_utc = Some(Utc::now());
+        }
+        self.datalog_needs_reconfigure = true;
+        self.datalog_just_resumed_after_acal = false;
+        self.datalog_next_tick = Some(Instant::now());
+        let msg = format!(
+            "Datalogger started ({active_count} active meter(s)) — configuring parameters..."
+        );
+        self.log(LogLevel::Info, msg.clone());
+        let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
+            running: true,
+            paused_for_acal: false,
+            status: msg,
+        });
+    }
+
+    fn handle_stop_datalogger(&mut self) {
+        self.datalog_active = false;
+        self.datalog_next_tick = None;
+        self.datalog_needs_reconfigure = false;
+        self.datalog_just_resumed_after_acal = false;
+        let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
+            running: false,
+            paused_for_acal: false,
+            status: "Datalogging stopped.".to_string(),
+        });
+        self.log(LogLevel::Info, "3458A Datalogger stopped".to_string());
+    }
+
+    fn execute_datalog_tick(&mut self) {
+        let Some(cfg) = self.datalog_config.clone() else {
+            self.datalog_active = false;
+            return;
+        };
+        let io_timeout = Duration::from_secs(u64::from(cfg.io_timeout_secs.max(3)));
+        let gate_mode = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let leased = self
+            .leased_campaign_meter
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+
+        let active_meters: Vec<crate::datalogger::DatalogMeterConfig> = cfg
+            .meters
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && !leased
+                        .as_ref()
+                        .is_some_and(|l| endpoints_refer_to_same_instrument(l, &m.endpoint))
+            })
+            .cloned()
+            .collect();
+
+        if active_meters.is_empty() {
+            self.datalog_next_tick = Some(
+                Instant::now()
+                    + Duration::from_secs_f64(cfg.sample_interval_secs.clamp(0.2, 3600.0)),
+            );
+            return;
+        }
+
+        let all_sim = active_meters
+            .iter()
+            .all(|m| matches!(m.endpoint, EndpointConfig::Simulated { .. }));
+
+        // Step 1: Configure each active meter ONCE (on start or after ACAL pause/resume)
+        if self.datalog_needs_reconfigure {
+            let mut config_ok_any = false;
+            for m in &active_meters {
+                let bus_lock = self.hub.bus_lock_for(&m.endpoint);
+                let _guard = bus_lock.lock();
+                let tgt = m.endpoint.format_bus_target(&m.label, true);
+                match self.hub.open_session_with_timeout(
+                    &tgt,
+                    m.endpoint.clone(),
+                    gate_mode,
+                    io_timeout,
+                ) {
+                    Ok(sess) => {
+                        let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
+                        match dmm.configure_for_datalogger(
+                            m.function.hpl_cmd(),
+                            m.range,
+                            m.nplc,
+                            m.ocomp,
+                            m.delay_on,
+                            m.delay_secs,
+                            m.input_impedance.is_fixed_10m(),
+                            m.acv_mode.hpl_arg(),
+                            m.aperture_secs,
+                            m.acband_low_hz,
+                            m.acband_high_hz,
+                        ) {
+                            Ok(()) => {
+                                config_ok_any = true;
+                            }
+                            Err(e) => {
+                                self.log(
+                                    LogLevel::Warn,
+                                    format!("Datalogger configure failed on {}: {e}", m.label),
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!("Datalogger connect failed on {}: {e}", m.label),
+                        );
+                    }
+                }
+            }
+            if config_ok_any {
+                self.datalog_needs_reconfigure = false;
+            }
+        }
+
+        // Step 2: Send trigger command (`INBUF ON; TARM SGL`) to every active meter in parallel
+        let mut armed_meters: Vec<crate::datalogger::DatalogMeterConfig> =
+            Vec::with_capacity(active_meters.len());
+        for m in &active_meters {
+            let bus_lock = self.hub.bus_lock_for(&m.endpoint);
+            let _guard = bus_lock.lock();
+            let tgt = m.endpoint.format_bus_target(&m.label, true);
+            if let Ok(sess) =
+                self.hub
+                    .open_session_with_timeout(&tgt, m.endpoint.clone(), gate_mode, io_timeout)
+            {
+                let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
+                if let Err(e) = dmm.arm_datalogger_trigger() {
+                    self.log(
+                        LogLevel::Warn,
+                        format!("Datalogger trigger failed on {}: {e}", m.label),
+                    );
+                } else {
+                    armed_meters.push(m.clone());
+                }
+            }
+        }
+
+        // Step 3: Wait until every armed meter reports ready (STB bit 7 / bit 4),
+        // respecting stop commands promptly.
+        let mut ready_flags = vec![false; armed_meters.len()];
+        let wait_deadline = Instant::now() + io_timeout.max(Duration::from_secs(20));
+        while ready_flags.iter().any(|&r| !r) && Instant::now() < wait_deadline {
+            while let Ok(cmd) = self.cmd_rx.try_recv() {
+                match cmd {
+                    EngineCommand::StopDatalogger => {
+                        self.handle_stop_datalogger();
+                        return;
+                    }
+                    EngineCommand::Shutdown => {
+                        self.shutdown_flag.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    other => self.handle_command(other),
+                }
+            }
+            for (idx, m) in armed_meters.iter().enumerate() {
+                if ready_flags[idx] {
+                    continue;
+                }
+                let bus_lock = self.hub.bus_lock_for(&m.endpoint);
+                let _guard = bus_lock.lock();
+                let tgt = m.endpoint.format_bus_target(&m.label, true);
+                if let Ok(sess) = self.hub.open_session_with_timeout(
+                    &tgt,
+                    m.endpoint.clone(),
+                    gate_mode,
+                    io_timeout,
+                ) {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
+                    if dmm.is_datalogger_reading_ready().unwrap_or(false) {
+                        ready_flags[idx] = true;
+                    }
+                }
+            }
+            if ready_flags.iter().any(|&r| !r) && !all_sim {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+
+        // Step 4: Poll environmental THP sensor (if active in main config) for this sample tick
+        let env_thp: (Option<f64>, Option<f64>, Option<f64>) = if cfg.thp_sensor.enabled {
+            match poll_thp_reading_monitored(&cfg.thp_sensor, Some(&self.hub.monitor), all_sim) {
+                Ok(r) => (Some(r.temp_c), Some(r.rh_pct), r.pressure_hpa),
+                Err(_) => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+
+        // Step 5: Readback value from every armed meter
+        let now_utc = Utc::now();
+        let t0 = *self.datalog_started_utc.get_or_insert(now_utc);
+        let elapsed_secs = ((now_utc - t0).num_milliseconds() as f64 / 1000.0).max(0.0);
+        let resumed_after_acal = self.datalog_just_resumed_after_acal;
+        let mut batch = Vec::with_capacity(armed_meters.len());
+
+        for m in &armed_meters {
+            let bus_lock = self.hub.bus_lock_for(&m.endpoint);
+            let _guard = bus_lock.lock();
+            let tgt = m.endpoint.format_bus_target(&m.label, true);
+            match self.hub.open_session_with_timeout(
+                &tgt,
+                m.endpoint.clone(),
+                gate_mode,
+                io_timeout,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
+                    match dmm.fetch_datalogger_reading(io_timeout) {
+                        Ok(val) => {
+                            batch.push(crate::datalogger::DatalogSample {
+                                timestamp_utc: now_utc,
+                                elapsed_secs,
+                                slot_id: m.slot_id.clone(),
+                                value: val,
+                                unit: m.function.unit().to_string(),
+                                function_label: m.function.short_label().to_string(),
+                                env_temp_c: env_thp.0,
+                                env_rh_pct: env_thp.1,
+                                env_pressure_hpa: env_thp.2,
+                                resumed_after_acal,
+                            });
+                        }
+                        Err(e) => {
+                            self.log(
+                                LogLevel::Warn,
+                                format!("Datalogger readback failed on {}: {e}", m.label),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!("Datalogger readback connect failed on {}: {e}", m.label),
+                    );
+                }
+            }
+        }
+
+        if !batch.is_empty() {
+            self.datalog_just_resumed_after_acal = false;
+            let n = batch.len();
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::DataloggerSamples { samples: batch });
+            let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
+                running: true,
+                paused_for_acal: false,
+                status: format!(
+                    "Sampling {n} meter(s) — last sample at {} UTC (t={elapsed_secs:.1} s)",
+                    now_utc.format("%H:%M:%S")
+                ),
+            });
+        }
+
+        let interval = Duration::from_secs_f64(cfg.sample_interval_secs.clamp(0.2, 3600.0));
+        self.datalog_next_tick = Some(Instant::now() + interval);
     }
 
     fn save_checkpoint(&self) {

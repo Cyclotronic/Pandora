@@ -31,6 +31,41 @@ pub enum MeterError {
 pub const HP3458A_ACAL_ALL_TIMEOUT_SECS: u64 = 1500;
 pub const HP3458A_ACAL_OHMS_TIMEOUT_SECS: u64 = 900;
 pub const HP3458A_ACAL_PARTIAL_TIMEOUT_SECS: u64 = 360;
+pub const HP3458A_CAL_ZERO_TIMEOUT_SECS: u64 = 430;
+pub const HP3458A_CAL_10V_TIMEOUT_SECS: u64 = 180;
+pub const HP3458A_CAL_10K_TIMEOUT_SECS: u64 = 680;
+pub const HP3458A_SCAL_TIMEOUT_SECS: u64 = 180;
+pub const HP3458A_CALSTR_MAX_LEN: usize = 75;
+
+/// Validates an HP 3458A `CALSTR` stamp against the Calibration Manual (`03458-90017` p. 74):
+/// - Non-empty after trimming
+/// - At most 75 characters (enclosing quotes do not count toward the 75-character limit)
+/// - Printable ASCII only (`0x20..=0x7E`), excluding single/double quotes and `;` command separators
+pub fn validate_3458a_calstr(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("CALSTR stamp cannot be empty.".to_string());
+    }
+    let char_count = trimmed.chars().count();
+    if char_count > HP3458A_CALSTR_MAX_LEN {
+        return Err(format!(
+            "CALSTR exceeds HP 3458A 75-character manual limit ({char_count}/{HP3458A_CALSTR_MAX_LEN})."
+        ));
+    }
+    for ch in trimmed.chars() {
+        if !ch.is_ascii() || ch.is_ascii_control() {
+            return Err(format!(
+                "CALSTR contains non-ASCII or control character `{ch:?}` (printable ASCII only)."
+            ));
+        }
+        if matches!(ch, '\'' | '"' | ';') {
+            return Err(format!(
+                "CALSTR cannot contain `{ch}` (reserved by HP 3458A HPL string/command syntax)."
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
 
 /// Full HP 3458A DC current (`DCI`) full-scale ranges (`100 nA` through `1 A`, `03458-90014`).
 pub const HP3458A_DCI_RANGES_A: &[(f64, &str)] = &[
@@ -879,13 +914,38 @@ impl Hp3458ADriver {
         }
     }
 
+    fn format_3458a_scal_cmd(value_str: &str, security_code: Option<&str>) -> String {
+        match security_code
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0")
+        {
+            Some(code) => format!("SCAL {value_str},{code}"),
+            None => format!("SCAL {value_str}"),
+        }
+    }
+
+    fn format_delay_cmd(delay_secs: f64) -> String {
+        let clamped = if delay_secs.is_finite() {
+            delay_secs.clamp(0.0, 6000.0)
+        } else {
+            0.2
+        };
+        // Format cleanly (e.g., `0.2`, `1.5`, `0`) without redundant trailing zeros
+        let s = format!("{clamped:.4}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        format!("DELAY {}", if trimmed.is_empty() { "0" } else { trimmed })
+    }
+
     /// Executes HP 3458A external zero offset adjustment (`CAL 0[,<security_code>]`, Calibration
     /// Manual `03458-90017`) with a 4-terminal low-thermal short connected to the active terminals.
+    /// Timeout: `HP3458A_CAL_ZERO_TIMEOUT_SECS` (430 s).
     pub fn run_artifact_cal_zero(&mut self, security_code: Option<&str>) -> Result<(), MeterError> {
         self.prepare_for_queries()?;
         let _ = self.session.write("INBUF OFF", self.io_timeout);
         let cmd = Self::format_3458a_cal_cmd("0", security_code);
-        let cal_t = self.io_timeout.max(Duration::from_secs(600));
+        let cal_t = self
+            .io_timeout
+            .max(Duration::from_secs(HP3458A_CAL_ZERO_TIMEOUT_SECS));
         self.session.write(&cmd, cal_t)?;
         let errs = self.drain_errors()?;
         if !errs.is_empty() {
@@ -896,6 +956,7 @@ impl Hp3458ADriver {
 
     /// Executes HP 3458A external 10 V DC artifact gain adjustment (`CAL <exact_10v>[,<security_code>]`,
     /// Calibration Manual `03458-90017`) against a certified 10 V standard (e.g. Fluke 732B/C).
+    /// Timeout: `HP3458A_CAL_10V_TIMEOUT_SECS` (180 s).
     pub fn run_artifact_cal_10v(
         &mut self,
         exact_volts: f64,
@@ -909,7 +970,9 @@ impl Hp3458ADriver {
         self.prepare_for_queries()?;
         let _ = self.session.write("INBUF OFF", self.io_timeout);
         let cmd = Self::format_3458a_cal_cmd(&format!("{exact_volts:.8}"), security_code);
-        let cal_t = self.io_timeout.max(Duration::from_secs(600));
+        let cal_t = self
+            .io_timeout
+            .max(Duration::from_secs(HP3458A_CAL_10V_TIMEOUT_SECS));
         self.session.write(&cmd, cal_t)?;
         let errs = self.drain_errors()?;
         if !errs.is_empty() {
@@ -919,10 +982,23 @@ impl Hp3458ADriver {
     }
 
     /// Executes HP 3458A external 10 kOhm 4-wire resistance adjustment (`CAL <exact_10k>[,<security_code>]`,
-    /// Calibration Manual `03458-90017`) against a certified 10 kOhm standard (e.g. Fluke 742A-10k / SR104).
+    /// Calibration Manual `03458-90017`) with default `OCOMP ON` and `DELAY 0.2`.
     pub fn run_artifact_cal_10k(
         &mut self,
         exact_ohms: f64,
+        security_code: Option<&str>,
+    ) -> Result<(), MeterError> {
+        self.run_artifact_cal_10k_with_options(exact_ohms, true, 0.2, security_code)
+    }
+
+    /// Executes HP 3458A external 10 kOhm 4-wire resistance adjustment (`03458-90017`), ALWAYS
+    /// sending `OCOMP ON|OFF` and `DELAY <x.x>` immediately before `CAL <exact_ohms>[,<code>]`
+    /// to reset any prior meter state. Timeout: `HP3458A_CAL_10K_TIMEOUT_SECS` (680 s).
+    pub fn run_artifact_cal_10k_with_options(
+        &mut self,
+        exact_ohms: f64,
+        ocomp_on: bool,
+        delay_secs: f64,
         security_code: Option<&str>,
     ) -> Result<(), MeterError> {
         if !exact_ohms.is_finite() || !(9_500.0..=10_500.0).contains(&exact_ohms) {
@@ -930,10 +1006,25 @@ impl Hp3458ADriver {
                 "3458A 10 kOhm artifact value {exact_ohms} Ohm must lie within 9500..=10500 Ohm"
             )));
         }
+        if !delay_secs.is_finite() || !(0.0..=6000.0).contains(&delay_secs) {
+            return Err(MeterError::InputLimitExceeded(format!(
+                "3458A DELAY value {delay_secs} s must lie within 0.0..=6000.0 s"
+            )));
+        }
         self.prepare_for_queries()?;
         let _ = self.session.write("INBUF OFF", self.io_timeout);
+        let ocomp_cmd = if ocomp_on { "OCOMP ON" } else { "OCOMP OFF" };
+        let delay_cmd = Self::format_delay_cmd(delay_secs);
+        self.session.write(ocomp_cmd, self.io_timeout)?;
+        self.session.write(&delay_cmd, self.io_timeout)?;
+        self.ocomp_active_now = ocomp_on;
+        self.live_state.ocomp_on = ocomp_on;
+        self.live_state.delay_secs = Some(delay_secs);
+
         let cmd = Self::format_3458a_cal_cmd(&format!("{exact_ohms:.5}"), security_code);
-        let cal_t = self.io_timeout.max(Duration::from_secs(600));
+        let cal_t = self
+            .io_timeout
+            .max(Duration::from_secs(HP3458A_CAL_10K_TIMEOUT_SECS));
         self.session.write(&cmd, cal_t)?;
         let errs = self.drain_errors()?;
         if !errs.is_empty() {
@@ -942,24 +1033,54 @@ impl Hp3458ADriver {
         Ok(())
     }
 
-    /// Writes an alphanumeric calibration stamp (up to 75 chars) into 3458A CalRAM via `CALSTR`.
+    /// Executes an HP 3458A High-Frequency AC Service Calibration step (`SCAL <val>[,<security_code>]`,
+    /// Calibration Manual `03458-90017` p. 32 & p. 76). Valid `value_token`: `"1E5"`, `"10"`, `"1"`, `".1"`, `"0.1"`.
+    pub fn run_artifact_scal(
+        &mut self,
+        value_token: &str,
+        security_code: Option<&str>,
+    ) -> Result<(), MeterError> {
+        let tok = value_token.trim().to_ascii_uppercase();
+        let canonical = match tok.as_str() {
+            "1E5" | "100000" => "1E5",
+            "10" => "10",
+            "1" => "1",
+            ".1" | "0.1" => ".1",
+            _ => {
+                return Err(MeterError::InputLimitExceeded(format!(
+                    "Invalid 3458A SCAL parameter `{value_token}` (expected 1E5, 10, 1, or .1)"
+                )));
+            }
+        };
+        self.prepare_for_queries()?;
+        let _ = self.session.write("INBUF OFF", self.io_timeout);
+        let cmd = Self::format_3458a_scal_cmd(canonical, security_code);
+        let scal_t = self
+            .io_timeout
+            .max(Duration::from_secs(HP3458A_SCAL_TIMEOUT_SECS));
+        self.session.write(&cmd, scal_t)?;
+        let errs = self.drain_errors()?;
+        if !errs.is_empty() {
+            return Err(MeterError::Errors(errs));
+        }
+        Ok(())
+    }
+
+    /// Writes a validated alphanumeric calibration stamp (up to 75 printable ASCII chars,
+    /// `03458-90017` p. 74) into 3458A CalRAM via `CALSTR`.
     pub fn write_calstr(
         &mut self,
         message: &str,
         security_code: Option<&str>,
     ) -> Result<(), MeterError> {
+        let validated = validate_3458a_calstr(message).map_err(MeterError::InputLimitExceeded)?;
         self.prepare_for_queries()?;
-        let sanitized: String = message
-            .chars()
-            .filter(|&c| c != '\'' && c != '"' && !c.is_control())
-            .take(75)
-            .collect();
         let cmd = match security_code
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "0")
         {
-            Some(code) => format!("CALSTR '{sanitized}',{code}"),
-            None => format!("CALSTR '{sanitized}'"),
+            Some(code) => format!("CALSTR '{validated}',{code}"),
+            None => format!("CALSTR '{validated}'"),
         };
         self.session.write(&cmd, self.io_timeout)?;
         let errs = self.drain_errors()?;
@@ -988,6 +1109,129 @@ impl Hp3458ADriver {
         self.session.write("INBUF ON", t)?;
         self.session.write(cmd, t)?;
         Ok(())
+    }
+
+    /// Configures the HP 3458A once for timed parallel datalogger sampling (`END ALWAYS`,
+    /// `TARM HOLD`, `OFORMAT ASCII`, `QFORMAT NORM`, `MEM OFF`, `AZERO ON`, `TRIG AUTO`,
+    /// `NRDGS 1,AUTO`, `NDIG 9`, `FIXEDZ`, `OCOMP`, `DELAY`, optional `SETACV` + `ACBAND`,
+    /// `<FUNC> <RANGE|AUTO>`, and `APER` or `NPLC`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_for_datalogger(
+        &mut self,
+        func_cmd: &str,
+        range: Option<f64>,
+        nplc: f64,
+        ocomp_on: bool,
+        delay_on: bool,
+        delay_secs: f64,
+        fixedz_10m: bool,
+        acv_mode_cmd: &str,
+        aperture_secs: f64,
+        acband_low_hz: f64,
+        acband_high_hz: f64,
+    ) -> Result<(), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.session.write("END ALWAYS", t)?;
+        self.session.write("TARM HOLD", t)?;
+        self.session.write("OFORMAT ASCII", t)?;
+        self.session.write("QFORMAT NORM", t)?;
+        self.session.write("MEM OFF", t)?;
+        self.session.write("AZERO ON", t)?;
+        self.session.write("TRIG AUTO", t)?;
+        self.session.write("NRDGS 1,AUTO", t)?;
+        self.session.write("NDIG 9", t)?;
+
+        let func_up = func_cmd.trim().to_ascii_uppercase();
+        let range_cmd = match range {
+            Some(r) if r.is_finite() && r > 0.0 && func_up != "FREQ" => format!("{func_up} {r}"),
+            _ => format!("{func_up} AUTO"),
+        };
+        self.session.write(&range_cmd, t)?;
+        self.session.write(
+            if fixedz_10m {
+                "FIXEDZ ON"
+            } else {
+                "FIXEDZ OFF"
+            },
+            t,
+        )?;
+        self.session
+            .write(if ocomp_on { "OCOMP ON" } else { "OCOMP OFF" }, t)?;
+        let delay_cmd = if delay_on {
+            Self::format_delay_cmd(delay_secs)
+        } else {
+            "DELAY 0".to_string()
+        };
+        self.session.write(&delay_cmd, t)?;
+
+        if matches!(func_up.as_str(), "ACV" | "ACI") {
+            let acv_cmd = match acv_mode_cmd.trim().to_ascii_uppercase().as_str() {
+                "RNDM" | "RANDOM" => "SETACV RNDM",
+                "ANA" | "ANALOG" => "SETACV ANA",
+                _ => "SETACV SYNC",
+            };
+            self.session.write(acv_cmd, t)?;
+            let lo = acband_low_hz.clamp(1.0, 10_000_000.0);
+            let hi = acband_high_hz.clamp(lo, 10_000_000.0);
+            self.session.write(&format!("ACBAND {lo:.1},{hi:.1}"), t)?;
+            self.live_state.acv_mode = acv_cmd.to_string();
+            self.live_state.acband_hz = Some((lo, hi));
+        }
+
+        if aperture_secs.is_finite() && aperture_secs > 0.0 {
+            let ap = aperture_secs.clamp(5e-7, 1.0);
+            self.session.write(&format!("APER {ap:.6}"), t)?;
+        } else {
+            let np = if nplc.is_finite() {
+                nplc.clamp(0.0001, 1000.0)
+            } else {
+                10.0
+            };
+            self.session.write(&format!("NPLC {np}"), t)?;
+            self.live_state.nplc = np;
+        }
+
+        self.bus_prepared = true;
+        self.ocomp_active_now = ocomp_on;
+        self.live_state.active_function = func_up;
+        self.live_state.meter_range = range.unwrap_or(0.0);
+        self.live_state.ocomp_on = ocomp_on;
+        self.live_state.delay_secs = delay_on.then_some(delay_secs);
+        self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
+        self.live_state.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// Arms a single non-blocking integration (`INBUF ON` + `TARM SGL`) so multiple 3458A meters
+    /// can integrate in parallel before readback.
+    pub fn arm_datalogger_trigger(&mut self) -> Result<(), MeterError> {
+        let t = self.io_timeout.max(Duration::from_secs(5));
+        self.session.write("INBUF ON", t)?;
+        self.session.write("TARM SGL", t)?;
+        Ok(())
+    }
+
+    /// Returns `true` when the 3458A IEEE-488 Status Byte indicates either Data Available (`0x80`)
+    /// or Ready for Instructions (`0x10`).
+    pub fn is_datalogger_reading_ready(&mut self) -> Result<bool, MeterError> {
+        let stb = self.session.read_stb()?;
+        Ok((stb & 0x80) != 0 || (stb & 0x10) != 0)
+    }
+
+    /// Reads back the ASCII floating-point value from a previously triggered datalogger sample.
+    pub fn fetch_datalogger_reading(&mut self, read_timeout: Duration) -> Result<f64, MeterError> {
+        let t = read_timeout.max(self.io_timeout);
+        let raw = self.session.read_to_eoi(t)?;
+        let val = raw
+            .trim()
+            .parse::<f64>()
+            .map_err(|e| MeterError::Parse(format!("Datalogger reading parse ({raw:?}): {e}")))?;
+        if !val.is_finite() || val.abs() >= 9.9e37 {
+            return Err(MeterError::Overload);
+        }
+        self.live_state.latest_reading = Some(val);
+        self.live_state.updated_at = Utc::now();
+        Ok(val)
     }
 
     /// Checks IEEE-488 Status Byte bit 4 (`0x10` = Ready for Instructions on HP 3458A).

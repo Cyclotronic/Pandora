@@ -327,6 +327,9 @@ impl Cal72MonitorPanel {
                     DriftLabSubView::SetupAndSchedule => {
                         Self::show_setup_and_import_drawer(app, ui, pal);
                     }
+                    DriftLabSubView::Datalogger => {
+                        crate::panels::datalogger_3458a::Datalogger3458aPanel::show(app, ui, pal);
+                    }
                     DriftLabSubView::TempcoAndTables => {
                         Self::show_tables_and_projections_card(app, ui, pal);
                     }

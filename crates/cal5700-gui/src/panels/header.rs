@@ -123,6 +123,7 @@ impl HeaderPanel {
                         DriftLabSubView::SetupAndSchedule => {
                             "View: Meters & Schedule".to_string()
                         }
+                        DriftLabSubView::Datalogger => "View: Datalogger".to_string(),
                         DriftLabSubView::TempcoAndTables => {
                             "View: Tempco & CSV Logs".to_string()
                         }
@@ -157,6 +158,7 @@ impl HeaderPanel {
                             for (sv, lbl) in [
                                 (DriftLabSubView::StackedMonitor, "Stacked Monitor"),
                                 (DriftLabSubView::SetupAndSchedule, "Meters & Schedule"),
+                                (DriftLabSubView::Datalogger, "Datalogger"),
                                 (DriftLabSubView::TempcoAndTables, "Tempco & CSV Logs"),
                                 (DriftLabSubView::GpibBusMonitor, "I/O Stream Log"),
                                 (

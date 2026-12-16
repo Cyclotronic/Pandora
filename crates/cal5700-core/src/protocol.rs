@@ -929,7 +929,11 @@ impl Default for ExtendedStandardsConfig {
     }
 }
 
-/// Parameters for `OperationMode::ArtifactAdjustment3458A` (`CAL 0`, `CAL <10V>`, `CAL <10k>`, `CALSTR`).
+fn default_cal_10k_delay_secs() -> f64 {
+    0.2
+}
+
+/// Parameters for `OperationMode::ArtifactAdjustment3458A` (`CAL 0`, `CAL <10V>`, `CAL <10k>`, `SCAL`, `CALSTR`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact3458AConfig {
     pub cal_zero_front: bool,
@@ -938,6 +942,24 @@ pub struct Artifact3458AConfig {
     pub exact_10v: f64,
     pub cal_10k_enabled: bool,
     pub exact_10k_ohm: f64,
+    /// Offset compensation state (`OCOMP ON` / `OCOMP OFF`) always sent before `CAL 10000`. Default = `true` (`ON`).
+    #[serde(default = "default_true")]
+    pub cal_10k_ocomp_on: bool,
+    /// Settling delay (`DELAY <x.x>` in seconds) always sent before `CAL 10000`. Default = `0.2` s.
+    #[serde(default = "default_cal_10k_delay_secs")]
+    pub cal_10k_delay_secs: f64,
+    /// `03458-90017` p. 32 Line A: Frequency adjustment (`3 V rms`, `100 kHz` -> `SCAL 1E5`).
+    #[serde(default)]
+    pub scal_freq_1e5_enabled: bool,
+    /// `03458-90017` p. 32 Lines B–D: 10 V AC range (`3 V rms` @ `100 kHz`, `2 MHz`, `8 MHz` -> `SCAL 10`).
+    #[serde(default)]
+    pub scal_10v_enabled: bool,
+    /// `03458-90017` p. 32 Lines E–F: 1 V AC range (`1 V rms` @ `100 kHz`, `8 MHz` -> `SCAL 1`).
+    #[serde(default)]
+    pub scal_1v_enabled: bool,
+    /// `03458-90017` p. 32 Lines G–H: 100 mV AC range (`100 mV rms` @ `100 kHz`, `8 MHz` -> `SCAL .1`).
+    #[serde(default)]
+    pub scal_100mv_enabled: bool,
     pub run_acal_all_after: bool,
     pub security_code: String,
     pub calstr_stamp: String,
@@ -952,6 +974,12 @@ impl Default for Artifact3458AConfig {
             exact_10v: 10.000_000,
             cal_10k_enabled: true,
             exact_10k_ohm: 10_000.000,
+            cal_10k_ocomp_on: true,
+            cal_10k_delay_secs: 0.2,
+            scal_freq_1e5_enabled: false,
+            scal_10v_enabled: false,
+            scal_1v_enabled: false,
+            scal_100mv_enabled: false,
             run_acal_all_after: true,
             security_code: "3458".to_string(),
             calstr_stamp: String::new(),
@@ -3069,6 +3097,12 @@ pub enum EngineCommand {
         sample_index: usize,
         annotation: Option<String>,
     },
+    /// Start parallel timed sampling across all active 3458A meters in the Datalogger pane.
+    StartDatalogger {
+        config: crate::datalogger::DatalogSessionConfig,
+    },
+    /// Stop parallel Datalogger sampling.
+    StopDatalogger,
     /// Read stored `CAL_RPT? CHECK` (`check_set = true`) or `CAL_RPT? CAL` (`check_set = false`)
     /// from the calibrator without running `CAL_CHK`, save `.txt` + `.csv` records, and emit `CalCheckCompleted`.
     ReadCalReport {
@@ -3164,6 +3198,16 @@ pub enum EngineEvent {
     Cal72SlotDisplayState {
         slot_id: String,
         display_state: Option<cal5700_instruments::Hp3458ADisplayState>,
+    },
+    /// Parallel Datalogger sample batch captured across active 3458A meters.
+    DataloggerSamples {
+        samples: Vec<crate::datalogger::DatalogSample>,
+    },
+    /// Live Datalogger worker state (running, paused for scheduled ACAL, status line).
+    DataloggerStatus {
+        running: bool,
+        paused_for_acal: bool,
+        status: String,
     },
     BenchDisconnected,
     PhaseStatus {
@@ -4026,7 +4070,7 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                 standard: "Low-Thermal Copper Shorting Plug".to_string(),
                 wiring: "4-wire copper short across FRONT HI, LO, SENSE HI, SENSE LO".to_string(),
                 soak_secs: 30.0,
-                timeout_secs: 240,
+                timeout_secs: 430,
                 calibrator_commands: Vec::new(),
                 meter_commands: vec!["CAL 0".to_string(), "ERR?; CAL? 72; CAL? 73".to_string()],
                 nvm_write_effect: "WRITES 3458A CAL RAM (front zero offsets)".to_string(),
@@ -4042,7 +4086,7 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                 wiring: "Set Front/Rear switch to REAR; 4-wire short across REAR terminals"
                     .to_string(),
                 soak_secs: 30.0,
-                timeout_secs: 240,
+                timeout_secs: 430,
                 calibrator_commands: Vec::new(),
                 meter_commands: vec!["CAL 0".to_string(), "ERR?".to_string()],
                 nvm_write_effect: "WRITES 3458A CAL RAM (rear zero offsets)".to_string(),
@@ -4053,12 +4097,12 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
             steps.push(SimulatedAdjustmentStep {
                 step_number: next_no,
                 group: "3458A 10 V DC".to_string(),
-                title: format!("10 V DC Artifact Gain Adjustment ({:+.7} V)", a.exact_10v),
+                title: format!("10 V DC External Reference (CAL 10: {:+.7} V)", a.exact_10v),
                 standard: "Fluke 732B / 732C 10 V DC Reference".to_string(),
                 wiring: "Low-thermal PTFE twisted pair to 3458A HI / LO (Guard to Guard)"
                     .to_string(),
                 soak_secs: 60.0,
-                timeout_secs: 240,
+                timeout_secs: 180,
                 calibrator_commands: Vec::new(),
                 meter_commands: vec![
                     format!("CAL {:.7},<SECURITY_CODE>", a.exact_10v),
@@ -4070,25 +4114,122 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
             next_no += 1;
         }
         if a.cal_10k_enabled {
+            let ocomp_cmd = if a.cal_10k_ocomp_on {
+                "OCOMP ON"
+            } else {
+                "OCOMP OFF"
+            };
             steps.push(SimulatedAdjustmentStep {
                 step_number: next_no,
                 group: "3458A 10 kΩ".to_string(),
                 title: format!(
-                    "10 kΩ Artifact Resistance Adjustment ({:.4} Ω)",
+                    "10000 Ω Resistance External Reference (CAL 10000: {:.4} Ω)",
                     a.exact_10k_ohm
                 ),
                 standard: "Fluke 742A-10k / SR104 10 kΩ Standard".to_string(),
                 wiring: "4-Wire Kelvin shielded leads to HI, LO, SENSE HI, SENSE LO".to_string(),
                 soak_secs: 60.0,
-                timeout_secs: 240,
+                timeout_secs: 680,
                 calibrator_commands: Vec::new(),
                 meter_commands: vec![
+                    ocomp_cmd.to_string(),
+                    format!("DELAY {:.4}", a.cal_10k_delay_secs),
                     format!("CAL {:.5},<SECURITY_CODE>", a.exact_10k_ohm),
                     "ERR?; CAL? 73; CAL? 3".to_string(),
                 ],
                 nvm_write_effect: "WRITES 3458A CAL RAM (10 kΩ reference & CALNUM +1)".to_string(),
             });
             next_no += 1;
+        }
+        if a.scal_freq_1e5_enabled {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "3458A SCAL Freq".to_string(),
+                title:
+                    "AC Service Cal Line A — Frequency Adjustment (3 V rms, 100 kHz -> SCAL 1E5)"
+                        .to_string(),
+                standard: "RF Synthesizer + 50 Ω Load (03458-90017 p. 32)".to_string(),
+                wiring: "Synthesizer -> short 50 Ω BNC + 50 Ω load -> Front HI/LO (Guard To LO)"
+                    .to_string(),
+                soak_secs: 10.0,
+                timeout_secs: 180,
+                calibrator_commands: Vec::new(),
+                meter_commands: vec!["SCAL 1E5,<SECURITY_CODE>".to_string(), "ERR?".to_string()],
+                nvm_write_effect: "WRITES 3458A CAL RAM (internal crystal frequency constant)"
+                    .to_string(),
+            });
+            next_no += 1;
+        }
+        if a.scal_10v_enabled {
+            for (line, freq, desc) in [
+                ("Line B", "100 kHz", "Low-freq. voltage reference"),
+                ("Line C", "2 MHz", "Time interpolator & flatness"),
+                ("Line D", "8 MHz", "Flatness adjustment"),
+            ] {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "3458A SCAL 10V".to_string(),
+                    title: format!(
+                        "AC Service Cal {line} — 10 V Range {desc} (3 V rms, {freq} -> SCAL 10)"
+                    ),
+                    standard: "RF Synthesizer + 50 Ω Load (03458-90017 p. 32)".to_string(),
+                    wiring: "Synthesizer -> 50 Ω load -> Front HI/LO (Guard To LO)".to_string(),
+                    soak_secs: 10.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec!["SCAL 10,<SECURITY_CODE>".to_string(), "ERR?".to_string()],
+                    nvm_write_effect: "WRITES 3458A CAL RAM (10 V AC HF DAC / interpolator)"
+                        .to_string(),
+                });
+                next_no += 1;
+            }
+        }
+        if a.scal_1v_enabled {
+            for (line, freq, desc) in [
+                ("Line E", "100 kHz", "Low-freq. voltage reference"),
+                ("Line F", "8 MHz", "Flatness adjustment"),
+            ] {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "3458A SCAL 1V".to_string(),
+                    title: format!(
+                        "AC Service Cal {line} — 1 V Range {desc} (1 V rms, {freq} -> SCAL 1)"
+                    ),
+                    standard: "RF Synthesizer + 50 Ω Load (03458-90017 p. 32)".to_string(),
+                    wiring: "Synthesizer -> 50 Ω load -> Front HI/LO (Guard To LO)".to_string(),
+                    soak_secs: 10.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec!["SCAL 1,<SECURITY_CODE>".to_string(), "ERR?".to_string()],
+                    nvm_write_effect: "WRITES 3458A CAL RAM (1 V AC HF flatness)".to_string(),
+                });
+                next_no += 1;
+            }
+        }
+        if a.scal_100mv_enabled {
+            for (line, freq, desc) in [
+                ("Line G", "100 kHz", "Low-freq. voltage reference"),
+                ("Line H", "8 MHz", "Flatness adjustment"),
+            ] {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "3458A SCAL 100mV".to_string(),
+                    title: format!(
+                        "AC Service Cal {line} — 100 mV Range {desc} (100 mV rms, {freq} -> SCAL .1)"
+                    ),
+                    standard: "RF Synthesizer + 50 Ω Load (03458-90017 p. 32)".to_string(),
+                    wiring: "Synthesizer -> 50 Ω load -> Front HI/LO (Guard To LO)".to_string(),
+                    soak_secs: 10.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![
+                        "SCAL .1,<SECURITY_CODE>".to_string(),
+                        "ERR?".to_string(),
+                    ],
+                    nvm_write_effect: "WRITES 3458A CAL RAM (100 mV AC HF flatness)".to_string(),
+                });
+                next_no += 1;
+            }
         }
         if !a.calstr_stamp.trim().is_empty() || a.run_acal_all_after {
             let mut m_cmds = Vec::new();

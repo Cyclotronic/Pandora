@@ -2,6 +2,7 @@
 
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
+pub mod datalogger;
 pub mod datron_specs;
 pub mod diagnostics;
 pub mod engine;
@@ -16,6 +17,7 @@ pub mod vi_tracer;
 
 pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
+pub use datalogger::*;
 pub use diagnostics::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
 pub use pps::{export_pps_spell, parse_pps_spell, ParsedPpsSpell};
@@ -194,6 +196,8 @@ pub enum WiringGroup {
     Meter3458AArtifact10V,
     /// HP 3458A external 10 kΩ 4-wire resistance standard (`742A-10k` / `SR104` -> 3458A `INPUT` + `SENSE` for `CAL 10E3`).
     Meter3458AArtifact10k,
+    /// HP 3458A High-Frequency AC Service Adjustment (`SCAL 1E5`, `SCAL 10`, `SCAL 1`, `SCAL .1` — `03458-90017` p. 32).
+    Meter3458AAcScal,
 }
 
 impl WiringGroup {

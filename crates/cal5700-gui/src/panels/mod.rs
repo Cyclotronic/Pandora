@@ -4,6 +4,7 @@ pub mod cal72_monitor;
 pub mod calcheck_service;
 pub mod config_modal;
 pub mod connection;
+pub mod datalogger_3458a;
 pub mod gpib_monitor;
 pub mod header;
 pub mod modals;

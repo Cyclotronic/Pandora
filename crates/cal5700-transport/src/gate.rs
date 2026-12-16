@@ -72,6 +72,31 @@ fn check_single_subcommand(
 
     // Never allow bare `CAL` or `CAL?` without a constant index on HP 3458A (or SCPI `CAL:ALL?`),
     // except validated `CAL 0` / `CAL 10` / `CAL 10E3` artifact steps in `Meter3458AArtifactCalUnlocked`.
+    // Likewise, `SCAL` (HP 3458A high-frequency AC service calibration, `03458-90017` p. 32/76)
+    // is permitted ONLY in `Meter3458AArtifactCalUnlocked` for the exact manual values (`1E5`, `10`, `1`, `0.1`).
+    if base == "SCAL" {
+        if mode == WriteGateMode::Meter3458AArtifactCalUnlocked {
+            if let Some(val_tok) = tokens.get(1).copied() {
+                if let Ok(v) = val_tok.parse::<f64>() {
+                    let is_valid = v.is_finite()
+                        && ((v - 1.0e5).abs() < 1e-6
+                            || (v - 10.0).abs() < 1e-9
+                            || (v - 1.0).abs() < 1e-9
+                            || (v - 0.1).abs() < 1e-9);
+                    if is_valid {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        return Err(TransportError::GateRefused {
+            cmd: full_cmd.to_string(),
+            mode,
+            reason:
+                "SCAL is permitted only in Meter3458AArtifactCalUnlocked with manual values 1E5, 10, 1, or 0.1"
+                    .into(),
+        });
+    }
     if base == "CAL" || base == "CAL?" || uc.starts_with("CAL:ALL") || uc.starts_with("CALIBRATION")
     {
         if base == "CAL?" && tokens.len() >= 2 && tokens[1] != "ALL" {
@@ -227,9 +252,9 @@ fn check_single_subcommand(
                 "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS",
                 "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "TEST",
                 "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
-                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
-                "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT",
-                "*RST", "*ESE", "*OPC",
+                "OHM", "OHMF", "DCI", "ACI", "FREQ", "RANGE", "ARANGE", "TERM", "ACAL", "DISP",
+                "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR",
+                "DUNIT", "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",
@@ -347,9 +372,9 @@ fn check_single_subcommand(
                 "*CLS", "PRESET", "RESET", "END", "TARM", "TRIG", "*TRG", "NPLC", "NDIG", "NRDGS",
                 "AZERO", "FIXEDZ", "OCOMP", "DELAY", "APER", "SETACV", "ACBAND", "LFILTER", "TEST",
                 "FSOURCE", "MEM", "INBUF", "OFORMAT", "QFORMAT", "FUNC", "DCV", "ACV", "ACDCV",
-                "OHM", "OHMF", "DCI", "ACI", "RANGE", "ARANGE", "TERM", "ACAL", "DISP", "MATH",
-                "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR", "DUNIT",
-                "*RST", "*ESE", "*OPC",
+                "OHM", "OHMF", "DCI", "ACI", "FREQ", "RANGE", "ARANGE", "TERM", "ACAL", "DISP",
+                "MATH", "CSB", "INPUT", "DFILT", "HIRES", "EXTRIG", "REFSET", "REFAVG", "REFCLR",
+                "DUNIT", "*RST", "*ESE", "*OPC",
             ];
             let exact_ro = [
                 "*IDN?",

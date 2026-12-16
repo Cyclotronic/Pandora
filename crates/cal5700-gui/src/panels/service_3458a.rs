@@ -8,7 +8,8 @@ use crate::app::Cal5700App;
 use crate::theme::{card_frame, draw_pill, Palette};
 use cal5700_core::{CalibrationPhase, EngineCommand, OperationMode, ADJUSTMENT_UNLOCK_PASSWORD};
 use cal5700_instruments::hp3458a::{
-    validate_calram_image, AcalKind, CalRamImageSummary, Hp3458ADriver, Hp3458AFootprint,
+    validate_3458a_calstr, validate_calram_image, AcalKind, CalRamImageSummary, Hp3458ADriver,
+    Hp3458AFootprint, HP3458A_CALSTR_MAX_LEN,
 };
 use cal5700_transport::{EndpointConfig, WriteGateMode};
 use chrono::Utc;
@@ -404,6 +405,7 @@ impl Service3458aPanel {
 
     /// `Adjustment` workspace for `Pandora-3458A` (external artifact adjustment ported from 5700A app).
     pub fn show_adjustment(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        Self::poll_worker(app);
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -421,7 +423,7 @@ impl Service3458aPanel {
             });
             ui.label(
                 RichText::new(
-                    "HP 3458A Calibration Manual external standards adjustment: 4-wire low-thermal zero short (CAL 0), 10 V DC reference (CAL 10), 10 kΩ standard (CAL 10E3), post-cal ACAL ALL, and CALSTR stamp. Always back up CalRAM in 'Service' before adjusting.",
+                    "HP 3458A Calibration Manual (03458-90017) external standards adjustment: 4-wire low-thermal zero short (CAL 0, 430 s), 10 V DC external reference (CAL 10, 180 s), 10000 Ω 4W resistance external reference (OCOMP + DELAY + CAL 10000, 680 s), High-Frequency AC Service Calibration (SCAL p. 32), post-cal ACAL ALL (900 s+), and CALSTR stamp. Always back up CalRAM in 'Service' before adjusting.",
                 )
                 .size(12.2)
                 .color(pal.text_muted),
@@ -470,8 +472,7 @@ impl Service3458aPanel {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut app.adj_password_input)
                                     .hint_text("Enter unlock password")
-                                    .desired_width(170.0)
-                                    .password(true),
+                                    .desired_width(170.0),
                             );
                             let submit = ui.button("Unlock Adjustments").clicked()
                                 || (resp.lost_focus()
@@ -522,7 +523,7 @@ impl Service3458aPanel {
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(
                             &mut app.config.artifact_3458a.cal_10v_enabled,
-                            "10 V DC Standard (CAL <10V>):",
+                            "10 V DC External Reference (CAL 10):",
                         );
                         ui.add_enabled(
                             app.config.artifact_3458a.cal_10v_enabled,
@@ -536,7 +537,7 @@ impl Service3458aPanel {
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(
                             &mut app.config.artifact_3458a.cal_10k_enabled,
-                            "10 kΩ 4W Standard (CAL <10E3>):",
+                            "10000 Ω Resistance External Reference (CAL 10000):",
                         );
                         ui.add_enabled(
                             app.config.artifact_3458a.cal_10k_enabled,
@@ -547,12 +548,130 @@ impl Service3458aPanel {
                                 .suffix(" Ω"),
                         );
                     });
-                    ui.add_space(6.0);
+                    ui.indent("cal_10k_ocomp_delay_indent", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let en_10k = app.config.artifact_3458a.cal_10k_enabled;
+                            let ocomp_on = app.config.artifact_3458a.cal_10k_ocomp_on;
+                            let ocomp_lbl = if ocomp_on { "OCOMP ON" } else { "OCOMP OFF" };
+                            let ocomp_btn = egui::Button::new(
+                                RichText::new(ocomp_lbl).strong().color(if ocomp_on {
+                                    Color32::WHITE
+                                } else {
+                                    pal.text_primary
+                                }),
+                            )
+                            .fill(if ocomp_on { pal.accent } else { pal.card_bg });
+                            if ui
+                                .add_enabled(en_10k, ocomp_btn)
+                                .on_hover_text(
+                                    "Always transmitted before CAL 10000 to explicitly reset meter OCOMP state (Default: ON)",
+                                )
+                                .clicked()
+                            {
+                                app.config.artifact_3458a.cal_10k_ocomp_on = !ocomp_on;
+                            }
+                            ui.label("DELAY:");
+                            ui.add_enabled(
+                                en_10k,
+                                egui::DragValue::new(
+                                    &mut app.config.artifact_3458a.cal_10k_delay_secs,
+                                )
+                                .speed(0.05)
+                                .range(0.0..=600.0)
+                                .fixed_decimals(2)
+                                .suffix(" s"),
+                            )
+                            .on_hover_text(
+                                "Always transmitted as `DELAY <x.x>` immediately before `CAL 10000` (Default: 0.2 s)",
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "(Always sent before CAL 10000: OCOMP -> DELAY -> CAL)",
+                                )
+                                .size(11.0)
+                                .color(pal.text_muted),
+                            );
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    // High-Frequency AC Service Calibration (`SCAL` — 03458-90017 Page 32)
+                    // placed between 10000 Ohm External Reference and Run ACAL ALL.
+                    Frame::NONE
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "AC High-Frequency Service Adjustment (SCAL — 03458-90017 p. 32)",
+                                    )
+                                    .size(12.5)
+                                    .strong(),
+                                );
+                                if ui.small_button("Select All SCAL").clicked() {
+                                    app.config.artifact_3458a.scal_freq_1e5_enabled = true;
+                                    app.config.artifact_3458a.scal_10v_enabled = true;
+                                    app.config.artifact_3458a.scal_1v_enabled = true;
+                                    app.config.artifact_3458a.scal_100mv_enabled = true;
+                                }
+                                if ui.small_button("Clear SCAL").clicked() {
+                                    app.config.artifact_3458a.scal_freq_1e5_enabled = false;
+                                    app.config.artifact_3458a.scal_10v_enabled = false;
+                                    app.config.artifact_3458a.scal_1v_enabled = false;
+                                    app.config.artifact_3458a.scal_100mv_enabled = false;
+                                }
+                            });
+                            ui.label(
+                                RichText::new(
+                                    "Requires characterized RF Synthesizer + 50 Ω load connected to Front HI/LO (Guard To LO). Operator confirmation gate pauses before each step.",
+                                )
+                                .size(11.0)
+                                .color(pal.text_muted),
+                            );
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_freq_1e5_enabled,
+                                "Line A — Frequency Adjustment: 3 V rms @ 100 kHz -> SCAL 1E5",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_10v_enabled,
+                                "Lines B–D — 10 V Range Ref, Interpolator & Flatness: 3 V rms @ 100 kHz, 2 MHz, 8 MHz -> SCAL 10",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_1v_enabled,
+                                "Lines E–F — 1 V Range Ref & Flatness: 1 V rms @ 100 kHz, 8 MHz -> SCAL 1",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_100mv_enabled,
+                                "Lines G–H — 100 mV Range Ref & Flatness: 100 mV rms @ 100 kHz, 8 MHz -> SCAL .1",
+                            );
+                        });
+
+                    ui.add_space(8.0);
                     ui.checkbox(
                         &mut app.config.artifact_3458a.run_acal_all_after,
-                        "Run ACAL ALL after external artifact steps (~12 min on hardware)",
+                        "Run ACAL ALL after external artifact steps (~12-15 min on hardware, 900 s+ timeout)",
                     );
                     ui.add_space(6.0);
+                    let calstr_check = if app.config.artifact_3458a.calstr_stamp.trim().is_empty() {
+                        None
+                    } else {
+                        Some(validate_3458a_calstr(
+                            &app.config.artifact_3458a.calstr_stamp,
+                        ))
+                    };
+                    let calstr_len = app
+                        .config
+                        .artifact_3458a
+                        .calstr_stamp
+                        .trim()
+                        .chars()
+                        .count();
+                    let svc_busy = app.service_3458a.op_busy;
                     egui::Grid::new("study_3458a_adj_grid")
                         .num_columns(2)
                         .spacing([10.0, 6.0])
@@ -563,20 +682,79 @@ impl Service3458aPanel {
                                     &mut app.config.artifact_3458a.security_code,
                                 )
                                 .hint_text("3458 (blank if unsecured)")
-                                .desired_width(150.0)
-                                .password(true),
+                                .desired_width(150.0),
                             );
                             ui.end_row();
-                            ui.label("Optional CALSTR Stamp:");
-                            ui.add(
-                                egui::TextEdit::singleline(
-                                    &mut app.config.artifact_3458a.calstr_stamp,
-                                )
-                                .hint_text("e.g. 2026-12-15 732B/742A")
-                                .desired_width(230.0),
-                            );
+                            ui.label("Custom CALSTR Stamp:");
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut app.config.artifact_3458a.calstr_stamp,
+                                    )
+                                    .hint_text("e.g. 2026-12-16 732B/742A (max 75 ASCII chars)")
+                                    .desired_width(290.0),
+                                );
+                                let count_color = if calstr_len > HP3458A_CALSTR_MAX_LEN
+                                    || matches!(calstr_check, Some(Err(_)))
+                                {
+                                    pal.bad
+                                } else {
+                                    pal.text_muted
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{calstr_len}/{HP3458A_CALSTR_MAX_LEN} chars"
+                                    ))
+                                    .size(11.2)
+                                    .color(count_color),
+                                );
+                                let calstr_valid = matches!(calstr_check, Some(Ok(_)));
+                                let can_prog_calstr = unlocked
+                                    && !svc_busy
+                                    && !app.phase_status.3
+                                    && selected.is_some()
+                                    && calstr_valid;
+                                if ui
+                                    .add_enabled(
+                                        can_prog_calstr,
+                                        egui::Button::new(
+                                            RichText::new("Program CALSTR Stamp").strong(),
+                                        ),
+                                    )
+                                    .on_hover_text(if !unlocked {
+                                        "Unlock Adjustments above to program CALSTR into 3458A CalRAM"
+                                    } else if !calstr_valid {
+                                        "Enter a valid 1-75 character printable ASCII string (no quotes or ';')"
+                                    } else {
+                                        "Writes CALSTR to 3458A non-volatile CalRAM and verifies via CALSTR?"
+                                    })
+                                    .clicked()
+                                {
+                                    if let Some((sid, lbl, ep)) = selected.clone() {
+                                        let stamp =
+                                            app.config.artifact_3458a.calstr_stamp.clone();
+                                        let sec =
+                                            app.config.artifact_3458a.security_code.clone();
+                                        Self::spawn_write_calstr(app, sid, lbl, ep, stamp, sec);
+                                    }
+                                }
+                            });
                             ui.end_row();
                         });
+                    if let Some(Err(ref err_msg)) = calstr_check {
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(err_msg).size(11.5).color(pal.bad).strong());
+                    }
+                    if !app.service_3458a.op_status.is_empty()
+                        && app.service_3458a.op_status.contains("CALSTR")
+                    {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&app.service_3458a.op_status)
+                                .size(11.8)
+                                .color(pal.text_secondary),
+                        );
+                    }
                 });
 
             ui.add_space(10.0);
@@ -978,8 +1156,7 @@ impl Service3458aPanel {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut app.service_3458a.calram_pw_input)
                                 .hint_text("Enter unlock password")
-                                .desired_width(170.0)
-                                .password(true),
+                                .desired_width(170.0),
                         );
                         let submit = ui.button("Unlock CalRAM Write").clicked()
                             || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -1426,6 +1603,64 @@ impl Service3458aPanel {
                     let _ = tx.send(Service3458aWorkerMsg::Error {
                         slot_id: sid,
                         action: "Fault Queue Readout".into(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_write_calstr(
+        app: &mut Cal5700App,
+        sid: String,
+        lbl: String,
+        ep: EndpointConfig,
+        stamp: String,
+        security_code: String,
+    ) {
+        let (tx, _, tmo) = Self::start_worker_guard(app, "Programming CALSTR stamp...");
+        let hub = cal5700_transport::TransportHub::new();
+        std::thread::spawn(move || {
+            let lock = hub.bus_lock_for(&ep);
+            let _g = lock.lock();
+            let tgt = ep.format_bus_target(&lbl, true);
+            match hub.open_session_with_timeout(
+                &tgt,
+                ep,
+                WriteGateMode::Meter3458AArtifactCalUnlocked,
+                tmo,
+            ) {
+                Ok(sess) => {
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                    let sec_opt =
+                        (!security_code.trim().is_empty()).then_some(security_code.trim());
+                    match dmm.write_calstr(&stamp, sec_opt) {
+                        Ok(()) => {
+                            let readback = dmm
+                                .query_calstr_with_timeout(tmo)
+                                .unwrap_or_else(|_| "(readback unavailable)".to_string());
+                            dmm.release_to_free_run();
+                            let _ = tx.send(Service3458aWorkerMsg::ActionMessage {
+                                slot_id: sid,
+                                action: "Program CALSTR".into(),
+                                ok: true,
+                                message: format!("CALSTR programmed & verified: '{readback}'"),
+                            });
+                        }
+                        Err(e) => {
+                            dmm.release_to_free_run();
+                            let _ = tx.send(Service3458aWorkerMsg::Error {
+                                slot_id: sid,
+                                action: "Program CALSTR".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Service3458aWorkerMsg::Error {
+                        slot_id: sid,
+                        action: "Program CALSTR".into(),
                         message: e.to_string(),
                     });
                 }

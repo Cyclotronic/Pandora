@@ -4141,6 +4141,25 @@ impl Sim3458AState {
                 };
                 self.calstr = msg.chars().take(75).collect();
             }
+            "SCAL" => {
+                // HP 3458A high-frequency AC service calibration (`03458-90017` p. 32/76):
+                // valid values: `1E5`, `10`, `1`, `.1` / `0.1`
+                let first_tok = arg_raw.split(',').next().unwrap_or("").trim();
+                if let Ok(v) = first_tok.parse::<f64>() {
+                    let ok = v.is_finite()
+                        && ((v - 1.0e5).abs() < 1e-6
+                            || (v - 10.0).abs() < 1e-9
+                            || (v - 1.0).abs() < 1e-9
+                            || (v - 0.1).abs() < 1e-9);
+                    if ok {
+                        self.calnum = self.calnum.saturating_add(1);
+                    } else {
+                        self.push_error(106, "PARAMETER OUT OF RANGE");
+                    }
+                } else {
+                    self.push_error(103, "SYNTAX -- SCAL");
+                }
+            }
             "CAL" => {
                 // HP 3458A external artifact adjustment (`CAL 0[,code]`, `CAL 10.0000[,code]`, `CAL 10E3[,code]`)
                 let first_tok = arg_raw.split(',').next().unwrap_or("").trim();

@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.27] - 2026-12-16
+
+### Added
+- **HP 3458A Parallel Multi-Meter Datalogger Workspace (`Pandora-3458A`)**:
+  - Added the **Datalogger** pane between **Meters & Schedule** and **Tempco & CSV Logs** for timed parallel sampling across all active 3458A meters.
+  - Added unique per-meter configuration parameters: Function (`DCV`, `ACV`, `OHM` 2W, `OHMF` 4W, `DCI`, `ACI`, `FREQ`), human-readable fixed or `AUTO` Range, floating-point `NPLC`, `OCOMP` (`ON`/`OFF`), `Delay` (`ON`/`OFF` + seconds), Input Impedance (`10M` via `FIXEDZ ON` / `HiZ` via `FIXEDZ OFF`), ACV Mode (`SYNC`, `Random`, `Analog`), floating-point `Aperture` (`APER`), and ACV Bandwidth (`ACBAND <start>,<stop>`).
+  - Implemented one-time per-meter configuration followed by parallel `INBUF ON; TARM SGL` triggering, STB readiness polling, parallel readback, live Time-Series + GUM Type A uncertainty distribution charts, and per-sample LAN THP environmental capture when enabled.
+  - Integrated automatic ACAL schedule coordination: when a scheduled `ACAL` cycle becomes due during active datalogging, datalogging pauses cleanly, executes the full `ACAL` & constant-capture cycle, reconfigures every active meter with its user-defined parameters, and resumes datalogging seamlessly.
+  - Added **PDF** (vector time-series + GUM histogram/PDF), **Sandia Suncal** (`.yaml` + host `suncalf` runner), and **CSV** exporters producing both individual per-meter files and a combined multi-meter summary report.
+- **HP 3458A High-Frequency AC Service Calibration (`SCAL`) & Standalone `CALSTR` Programming**:
+  - Added `03458-90017` Page 32 High-Frequency AC Service Adjustment steps (`Line A: SCAL 1E5`, `Lines B-D: SCAL 10`, `Lines E-F: SCAL 1`, `Lines G-H: SCAL .1`) placed between `10000 Ω Resistance External Reference (CAL 10000)` and post-adjustment `ACAL ALL`, with explicit manual connection/synthesizer operator gates, vector wiring diagram, and `WriteGateMode::Meter3458AArtifactCalUnlocked` validation.
+  - Added HP 3458A `CALSTR` manual validation (1-75 printable ASCII characters, excluding quotes and `;`) with live character counter and a password-protected **Program CALSTR Stamp** button that writes and verifies via `CALSTR?`.
+- **10 kΩ Resistance Adjustment `OCOMP` & `DELAY` Sequencing**:
+  - Added `OCOMP ON/OFF` toggle (default `ON`) and floating-point `DELAY` setting (default `0.2 s`) to the 10 kΩ resistance adjustment step, unconditionally transmitted in order (`OCOMP` -> `DELAY` -> `CAL`) before every resistance calibration step.
+
+### Changed
+- **HP 3458A Adjustment Timeouts, Labels & Plain-Text Security Inputs**:
+  - Updated adjustment procedure timeouts to fit full hardware durations: `CAL 0` (Front & Rear) = `430 s`, `CAL 10` = `180 s`, `CAL 10000` = `680 s`, `SCAL` = `180 s`, and `ACAL ALL` >= `900 s`.
+  - Displayed the Adjustment Unlock Password and 3458A Security Code in plain text instead of masked wildcard characters.
+  - Renamed step labels to `10 V DC External Reference (CAL 10):` and `10000 Ω Resistance External Reference (CAL 10000):`.
+
 ## [0.6.26] - 2026-12-15
 
 ### Changed

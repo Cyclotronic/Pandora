@@ -332,11 +332,13 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         WiringGroup::Meter3458AZeroShort { .. }
             | WiringGroup::Meter3458AArtifact10V
             | WiringGroup::Meter3458AArtifact10k
+            | WiringGroup::Meter3458AAcScal
     );
     let left_title = match group {
         WiringGroup::Meter3458AZeroShort { .. } => "4-WIRE LOW-THERMAL SHORT",
         WiringGroup::Meter3458AArtifact10V => "FLUKE 732B / 732C 10 V",
         WiringGroup::Meter3458AArtifact10k => "742A-10k / ESI SR104",
+        WiringGroup::Meter3458AAcScal => "RF SYNTH + 50 Ω LOAD",
         _ => "FLUKE 5700 / 5720 / 5730A",
     };
 
@@ -481,6 +483,7 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
             } => ("HP 3458A REAR", "CAL 0 • REAR 4W SHORT"),
             WiringGroup::Meter3458AArtifact10V => ("HP 3458A FRONT", "CAL 10V • CU SPADE LUGS"),
             WiringGroup::Meter3458AArtifact10k => ("HP 3458A FRONT", "CAL 10K • 4W + CASE GUARD"),
+            WiringGroup::Meter3458AAcScal => ("HP 3458A FRONT", "SCAL • 50 Ω BNC • GUARD TO LO"),
         };
 
         painter.text(
@@ -1116,6 +1119,18 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                     false,
                 );
             }
+            WiringGroup::Meter3458AAcScal => {
+                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+            }
             WiringGroup::OpenTerminals => {}
         }
 
@@ -1158,6 +1173,10 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
                 draw_binding_post(&painter, l_sns_hi, col_shi, "V+ S-HI", true);
                 draw_binding_post(&painter, l_sns_lo, col_slo, "V- S-LO", true);
                 draw_binding_post_below(&painter, l_guard, col_grd, "CASE");
+            }
+            WiringGroup::Meter3458AAcScal => {
+                draw_binding_post(&painter, l_out_hi, col_hi, "50Ω HI", true);
+                draw_binding_post(&painter, l_out_lo, col_lo, "50Ω LO", true);
             }
             _ => {}
         }

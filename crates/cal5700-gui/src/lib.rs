@@ -305,6 +305,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
                 for d_sub in [
                     DriftLabSubView::StackedMonitor,
                     DriftLabSubView::SetupAndSchedule,
+                    DriftLabSubView::Datalogger,
                     DriftLabSubView::TempcoAndTables,
                     DriftLabSubView::GpibBusMonitor,
                     DriftLabSubView::WebAndService,

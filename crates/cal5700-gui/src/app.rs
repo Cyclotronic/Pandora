@@ -96,6 +96,7 @@ impl WorkspaceTab {
 pub enum DriftLabSubView {
     StackedMonitor,
     SetupAndSchedule,
+    Datalogger,
     TempcoAndTables,
     GpibBusMonitor,
     WebAndService,
@@ -618,6 +619,7 @@ pub struct Cal5700App {
     pub wiring_guide_modal_open: bool,
     pub wiring_guide_tab: usize,
     pub service_3458a: crate::panels::service_3458a::Service3458aState,
+    pub datalogger_3458a: crate::panels::datalogger_3458a::Datalogger3458aState,
 
     // OS Background Service (`Windows Service` & `Linux systemd`) & LAN Discovery State
     pub detected_lan_ip: Option<String>,
@@ -1181,6 +1183,7 @@ impl Cal5700App {
             wiring_guide_modal_open: false,
             wiring_guide_tab: 0,
             service_3458a: crate::panels::service_3458a::Service3458aState::default(),
+            datalogger_3458a: crate::panels::datalogger_3458a::Datalogger3458aState::default(),
             detected_lan_ip,
             service_web_bind_text: flavor.default_lan_bind().to_string(),
             service_working_dir_text: exe_dir.display().to_string(),
@@ -4656,6 +4659,30 @@ impl Cal5700App {
             self.drift_subview = DriftLabSubView::SetupAndSchedule;
         }
 
+        let dl_badge = if self.datalogger_3458a.paused_for_acal {
+            Some("ACAL".to_string())
+        } else if self.datalogger_3458a.running {
+            Some("RUN".to_string())
+        } else {
+            let n: usize = self
+                .datalogger_3458a
+                .samples_by_slot
+                .values()
+                .map(Vec::len)
+                .sum();
+            (n > 0).then(|| format!("{n}"))
+        };
+        if Self::draw_rail_item(
+            ui,
+            pal,
+            self.drift_subview == DriftLabSubView::Datalogger,
+            "Datalogger",
+            dl_badge.as_deref(),
+            None,
+        ) {
+            self.drift_subview = DriftLabSubView::Datalogger;
+        }
+
         if Self::draw_rail_item(
             ui,
             pal,
@@ -5741,6 +5768,24 @@ impl Cal5700App {
                     s.display_state = display_state;
                     s.display_pending = false;
                 }
+            }
+            EngineEvent::DataloggerSamples { samples } => {
+                for sample in samples {
+                    self.datalogger_3458a
+                        .samples_by_slot
+                        .entry(sample.slot_id.clone())
+                        .or_default()
+                        .push(sample);
+                }
+            }
+            EngineEvent::DataloggerStatus {
+                running,
+                paused_for_acal,
+                status,
+            } => {
+                self.datalogger_3458a.running = running;
+                self.datalogger_3458a.paused_for_acal = paused_for_acal;
+                self.datalogger_3458a.status = status;
             }
             EngineEvent::Cal72SlotUpdated {
                 slot_id,

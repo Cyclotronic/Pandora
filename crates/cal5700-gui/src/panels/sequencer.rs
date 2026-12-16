@@ -3630,8 +3630,7 @@ impl SequencerPanel {
                                 let pw_resp = ui.add(
                                     egui::TextEdit::singleline(&mut app.adj_password_input)
                                         .hint_text("Enter unlock password")
-                                        .desired_width(195.0)
-                                        .password(true),
+                                        .desired_width(195.0),
                                 );
                                 let submit_pw = ui.button("Unlock Adjustments").clicked()
                                     || (pw_resp.lost_focus()
@@ -3864,7 +3863,7 @@ impl SequencerPanel {
                             ui.horizontal(|ui| {
                                 ui.checkbox(
                                     &mut app.config.artifact_3458a.cal_10v_enabled,
-                                    "10 V DC Standard (CAL <10V>):",
+                                    "10 V DC External Reference (CAL 10):",
                                 );
                                 ui.add_enabled(
                                     app.config.artifact_3458a.cal_10v_enabled,
@@ -3878,7 +3877,7 @@ impl SequencerPanel {
                             ui.horizontal(|ui| {
                                 ui.checkbox(
                                     &mut app.config.artifact_3458a.cal_10k_enabled,
-                                    "10 kΩ 4W Standard (CAL <10E3>):",
+                                    "10000 Ω Resistance External Reference (CAL 10000):",
                                 );
                                 ui.add_enabled(
                                     app.config.artifact_3458a.cal_10k_enabled,
@@ -3891,10 +3890,46 @@ impl SequencerPanel {
                                     .suffix(" Ω"),
                                 );
                             });
+                            ui.horizontal_wrapped(|ui| {
+                                let en_10k = app.config.artifact_3458a.cal_10k_enabled;
+                                let ocomp_on = app.config.artifact_3458a.cal_10k_ocomp_on;
+                                let lbl = if ocomp_on { "OCOMP ON" } else { "OCOMP OFF" };
+                                if ui.add_enabled(en_10k, egui::Button::new(lbl)).clicked() {
+                                    app.config.artifact_3458a.cal_10k_ocomp_on = !ocomp_on;
+                                }
+                                ui.label("DELAY:");
+                                ui.add_enabled(
+                                    en_10k,
+                                    egui::DragValue::new(
+                                        &mut app.config.artifact_3458a.cal_10k_delay_secs,
+                                    )
+                                    .speed(0.05)
+                                    .range(0.0..=600.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" s"),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_freq_1e5_enabled,
+                                "SCAL Line A: Freq (3 V @ 100 kHz -> SCAL 1E5)",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_10v_enabled,
+                                "SCAL Lines B-D: 10 V AC (3 V @ 100k/2M/8M -> SCAL 10)",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_1v_enabled,
+                                "SCAL Lines E-F: 1 V AC (1 V @ 100k/8M -> SCAL 1)",
+                            );
+                            ui.checkbox(
+                                &mut app.config.artifact_3458a.scal_100mv_enabled,
+                                "SCAL Lines G-H: 100 mV AC (100 mV @ 100k/8M -> SCAL .1)",
+                            );
                             ui.add_space(6.0);
                             ui.checkbox(
                                 &mut app.config.artifact_3458a.run_acal_all_after,
-                                "Run ACAL ALL after external artifact steps (~12 min on hardware)",
+                                "Run ACAL ALL after external artifact steps (~12-15 min on hardware)",
                             );
                             egui::Grid::new("adj_3458a_sec_grid")
                                 .num_columns(2)
@@ -3906,8 +3941,7 @@ impl SequencerPanel {
                                             &mut app.config.artifact_3458a.security_code,
                                         )
                                         .hint_text("3458 (blank if unsecured)")
-                                        .desired_width(140.0)
-                                        .password(true),
+                                        .desired_width(140.0),
                                     );
                                     ui.end_row();
                                     ui.label("Optional CALSTR Stamp:");
