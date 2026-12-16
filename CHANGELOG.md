@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.23] - 2026-12-15
+
+### Added
+- **Point & Row Annotations Across Graphs, Tables, Exports, and Reports (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`, `Pandora-Characterization`, Web UI)**:
+  - Added optional backward-compatible `annotation: Option<String>` (`#[serde(default)]`) fields to `Cal72Sample`, `RangePointResult`, `LinearityPointRecord`, `AcFlatnessPointRecord`, and `ViSamplePoint`, persisted in a trailing optional `annotation` CSV column (existing logs without the column load cleanly) and included in JSON datasets, CSV/TSV copy-paste, CSV exports, and PDF certificate notes.
+  - Added an **`Annotate`** action to the graph-point right-click context menu (both native desktop `egui_plot` and embedded Web UI canvas) that jumps to the exact row in the data table and focuses its inline **Annotation** editor for immediate text entry.
+  - Added inline **`Annotation`** editing columns to the `Pandora-3458A` Raw Log / CSV table (persisted atomically via `EngineCommand::SetCal72SampleAnnotation` and `POST /api/cal72/annotate`), `Pandora-57xx` / `Pandora-Datron` Calibration Results matrix (respecting `wants_keyboard_input()` so grid shortcuts and drag-selection copy continue to work seamlessly), and `Pandora-Characterization` Data Table.
+  - Displayed existing point annotations in graph hover tooltips and marked annotated points with diamond cues on `Pandora-3458A` drift plots.
+
+### Changed
+- **Credits, Window Titles, About Dialogs, README & CLI Launch Banners Across All Pandora Applications**:
+  - Credited **instock901.com** (`http://instock901.com/` — thanking the awesome team there with a shoutout to **BCC**) alongside **xDevs.com** (`https://xdevs.com/`) with clickable links in the desktop `About` dialogs (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`), embedded Web UI `About` modal, and repository `README.md`.
+  - Updated window title bars, browser `<title>` / `document.title`, and compact CLI startup/help/version/headless banners across all four Pandora executables to credit both **`xDevs.com`** and **`instock901.com`** (with shoutout to **BCC** in CLI banners).
+
+### Fixed
+- **HP 3458A VFD Display State Sync on Restart / Upgrade (`Pandora-3458A`)**:
+  - Updated `Cal72Worker::handle_load_or_resume()` and delayed-start monitoring to synchronize every enabled 3458A slot's front-panel VFD state asynchronously off the UI thread (respecting `prepare_for_queries()` and `release_to_free_run_keeping_display()`), re-applying persisted `DISP OFF,' '` blanking (verified via `DISP?`) when resuming with blanking enabled or polling `DISP?` non-destructively so the UI immediately reflects the physical meter's live VFD state on startup/upgrade and on every subsequent cycle.
+
 ## [0.6.22] - 2026-12-15
 
 ### Added

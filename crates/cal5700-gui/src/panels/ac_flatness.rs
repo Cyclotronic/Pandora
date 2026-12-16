@@ -1639,6 +1639,7 @@ mod tests {
             env_rh_pct: Some(45.2),
             env_pressure_hpa: Some(1013.25),
             completed_at: Utc::now(),
+            annotation: None,
         };
 
         // Check gutter / column 0

@@ -214,6 +214,7 @@ pub fn compute_live_samples_gum_mc(
         env_rh_samples_pct: Vec::new(),
         env_pressure_samples_hpa: Vec::new(),
         measured_freq_hz: last.measured_freq_hz,
+        annotation: None,
     };
 
     Some(compute_point_gum_mc(&tmp_pt, false, in_ppm, 0))
@@ -1008,6 +1009,7 @@ mod tests {
             env_temp_samples_c: Vec::new(),
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
+            annotation: None,
         };
 
         let dist_ppm = compute_point_gum_mc(&pt, false, true, 50_000);
@@ -1085,6 +1087,7 @@ mod tests {
             env_rh_pct: Some(45.0),
             env_pressure_hpa: Some(1013.0),
             aux_readings: Vec::new(),
+            annotation: None,
         };
         let lin_yaml = std::env::temp_dir().join("cal5700_suncal_lin_export_test.yaml");
         let lin_written = export_linearity_suncal_yaml(&lin_rec, 10.0, 0.5, &lin_yaml).unwrap();
@@ -1300,6 +1303,7 @@ mod tests {
                 env_temp_samples_c: Vec::new(),
                 env_rh_samples_pct: Vec::new(),
                 env_pressure_samples_hpa: Vec::new(),
+                annotation: None,
             }
         };
 
@@ -1372,6 +1376,7 @@ mod tests {
             env_rh_pct: Some(44.5),
             env_pressure_hpa: Some(1013.1),
             aux_readings: Vec::new(),
+            annotation: None,
         };
         let y_d =
             export_linearity_suncal_yaml(&lin_rec, 10.0, 0.8, &dir.join("lin_step.yaml")).unwrap();

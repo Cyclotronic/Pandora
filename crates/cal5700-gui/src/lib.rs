@@ -62,7 +62,7 @@ impl AppFlavor {
 
     pub fn window_title(self) -> String {
         format!(
-            "{} {} — Made possible by xDevs",
+            "{} {} — Made possible by xDevs.com & instock901.com",
             self.display_name(),
             updater::APP_VERSION_TAG
         )
@@ -445,6 +445,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             env_temp_samples_c: vec![23.10, 23.14, 23.11, 23.13],
             env_rh_samples_pct: vec![44.3, 44.7, 44.4, 44.6],
             env_pressure_samples_hpa: vec![1013.1, 1013.3, 1013.2, 1013.2],
+            annotation: None,
         });
 
         let neg_stats = cal5700_core::SampleBurstStats::compute_with_discard(
@@ -492,6 +493,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             env_temp_samples_c: vec![23.11, 23.18, 23.14, 23.17],
             env_rh_samples_pct: vec![44.4, 44.8, 44.5, 44.7],
             env_pressure_samples_hpa: vec![1013.0, 1013.2, 1013.1, 1013.1],
+            annotation: None,
         });
 
         let hf_stats = cal5700_core::SampleBurstStats::compute_with_discard(
@@ -539,6 +541,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             env_temp_samples_c: vec![23.15, 23.17, 23.16, 23.16],
             env_rh_samples_pct: vec![44.4, 44.6, 44.5, 44.5],
             env_pressure_samples_hpa: vec![1013.1, 1013.1, 1013.1, 1013.1],
+            annotation: None,
         });
 
         let cert_pdf = out_dir.join(format!("{}_certificate.pdf", flavor.bin_name()));
@@ -592,6 +595,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
                     env_temp_c: Some(23.1),
                     env_rh_pct: Some(44.5),
                     env_pressure_hpa: Some(1013.1),
+                    annotation: None,
                 });
             }
         }
@@ -617,8 +621,13 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
     Ok(())
 }
 
+/// Compact CLI attribution line printed alongside startup, help, and version banners.
+pub const CLI_CREDITS_LINE: &str =
+    "Made possible by xDevs.com (https://xdevs.com/) & the awesome team at instock901.com (http://instock901.com/) — shoutout to BCC!";
+
 fn print_help(flavor: AppFlavor) {
     println!("{}", flavor.window_title());
+    println!("{CLI_CREDITS_LINE}");
     println!();
     println!("USAGE:");
     println!("  {} [OPTIONS]", flavor.bin_name());
@@ -777,13 +786,14 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             }
             "-V" | "--version" => {
                 println!(
-                    "{} [{}] {} (git {}, {}) — Made possible by xDevs",
+                    "{} [{}] {} (git {}, {}) — Made possible by xDevs.com & instock901.com",
                     flavor.display_name(),
                     flavor.bin_name(),
                     updater::APP_VERSION_TAG,
                     updater::APP_GIT_HASH,
                     updater::platform_label()
                 );
+                println!("{CLI_CREDITS_LINE}");
                 return Ok(());
             }
             "--smoke" => is_smoke = true,
@@ -1045,6 +1055,8 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let initial_fullscreen = screenshot_dir.is_none() && (cli_fullscreen || saved_start_fullscreen);
 
     let win_title = flavor.window_title();
+    println!("{win_title}");
+    println!("{CLI_CREDITS_LINE}");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(win_title)

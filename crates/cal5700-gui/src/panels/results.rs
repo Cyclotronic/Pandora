@@ -70,6 +70,7 @@ pub const RESULTS_COL_HEADERS: &[&str] = &[
     "RH (%)",
     "Press (hPa)",
     "Flags / Notes",
+    "Annotation",
 ];
 
 const RESULTS_COL_TIPS: &[&str] = &[
@@ -90,6 +91,7 @@ const RESULTS_COL_TIPS: &[&str] = &[
     "Lab relative humidity",
     "Lab barometric pressure",
     "Settling drift, outliers, rejected samples, and notes",
+    "Inline operator point/row annotation (included in CSV/JSON exports, copy-paste, and PDF certificates)",
 ];
 
 fn format_cal_and_std_for_row(
@@ -230,6 +232,7 @@ pub fn result_cell(r: &cal5700_core::RangePointResult, as_returned: bool, c: usi
             let tur = stats.and_then(|s| r.stage_tur(s));
             Cell::text(format_row_flags_text(r, stats, tur))
         }
+        17 => Cell::text(r.annotation.as_deref().unwrap_or("")),
         _ => Cell::empty(""),
     }
 }
@@ -715,6 +718,7 @@ impl ResultsPanel {
                 .collect();
 
             let mut deferred_open_pdf: Option<std::path::PathBuf> = None;
+            let mut pending_ann_edits: Vec<(usize, String)> = Vec::new();
             let focused = app.focused_result_idx();
 
             let ids: Vec<u64> = filtered_indices
@@ -778,7 +782,8 @@ impl ResultsPanel {
                         .column(Column::initial(66.0))
                         .column(Column::initial(60.0))
                         .column(Column::initial(76.0))
-                        .column(Column::initial(240.0));
+                        .column(Column::initial(220.0))
+                        .column(Column::initial(180.0));
 
                     if let Some(target) = grid.scroll_target() {
                         table = table.scroll_to_row(target, None);
@@ -1009,6 +1014,38 @@ impl ResultsPanel {
                                     });
                                 });
                                 grid.cell(&resp, r, 16);
+
+                                // 17: Annotation (inline editable; respects wants_keyboard_input())
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    let edit_id = egui::Id::new(("res_ann_edit", orig_idx));
+                                    let is_editing = ui.memory(|m| m.has_focus(edit_id));
+                                    let mut buf = if is_editing {
+                                        ui.ctx()
+                                            .data(|d| d.get_temp::<String>(edit_id))
+                                            .unwrap_or_else(|| {
+                                                res.annotation.clone().unwrap_or_default()
+                                            })
+                                    } else {
+                                        res.annotation.clone().unwrap_or_default()
+                                    };
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(&mut buf)
+                                            .id(edit_id)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text("Add note…"),
+                                    );
+                                    if te.has_focus() || te.changed() {
+                                        ui.ctx().data_mut(|d| d.insert_temp(edit_id, buf.clone()));
+                                    }
+                                    if te.lost_focus()
+                                        || (te.has_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                    {
+                                        pending_ann_edits.push((orig_idx, buf));
+                                        ui.ctx().data_mut(|d| d.remove::<String>(edit_id));
+                                    }
+                                });
+                                grid.cell(&resp, r, 17);
                             });
                         })
                 });
@@ -1032,6 +1069,13 @@ impl ResultsPanel {
             let row_mode_active = grid.state.mode == Some(crate::grid::SelectionMode::Row);
             let grid_focused = grid.state.is_focused;
             drop(grid);
+
+            for (orig_idx, raw_txt) in pending_ann_edits {
+                if let Some(res) = app.completed_results.get_mut(orig_idx) {
+                    let trimmed = raw_txt.trim();
+                    res.annotation = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
+            }
 
             if let Some(v_idx) = newly_activated {
                 if let Some(&orig_idx) = filtered_indices.get(v_idx) {
@@ -1071,8 +1115,8 @@ mod tests {
 
     #[test]
     fn test_results_grid_columns() {
-        assert_eq!(RESULTS_COL_HEADERS.len(), 17);
-        assert_eq!(RESULTS_COL_TIPS.len(), 17);
+        assert_eq!(RESULTS_COL_HEADERS.len(), 18);
+        assert_eq!(RESULTS_COL_TIPS.len(), 18);
         assert_eq!(RESULTS_COL_HEADERS[0], "#");
         assert_eq!(RESULTS_COL_HEADERS[1], "Function");
         assert_eq!(RESULTS_COL_HEADERS[2], "Test Point");
@@ -1090,6 +1134,7 @@ mod tests {
         assert_eq!(RESULTS_COL_HEADERS[14], "RH (%)");
         assert_eq!(RESULTS_COL_HEADERS[15], "Press (hPa)");
         assert_eq!(RESULTS_COL_HEADERS[16], "Flags / Notes");
+        assert_eq!(RESULTS_COL_HEADERS[17], "Annotation");
     }
 
     #[test]

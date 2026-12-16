@@ -121,6 +121,12 @@ pub(crate) fn apply_graph_point_action(
         }) => {
             app.jump_to_cal72_table_sample(slot_idx, sample_idx);
         }
+        Some(GraphPointContextAction::Annotate {
+            slot_idx,
+            sample_idx,
+        }) => {
+            app.jump_to_cal72_annotate_sample(slot_idx, sample_idx);
+        }
         Some(GraphPointContextAction::SetEpochOrigin {
             slot_idx,
             sample_idx,
@@ -2026,6 +2032,7 @@ impl Cal72MonitorPanel {
             let x_unit_lbl = if app.cal72_plot_x_days { "d" } else { "h" };
 
             let mut stack1_traces: Vec<(String, Vec<[f64; 2]>, Color32, bool)> = Vec::new();
+            let mut stack1_annotated_pts: Vec<([f64; 2], Color32)> = Vec::new();
             for (i, slot) in app.cal72_slots.iter().enumerate() {
                 if !slot.visible_on_plot || slot.samples.is_empty() {
                     continue;
@@ -2048,7 +2055,14 @@ impl Cal72MonitorPanel {
                         } else {
                             ((cv - c0) / c0) * 1e6
                         };
-                        Some([(s.elapsed_hours * x_scale).max(0.0), y])
+                        let pt = [(s.elapsed_hours * x_scale).max(0.0), y];
+                        if s.annotation
+                            .as_deref()
+                            .is_some_and(|a| !a.trim().is_empty())
+                        {
+                            stack1_annotated_pts.push((pt, col));
+                        }
+                        Some(pt)
                     })
                     .collect();
                 stack1_traces.push((format!("{} Raw", slot.label), raw_pts, col, false));
@@ -2190,6 +2204,14 @@ impl Cal72MonitorPanel {
                                 }
                             }
                         }
+                        for (pt, col) in &stack1_annotated_pts {
+                            plot_ui.points(
+                                Points::new(vec![*pt])
+                                    .color(*col)
+                                    .radius(5.4_f32)
+                                    .shape(MarkerShape::Diamond),
+                            );
+                        }
 
                         let snap_refs: Vec<SnapSeries<'_>> = stack1_traces
                             .iter()
@@ -2245,8 +2267,26 @@ impl Cal72MonitorPanel {
                 },
             );
             apply_graph_point_action(app, drift_ctx_action);
+            let hovered_ann: Option<String> = drift_resp.inner.as_ref().and_then(|snap| {
+                let target = resolve_cal72_context_target(
+                    &app.cal72_slots,
+                    snap,
+                    app.cal72_plot_x_days,
+                    false,
+                    None,
+                )?;
+                app.cal72_slots
+                    .get(target.slot_idx)?
+                    .samples
+                    .get(target.sample_idx)?
+                    .annotation
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_string)
+            });
             show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
-                if y_mode.absolute_mode {
+                let mut tip = if y_mode.absolute_mode {
                     let delta_ppm = if ref_c0.abs() > 1e-15 {
                         ((y - ref_c0) / ref_c0) * 1e6
                     } else {
@@ -2258,7 +2298,11 @@ impl Cal72MonitorPanel {
                     )
                 } else {
                     format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                };
+                if let Some(ref ann) = hovered_ann {
+                    tip.push_str(&format!("\nNote: {ann}"));
                 }
+                tip
             });
 
             ui.add_space(5.0);
@@ -4101,6 +4145,12 @@ impl Cal72MonitorPanel {
             None
         };
 
+        let focus_annotation_sample_idx = app
+            .cal72_focus_annotation_row
+            .and_then(|(sl, si)| (sl == selected_slot_idx && si < n).then_some(si));
+        let mut cleared_focus_ann = false;
+        let mut pending_ann_edit: Option<(usize, String)> = None;
+
         let mut tb = TableBuilder::new(ui)
             .id_salt("cal72_raw_csv_tbl")
             .striped(true)
@@ -4118,7 +4168,8 @@ impl Cal72MonitorPanel {
             .column(Column::initial(82.0))
             .column(Column::initial(88.0))
             .column(Column::initial(135.0))
-            .column(Column::remainder());
+            .column(Column::initial(100.0))
+            .column(Column::remainder().at_least(180.0));
         if let Some(target_row) = scroll_to_tbl_row {
             tb = tb.scroll_to_row(target_row, Some(egui::Align::Center));
         }
@@ -4137,6 +4188,7 @@ impl Cal72MonitorPanel {
                 "NPLC 1-100",
                 "CALSTR?",
                 "Errors",
+                "Annotation",
             ] {
                 h.col(|ui| {
                     ui.label(
@@ -4266,8 +4318,44 @@ impl Cal72MonitorPanel {
                         ui.label(RichText::new(&s.err_codes).monospace().color(pal.bad));
                     }
                 });
+                row.col(|ui| {
+                    let edit_id = egui::Id::new(("cal72_ann_edit", selected_slot_idx, sample_idx));
+                    let is_focused = ui.memory(|m| m.has_focus(edit_id));
+                    let mut buf: String = if is_focused {
+                        ui.ctx()
+                            .data(|d| d.get_temp::<String>(edit_id))
+                            .unwrap_or_else(|| s.annotation.clone().unwrap_or_default())
+                    } else {
+                        s.annotation.clone().unwrap_or_default()
+                    };
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut buf)
+                            .id(edit_id)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Add note…"),
+                    );
+                    if focus_annotation_sample_idx == Some(sample_idx) {
+                        resp.request_focus();
+                        cleared_focus_ann = true;
+                    }
+                    if resp.has_focus() || resp.changed() {
+                        ui.ctx().data_mut(|d| d.insert_temp(edit_id, buf.clone()));
+                    }
+                    let committed = resp.lost_focus()
+                        || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if committed {
+                        pending_ann_edit = Some((sample_idx, buf));
+                        ui.ctx().data_mut(|d| d.remove::<String>(edit_id));
+                    }
+                });
             });
         });
+        if let Some((si, txt)) = pending_ann_edit {
+            app.set_cal72_sample_annotation(selected_slot_idx, si, txt);
+        }
+        if cleared_focus_ann {
+            app.cal72_focus_annotation_row = None;
+        }
         if scroll_to_tbl_row.is_some() {
             app.cal72_scroll_to_highlight = false;
         }

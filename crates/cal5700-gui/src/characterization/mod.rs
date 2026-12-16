@@ -102,6 +102,7 @@ pub struct CharacterizationApp {
     pub bus_filter: String,
     pub doc_family: SmuFamily,
     pub doc_tab: DocTab,
+    pub about_modal_open: bool,
     // Endpoint editing buffers
     endpoint_kind: EndpointKindUi,
     visa_resource: String,
@@ -155,6 +156,7 @@ impl CharacterizationApp {
             bus_events: Vec::new(),
             bus_filter: String::new(),
             doc_tab: DocTab::Operation,
+            about_modal_open: false,
             channels,
         };
         app.sync_endpoint_buffers_from_config();
@@ -281,6 +283,7 @@ impl CharacterizationApp {
                     i_measured: r.i_measured,
                     power_w: r.power_w,
                     compliance_hit: r.compliance_hit,
+                    annotation: None,
                 });
             }
             traces.push(ViCurveTrace {
@@ -475,6 +478,9 @@ impl CharacterizationApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("ℹ About").clicked() {
+                            self.about_modal_open = !self.about_modal_open;
+                        }
                         let next_label = if self.theme_mode == ThemeMode::Dark {
                             "☀ Light"
                         } else {
@@ -690,6 +696,65 @@ impl CharacterizationApp {
                 CharWorkspace::IoStreamLog => self.draw_io_log_workspace(ui, &pal),
                 CharWorkspace::ReferenceDocs => self.draw_reference_docs_workspace(ui, &pal),
             });
+
+        if self.about_modal_open {
+            let mut open = self.about_modal_open;
+            egui::Window::new("About Pandora - Characterization")
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(540.0)
+                .show(ctx, |ui| {
+                    ui.heading("Credits & Acknowledgements");
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Special thanks to the awesome team at")
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        if ui
+                            .link(RichText::new("instock901.com").strong().color(pal.accent))
+                            .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab("http://instock901.com/"));
+                        }
+                        ui.label(
+                            RichText::new(
+                                "and a huge shoutout to BCC — Pandora would not exist without them.",
+                            )
+                            .color(pal.text_primary),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Made possible by open metrology research and bench craft from")
+                                .color(pal.text_secondary),
+                        );
+                        if ui
+                            .link(RichText::new("xDevs.com").strong().color(pal.accent))
+                            .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab("https://xdevs.com/"));
+                        }
+                        ui.label(RichText::new(".").color(pal.text_secondary));
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("Pandora - Characterization {APP_VERSION_TAG} (MIT License)")).color(pal.text_muted));
+                        if ui
+                            .link(RichText::new("https://github.com/Cyclotronic/Pandora").monospace())
+                            .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab("https://github.com/Cyclotronic/Pandora"));
+                        }
+                    });
+                });
+            self.about_modal_open = open;
+        }
 
         if self.running {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -1179,9 +1244,10 @@ impl CharacterizationApp {
         });
         ui.add_space(4.0);
 
+        let mut updated_ann: Option<(usize, usize, Option<String>)> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("vi_data_table_grid")
-                .num_columns(7)
+                .num_columns(8)
                 .striped(true)
                 .show(ui, |ui| {
                     for h in [
@@ -1192,19 +1258,22 @@ impl CharacterizationApp {
                         "I Measured (A)",
                         "Power (mW)",
                         "Status",
+                        "Annotation",
                     ] {
                         ui.label(RichText::new(h).strong().color(pal.text_muted));
                     }
                     ui.end_row();
-                    for tr in &self.live_traces {
+                    for tr in &mut self.live_traces {
                         if self
                             .selected_trace_filter
                             .is_some_and(|sel| sel != tr.trace_idx)
                         {
                             continue;
                         }
-                        for p in &tr.points {
-                            ui.label(&tr.label);
+                        let tr_label = tr.label.clone();
+                        let tr_idx = tr.trace_idx;
+                        for p in &mut tr.points {
+                            ui.label(&tr_label);
                             ui.label(format!("{}", p.point_idx + 1));
                             ui.label(RichText::new(format!("{:+.6}", p.v_forced)).monospace());
                             ui.label(RichText::new(format!("{:+.6}", p.v_measured)).monospace());
@@ -1215,11 +1284,32 @@ impl CharacterizationApp {
                             } else {
                                 ui.label(RichText::new("OK").color(pal.good));
                             }
+                            let mut buf = p.annotation.clone().unwrap_or_default();
+                            let te = ui.add(
+                                egui::TextEdit::singleline(&mut buf)
+                                    .desired_width(160.0)
+                                    .hint_text("Add note…"),
+                            );
+                            if te.changed() {
+                                let trimmed = buf.trim();
+                                let new_ann = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                                p.annotation = new_ann.clone();
+                                updated_ann = Some((tr_idx, p.point_idx, new_ann));
+                            }
                             ui.end_row();
                         }
                     }
                 });
         });
+        if let Some((t_idx, p_idx, new_ann)) = updated_ann {
+            if let Some(fam) = self.active_family.as_mut() {
+                if let Some(tr) = fam.traces.get_mut(t_idx) {
+                    if let Some(pt) = tr.points.get_mut(p_idx) {
+                        pt.annotation = new_ann;
+                    }
+                }
+            }
+        }
     }
 
     fn draw_io_log_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -1381,7 +1471,9 @@ pub fn run_characterization_smoke() {
 
 /// Canonical window title and CLI banner for `Pandora - Characterization`.
 pub fn characterization_window_title() -> String {
-    format!("Pandora - Characterization {APP_VERSION_TAG} — Made possible by xDevs")
+    format!(
+        "Pandora - Characterization {APP_VERSION_TAG} — Made possible by xDevs.com & instock901.com"
+    )
 }
 
 /// Entrypoint for the standalone `Pandora-Characterization` binary.
@@ -1389,6 +1481,7 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{}", characterization_window_title());
+        println!("{}", crate::CLI_CREDITS_LINE);
         println!();
         println!("USAGE:");
         println!("  Pandora-Characterization [OPTIONS]");
@@ -1406,13 +1499,18 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
             crate::updater::APP_GIT_HASH,
             crate::updater::platform_label()
         );
+        println!("{}", crate::CLI_CREDITS_LINE);
         return Ok(());
     }
     if args.iter().any(|a| a == "--smoke") {
         run_characterization_smoke();
         println!("{} — smoke check passed.", characterization_window_title());
+        println!("{}", crate::CLI_CREDITS_LINE);
         return Ok(());
     }
+
+    println!("{}", characterization_window_title());
+    println!("{}", crate::CLI_CREDITS_LINE);
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

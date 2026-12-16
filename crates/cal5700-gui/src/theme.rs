@@ -1318,6 +1318,7 @@ pub struct GraphPointContextTarget {
 pub enum GraphPointContextAction {
     CopyTimestamp(String),
     ShowInTable { slot_idx: usize, sample_idx: usize },
+    Annotate { slot_idx: usize, sample_idx: usize },
     SetEpochOrigin { slot_idx: usize, sample_idx: usize },
     ResetEpochOrigin { slot_idx: usize },
 }
@@ -1441,6 +1442,25 @@ pub fn handle_graph_point_context_menu(
                         .clicked()
                     {
                         action = Some(GraphPointContextAction::ShowInTable {
+                            slot_idx: menu.target.slot_idx,
+                            sample_idx: menu.target.sample_idx,
+                        });
+                        close_menu = true;
+                    }
+
+                    if ui
+                        .button(
+                            egui::RichText::new("Annotate")
+                                .size(12.2)
+                                .strong()
+                                .color(pal.cyan),
+                        )
+                        .on_hover_text(
+                            "Jump to this sample in the Raw Log / CSV table and focus its inline Annotation field",
+                        )
+                        .clicked()
+                    {
+                        action = Some(GraphPointContextAction::Annotate {
                             slot_idx: menu.target.slot_idx,
                             sample_idx: menu.target.sample_idx,
                         });

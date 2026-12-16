@@ -1562,6 +1562,9 @@ pub struct RangePointResult {
     pub env_pressure_samples_hpa: Vec<f64>,
     #[serde(default)]
     pub measured_freq_hz: Option<f64>,
+    /// Optional operator point/row annotation.
+    #[serde(default)]
+    pub annotation: Option<String>,
 }
 
 fn format_si_nominal(val: f64, unit: &str, ascii_units: bool) -> String {
@@ -2319,6 +2322,9 @@ pub struct LinearityPointRecord {
     pub env_pressure_hpa: Option<f64>,
     #[serde(default)]
     pub aux_readings: Vec<LinearityMeterReading>,
+    /// Optional operator point/row annotation.
+    #[serde(default)]
+    pub annotation: Option<String>,
 }
 
 /// Computes ordinary least-squares straight-line INL residuals (`ppm of full_scale`) across DC sweep points
@@ -2710,6 +2716,9 @@ pub struct AcFlatnessPointRecord {
     pub env_rh_pct: Option<f64>,
     #[serde(default)]
     pub env_pressure_hpa: Option<f64>,
+    /// Optional operator point/row annotation.
+    #[serde(default)]
+    pub annotation: Option<String>,
 }
 
 /// Recomputes `flatness_vs_ref_ppm` at each `amp_index` relative to the point closest to `ref_freq_hz`.
@@ -3053,6 +3062,12 @@ pub enum EngineCommand {
     ArchiveAndResetAllCal72 {
         config: Cal72MonitorConfig,
         start_immediately: bool,
+    },
+    /// Update and persist an operator point/row annotation on a `CAL? 72` sample.
+    SetCal72SampleAnnotation {
+        slot_id: String,
+        sample_index: usize,
+        annotation: Option<String>,
     },
     /// Read stored `CAL_RPT? CHECK` (`check_set = true`) or `CAL_RPT? CAL` (`check_set = false`)
     /// from the calibrator without running `CAL_CHK`, save `.txt` + `.csv` records, and emit `CalCheckCompleted`.
@@ -4660,6 +4675,7 @@ mod tests {
             env_rh_samples_pct: vec![44.0, 44.1, 43.9, 44.0],
             env_pressure_samples_hpa: vec![1012.0, 1012.05, 1011.95, 1012.0],
             measured_freq_hz: None,
+            annotation: None,
         };
         assert!(zero_pt.is_zero_point());
         assert_eq!(zero_pt.human_cal_range(false), "220 mV");

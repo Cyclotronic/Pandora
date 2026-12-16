@@ -137,7 +137,7 @@ pub fn export_results_csv(
     let mut w = BufWriter::new(File::create(&actual_csv_path)?);
     writeln!(
         w,
-        "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes"
+        "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation"
     )?;
 
     for r in results {
@@ -207,7 +207,7 @@ pub fn export_results_csv(
 
         writeln!(
             w,
-            "{},{},{:?},{},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{:?},{},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.2},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.index + 1,
             r.completed_at.to_rfc3339(),
             r.phase,
@@ -258,6 +258,7 @@ pub fn export_results_csv(
                 .map(|v| format!("{v:.3}"))
                 .unwrap_or_default(),
             esc_csv(&r.notes),
+            esc_csv(r.annotation.as_deref().unwrap_or("")),
         )?;
     }
     w.flush()?;
@@ -1265,9 +1266,25 @@ fn generate_stage_pdf_report_inner(
                     );
                 }
 
-                if !flags.is_empty() {
-                    l.set_fill_color(rgb(0.82, 0.25, 0.10));
-                    draw_pdf_text(&l, &flags, 6.3, 223.0, row_y + 0.5, &font_bold);
+                let pdf_note = match (
+                    flags.is_empty(),
+                    r.annotation
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    (false, Some(ann)) => format!("{flags} | {ann}"),
+                    (true, Some(ann)) => ann.to_string(),
+                    (false, None) => flags.clone(),
+                    (true, None) => String::new(),
+                };
+                if !pdf_note.is_empty() {
+                    l.set_fill_color(if !flags.is_empty() {
+                        rgb(0.82, 0.25, 0.10)
+                    } else {
+                        rgb(0.15, 0.22, 0.32)
+                    });
+                    draw_pdf_text(&l, &pdf_note, 6.3, 223.0, row_y + 0.5, &font_bold);
                 }
             }
         }
@@ -3229,6 +3246,7 @@ mod tests {
             env_temp_samples_c: Vec::new(),
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
+            annotation: None,
         }
     }
 
@@ -3516,6 +3534,7 @@ mod tests {
                 env_rh_pct: Some(44.2),
                 env_pressure_hpa: Some(1012.8),
                 aux_readings: Vec::new(),
+                annotation: None,
             });
         }
         let dir = std::env::temp_dir().join("cal5700_linearity_pdf_test");
@@ -3785,6 +3804,7 @@ mod tests {
             env_temp_c: Some(23.1),
             env_rh_pct: Some(44.0),
             env_pressure_hpa: Some(1013.0),
+            annotation: None,
         }];
         let flat_pdf = write_ac_flatness_pdf_report(
             &flat_cfg,

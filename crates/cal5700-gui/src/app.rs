@@ -563,6 +563,7 @@ pub struct Cal5700App {
     pub cal72_table_subtab: usize,
     pub cal72_highlight_row: Option<(usize, usize)>,
     pub cal72_scroll_to_highlight: bool,
+    pub cal72_focus_annotation_row: Option<(usize, usize)>,
     pub cal72_selected_slot_idx: usize,
     pub cal72_import_slot_idx: usize,
     pub cal72_import_format: ExternalLogFormat,
@@ -1130,6 +1131,7 @@ impl Cal5700App {
             cal72_table_subtab: 0,
             cal72_highlight_row: None,
             cal72_scroll_to_highlight: false,
+            cal72_focus_annotation_row: None,
             cal72_selected_slot_idx: 0,
             cal72_import_slot_idx: 0,
             cal72_import_format: ExternalLogFormat::AutoDetect,
@@ -1229,6 +1231,44 @@ impl Cal5700App {
         self.drift_subview = DriftLabSubView::TempcoAndTables;
         self.cal72_highlight_row = Some((clamped_slot, clamped_sample));
         self.cal72_scroll_to_highlight = true;
+    }
+
+    pub fn jump_to_cal72_annotate_sample(&mut self, slot_idx: usize, sample_idx: usize) {
+        self.jump_to_cal72_table_sample(slot_idx, sample_idx);
+        if let Some((sl, si)) = self.cal72_highlight_row {
+            self.cal72_focus_annotation_row = Some((sl, si));
+        }
+    }
+
+    pub fn set_cal72_sample_annotation(
+        &mut self,
+        slot_idx: usize,
+        sample_idx: usize,
+        raw_text: String,
+    ) {
+        let cleaned = {
+            let t = raw_text.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
+        let Some(slot) = self.cal72_slots.get_mut(slot_idx) else {
+            return;
+        };
+        let Some(sample) = slot.samples.get_mut(sample_idx) else {
+            return;
+        };
+        if sample.annotation == cleaned {
+            return;
+        }
+        sample.annotation = cleaned.clone();
+        let slot_id = slot.slot_id.clone();
+        let _ = self
+            .channels
+            .cmd_tx
+            .send(EngineCommand::SetCal72SampleAnnotation {
+                slot_id,
+                sample_index: sample_idx,
+                annotation: cleaned,
+            });
     }
 
     /// Non-destructively sets `sample_idx` as the Epoch / Origin (`t = 0`, `Δ = 0.000 ppm`)
@@ -3081,6 +3121,7 @@ impl Cal5700App {
                 env_temp_samples_c: Vec::new(),
                 env_rh_samples_pct: Vec::new(),
                 env_pressure_samples_hpa: Vec::new(),
+                annotation: None,
             });
         }
         self.selected_result_idx = Some(2);
@@ -3430,6 +3471,7 @@ impl Cal5700App {
                         env_rh_pct: Some(44.2 + 0.25 * phase.sin()),
                         env_pressure_hpa: Some(1013.2 + 0.12 * phase.cos()),
                         calstr: "2026-11-15 DEMO CAL".into(),
+                        annotation: None,
                     });
                 }
                 renormalize_samples(&mut samples);
@@ -3491,6 +3533,7 @@ impl Cal5700App {
                         stdev_ppm_fs: 0.015 + ((si % 2) as f64) * 0.004,
                         meter_temp_c: Some(35.8),
                     }],
+                    annotation: None,
                 });
             }
             cal5700_core::compute_best_fit_inl_ppm_fs(&mut lin_pts, 10.0);
@@ -3560,6 +3603,7 @@ impl Cal5700App {
                         env_temp_c: Some(23.10),
                         env_rh_pct: Some(44.2),
                         env_pressure_hpa: Some(1013.2),
+                        annotation: None,
                     });
                     p_idx += 1;
                 }
@@ -6857,6 +6901,7 @@ mod tests {
             env_temp_samples_c: Vec::new(),
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
+            annotation: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
         cal5700_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)
@@ -7692,6 +7737,7 @@ mod tests {
                     env_rh_pct: None,
                     env_pressure_hpa: None,
                     calstr: String::new(),
+                    annotation: None,
                 }
             })
             .collect();

@@ -648,6 +648,7 @@ mod tests {
             i_measured: 1e-3,
             power_w: 5e-3,
             compliance_hit: false,
+            annotation: None,
         };
         assert!((ViAxisQuantity::VoltageV.extract(&pt, false) - 5.0).abs() < 1e-9);
         assert!((ViAxisQuantity::CurrentA.extract(&pt, true) - (-3.0)).abs() < 1e-9);

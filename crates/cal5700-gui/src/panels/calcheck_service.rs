@@ -3021,6 +3021,7 @@ mod linearity_grid_regression_tests {
             env_pressure_hpa: Some(1012.8),
             aux_readings: Vec::new(),
             completed_at: Utc::now(),
+            annotation: None,
         };
 
         // Gutter / column 0

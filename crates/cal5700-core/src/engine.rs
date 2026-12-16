@@ -460,6 +460,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let (cal_cmd_tx, cal_cmd_rx) = crossbeam_channel::unbounded();
     let (cal72_cmd_tx, cal72_cmd_rx) = crossbeam_channel::unbounded();
     let cal72_stop_flag = Arc::new(AtomicBool::new(false));
+    let cal72_shutdown_flag = Arc::new(AtomicBool::new(false));
     let leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>> =
         Arc::new(std::sync::Mutex::new(None));
     let active_calibrator_ep: Arc<std::sync::Mutex<Option<(EndpointConfig, CalibratorFamily)>>> =
@@ -469,6 +470,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     > = Arc::new(std::sync::Mutex::new(None));
 
     let cal72_stop_router = cal72_stop_flag.clone();
+    let cal72_shutdown_router = cal72_shutdown_flag.clone();
     let emergency_stop_router = emergency_stop.clone();
     let active_cal_ep_router = active_calibrator_ep.clone();
     let active_5790a_ep_router = active_5790a_ep.clone();
@@ -505,6 +507,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     }
                     EngineCommand::Shutdown => {
                         emergency_stop_router.store(true, Ordering::SeqCst);
+                        cal72_shutdown_router.store(true, Ordering::SeqCst);
                         cal72_stop_router.store(true, Ordering::SeqCst);
                         let _ = cal_cmd_tx.send(EngineCommand::Shutdown);
                         let _ = cal72_cmd_tx.send(EngineCommand::Shutdown);
@@ -641,7 +644,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                         });
                     }
                     EngineCommand::UpdateCal72Schedule { .. }
-                    | EngineCommand::SetCal72SlotDisplayBlank { .. } => {
+                    | EngineCommand::SetCal72SlotDisplayBlank { .. }
+                    | EngineCommand::SetCal72SampleAnnotation { .. } => {
                         let _ = cal72_cmd_tx.send(cmd);
                     }
                     EngineCommand::SetMeter3458ADisplayBlank { blank_display, .. } => {
@@ -698,6 +702,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         cmd_rx: cal72_cmd_rx,
         ev_tx,
         stop_flag: cal72_stop_flag,
+        shutdown_flag: cal72_shutdown_flag,
         leased_campaign_meter,
         active: false,
         config: Cal72MonitorConfig::default(),
@@ -750,6 +755,8 @@ struct Cal72MonitorWorker {
     cmd_rx: Receiver<EngineCommand>,
     ev_tx: Sender<EngineEvent>,
     stop_flag: Arc<AtomicBool>,
+    /// Set by the router on app close, before it raises `stop_flag` to interrupt a running cycle.
+    shutdown_flag: Arc<AtomicBool>,
     leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
     active: bool,
     config: Cal72MonitorConfig,
@@ -4669,6 +4676,7 @@ impl EngineWorker {
                     env_rh_samples_pct: env_f.env_rh_samples_pct,
                     env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                     measured_freq_hz: (pt.freq_hz > 0.0).then_some(pt.freq_hz),
+                    annotation: None,
                 }));
         }
 
@@ -5205,6 +5213,7 @@ impl EngineWorker {
                                 env_rh_samples_pct: Vec::new(),
                                 env_pressure_samples_hpa: Vec::new(),
                                 measured_freq_hz: None,
+                                annotation: None,
                             }));
                     };
 
@@ -5411,6 +5420,7 @@ impl EngineWorker {
                                 env_rh_samples_pct: Vec::new(),
                                 env_pressure_samples_hpa: Vec::new(),
                                 measured_freq_hz: None,
+                                annotation: None,
                             }));
                         Ok(())
                     } else {
@@ -5893,6 +5903,7 @@ impl EngineWorker {
                             env_rh_samples_pct: env_f.env_rh_samples_pct,
                             env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                             measured_freq_hz: latest_5790_freq_hz,
+                            annotation: None,
                         }));
                     continue;
                 }
@@ -6447,6 +6458,7 @@ impl EngineWorker {
                         env_rh_samples_pct: env_f.env_rh_samples_pct,
                         env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                         measured_freq_hz: row_freq,
+                        annotation: None,
                     }));
             }
         }
@@ -8246,6 +8258,7 @@ impl EngineWorker {
                     env_rh_pct: env_h,
                     env_pressure_hpa: env_p,
                     aux_readings,
+                    annotation: None,
                 };
                 let _ = self
                     .ev_tx
@@ -8626,6 +8639,7 @@ impl EngineWorker {
                     env_rh_pct: env_h,
                     env_pressure_hpa: env_p,
                     aux_readings,
+                    annotation: None,
                 };
                 let _ = self
                     .ev_tx
@@ -9212,6 +9226,7 @@ impl EngineWorker {
                         env_temp_c: env_t,
                         env_rh_pct: env_h,
                         env_pressure_hpa: env_p,
+                        annotation: None,
                     };
                     records.push(rec.clone());
                     recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
@@ -9655,6 +9670,7 @@ impl EngineWorker {
                         env_temp_c: self.latest_env.map(|e| e.0),
                         env_rh_pct: self.latest_env.map(|e| e.1),
                         env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                        annotation: None,
                     };
                     records.push(rec.clone());
                     recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
@@ -10574,6 +10590,7 @@ impl EngineWorker {
                             env_rh_samples_pct: Vec::new(),
                             env_pressure_samples_hpa: Vec::new(),
                             measured_freq_hz: None,
+                            annotation: None,
                         }));
                     completed_pts += 1;
                     continue;
@@ -10720,6 +10737,7 @@ impl EngineWorker {
                                 env_rh_samples_pct: Vec::new(),
                                 env_pressure_samples_hpa: Vec::new(),
                                 measured_freq_hz: None,
+                                annotation: None,
                             }));
                         *cp_cnt += 1;
                         Ok(())
@@ -11226,6 +11244,7 @@ impl EngineWorker {
                         env_rh_samples_pct: Vec::new(),
                         env_pressure_samples_hpa: Vec::new(),
                         measured_freq_hz: meas_freq,
+                        annotation: None,
                     }));
                 completed_pts += 1;
             }
@@ -11327,7 +11346,12 @@ pub(crate) fn compute_rescheduled_next_due(
 impl Cal72MonitorWorker {
     fn run(mut self) {
         loop {
-            if self.active && self.stop_flag.load(Ordering::SeqCst) {
+            // App close raises the stop flag too. It must not run `handle_stop()`, which would
+            // persist `monitoring_active = false` and lose auto-resume on the next launch.
+            if self.active
+                && self.stop_flag.load(Ordering::SeqCst)
+                && !self.shutdown_flag.load(Ordering::SeqCst)
+            {
                 self.handle_stop();
                 continue;
             }
@@ -11421,6 +11445,13 @@ impl Cal72MonitorWorker {
                 start_immediately,
             } => {
                 self.handle_archive_reset_all(config, start_immediately);
+            }
+            EngineCommand::SetCal72SampleAnnotation {
+                slot_id,
+                sample_index,
+                annotation,
+            } => {
+                self.handle_set_sample_annotation(slot_id, sample_index, annotation);
             }
             _ => {}
         }
@@ -11555,6 +11586,7 @@ impl Cal72MonitorWorker {
         }
         self.active = should_resume;
 
+        let has_ckpt = loaded_ckpt.is_some();
         let _ = self.ev_tx.send(EngineEvent::Cal72SessionLoaded {
             config: loaded_ckpt.map(|c| c.config),
             active: self.active,
@@ -11573,6 +11605,143 @@ impl Cal72MonitorWorker {
             self.emit_status(false, "");
         } else {
             self.emit_status(false, "Loaded saved CAL? 72 histories (Idle)");
+        }
+
+        if has_ckpt {
+            self.sync_enabled_slots_display_state_on_startup(should_resume);
+        }
+    }
+
+    /// Synchronizes front-panel VFD state for every enabled 3458A slot on startup / auto-resume
+    /// off the UI thread. When `apply_saved_blank` is true and a slot has `blank_display = true`,
+    /// re-applies `DISP OFF,' '` and verifies via `DISP?`; otherwise polls `DISP?` non-destructively
+    /// so the UI immediately reflects the physical meter's live VFD state.
+    fn sync_enabled_slots_display_state_on_startup(&mut self, apply_saved_blank: bool) {
+        let slots: Vec<_> = self
+            .config
+            .slots
+            .iter()
+            .filter(|s| s.enabled)
+            .cloned()
+            .collect();
+        if slots.is_empty() {
+            return;
+        }
+        let leased = self
+            .leased_campaign_meter
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let quick_timeout = Duration::from_secs(3);
+
+        for slot in slots {
+            if leased
+                .as_ref()
+                .is_some_and(|l| endpoints_refer_to_same_instrument(l, &slot.endpoint))
+            {
+                continue;
+            }
+            let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
+            let Some(_bus_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) else {
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "{}: startup VFD sync skipped — bus busy; hardware state UNKNOWN",
+                        slot.label
+                    ),
+                );
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                    slot_id: slot.slot_id,
+                    display_state: None,
+                });
+                continue;
+            };
+            let target_name = slot.endpoint.format_bus_target(&slot.label, true);
+            let sess = match self.hub.open_session_with_timeout(
+                &target_name,
+                slot.endpoint.clone(),
+                WriteGateMode::ReadOnly,
+                quick_timeout,
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "{}: startup VFD sync could not connect ({e}); hardware state UNKNOWN",
+                            slot.label
+                        ),
+                    );
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id,
+                        display_state: None,
+                    });
+                    continue;
+                }
+            };
+            let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(quick_timeout);
+            if let Err(e) = dmm.prepare_for_queries() {
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "{}: startup VFD sync bus prepare failed ({e}); hardware state UNKNOWN",
+                        slot.label
+                    ),
+                );
+                let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                    slot_id: slot.slot_id,
+                    display_state: None,
+                });
+                continue;
+            }
+            if apply_saved_blank && slot.blank_display {
+                if let Err(e) = dmm.set_display_blank(true) {
+                    dmm.release_to_free_run_keeping_display();
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "{}: startup VFD blank restore failed ({e}); hardware state UNKNOWN",
+                            slot.label
+                        ),
+                    );
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id,
+                        display_state: None,
+                    });
+                    continue;
+                }
+            }
+            match dmm.query_display_state() {
+                Ok(verified) => {
+                    dmm.release_to_free_run_keeping_display();
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id,
+                        display_state: Some(verified),
+                    });
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "{}: startup VFD state verified {}",
+                            slot.label,
+                            verified.short_label()
+                        ),
+                    );
+                }
+                Err(e) => {
+                    dmm.release_to_free_run_keeping_display();
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "{}: startup VFD query (DISP?) failed ({e}); hardware state UNKNOWN",
+                            slot.label
+                        ),
+                    );
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id,
+                        display_state: None,
+                    });
+                }
+            }
         }
     }
 
@@ -11622,7 +11791,64 @@ impl Cal72MonitorWorker {
                 false,
                 "Background CAL? 72 monitoring active; waiting for next scheduled cycle",
             );
+            self.sync_enabled_slots_display_state_on_startup(true);
         }
+    }
+
+    fn handle_set_sample_annotation(
+        &mut self,
+        slot_id: String,
+        sample_index: usize,
+        annotation: Option<String>,
+    ) {
+        let cleaned = annotation
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Some(slot) = self
+            .config
+            .slots
+            .iter()
+            .find(|s| s.slot_id == slot_id)
+            .cloned()
+        else {
+            return;
+        };
+        let csv_path = slot.resolved_csv_path(&self.config.log_dir);
+        let hist = self.histories.entry(slot_id.clone()).or_default();
+        if hist.is_empty() && csv_path.exists() {
+            if let Ok(loaded) = cal72_monitor::load_slot_csv(&csv_path, &slot_id) {
+                *hist = loaded;
+            }
+        }
+        let Some(sample) = hist.get_mut(sample_index) else {
+            return;
+        };
+        if sample.annotation == cleaned {
+            return;
+        }
+        sample.annotation = cleaned;
+        let samples_snapshot = hist.clone();
+        if let Err(e) = cal72_monitor::write_all_samples_csv(&csv_path, &samples_snapshot) {
+            self.emit_error(
+                &format!("{} annotation save", slot.label),
+                format!(
+                    "Failed to persist annotation to {}: {e}",
+                    csv_path.display()
+                ),
+            );
+            return;
+        }
+        let analysis = cal72_monitor::analyze_slot_with_limit(
+            &slot_id,
+            &samples_snapshot,
+            self.config.drift_limit_ppm_per_day,
+        );
+        let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
+            slot_id,
+            csv_path,
+            samples: samples_snapshot,
+            analysis,
+        });
     }
 
     fn handle_update_schedule(&mut self, interval_minutes: u32, sim_accelerated_secs: u32) {
@@ -11906,6 +12132,7 @@ impl Cal72MonitorWorker {
             } else {
                 calstr_hint.to_string()
             },
+            annotation: None,
         };
         let csv_path = slot.resolved_csv_path(&log_dir);
         let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
@@ -12715,12 +12942,23 @@ impl Cal72MonitorWorker {
                     collected_errs.extend(post_errs);
                 }
                 if slot.blank_display {
+                    let _ = dmm.set_display_blank(true);
+                    let post_disp = dmm.query_display_state().ok();
                     dmm.release_to_free_run_keeping_display();
-                } else {
-                    dmm.release_to_free_run();
                     let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
                         slot_id: slot.slot_id.clone(),
-                        display_state: Some(cal5700_instruments::Hp3458ADisplayState::On),
+                        display_state: post_disp,
+                    });
+                } else {
+                    let post_disp = dmm.query_display_state().ok();
+                    if post_disp == Some(cal5700_instruments::Hp3458ADisplayState::Off) {
+                        dmm.release_to_free_run_keeping_display();
+                    } else {
+                        dmm.release_to_free_run();
+                    }
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id.clone(),
+                        display_state: post_disp,
                     });
                 }
                 drop(_bus_guard);
@@ -12797,6 +13035,7 @@ impl Cal72MonitorWorker {
                     env_rh_pct: cycle_thp.1,
                     env_temp_c: cycle_thp.0,
                     calstr: calstr_val,
+                    annotation: None,
                 };
 
                 let csv_path = slot.resolved_csv_path(&log_dir);
@@ -15242,5 +15481,72 @@ mod tests {
         // No completed cycle yet -> schedule relative to now
         let due_none = compute_rescheduled_next_due(now, None, 1800);
         assert_eq!(due_none, now + chrono::Duration::seconds(1800));
+    }
+
+    #[test]
+    fn cal72_startup_resume_restores_and_polls_vfd_display_state() {
+        let log_dir = std::env::temp_dir().join(format!(
+            "pandora_cal72_vfd_resume_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = log_dir.clone();
+        cfg.auto_resume_on_launch = true;
+        // Slot 1: persisted blank_display = true (must restore OFF and verify)
+        cfg.slots[0].enabled = true;
+        cfg.slots[0].blank_display = true;
+        // Slot 2: persisted blank_display = false (must poll DISP? -> ON)
+        cfg.slots[1].enabled = true;
+        cfg.slots[1].blank_display = false;
+        cfg.slots[2].enabled = false;
+        cfg.slots[3].enabled = false;
+
+        let ckpt = Cal72SessionCheckpoint {
+            schema_version: 1,
+            updated_at_utc: Utc::now(),
+            monitoring_active: true,
+            last_cycle_utc: Some(Utc::now()),
+            next_due_utc: Some(Utc::now() + chrono::Duration::hours(4)),
+            config: cfg,
+        };
+        ckpt.save(&log_dir).unwrap();
+
+        let ch = spawn_engine();
+        ch.cmd_tx
+            .send(EngineCommand::LoadOrResumeCal72Session {
+                log_dir: log_dir.clone(),
+                allow_auto_resume: true,
+            })
+            .unwrap();
+
+        let mut seen = std::collections::HashMap::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while seen.len() < 2 && std::time::Instant::now() < deadline {
+            if let Ok(EngineEvent::Cal72SlotDisplayState {
+                slot_id,
+                display_state,
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(500))
+            {
+                seen.insert(slot_id, display_state);
+            }
+        }
+        assert_eq!(
+            seen.get("slot_1").copied().flatten(),
+            Some(cal5700_instruments::Hp3458ADisplayState::Off),
+            "slot_1 with blank_display=true must restore and verify VFD OFF on startup"
+        );
+        assert_eq!(
+            seen.get("slot_2").copied().flatten(),
+            Some(cal5700_instruments::Hp3458ADisplayState::On),
+            "slot_2 with blank_display=false must poll DISP? and report VFD ON on startup"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&log_dir);
     }
 }

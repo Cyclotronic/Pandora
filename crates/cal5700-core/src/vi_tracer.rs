@@ -522,6 +522,9 @@ pub struct ViSamplePoint {
     pub i_measured: f64,
     pub power_w: f64,
     pub compliance_hit: bool,
+    /// Optional operator point/row annotation.
+    #[serde(default)]
+    pub annotation: Option<String>,
 }
 
 /// One I-V curve trace corresponding to a single secondary step value.
@@ -734,12 +737,13 @@ pub fn extract_vi_parameters(
 /// Exports a captured VI-Tracer curve family as RFC-4180 CSV with full IEEE-754 precision.
 pub fn export_family_csv(family: &ViCurveFamily) -> String {
     let mut out = String::from(
-        "run_id,trace_idx,point_idx,timestamp_utc,step_label,step_value,v_forced_v,v_measured_v,i_measured_a,power_w,compliance_hit\n",
+        "run_id,trace_idx,point_idx,timestamp_utc,step_label,step_value,v_forced_v,v_measured_v,i_measured_a,power_w,compliance_hit,annotation\n",
     );
     for tr in &family.traces {
         for p in &tr.points {
+            let ann = p.annotation.as_deref().unwrap_or("").replace('"', "\"\"");
             out.push_str(&format!(
-                "{},{},{},{},\"{}\",{:.9E},{:.9E},{:.9E},{:.9E},{:.9E},{}\n",
+                "{},{},{},{},\"{}\",{:.9E},{:.9E},{:.9E},{:.9E},{:.9E},{},\"{}\"\n",
                 p.run_id,
                 p.trace_idx,
                 p.point_idx,
@@ -750,7 +754,8 @@ pub fn export_family_csv(family: &ViCurveFamily) -> String {
                 p.v_measured,
                 p.i_measured,
                 p.power_w,
-                p.compliance_hit
+                p.compliance_hit,
+                ann
             ));
         }
     }
@@ -1271,6 +1276,7 @@ fn execute_sweep(
                     i_measured: reading.i_measured,
                     power_w: reading.power_w,
                     compliance_hit: reading.compliance_hit,
+                    annotation: None,
                 };
                 let _ = ev_tx.send(ViTracerEvent::SampleMeasured(pt.clone()));
                 points.push(pt);
@@ -1387,6 +1393,7 @@ mod tests {
                     i_measured: r.i_measured,
                     power_w: r.power_w,
                     compliance_hit: r.compliance_hit,
+                    annotation: None,
                 }
             })
             .collect();

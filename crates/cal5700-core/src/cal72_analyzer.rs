@@ -2554,6 +2554,7 @@ mod tests {
                 env_rh_pct: None,
                 env_pressure_hpa: None,
                 calstr: String::new(),
+                annotation: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -2651,6 +2652,7 @@ mod tests {
                 env_rh_pct: None,
                 env_pressure_hpa: None,
                 calstr: String::new(),
+                annotation: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -2736,6 +2738,7 @@ mod tests {
                 env_rh_pct: None,
                 env_pressure_hpa: None,
                 calstr: String::new(),
+                annotation: None,
             });
         }
         renormalize_samples(&mut samples);
@@ -2860,6 +2863,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 extra_constants: BTreeMap::new(),
                 env_pressure_hpa: None,
                 calstr: String::new(),
+                annotation: None,
                 env_rh_pct: None,
                 env_temp_c: None,
             });
@@ -2934,6 +2938,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
                 extra_constants: BTreeMap::from([("CAL78_R10k".to_string(), 1.003_345)]),
                 env_pressure_hpa: None,
                 calstr: String::new(),
+                annotation: None,
                 env_rh_pct: None,
                 env_temp_c: None,
             });

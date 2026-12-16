@@ -26,6 +26,11 @@ three standalone tools:
 See [PANDORA.md](PANDORA.md) for the story behind the name (and the Greek and
 Ukrainian folklore of lifting the lid on the seventh and eighth digits).
 
+> **Credits:** Special thanks to the awesome team at
+> [instock901.com](http://instock901.com/) and a huge shoutout to **BCC** —
+> Pandora would not exist without them. Made possible by open metrology
+> research and bench craft from [xDevs.com](https://xdevs.com/).
+
 Prebuilt Windows (`x86-64`), macOS (`ARM64` Apple Silicon), and Linux (`x86-64`)
 standalone binaries with `.sha256` checksums are published on the
 [GitHub Releases](https://github.com/Cyclotronic/Pandora/releases) page.
@@ -594,6 +599,16 @@ headless UI rendering across Dark and Light themes. Live bench runs require a
 compatible VISA runtime or Prologix/VXI-11 gateway; always verify a fresh backup
 in the Cal Data Vault before unlocking EEPROM/NVM adjustment on physical
 hardware.
+
+## Credits and acknowledgements
+
+- **[instock901.com](http://instock901.com/)**: Special thanks to the awesome
+  team at [instock901.com](http://instock901.com/) with a huge shoutout to
+  **BCC** — this project would not exist without them.
+- **[xDevs.com](https://xdevs.com/)**: Made possible by the open sub-ppm
+  metrology documentation, teardowns, long-term `3458A` drift captures, and
+  restoration notes published by Illya Tsemenko (`TiN`) and contributors at
+  [xDevs.com](https://xdevs.com/).
 
 ## Project policies
 

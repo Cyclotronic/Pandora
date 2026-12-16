@@ -613,6 +613,7 @@ pub fn run_headless_web_daemon_until_stop(
     let (mut srv, _) =
         spawn_web_server_with_port_fallback(&bind, shared.clone(), channels.clone())?;
     println!("{}", flavor.window_title());
+    println!("{}", crate::CLI_CREDITS_LINE);
     println!(
         "{} headless server listening on http://{} (PIN required: {})",
         flavor.bin_name(),
@@ -1222,6 +1223,37 @@ fn handle_http_connection(
             let _ = channels
                 .cmd_tx
                 .send(EngineCommand::TriggerCal72PollNow { config: cfg });
+            write_json(&mut stream, 200, r#"{"ok":true}"#)
+        }
+        ("POST", "/api/cal72/annotate") => {
+            #[derive(Deserialize)]
+            struct WebAnnotateReq {
+                slot_id: String,
+                sample_index: usize,
+                #[serde(default)]
+                annotation: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<WebAnnotateReq>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid annotate JSON"}"#);
+            };
+            let cleaned = req
+                .annotation
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Ok(mut g) = shared.write() {
+                if let Some(slot) = g.cal72_slots.iter_mut().find(|s| s.slot_id == req.slot_id) {
+                    if let Some(sample) = slot.samples.get_mut(req.sample_index) {
+                        sample.annotation = cleaned.clone();
+                    }
+                }
+            }
+            let _ = channels
+                .cmd_tx
+                .send(EngineCommand::SetCal72SampleAnnotation {
+                    slot_id: req.slot_id,
+                    sample_index: req.sample_index,
+                    annotation: cleaned,
+                });
             write_json(&mut stream, 200, r#"{"ok":true}"#)
         }
         ("POST", "/api/cal72/import") => {

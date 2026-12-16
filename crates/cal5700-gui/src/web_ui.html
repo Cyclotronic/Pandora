@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Pandora - Electrical Metrology &amp; 3458A Stability Console — Made possible by xDevs</title>
+<title>Pandora - Electrical Metrology &amp; 3458A Stability Console — Made possible by xDevs.com &amp; instock901.com</title>
 <style>
   :root[data-theme="dark"] {
     --top-bg: #070b12;
@@ -796,7 +796,7 @@ function updateHeader() {
   const btnEmg = document.getElementById('btn-emg-stby');
 
   if (st.app_flavor === 'study3458a') {
-    document.title = 'Pandora - 3458A Stability Lab — Made possible by xDevs';
+    document.title = 'Pandora - 3458A Stability Lab — Made possible by xDevs.com & instock901.com';
     if (brand) brand.textContent = 'Pandora - 3458A Stability Lab';
     S.area = 'drift';
     if (tabDrift) tabDrift.style.display = 'none';
@@ -810,7 +810,7 @@ function updateHeader() {
     const subTitle = st.app_flavor === 'datron4708'
       ? 'Pandora - Datron 4708 / 4808 Metrology'
       : 'Pandora - 5700A / 5720A / 5730A Metrology';
-    document.title = `${subTitle} — Made possible by xDevs`;
+    document.title = `${subTitle} — Made possible by xDevs.com & instock901.com`;
     if (brand) brand.textContent = subTitle;
     S.area = 'cal';
     if (tabDrift) tabDrift.style.display = 'none';
@@ -1007,7 +1007,7 @@ function renderStackedMonitor(main, st) {
         <div class="tbl-wrap" id="sample-log-wrap">
           <table id="tbl-sample-log">
             <thead><tr>
-              <th>#</th><th>UTC Timestamp</th><th>Elapsed</th><th>TEMP?</th><th>CAL? 72</th><th>Δ ppm</th><th>Noise RMS</th>
+              <th>#</th><th>UTC Timestamp</th><th>Elapsed</th><th>TEMP?</th><th>CAL? 72</th><th>Δ ppm</th><th>Noise RMS</th><th>Annotation</th>
             </tr></thead>
             <tbody id="tbl-sample-log-body"></tbody>
           </table>
@@ -1946,10 +1946,14 @@ function openAboutModal() {
   document.getElementById('about-identity').innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
       <span class="chip chip-pass mono">${esc(appName)} ${esc(ver)}</span>
-      <span class="chip chip-muted">Made possible by xDevs</span>
+      <span class="chip chip-muted">Made possible by xDevs.com &amp; instock901.com</span>
       <span class="chip chip-muted mono">git ${esc(hash)}</span>
       ${plat ? `<span class="chip chip-muted mono">${esc(plat)}</span>` : ''}
       <span class="chip chip-muted">MIT License</span>
+    </div>
+    <div style="margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:12px;line-height:1.5">
+      <div><strong>Special thanks</strong> to the awesome team at <a href="http://instock901.com/" target="_blank" rel="noopener" style="color:var(--accent)">instock901.com</a> and a huge shoutout to <strong>BCC</strong> — Pandora would not exist without them.</div>
+      <div style="margin-top:4px;color:var(--fg-muted)">Made possible by open metrology research and bench craft from <a href="https://xdevs.com/" target="_blank" rel="noopener" style="color:var(--accent)">xDevs.com</a>.</div>
     </div>
     <div style="margin-top:6px;color:var(--fg-muted);font-size:12px">
       Repository: <a href="https://github.com/Cyclotronic/Pandora" target="_blank" rel="noopener" style="color:var(--accent)">https://github.com/Cyclotronic/Pandora</a>
@@ -2093,7 +2097,23 @@ window.addEventListener('resize', () => {
   }
 });
 
-function showSampleInWebTable(slotIdx, sampleIdx) {
+async function saveWebSampleAnnotation(slotIdx, sampleIdx, text) {
+  if (!S.state || !S.state.cal72_slots || !S.state.cal72_slots[slotIdx]) return;
+  const sl = S.state.cal72_slots[slotIdx];
+  const cleaned = String(text || '').trim();
+  if (sl.samples[sampleIdx]) sl.samples[sampleIdx].annotation = cleaned || null;
+  try {
+    await api('/api/cal72/annotate', 'POST', {
+      slot_id: sl.slot_id,
+      sample_index: sampleIdx,
+      annotation: cleaned || null
+    });
+  } catch (e) {
+    // PIN modal opens automatically via api() if unauthorized
+  }
+}
+
+function showSampleInWebTable(slotIdx, sampleIdx, focusAnnotation) {
   if (!S.state || !S.state.cal72_slots || !S.state.cal72_slots[slotIdx]) return;
   if (S.driftSub !== 'stack') {
     S.driftSub = 'stack';
@@ -2132,11 +2152,27 @@ function showSampleInWebTable(slotIdx, sampleIdx) {
       <td class="mono">${p.cal72_value != null ? p.cal72_value.toFixed(8) : '—'}</td>
       <td class="mono">${fmtSigned(dispPpm, 4)}</td>
       <td class="mono">${p.rms_noise_ppm != null ? p.rms_noise_ppm.toFixed(4) : '—'}</td>
+      <td><input type="text" class="ann-input" data-slot-idx="${slotIdx}" data-sample-idx="${origIdx}" value="${esc(p.annotation || '')}" placeholder="Add note…" style="width:100%;min-width:140px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-size:12px" /></td>
     </tr>`;
   }).join('');
+  tbody.querySelectorAll('input.ann-input').forEach(inp => {
+    const si = Number(inp.dataset.slotIdx);
+    const pi = Number(inp.dataset.sampleIdx);
+    const commit = () => saveWebSampleAnnotation(si, pi, inp.value);
+    inp.addEventListener('blur', commit);
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); }
+    });
+  });
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   const targetRow = tbody.querySelector(`tr[data-sample-idx="${sampleIdx}"]`);
-  if (targetRow) targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (targetRow) {
+    targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (focusAnnotation) {
+      const inp = targetRow.querySelector('input.ann-input');
+      if (inp) { inp.focus(); inp.select(); }
+    }
+  }
 }
 
 (function initPlotContextMenu() {
@@ -2161,15 +2197,18 @@ function showSampleInWebTable(slotIdx, sampleIdx) {
     e.preventDefault();
     const tsText = best.ts || `Day ${best.day.toFixed(3)}`;
     const hasCustomEp = getSlotEpochIdx(best.slotIdx) > 0;
+    const existingAnn = (S.state && S.state.cal72_slots && S.state.cal72_slots[best.slotIdx] && S.state.cal72_slots[best.slotIdx].samples[best.sampleIdx] && S.state.cal72_slots[best.slotIdx].samples[best.sampleIdx].annotation) || '';
     menu.innerHTML = `
       <div class="ctx-hdr"><span class="dot" style="background:${esc(best.color)}"></span>${esc(best.seriesName)}</div>
+      ${existingAnn ? `<div style="padding:3px 10px 5px;font-size:11px;color:var(--fg-muted);border-bottom:1px solid var(--border)">Note: ${esc(existingAnn)}</div>` : ''}
       <button id="ctx-copy-ts" class="mono">Time Stamp: ${esc(tsText)} (Day ${best.day.toFixed(3)})</button>
       <button id="ctx-show-tbl"><strong>Show in table</strong></button>
+      <button id="ctx-annotate" style="color:var(--accent)"><strong>Annotate</strong></button>
       <button id="ctx-set-epoch" style="color:var(--good)"><strong>Set as Epoch / Origin</strong></button>
       ${hasCustomEp ? `<button id="ctx-reset-epoch" style="color:var(--warn)"><strong>Reset Epoch / Origin to Start</strong></button>` : ''}
     `;
     menu.style.left = Math.min(e.clientX + 4, window.innerWidth - 260) + 'px';
-    menu.style.top = Math.min(e.clientY + 4, window.innerHeight - 170) + 'px';
+    menu.style.top = Math.min(e.clientY + 4, window.innerHeight - 210) + 'px';
     menu.style.display = 'block';
     document.getElementById('ctx-copy-ts').onclick = () => {
       if (navigator.clipboard) navigator.clipboard.writeText(tsText).catch(() => {});
@@ -2177,7 +2216,11 @@ function showSampleInWebTable(slotIdx, sampleIdx) {
     };
     document.getElementById('ctx-show-tbl').onclick = () => {
       hideMenu();
-      showSampleInWebTable(best.slotIdx, best.sampleIdx);
+      showSampleInWebTable(best.slotIdx, best.sampleIdx, false);
+    };
+    document.getElementById('ctx-annotate').onclick = () => {
+      hideMenu();
+      showSampleInWebTable(best.slotIdx, best.sampleIdx, true);
     };
     document.getElementById('ctx-set-epoch').onclick = () => {
       hideMenu();

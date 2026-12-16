@@ -715,7 +715,50 @@ impl ConfigModal {
             .show(ctx, |ui| {
                 ui.set_min_width(ABOUT_W);
                 ui.set_max_width(ABOUT_W);
-                ui.heading("Uncertainty Engine & Acknowledgements");
+                ui.heading("Credits & Acknowledgements");
+                Frame::NONE
+                    .fill(pal.card_alt_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ABOUT_W - 26.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Special thanks to the awesome team at")
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            if ui
+                                .link(RichText::new("instock901.com").strong().color(pal.accent))
+                                .clicked()
+                            {
+                                ctx.open_url(egui::OpenUrl::new_tab("http://instock901.com/"));
+                            }
+                            ui.label(
+                                RichText::new(
+                                    "and a huge shoutout to BCC — Pandora would not exist without them.",
+                                )
+                                .color(pal.text_primary),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Made possible by open metrology research and bench craft from")
+                                    .color(pal.text_secondary),
+                            );
+                            if ui
+                                .link(RichText::new("xDevs.com").strong().color(pal.accent))
+                                .clicked()
+                            {
+                                ctx.open_url(egui::OpenUrl::new_tab("https://xdevs.com/"));
+                            }
+                            ui.label(RichText::new(".").color(pal.text_secondary));
+                        });
+                    });
+                ui.add_space(8.0);
+                ui.heading("Uncertainty Engine & References");
                 ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively in Rust under the MIT license, and exports standalone .yaml measurement projects for Sandia SunCAL (https://sandialabs.github.io/suncal/, https://pypi.org/project/suncal/).");
                 ui.label("Sandia SunCAL — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed separately under the GNU General Public License v3.0 (GPLv3). Pandora communicates strictly via local .yaml project files and unmodified external 'suncalf' CLI invocation; no SunCAL code, imports, or runtime patches are included in this MIT binary.");
                 ui.add_space(4.0);
