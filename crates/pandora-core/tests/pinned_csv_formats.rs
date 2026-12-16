@@ -43,12 +43,12 @@ fn field_count(line: &str, sep: char) -> usize {
 // Cal72 slot CSV (read back by the app)
 // ---------------------------------------------------------------------------------------------
 
-const CAL72_HEADER_LINE: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation";
+const CAL72_HEADER_LINE: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
 
 #[test]
 fn cal72_csv_header_is_pinned() {
     assert_eq!(CAL72_CSV_HEADER, CAL72_HEADER_LINE);
-    assert_eq!(CAL72_CSV_HEADER.split(',').count(), 23);
+    assert_eq!(CAL72_CSV_HEADER.split(',').count(), 24);
 }
 
 #[test]
@@ -103,10 +103,13 @@ fn cal72_fixture_still_loads() {
     assert_eq!(s2.dcv_mean_v, None);
     assert_eq!(s2.env_temp_c, None);
     assert_eq!(s2.annotation, None);
+
+    // The fixture predates the `temp_imputed` column: every flag defaults to false.
+    assert!(samples.iter().all(|s| !s.temp_imputed));
 }
 
 #[test]
-fn cal72_fixture_is_reproduced_byte_for_byte_by_the_writer() {
+fn cal72_fixture_is_reproduced_by_the_writer_plus_trailing_flag_column() {
     let fixture = fixture_path("slot_samples_example.csv");
     let samples = load_slot_csv(&fixture, "fallback_slot").unwrap();
     let dir = scratch_dir("cal72_roundtrip");
@@ -114,7 +117,19 @@ fn cal72_fixture_is_reproduced_byte_for_byte_by_the_writer() {
     for s in &samples {
         append_sample_csv(&out, s).unwrap();
     }
-    assert_eq!(read_lf(&out), read_lf(&fixture));
+    // The fixture has no `temp_imputed` column; the writer adds exactly that one trailing column.
+    let expected: String = read_lf(&fixture)
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            if i == 0 {
+                format!("{CAL72_CSV_HEADER}\n")
+            } else {
+                format!("{l},0\n")
+            }
+        })
+        .collect();
+    assert_eq!(read_lf(&out), expected);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -279,9 +294,9 @@ fn ac_flatness_csv_and_dsv_are_pinned() {
 // Datalog CSV
 // ---------------------------------------------------------------------------------------------
 
-const DATALOG_METER_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal";
+const DATALOG_METER_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s";
 
-const DATALOG_COMBINED_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,meter_label,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal";
+const DATALOG_COMBINED_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,meter_label,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s";
 
 fn datalog_sample(slot: &str, secs: f64, value: f64, with_env: bool) -> DatalogSample {
     DatalogSample {
@@ -295,6 +310,8 @@ fn datalog_sample(slot: &str, secs: f64, value: f64, with_env: bool) -> DatalogS
         env_rh_pct: with_env.then_some(45.2),
         env_pressure_hpa: with_env.then_some(1013.2),
         resumed_after_acal: !with_env,
+        gap_before_s: None,
+        failed_reads_before: None,
     }
 }
 
@@ -331,21 +348,21 @@ fn datalog_csv_per_meter_and_combined_are_pinned() {
     assert_eq!(a_lines[0], DATALOG_METER_HEADER);
     assert_eq!(
         a_lines[1],
-        "2026-03-14T13:00:00+00:00,0.000,slot_a,DCV,10.0000010000,V,23.150,45.20,1013.20,false"
+        "2026-03-14T13:00:00+00:00,0.000,slot_a,DCV,10.0000010000,V,23.150,45.20,1013.20,false,"
     );
     assert_eq!(
         a_lines[2],
-        "2026-03-14T13:00:02+00:00,2.000,slot_a,DCV,10.0000020000,V,,,,true"
+        "2026-03-14T13:00:02+00:00,2.000,slot_a,DCV,10.0000020000,V,,,,true,"
     );
 
     let combined = read_lf(&files[2]);
     let c_lines: Vec<&str> = combined.lines().collect();
     assert_eq!(c_lines.len(), 4);
     assert_eq!(c_lines[0], DATALOG_COMBINED_HEADER);
-    assert_eq!(c_lines[1], "2026-03-14T13:00:00+00:00,0.000,slot_a,3458A A,DCV,10.0000010000,V,23.150,45.20,1013.20,false");
+    assert_eq!(c_lines[1], "2026-03-14T13:00:00+00:00,0.000,slot_a,3458A A,DCV,10.0000010000,V,23.150,45.20,1013.20,false,");
     assert_eq!(
         c_lines[3],
-        "2026-03-14T13:00:00+00:00,0.000,slot_b,3458A-B,DCV,9.9999990000,V,23.150,45.20,1013.20,false"
+        "2026-03-14T13:00:00+00:00,0.000,slot_b,3458A-B,DCV,9.9999990000,V,23.150,45.20,1013.20,false,"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

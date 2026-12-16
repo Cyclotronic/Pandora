@@ -721,19 +721,19 @@ impl ResultsPanel {
             let mut pending_ann_edits: Vec<(usize, String)> = Vec::new();
             let focused = app.focused_result_idx();
 
+            // Row identity follows the record, so a merge that changes a row's completion time
+            // (or any renumbering) keeps the row in the grid's selection.
+            let fresh_keys;
+            let keys: &[pandora_datavisualization::RecordKey] =
+                if app.result_keys.len() == app.completed_results.len() {
+                    &app.result_keys
+                } else {
+                    fresh_keys = crate::app::result_record_keys(&app.completed_results);
+                    &fresh_keys
+                };
             let ids: Vec<u64> = filtered_indices
                 .iter()
-                .map(|&idx| {
-                    let r = &app.completed_results[idx];
-                    egui::Id::new((
-                        r.index,
-                        r.completed_at,
-                        &r.function,
-                        &r.range_token,
-                        r.nominal.to_bits(),
-                    ))
-                    .value()
-                })
+                .map(|&idx| keys[idx].digest())
                 .collect();
             let results_ref = &app.completed_results;
             let filt_ref = &filtered_indices;
@@ -750,6 +750,11 @@ impl ResultsPanel {
                 },
             );
 
+            if let Some(target) = app.scroll_to_result.take() {
+                if let Some(view_row) = filtered_indices.iter().position(|&v| v == target) {
+                    grid.state.scroll_target = Some(view_row);
+                }
+            }
             grid.state.active_record=focused.and_then(|idx| filtered_indices.iter().position(|&v|v==idx));
             grid.toolbar(ui);
 
@@ -1079,7 +1084,7 @@ impl ResultsPanel {
 
             if let Some(v_idx) = newly_activated {
                 if let Some(&orig_idx) = filtered_indices.get(v_idx) {
-                    app.selected_result_idx = Some(orig_idx);
+                    app.pin_result(orig_idx);
                     app.result_selection_anchor = Some(orig_idx);
                 }
             }

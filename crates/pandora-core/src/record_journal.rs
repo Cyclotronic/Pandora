@@ -1,0 +1,150 @@
+//! Append-only journal of the point records of one campaign run.
+//!
+//! The engine writes one JSON object per line (JSON Lines) to `pandora_records_<run id>.jsonl`
+//! in the run's output folder: a `run_start` line, one `point` line for every point record as it
+//! is emitted, and a `run_end` line. Each line is flushed (and synced on a best-effort basis) as it
+//! is written, so a crash, a power cut or a later rerun never loses a record that was already
+//! emitted. Nothing in the apps reads the journal back; it is a safety copy for the operator.
+//!
+//! Writing the journal must never disturb a run: the writer never panics, and the engine drops
+//! the journal after the first error (see `engine.rs`).
+
+use crate::protocol::{CaptureStageMode, InstrumentRoles, RangePointResult};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Version of the line layout written by this module.
+pub const JOURNAL_SCHEMA: u32 = 1;
+
+/// File-name prefix of a record journal: `pandora_records_<run id>.jsonl`.
+pub const JOURNAL_FILE_PREFIX: &str = "pandora_records_";
+
+/// File extension of a record journal.
+pub const JOURNAL_FILE_EXTENSION: &str = "jsonl";
+
+/// The journal file name for a run id (a run id contains only digits, `T`, `Z`, `.`, `-` and
+/// lower-case hex, so it is safe in a file name).
+pub fn journal_file_name(run_id: &str) -> String {
+    format!("{JOURNAL_FILE_PREFIX}{run_id}.{JOURNAL_FILE_EXTENSION}")
+}
+
+#[derive(Serialize)]
+struct RunStartLine<'a> {
+    schema: u32,
+    kind: &'static str,
+    run_id: &'a str,
+    started_at: DateTime<Utc>,
+    app_version: &'static str,
+    capture_stage: CaptureStageMode,
+    instrument_roles: &'a InstrumentRoles,
+}
+
+#[derive(Serialize)]
+struct PointLine<'a> {
+    schema: u32,
+    kind: &'static str,
+    record: &'a RangePointResult,
+}
+
+#[derive(Serialize)]
+struct RunEndLine<'a> {
+    schema: u32,
+    kind: &'static str,
+    run_id: &'a str,
+    ended_at: DateTime<Utc>,
+    aborted: bool,
+    points_written: u64,
+}
+
+/// Writer for the record journal of one run.
+#[derive(Debug)]
+pub struct RecordJournal {
+    file: File,
+    path: PathBuf,
+    run_id: String,
+    points_written: u64,
+}
+
+impl RecordJournal {
+    /// Opens (creating the folder and file when needed) the journal of `run_id` in `dir`, in append
+    /// mode. Returns an error instead of panicking when the folder or file cannot be created.
+    pub fn open(dir: &Path, run_id: &str) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(journal_file_name(run_id));
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        Ok(Self {
+            file,
+            path,
+            run_id: run_id.to_string(),
+            points_written: 0,
+        })
+    }
+
+    /// Where this journal is written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Number of `point` lines written so far.
+    pub fn points_written(&self) -> u64 {
+        self.points_written
+    }
+
+    /// Writes the `run_start` line.
+    pub fn write_run_start(
+        &mut self,
+        capture_stage: CaptureStageMode,
+        roles: &InstrumentRoles,
+    ) -> std::io::Result<()> {
+        let run_id = self.run_id.clone();
+        self.write_line(&RunStartLine {
+            schema: JOURNAL_SCHEMA,
+            kind: "run_start",
+            run_id: &run_id,
+            started_at: Utc::now(),
+            app_version: env!("CARGO_PKG_VERSION"),
+            capture_stage,
+            instrument_roles: roles,
+        })
+    }
+
+    /// Writes one `point` line holding the full record exactly as emitted.
+    pub fn write_point(&mut self, record: &RangePointResult) -> std::io::Result<()> {
+        self.write_line(&PointLine {
+            schema: JOURNAL_SCHEMA,
+            kind: "point",
+            record,
+        })?;
+        self.points_written += 1;
+        Ok(())
+    }
+
+    /// Writes the `run_end` line.
+    pub fn write_run_end(&mut self, aborted: bool) -> std::io::Result<()> {
+        let run_id = self.run_id.clone();
+        let points_written = self.points_written;
+        self.write_line(&RunEndLine {
+            schema: JOURNAL_SCHEMA,
+            kind: "run_end",
+            run_id: &run_id,
+            ended_at: Utc::now(),
+            aborted,
+            points_written,
+        })
+    }
+
+    /// Serializes one line, writes it with a single call, flushes, and asks the operating system
+    /// to put it on disk (best effort: a failing `sync_data` is not an error).
+    fn write_line<T: Serialize>(&mut self, line: &T) -> std::io::Result<()> {
+        let mut text = serde_json::to_string(line)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        text.push('\n');
+        self.file.write_all(text.as_bytes())?;
+        self.file.flush()?;
+        let _ = self.file.sync_data();
+        Ok(())
+    }
+}

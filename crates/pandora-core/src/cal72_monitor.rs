@@ -367,7 +367,7 @@ pub struct Cal72Sample {
     pub annotation: Option<String>,
 }
 
-pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation";
+pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
 
 fn csv_escape(s: &str) -> String {
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -391,8 +391,21 @@ fn fmt_opt_sci(v: Option<f64>, prec: usize) -> String {
     }
 }
 
+/// Number of columns in the slot CSV before the trailing `temp_imputed` column was added.
+const CAL72_CSV_LEGACY_COLUMNS: usize = 23;
+
 impl Cal72Sample {
+    /// One slot CSV row including the trailing `temp_imputed` column (`1` / `0`).
     pub fn to_csv_line(&self) -> String {
+        format!(
+            "{},{}",
+            self.to_csv_line_legacy(),
+            u8::from(self.temp_imputed)
+        )
+    }
+
+    /// One slot CSV row in the older 23-column layout (no `temp_imputed` column).
+    fn to_csv_line_legacy(&self) -> String {
         let extra_str = if self.extra_constants.is_empty() {
             String::new()
         } else {
@@ -1207,15 +1220,141 @@ pub fn err_codes_have_a3_fault(err_codes: &str) -> bool {
         .any(|tok| matches!(tok, "114" | "204" | "205" | "209"))
 }
 
+/// Result of inspecting the header of an existing slot CSV before appending to it.
+enum SlotCsvLayout {
+    /// Header already ends with the `temp_imputed` column.
+    Current,
+    /// Native header without the `temp_imputed` column.
+    Legacy,
+    /// Anything else (external layout, unreadable); rows are written in the legacy layout.
+    Other,
+}
+
+fn detect_slot_csv_layout(text: &str) -> SlotCsvLayout {
+    let Some(header) = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+    else {
+        return SlotCsvLayout::Other;
+    };
+    if !header.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
+        return SlotCsvLayout::Other;
+    }
+    if header.ends_with(",temp_imputed") {
+        SlotCsvLayout::Current
+    } else if header.split(',').count() <= CAL72_CSV_LEGACY_COLUMNS {
+        SlotCsvLayout::Legacy
+    } else {
+        SlotCsvLayout::Other
+    }
+}
+
+/// Rewrites a legacy-header slot CSV so that its header and every data row have the current
+/// column count (short rows are padded with empty fields, then `temp_imputed = 0`). No existing
+/// value changes. Returns `Ok(false)` without touching the file if any row is wider than the
+/// legacy layout.
+///
+/// Before the file is replaced, its original bytes are copied once to `<file name>.pre-migration`
+/// (an existing copy is never overwritten). If that copy cannot be made, nothing is migrated:
+/// `Ok(false)` is returned and `notes` receives one warning.
+fn migrate_legacy_slot_csv(
+    csv_path: &Path,
+    text: &str,
+    notes: &mut Vec<String>,
+) -> Result<bool, Cal72Error> {
+    let mut out = String::with_capacity(text.len() + text.lines().count() * 4 + 64);
+    let mut header_done = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            out.push_str(line);
+        } else if !header_done {
+            header_done = true;
+            out.push_str(CAL72_CSV_HEADER);
+        } else {
+            let n = split_delimited_line(t, ',').len();
+            if n > CAL72_CSV_LEGACY_COLUMNS {
+                return Ok(false);
+            }
+            out.push_str(t);
+            for _ in n..CAL72_CSV_LEGACY_COLUMNS {
+                out.push(',');
+            }
+            out.push_str(",0");
+        }
+        out.push('\n');
+    }
+    let mut backup_name = csv_path.file_name().unwrap_or_default().to_os_string();
+    backup_name.push(".pre-migration");
+    let backup = csv_path.with_file_name(backup_name);
+    if !backup.is_file() {
+        let copied = (|| -> std::io::Result<()> {
+            let original = fs::read(csv_path)?;
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup)?;
+            f.write_all(&original)?;
+            f.flush()?;
+            f.sync_all()
+        })();
+        if let Err(e) = copied {
+            notes.push(format!(
+                "Slot file {} was not migrated to the new column layout because its backup copy {} could not be created: {e}",
+                csv_path.display(),
+                backup.display()
+            ));
+            return Ok(false);
+        }
+    }
+    let tmp = csv_path.with_extension("csv.tmp");
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(out.as_bytes())?;
+        f.flush()?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, csv_path)?;
+    Ok(true)
+}
+
 /// Appends one `Cal72Sample` to `csv_path`, creating parent directories and writing the CSV header
 /// when the file is new or empty, and flushing + `sync_data()` immediately for crash resilience.
 pub fn append_sample_csv(csv_path: &Path, sample: &Cal72Sample) -> Result<(), Cal72Error> {
+    append_sample_csv_noted(csv_path, sample, &mut Vec::new())
+}
+
+/// Like [`append_sample_csv`], and pushes one message onto `notes` for each non-fatal problem
+/// (for example a slot file that could not be migrated), for the caller to log.
+pub fn append_sample_csv_noted(
+    csv_path: &Path,
+    sample: &Cal72Sample,
+    notes: &mut Vec<String>,
+) -> Result<(), Cal72Error> {
     if let Some(parent) = csv_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
     let write_header = !csv_path.exists() || fs::metadata(csv_path)?.len() == 0;
+    // An existing file keeps one consistent layout: a legacy-header file is migrated to the
+    // current layout first (header and rows padded, nothing else changed); if that is not
+    // possible, rows are written in the legacy layout so the file never mixes widths.
+    let mut legacy_rows = false;
+    if !write_header {
+        if let Ok(text) = fs::read_to_string(csv_path) {
+            match detect_slot_csv_layout(&text) {
+                SlotCsvLayout::Current => {}
+                SlotCsvLayout::Legacy => {
+                    legacy_rows = !migrate_legacy_slot_csv(csv_path, &text, notes).unwrap_or(false);
+                }
+                SlotCsvLayout::Other => legacy_rows = true,
+            }
+        } else {
+            legacy_rows = true;
+        }
+    }
     let mut f = OpenOptions::new()
         .create(true)
         .append(true)
@@ -1223,7 +1362,11 @@ pub fn append_sample_csv(csv_path: &Path, sample: &Cal72Sample) -> Result<(), Ca
     if write_header {
         writeln!(f, "{CAL72_CSV_HEADER}")?;
     }
-    writeln!(f, "{}", sample.to_csv_line())?;
+    if legacy_rows {
+        writeln!(f, "{}", sample.to_csv_line_legacy())?;
+    } else {
+        writeln!(f, "{}", sample.to_csv_line())?;
+    }
     f.flush()?;
     f.sync_data()?;
     Ok(())
@@ -1364,7 +1507,9 @@ pub fn load_slot_csv(
                 meter_id: cols[3].clone(),
                 event_kind: cols[4].clone(),
                 temp_c,
-                temp_imputed: false,
+                temp_imputed: cols
+                    .get(23)
+                    .is_some_and(|s| matches!(s.trim(), "1" | "true" | "TRUE" | "True")),
                 cal72,
                 cal72_ppm,
                 cal73: parse_opt(8),
@@ -4785,5 +4930,202 @@ CAL? 176 = 39.56
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const TEMP_IMPUTED_LEGACY_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation";
+    const TEMP_IMPUTED_LEGACY_ROW: &str = "2026-12-15T00:00:00+00:00,0.000000,slot_1,HP3458A,ACAL_DCV,35.100,+1.000000000E+00,+0.0000,,,,,,,,,,,23.100,44.20,1013.20,LAB CAL,note";
+
+    fn temp_imputed_scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_temp_imputed_{tag}_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn data_line_widths(path: &Path) -> Vec<usize> {
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| split_delimited_line(l, ',').len())
+            .collect()
+    }
+
+    #[test]
+    fn temp_imputed_roundtrips_through_slot_csv() {
+        let dir = temp_imputed_scratch("roundtrip");
+        let path = dir.join("slot_1_cal72.csv");
+        fs::write(
+            &path,
+            format!("{TEMP_IMPUTED_LEGACY_HEADER}\n{TEMP_IMPUTED_LEGACY_ROW}\n"),
+        )
+        .unwrap();
+        let base = load_slot_csv(&path, "slot_1").unwrap().remove(0);
+        fs::remove_file(&path).unwrap();
+
+        let mut measured = base.clone();
+        measured.timestamp_utc = base.timestamp_utc + chrono::Duration::hours(1);
+        measured.temp_imputed = false;
+        let mut imputed = base.clone();
+        imputed.timestamp_utc = base.timestamp_utc + chrono::Duration::hours(2);
+        imputed.temp_imputed = true;
+
+        append_sample_csv(&path, &measured).unwrap();
+        append_sample_csv(&path, &imputed).unwrap();
+        let loaded = load_slot_csv(&path, "slot_1").unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(!loaded[0].temp_imputed);
+        assert!(loaded[1].temp_imputed);
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with(",annotation,temp_imputed"));
+
+        // A full rewrite keeps the flag as well.
+        write_all_samples_csv(&path, &loaded).unwrap();
+        let again = load_slot_csv(&path, "slot_1").unwrap();
+        assert!(!again[0].temp_imputed && again[1].temp_imputed);
+        assert!(data_line_widths(&path).iter().all(|&w| w == 24));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_slot_csv_loads_with_temp_imputed_false() {
+        let dir = temp_imputed_scratch("legacy_load");
+        let path = dir.join("slot_1_cal72.csv");
+        fs::write(
+            &path,
+            format!("{TEMP_IMPUTED_LEGACY_HEADER}\n{TEMP_IMPUTED_LEGACY_ROW}\n"),
+        )
+        .unwrap();
+        let loaded = load_slot_csv(&path, "slot_1").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(!loaded[0].temp_imputed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appending_to_legacy_header_file_migrates_it_without_mixed_rows() {
+        let dir = temp_imputed_scratch("legacy_append");
+        let path = dir.join("slot_1_cal72.csv");
+        // Old file: a 23-column row, and a short 22-column row (older still).
+        let short_row = TEMP_IMPUTED_LEGACY_ROW.rsplit_once(',').unwrap().0;
+        fs::write(
+            &path,
+            format!("{TEMP_IMPUTED_LEGACY_HEADER}\n{TEMP_IMPUTED_LEGACY_ROW}\n{short_row}\n"),
+        )
+        .unwrap();
+        let mut loaded = load_slot_csv(&path, "slot_1").unwrap();
+        assert_eq!(loaded.len(), 2);
+
+        let mut new_sample = loaded.remove(0);
+        new_sample.timestamp_utc += chrono::Duration::hours(3);
+        new_sample.temp_imputed = true;
+        append_sample_csv(&path, &new_sample).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(CAL72_CSV_HEADER));
+        let widths = data_line_widths(&path);
+        assert_eq!(widths, vec![24, 24, 24, 24]);
+        let reloaded = load_slot_csv(&path, "slot_1").unwrap();
+        assert_eq!(reloaded.len(), 3);
+        assert!(reloaded[..2].iter().all(|s| !s.temp_imputed));
+        assert!(reloaded[2].temp_imputed);
+        assert_eq!(reloaded[0].annotation.as_deref(), Some("note"));
+        assert_eq!(reloaded[0].calstr, "LAB CAL");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appending_to_legacy_file_with_overwide_row_keeps_legacy_width() {
+        let dir = temp_imputed_scratch("legacy_wide");
+        let path = dir.join("slot_1_cal72.csv");
+        fs::write(
+            &path,
+            format!("{TEMP_IMPUTED_LEGACY_HEADER}\n{TEMP_IMPUTED_LEGACY_ROW},extra,more\n"),
+        )
+        .unwrap();
+        let mut s = load_slot_csv(&path, "slot_1").unwrap().remove(0);
+        s.timestamp_utc += chrono::Duration::hours(1);
+        s.temp_imputed = true;
+        append_sample_csv(&path, &s).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(TEMP_IMPUTED_LEGACY_HEADER));
+        assert_eq!(data_line_widths(&path), vec![23, 25, 23]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn legacy_file_bytes(crlf: bool) -> Vec<u8> {
+        let nl = if crlf { "\r\n" } else { "\n" };
+        format!("{TEMP_IMPUTED_LEGACY_HEADER}{nl}{TEMP_IMPUTED_LEGACY_ROW}{nl}").into_bytes()
+    }
+
+    fn sample_for_append(path: &Path) -> Cal72Sample {
+        let mut s = load_slot_csv(path, "slot_1").unwrap().remove(0);
+        s.timestamp_utc += chrono::Duration::hours(1);
+        s.temp_imputed = true;
+        s
+    }
+
+    #[test]
+    fn migration_keeps_a_byte_identical_copy_of_the_original() {
+        for crlf in [false, true] {
+            let dir = temp_imputed_scratch("pre_migration");
+            let path = dir.join("slot_1.csv");
+            let original = legacy_file_bytes(crlf);
+            fs::write(&path, &original).unwrap();
+            let s = sample_for_append(&path);
+            let mut notes = Vec::new();
+            append_sample_csv_noted(&path, &s, &mut notes).unwrap();
+            assert!(notes.is_empty());
+            assert_eq!(
+                fs::read(dir.join("slot_1.csv.pre-migration")).unwrap(),
+                original
+            );
+            assert!(fs::read_to_string(&path)
+                .unwrap()
+                .starts_with(CAL72_CSV_HEADER));
+            assert!(!dir.join("slot_1.csv.tmp").exists());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn existing_pre_migration_copy_is_never_overwritten() {
+        let dir = temp_imputed_scratch("pre_migration_exists");
+        let path = dir.join("slot_1.csv");
+        let backup = dir.join("slot_1.csv.pre-migration");
+        fs::write(&path, legacy_file_bytes(false)).unwrap();
+        fs::write(&backup, b"older backup").unwrap();
+        let s = sample_for_append(&path);
+        append_sample_csv(&path, &s).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), b"older backup");
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .starts_with(CAL72_CSV_HEADER));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_backup_copy_leaves_file_unmigrated_with_old_width_rows() {
+        let dir = temp_imputed_scratch("pre_migration_fails");
+        let path = dir.join("slot_1.csv");
+        let original = legacy_file_bytes(true);
+        fs::write(&path, &original).unwrap();
+        fs::create_dir(dir.join("slot_1.csv.pre-migration")).unwrap();
+        let s = sample_for_append(&path);
+        let mut notes = Vec::new();
+        append_sample_csv_noted(&path, &s, &mut notes).unwrap();
+        assert_eq!(notes.len(), 1);
+        let after = fs::read(&path).unwrap();
+        assert!(after.starts_with(&original));
+        let appended = String::from_utf8(after[original.len()..].to_vec()).unwrap();
+        assert_eq!(split_delimited_line(appended.trim(), ',').len(), 23);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

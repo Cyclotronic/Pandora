@@ -22,6 +22,7 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "attempt",
     "capture_stage",
     "completed_at",
+    "env_age_secs",
     "env_pressure_hpa",
     "env_pressure_samples_hpa",
     "env_pressure_std_hpa",
@@ -35,6 +36,7 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "freq_hz",
     "function",
     "index",
+    "instrument_roles",
     "measured_freq_hz",
     "nominal",
     "nominal_setpoint",
@@ -43,11 +45,14 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "pct_of_spec_pre",
     "phase",
     "point_label",
+    "post_attempt",
     "post_grade",
+    "post_run_id",
     "post_stats",
     "pre_grade",
     "pre_stats",
     "range_token",
+    "readback_source",
     "ref_uncert_ppm",
     "run_id",
     "skipped_reason",
@@ -55,6 +60,7 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "spec_source",
     "tur",
     "unit",
+    "units_basis",
 ];
 
 const SAMPLE_BURST_STATS_KEYS: &[&str] = &[
@@ -121,6 +127,13 @@ fn assert_fixture_points(ds: &CalibrationDatasetFile) {
         assert_eq!(r.run_id, None);
         assert_eq!(r.attempt, None);
         assert_eq!(r.capture_stage, None);
+        assert_eq!(r.units_basis, None);
+        assert_eq!(r.readback_source, None);
+        assert_eq!(r.instrument_roles, None);
+        assert_eq!(r.post_run_id, None);
+        assert_eq!(r.post_attempt, None);
+        assert!(r.superseded_post.is_empty());
+        assert_eq!(r.env_age_secs, None);
     }
 
     let r0 = &ds.results[0];
@@ -346,6 +359,219 @@ fn run_identity_members_round_trip_through_json() {
 }
 
 #[test]
+fn record_provenance_members_round_trip_through_json() {
+    use pandora_core::protocol::{InstrumentRoles, ReadbackSource};
+    use pandora_core::UnitsBasis;
+
+    let mut stamped = sample_result();
+    stamped.units_basis = Some(UnitsBasis::RelativeToZeroReferenceScale);
+    stamped.readback_source = Some(ReadbackSource::Fluke5790A);
+    stamped.instrument_roles = Some(InstrumentRoles {
+        source: Some("Fluke 5720A".to_string()),
+        reference_meter: Some("HP 3458A".to_string()),
+        ac_transfer_standard: None,
+        environment_sensor: None,
+    });
+    let value = serde_json::to_value(&stamped).unwrap();
+    assert_eq!(value["units_basis"], "relative_to_zero_reference_scale");
+    assert_eq!(value["readback_source"], "fluke5790");
+    assert_eq!(value["instrument_roles"]["source"], "Fluke 5720A");
+    assert!(value["instrument_roles"]["ac_transfer_standard"].is_null());
+    let back: pandora_core::RangePointResult = serde_json::from_value(value).unwrap();
+    assert_eq!(back.units_basis, stamped.units_basis);
+    assert_eq!(back.readback_source, stamped.readback_source);
+    assert_eq!(back.instrument_roles, stamped.instrument_roles);
+}
+
+/// A row with an As-Found record and no As-Returned data yet.
+fn as_found_row() -> pandora_core::RangePointResult {
+    let mut r = sample_result();
+    r.post_stats = None;
+    r.post_grade = None;
+    r.pct_of_spec_post = None;
+    r.applied_adjustment = None;
+    r.run_id = Some("run-found".to_string());
+    r.attempt = Some(1);
+    r.completed_at = fixed_time(9, 0, 0);
+    r
+}
+
+/// An As-Returned record of one run: `ppm` above nominal on a 10 V point.
+fn as_returned_record(
+    run: &str,
+    attempt: u32,
+    hour: u32,
+    ppm: f64,
+) -> pandora_core::RangePointResult {
+    let mut r = as_found_row();
+    r.run_id = Some(run.to_string());
+    r.attempt = Some(attempt);
+    r.completed_at = fixed_time(hour, 0, 0);
+    r.pre_stats = pandora_core::SampleBurstStats::compute(10.0, vec![10.0 * (1.0 + ppm * 1e-6); 4]);
+    r.pct_of_spec_pre = ppm * 10.0;
+    r.tur = Some(ppm + 3.0);
+    r
+}
+
+/// Three As-Returned runs merged onto one As-Found row, as the results table does.
+fn row_with_two_reruns() -> Vec<pandora_core::RangePointResult> {
+    use pandora_core::protocol::{merge_point_result_for_stage, CaptureStageMode};
+    let mut rows = Vec::new();
+    merge_point_result_for_stage(&mut rows, as_found_row(), CaptureStageMode::AsFound);
+    for (run, attempt, hour, ppm) in [
+        ("run-ret-1", 1, 10, 1.0),
+        ("run-ret-2", 2, 11, 2.0),
+        ("run-ret-3", 1, 12, 3.0),
+    ] {
+        merge_point_result_for_stage(
+            &mut rows,
+            as_returned_record(run, attempt, hour, ppm),
+            CaptureStageMode::AsReturned,
+        );
+    }
+    rows
+}
+
+#[test]
+fn as_returned_rerun_keeps_the_replaced_result_and_shows_the_latest() {
+    use pandora_core::protocol::{merge_point_result_for_stage, CaptureStageMode};
+    let mut rows = Vec::new();
+    merge_point_result_for_stage(&mut rows, as_found_row(), CaptureStageMode::AsFound);
+
+    // First As-Returned run: pairs onto the row; nothing was replaced.
+    merge_point_result_for_stage(
+        &mut rows,
+        as_returned_record("run-ret-1", 1, 10, 1.0),
+        CaptureStageMode::AsReturned,
+    );
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].superseded_post.is_empty());
+    assert_eq!(rows[0].post_run_id.as_deref(), Some("run-ret-1"));
+    assert_eq!(rows[0].post_attempt, Some(1));
+    assert_eq!(rows[0].completed_at, fixed_time(10, 0, 0));
+
+    // Second run on the same point: still one row, showing the second run.
+    merge_point_result_for_stage(
+        &mut rows,
+        as_returned_record("run-ret-2", 2, 11, 2.0),
+        CaptureStageMode::AsReturned,
+    );
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert!((row.post_stats.as_ref().unwrap().mean_ppm - 2.0).abs() < 1e-6);
+    assert!((row.effective_ppm() - 2.0).abs() < 1e-6);
+    assert_eq!(row.pct_of_spec_post, Some(20.0));
+    assert_eq!(row.tur, Some(5.0));
+    assert_eq!(row.completed_at, fixed_time(11, 0, 0));
+    assert_eq!(row.post_run_id.as_deref(), Some("run-ret-2"));
+    assert_eq!(row.post_attempt, Some(2));
+    // The first As-Returned result is not lost, with its run and the time it was taken.
+    assert_eq!(row.superseded_post.len(), 1);
+    let first = &row.superseded_post[0];
+    assert_eq!(first.run_id.as_deref(), Some("run-ret-1"));
+    assert_eq!(first.attempt, Some(1));
+    assert_eq!(first.completed_at, fixed_time(10, 0, 0));
+    assert!((first.stats.mean_ppm - 1.0).abs() < 1e-6);
+    assert_eq!(first.pct_of_spec, 10.0);
+    assert_eq!(first.tur, Some(4.0));
+    // The As-Found data is untouched by reruns.
+    assert_eq!(row.run_id.as_deref(), Some("run-found"));
+
+    // Third run: two entries, oldest first.
+    merge_point_result_for_stage(
+        &mut rows,
+        as_returned_record("run-ret-3", 1, 12, 3.0),
+        CaptureStageMode::AsReturned,
+    );
+    assert_eq!(rows.len(), 1);
+    let ids: Vec<_> = rows[0]
+        .superseded_post
+        .iter()
+        .map(|s| s.run_id.as_deref().unwrap())
+        .collect();
+    assert_eq!(ids, ["run-ret-1", "run-ret-2"]);
+    assert_eq!(
+        rows[0].superseded_post[1].completed_at,
+        fixed_time(11, 0, 0)
+    );
+    assert_eq!(rows[0].post_run_id.as_deref(), Some("run-ret-3"));
+    assert!((rows[0].post_stats.as_ref().unwrap().mean_ppm - 3.0).abs() < 1e-6);
+}
+
+#[test]
+fn standalone_as_returned_names_its_run_and_has_no_history() {
+    use pandora_core::protocol::{merge_point_result_for_stage, CaptureStageMode};
+    let mut rows = Vec::new();
+    merge_point_result_for_stage(
+        &mut rows,
+        as_returned_record("run-ret-1", 1, 10, 1.0),
+        CaptureStageMode::AsReturned,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].post_run_id.as_deref(), Some("run-ret-1"));
+    assert_eq!(rows[0].post_attempt, Some(1));
+    assert!(rows[0].superseded_post.is_empty());
+}
+
+#[test]
+fn superseded_history_is_written_only_when_there_is_some_and_round_trips() {
+    // A row that was never rerun has no `superseded_post` key at all.
+    let plain = serde_json::to_value(sample_result()).unwrap();
+    assert!(plain.get("superseded_post").is_none());
+    assert!(plain["post_run_id"].is_null());
+
+    let rows = row_with_two_reruns();
+    assert_eq!(rows[0].superseded_post.len(), 2);
+    let value = serde_json::to_value(&rows[0]).unwrap();
+    assert_eq!(value["superseded_post"].as_array().unwrap().len(), 2);
+    let mut expected: Vec<&str> = RANGE_POINT_RESULT_KEYS.to_vec();
+    expected.push("superseded_post");
+    expected.sort_unstable();
+    assert_keys(
+        "RangePointResult with history",
+        sorted_keys(&value),
+        &expected,
+    );
+
+    // The real dataset save and load keep the history.
+    let dir = scratch_dir("history_save");
+    let path = dir.join("dataset.json");
+    let tags = InstrumentUserTags::default();
+    let written =
+        save_calibration_results_file(&rows, "CAL-EXAMPLE", "0000000", &tags, &path).unwrap();
+    let loaded = load_calibration_results_file(&written).unwrap();
+    assert_eq!(loaded.results.len(), 1);
+    let (a, b) = (&loaded.results[0], &rows[0]);
+    assert_eq!(a.post_run_id, b.post_run_id);
+    assert_eq!(a.post_attempt, b.post_attempt);
+    assert_eq!(a.superseded_post.len(), 2);
+    for (x, y) in a.superseded_post.iter().zip(&b.superseded_post) {
+        assert_eq!(x.run_id, y.run_id);
+        assert_eq!(x.attempt, y.attempt);
+        assert_eq!(x.completed_at, y.completed_at);
+        assert_eq!(x.grade, y.grade);
+        assert_eq!(x.tur, y.tur);
+        assert!((x.stats.mean_ppm - y.stats.mean_ppm).abs() < 1e-9);
+    }
+
+    // The exported results bundle carries it too, and loads back.
+    let bundle = dir.join("bundle.json");
+    export_results_json(&rows, &RunConfiguration::default(), &bundle).unwrap();
+    let text = std::fs::read_to_string(&bundle).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value["results"][0]["superseded_post"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let reloaded = load_calibration_results_file(&bundle).unwrap();
+    assert_eq!(reloaded.results[0].superseded_post.len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn sample_burst_stats_key_names_are_pinned() {
     let value = serde_json::to_value(&sample_result().pre_stats).unwrap();
     assert_keys(
@@ -383,6 +609,13 @@ const POINT_DEFAULTED_KEYS: &[&str] = &[
     "run_id",
     "attempt",
     "capture_stage",
+    "units_basis",
+    "readback_source",
+    "instrument_roles",
+    "post_run_id",
+    "post_attempt",
+    "superseded_post",
+    "env_age_secs",
 ];
 
 const STATS_DEFAULTED_KEYS: &[&str] = &[
@@ -440,5 +673,114 @@ fn dataset_still_loads_when_every_defaulted_member_is_absent() {
     assert_eq!(ds.results[0].spec_source, "");
     assert_eq!(ds.results[0].pre_stats.effective_kept_count(), 4);
     assert!(ds.results[1].post_stats.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const JOURNAL_RUN_START_KEYS: &[&str] = &[
+    "app_version",
+    "capture_stage",
+    "instrument_roles",
+    "kind",
+    "run_id",
+    "schema",
+    "started_at",
+];
+
+const JOURNAL_POINT_KEYS: &[&str] = &["kind", "record", "schema"];
+
+const JOURNAL_RUN_END_KEYS: &[&str] = &[
+    "aborted",
+    "ended_at",
+    "kind",
+    "points_written",
+    "run_id",
+    "schema",
+];
+
+#[test]
+fn record_journal_line_kinds_keep_their_shape() {
+    use pandora_core::protocol::{CaptureStageMode, InstrumentRoles};
+    use pandora_core::record_journal::RecordJournal;
+
+    let dir = scratch_dir("journal_shape");
+    let mut journal = RecordJournal::open(&dir, "run-example").unwrap();
+    assert_eq!(
+        journal.path().file_name().unwrap().to_string_lossy(),
+        "pandora_records_run-example.jsonl"
+    );
+    let roles = InstrumentRoles {
+        source: Some("Fluke 5720A".to_string()),
+        reference_meter: Some("HP 3458A".to_string()),
+        ac_transfer_standard: None,
+        environment_sensor: None,
+    };
+    journal
+        .write_run_start(CaptureStageMode::AsFound, &roles)
+        .unwrap();
+    let record = sample_result();
+    journal.write_point(&record).unwrap();
+    journal.write_point(&record).unwrap();
+    journal.write_run_end(false).unwrap();
+    assert_eq!(journal.points_written(), 2);
+    let path = journal.path().to_path_buf();
+    drop(journal);
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.ends_with('\n'));
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("every line is one JSON object"))
+        .collect();
+    assert_eq!(lines.len(), 4);
+    for line in &lines {
+        assert_eq!(line["schema"], 1);
+    }
+
+    assert_eq!(lines[0]["kind"], "run_start");
+    assert_keys(
+        "journal run_start line",
+        sorted_keys(&lines[0]),
+        JOURNAL_RUN_START_KEYS,
+    );
+    assert_eq!(lines[0]["run_id"], "run-example");
+    assert_eq!(lines[0]["capture_stage"], "as_found");
+    assert_eq!(lines[0]["instrument_roles"]["source"], "Fluke 5720A");
+    assert!(lines[0]["app_version"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty()));
+
+    assert_eq!(lines[1]["kind"], "point");
+    assert_keys(
+        "journal point line",
+        sorted_keys(&lines[1]),
+        JOURNAL_POINT_KEYS,
+    );
+    // The record is the point result itself. (Compared member by member: the JSON reader does not
+    // round-trip every float to the last digit.)
+    let back: pandora_core::RangePointResult =
+        serde_json::from_value(lines[1]["record"].clone()).unwrap();
+    assert_eq!(back.point_label, record.point_label);
+    assert_eq!(back.completed_at, record.completed_at);
+    assert_eq!(back.pre_stats.readings, record.pre_stats.readings);
+    assert_keys(
+        "journal point record",
+        sorted_keys(&lines[1]["record"]),
+        RANGE_POINT_RESULT_KEYS,
+    );
+
+    assert_eq!(lines[3]["kind"], "run_end");
+    assert_keys(
+        "journal run_end line",
+        sorted_keys(&lines[3]),
+        JOURNAL_RUN_END_KEYS,
+    );
+    assert_eq!(lines[3]["aborted"], false);
+    assert_eq!(lines[3]["points_written"], 2);
+
+    // Nothing that names the machine, the user or the folder is in the start and end lines.
+    let folder = dir.to_string_lossy().to_string();
+    for text in [lines[0].to_string(), lines[3].to_string()] {
+        assert!(!text.contains(&folder), "{text}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

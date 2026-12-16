@@ -287,6 +287,70 @@ pub struct DatalogSample {
     pub env_rh_pct: Option<f64>,
     pub env_pressure_hpa: Option<f64>,
     pub resumed_after_acal: bool,
+    /// Seconds since the previous good sample of this slot, set only on the first good sample
+    /// after one or more failed reads. `None` when no read failed in between.
+    #[serde(default)]
+    pub gap_before_s: Option<f64>,
+    /// Number of failed reads between the previous good sample and this one (set with
+    /// `gap_before_s`).
+    #[serde(default)]
+    pub failed_reads_before: Option<u32>,
+}
+
+/// Tracks failed reads per slot so the first good sample after them can be marked as following
+/// a gap. No placeholder samples are ever created.
+#[derive(Debug, Default, Clone)]
+pub struct DatalogGapTracker {
+    last_good: std::collections::BTreeMap<String, DateTime<Utc>>,
+    failed: std::collections::BTreeMap<String, u32>,
+}
+
+impl DatalogGapTracker {
+    /// Forgets all history (a new or restarted session does not carry failures over).
+    pub fn reset(&mut self) {
+        self.last_good.clear();
+        self.failed.clear();
+    }
+
+    /// Notes one failed read for `slot_id`.
+    pub fn record_failure(&mut self, slot_id: &str) {
+        *self.failed.entry(slot_id.to_string()).or_insert(0) += 1;
+    }
+
+    /// Notes a good sample at `at` and returns `(gap_before_s, failed_reads_before)` for it:
+    /// both `Some` only when reads failed since the previous good sample of this slot.
+    pub fn record_success(
+        &mut self,
+        slot_id: &str,
+        at: DateTime<Utc>,
+    ) -> (Option<f64>, Option<u32>) {
+        let failed = self.failed.remove(slot_id).unwrap_or(0);
+        let prev = self.last_good.insert(slot_id.to_string(), at);
+        match prev {
+            Some(p) if failed > 0 => (
+                Some(((at - p).num_milliseconds() as f64 / 1000.0).max(0.0)),
+                Some(failed),
+            ),
+            _ => (None, None),
+        }
+    }
+}
+
+/// Splits a sample series into index ranges that are drawn as separate line segments: a new
+/// segment starts at every sample whose `gap_before_s` is set. An empty series gives no segments.
+pub fn datalog_line_segments(samples: &[DatalogSample]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for (i, s) in samples.iter().enumerate() {
+        if i > start && s.gap_before_s.is_some() {
+            out.push(start..i);
+            start = i;
+        }
+    }
+    if !samples.is_empty() {
+        out.push(start..samples.len());
+    }
+    out
 }
 
 /// GUM statistical & distribution summary for one Datalogger meter series.
@@ -1282,7 +1346,7 @@ pub fn export_datalog_csv(
     );
     writeln!(
         comb,
-        "timestamp_utc,elapsed_secs,slot_id,meter_label,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal"
+        "timestamp_utc,elapsed_secs,slot_id,meter_label,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s"
     )
     .map_err(|e| e.to_string())?;
 
@@ -1296,7 +1360,7 @@ pub fn export_datalog_csv(
         );
         writeln!(
             f,
-            "timestamp_utc,elapsed_secs,slot_id,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal"
+            "timestamp_utc,elapsed_secs,slot_id,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s"
         )
         .map_err(|e| e.to_string())?;
         for s in samples {
@@ -1306,9 +1370,13 @@ pub fn export_datalog_csv(
                 .env_pressure_hpa
                 .map(|v| format!("{v:.2}"))
                 .unwrap_or_default();
+            let gap = s
+                .gap_before_s
+                .map(|v| format!("{v:.3}"))
+                .unwrap_or_default();
             writeln!(
                 f,
-                "{},{:.3},{},{},{:.10},{},{},{},{},{}",
+                "{},{:.3},{},{},{:.10},{},{},{},{},{},{}",
                 s.timestamp_utc.to_rfc3339(),
                 s.elapsed_secs,
                 s.slot_id,
@@ -1318,12 +1386,13 @@ pub fn export_datalog_csv(
                 et,
                 er,
                 ep,
-                s.resumed_after_acal
+                s.resumed_after_acal,
+                gap
             )
             .map_err(|e| e.to_string())?;
             writeln!(
                 comb,
-                "{},{:.3},{},{},{},{:.10},{},{},{},{},{}",
+                "{},{:.3},{},{},{},{:.10},{},{},{},{},{},{}",
                 s.timestamp_utc.to_rfc3339(),
                 s.elapsed_secs,
                 s.slot_id,
@@ -1334,7 +1403,8 @@ pub fn export_datalog_csv(
                 et,
                 er,
                 ep,
-                s.resumed_after_acal
+                s.resumed_after_acal,
+                gap
             )
             .map_err(|e| e.to_string())?;
         }
@@ -1364,6 +1434,8 @@ mod tests {
             env_rh_pct: Some(45.2),
             env_pressure_hpa: Some(1013.2),
             resumed_after_acal: false,
+            gap_before_s: None,
+            failed_reads_before: None,
         }
     }
 
@@ -1454,6 +1526,127 @@ mod tests {
         let csvs = export_datalog_csv(&tmp, &payload).expect("CSV export");
         assert_eq!(csvs.len(), 3);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Runs `ticks` (offset in seconds from a fixed start, read succeeded) through the gap
+    /// tracker the way the engine does, and returns the samples of the good reads.
+    fn run_ticks(ticks: &[(i64, bool)]) -> Vec<DatalogSample> {
+        let start = DateTime::parse_from_rfc3339("2026-03-14T13:00:00+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut tracker = DatalogGapTracker::default();
+        let mut out = Vec::new();
+        for &(off, ok) in ticks {
+            if ok {
+                let at = start + chrono::Duration::seconds(off);
+                let mut s = make_sample("slot_a", off as f64, 10.0 + off as f64 * 1e-6);
+                s.timestamp_utc = at;
+                let (gap, failed) = tracker.record_success("slot_a", at);
+                s.gap_before_s = gap;
+                s.failed_reads_before = failed;
+                out.push(s);
+            } else {
+                tracker.record_failure("slot_a");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn gap_is_recorded_on_first_good_sample_after_failed_reads() {
+        let s = run_ticks(&[(0, true), (10, false), (20, false), (30, true), (40, true)]);
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[0].gap_before_s, None);
+        assert_eq!(s[1].gap_before_s, Some(30.0));
+        assert_eq!(s[1].failed_reads_before, Some(2));
+        assert_eq!(s[2].gap_before_s, None);
+        assert_eq!(s[2].failed_reads_before, None);
+    }
+
+    #[test]
+    fn no_failures_means_no_gap_marks() {
+        let s = run_ticks(&[(0, true), (10, true), (20, true)]);
+        assert!(s
+            .iter()
+            .all(|x| x.gap_before_s.is_none() && x.failed_reads_before.is_none()));
+    }
+
+    #[test]
+    fn failures_before_the_first_good_sample_and_after_a_reset_are_not_gaps() {
+        let s = run_ticks(&[(0, false), (10, true)]);
+        assert_eq!(s[0].gap_before_s, None);
+
+        let mut t = DatalogGapTracker::default();
+        let at = Utc::now();
+        t.record_success("slot_a", at);
+        t.record_failure("slot_a");
+        t.reset();
+        assert_eq!(t.record_success("slot_a", at), (None, None));
+    }
+
+    #[test]
+    fn line_segments_split_at_gaps_only() {
+        let none = run_ticks(&[(0, true), (10, true), (20, true)]);
+        assert_eq!(datalog_line_segments(&none), vec![0..3]);
+
+        let gaps = run_ticks(&[
+            (0, true),
+            (10, true),
+            (20, false),
+            (30, true),
+            (40, true),
+            (50, false),
+            (60, true),
+        ]);
+        assert_eq!(datalog_line_segments(&gaps), vec![0..2, 2..4, 4..5]);
+        assert!(datalog_line_segments(&[]).is_empty());
+    }
+
+    #[test]
+    fn statistics_do_not_depend_on_gap_marks() {
+        let with_gap = run_ticks(&[(0, true), (10, false), (20, true), (30, true)]);
+        let mut plain = with_gap.clone();
+        for s in &mut plain {
+            s.gap_before_s = None;
+            s.failed_reads_before = None;
+        }
+        let a = compute_datalog_stats(&with_gap);
+        let b = compute_datalog_stats(&plain);
+        assert_eq!(a.count, 3);
+        assert_eq!(a.count, b.count);
+        assert_eq!(a.mean, b.mean);
+        assert_eq!(a.std_dev, b.std_dev);
+        assert_eq!(a.expanded_u_k2, b.expanded_u_k2);
+    }
+
+    #[test]
+    fn csv_export_fills_gap_column_only_on_the_marked_row() {
+        let samples = run_ticks(&[(0, true), (10, false), (20, false), (30, true), (40, true)]);
+        let cfg = DatalogMeterConfig::default_for_slot(
+            "slot_a",
+            "3458A-A",
+            EndpointConfig::Simulated {
+                profile: "hp3458a".to_string(),
+                pad: 22,
+            },
+            true,
+        );
+        let tmp = std::env::temp_dir().join(format!(
+            "pandora_datalog_gap_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let files = export_datalog_csv(&tmp, &[(cfg, samples)]).expect("CSV export");
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert!(lines[0].ends_with(",resumed_after_acal,gap_before_s"));
+            assert_eq!(lines.len(), 4);
+            let last_col = |l: &str| l.rsplit(',').next().unwrap().to_string();
+            assert_eq!(last_col(lines[1]), "");
+            assert_eq!(last_col(lines[2]), "30.000");
+            assert_eq!(last_col(lines[3]), "");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

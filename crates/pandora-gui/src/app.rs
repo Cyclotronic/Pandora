@@ -30,6 +30,7 @@ use pandora_core::{
     RestoreSummary, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade,
     VaultComparison, WebSecurityConfig,
 };
+use pandora_datavisualization::{LinkedSelection, RecordKey};
 use pandora_instruments::{
     CalibratorLiveState, CalibratorModel, Fluke5790ALiveState, GpibScanHit, HardwareStateCertainty,
     Meter3458ALiveState,
@@ -457,7 +458,15 @@ pub struct Cal5700App {
     pub dataset_file_modal_open: bool,
     pub dataset_file_modal_is_save: bool,
     pub dataset_file_path_text: String,
+    /// Position of the pinned record in `completed_results`, `None` while following live.
+    /// Derived from `result_link`; change it only through `pin_result` / `follow_live`.
     pub selected_result_idx: Option<usize>,
+    /// Source of truth for the pinned record: selections route by record identity, not row number.
+    pub result_link: LinkedSelection,
+    /// Record keys of `completed_results`, refreshed by `resync_result_selection`.
+    pub result_keys: Vec<RecordKey>,
+    /// One-shot request for the results table to scroll the record at this position into view.
+    pub scroll_to_result: Option<usize>,
     pub selected_result_indices: std::collections::BTreeSet<usize>,
     pub result_selection_anchor: Option<usize>,
     pub simulated_adjustment_steps: Vec<pandora_core::protocol::SimulatedAdjustmentStep>,
@@ -657,6 +666,14 @@ impl eframe::App for Cal5700App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist_local_state();
     }
+}
+
+/// Stable record keys for a result list: row order and completion time do not enter into them.
+pub fn result_record_keys(results: &[RangePointResult]) -> Vec<RecordKey> {
+    pandora_core::record_key_parts(results)
+        .into_iter()
+        .map(|p| RecordKey::new(p.run, p.point, p.attempt, p.ordinal))
+        .collect()
 }
 
 impl Cal5700App {
@@ -1041,6 +1058,9 @@ impl Cal5700App {
             dataset_file_modal_is_save: false,
             dataset_file_path_text: String::new(),
             selected_result_idx: None,
+            result_link: LinkedSelection::Follow,
+            result_keys: Vec::new(),
+            scroll_to_result: None,
             selected_result_indices: std::collections::BTreeSet::new(),
             result_selection_anchor: None,
             simulated_adjustment_steps: Vec::new(),
@@ -2694,6 +2714,8 @@ impl Cal5700App {
         self.completed_results.clear();
         self.suncal_reports.clear();
         self.suncal_running_point = None;
+        self.result_link.follow_live();
+        self.result_keys.clear();
         self.selected_result_idx = None;
         self.selected_result_indices.clear();
         self.result_selection_anchor = None;
@@ -2743,6 +2765,9 @@ impl Cal5700App {
             self.completed_results = dataset.results;
             self.suncal_reports.clear();
             self.suncal_running_point = None;
+            self.result_link.follow_live();
+            self.result_keys.clear();
+            self.selected_result_idx = None;
             self.selected_result_indices.clear();
             self.result_selection_anchor = None;
         } else {
@@ -2752,8 +2777,9 @@ impl Cal5700App {
             r.index = idx;
         }
         self.run_index_base = self.completed_results.len();
+        self.resync_result_selection();
         if !self.completed_results.is_empty() && (!append || self.selected_result_idx.is_none()) {
-            self.selected_result_idx = Some(0);
+            self.pin_result(0);
             self.selected_result_indices.clear();
             self.selected_result_indices.insert(0);
             self.result_selection_anchor = Some(0);
@@ -2791,6 +2817,53 @@ impl Cal5700App {
         {
             let _ = path;
         }
+    }
+
+    /// Recomputes record keys after `completed_results` changed and re-resolves everything that
+    /// refers to a row: the pinned record's position, the multi-row selection and its anchor.
+    /// A pinned record that no longer exists returns the selection to following live.
+    pub fn resync_result_selection(&mut self) {
+        let new_keys = result_record_keys(&self.completed_results);
+        let old_keys = std::mem::take(&mut self.result_keys);
+        let positions: std::collections::HashMap<&RecordKey, usize> =
+            new_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
+        let remap = |i: usize| old_keys.get(i).and_then(|k| positions.get(k)).copied();
+        self.selected_result_indices = self
+            .selected_result_indices
+            .iter()
+            .filter_map(|&i| remap(i))
+            .collect();
+        self.result_selection_anchor = self.result_selection_anchor.and_then(remap);
+        self.selected_result_idx = self.result_link.on_records_changed(&new_keys).index();
+        self.result_keys = new_keys;
+    }
+
+    /// Pins the record at `idx`: plots and readouts describe it until `follow_live` is called.
+    /// An out-of-range position is ignored.
+    pub fn pin_result(&mut self, idx: usize) {
+        if idx >= self.completed_results.len() {
+            return;
+        }
+        self.result_keys = result_record_keys(&self.completed_results);
+        self.result_link.pin(self.result_keys[idx].clone());
+        self.selected_result_idx = Some(idx);
+    }
+
+    /// A click on a plot mark: pins that record, like a row click, and asks the results table to
+    /// scroll to it. An out-of-range position is ignored.
+    pub fn select_result_from_plot(&mut self, idx: usize) {
+        if idx >= self.completed_results.len() {
+            return;
+        }
+        self.pin_result(idx);
+        self.result_selection_anchor = Some(idx);
+        self.scroll_to_result = Some(idx);
+    }
+
+    /// Returns to following the newest record. Never happens implicitly while a record is pinned.
+    pub fn follow_live(&mut self) {
+        self.result_link.follow_live();
+        self.selected_result_idx = None;
     }
 
     /// Index of the point the Results & Plots views describe: the chosen row, else the latest.
@@ -3145,9 +3218,17 @@ impl Cal5700App {
                 run_id: None,
                 attempt: None,
                 capture_stage: None,
+                units_basis: None,
+                readback_source: None,
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                env_age_secs: None,
             });
         }
-        self.selected_result_idx = Some(2);
+        self.resync_result_selection();
+        self.pin_result(2);
         self.selected_result_indices.clear();
         self.selected_result_indices.insert(2);
         self.result_selection_anchor = Some(2);
@@ -3677,6 +3758,7 @@ impl Cal5700App {
         let Some(ref mut tour) = self.screenshot_tour else {
             return;
         };
+        let mut tour_pin: Option<Option<usize>> = None;
 
         let cal57xx_plan: &[(ThemeMode, WorkspaceTab, usize, u8, &str)] = &[
             (
@@ -4090,11 +4172,11 @@ impl Cal5700App {
                 self.pending_gate = None;
                 self.results_stage_as_returned = matches!(modal_kind, 6 | 7);
                 match modal_kind {
-                    6 => self.selected_result_idx = Some(2),
-                    7 => self.selected_result_idx = Some(4),
+                    6 => tour_pin = Some(Some(2)),
+                    7 => tour_pin = Some(Some(4)),
                     8 => {
                         self.completed_results.clear();
-                        self.selected_result_idx = None;
+                        tour_pin = Some(None);
                     }
                     9 | 10 => {
                         self.config.adjustments_unlocked = true;
@@ -4173,6 +4255,15 @@ impl Cal5700App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         ctx.request_repaint();
+        // `tour` borrows part of `self`; the selection helpers need the whole of it.
+        match tour_pin {
+            Some(Some(row)) => self.pin_result(row),
+            Some(None) => {
+                self.result_keys.clear();
+                self.follow_live();
+            }
+            None => {}
+        }
     }
 
     fn show_graph_and_results(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -5592,10 +5683,13 @@ impl Cal5700App {
                 }
                 self.results_stage_as_returned = self.config.capture_stage
                     == pandora_core::protocol::CaptureStageMode::AsReturned;
-                let max_len = self.completed_results.len();
-                self.selected_result_indices.retain(|&i| i < max_len);
-                if let Some(last_idx) = max_len.checked_sub(1) {
-                    if self.selected_result_idx.is_none() {
+                self.resync_result_selection();
+                if let Some(last_idx) = self.completed_results.len().checked_sub(1) {
+                    let follows = self
+                        .result_keys
+                        .get(last_idx)
+                        .is_some_and(|k| self.result_link.on_new_record(k));
+                    if follows {
                         self.selected_result_indices.insert(last_idx);
                         self.result_selection_anchor = Some(last_idx);
                     }
@@ -6667,7 +6761,8 @@ mod tests {
                         0.2,
                         true,
                     );
-                    app.selected_result_idx = Some(app.completed_results.len() - 2);
+                    let pinned = app.completed_results.len() - 2;
+                    app.pin_result(pinned);
                 }
                 1 => {
                     app.campaign_paused = true;
@@ -6675,7 +6770,8 @@ mod tests {
                 2 => {
                     app.campaign_paused = false;
                     app.active_meter_bezel_5790a = true;
-                    app.selected_result_idx = Some(app.completed_results.len() - 1);
+                    let pinned = app.completed_results.len() - 1;
+                    app.pin_result(pinned);
                 }
                 3 => {
                     app.active_workspace = WorkspaceTab::ServiceAndLinearity;
@@ -7354,6 +7450,13 @@ mod tests {
             run_id: None,
             attempt: None,
             capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
         pandora_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)
@@ -7862,7 +7965,7 @@ mod tests {
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, true);
         app.seed_demo_data();
         app.active_workspace = WorkspaceTab::GraphAndResults;
-        app.selected_result_idx = Some(0);
+        app.pin_result(0);
 
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
@@ -8230,5 +8333,214 @@ mod tests {
         assert!(
             (app.cal72_slots[0].analysis.raw_ols_ppm_per_day.unwrap() - full_rate).abs() < 1e-9
         );
+    }
+
+    /// An app holding `n` distinct As-Found points, delivered through the event path.
+    fn app_with_points(n: usize) -> Cal5700App {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.seed_demo_data();
+        app.clear_all_data_results();
+        app.set_capture_stage(pandora_core::protocol::CaptureStageMode::AsFound);
+        for i in 0..n {
+            app.handle_event(EngineEvent::PointCompleted(linked_test_point(i)));
+        }
+        app
+    }
+
+    fn linked_test_point(i: usize) -> RangePointResult {
+        let mut probe =
+            Cal5700App::new_for_flavor(AppFlavor::Cal57xx, EngineChannels::dummy().0, true);
+        probe.seed_demo_data();
+        let mut p = probe.completed_results[0].clone();
+        p.nominal_setpoint = Some(1.0 + i as f64);
+        p.nominal = 1.0 + i as f64;
+        p.post_stats = None;
+        p.post_grade = None;
+        p.pct_of_spec_post = None;
+        p.completed_at = Utc::now();
+        p
+    }
+
+    #[test]
+    fn pinned_result_survives_new_points_and_as_returned_merge() {
+        let mut app = app_with_points(4);
+        assert_eq!(app.selected_result_idx, None);
+        app.pin_result(2);
+        let pinned_key = app.result_keys[2].clone();
+        let readout_before = app.focused_result_idx();
+        assert_eq!(readout_before, Some(2));
+
+        // A new As-Found point does not move the pin.
+        app.handle_event(EngineEvent::PointCompleted(linked_test_point(4)));
+        assert_eq!(app.completed_results.len(), 5);
+        assert_eq!(app.selected_result_idx, Some(2));
+        assert_eq!(app.focused_result_idx(), readout_before);
+        assert_eq!(app.result_link.pinned(), Some(&pinned_key));
+
+        // An As-Returned result merges into row 2, changing its completion time.
+        let ids_before: Vec<u64> = app.result_keys.iter().map(RecordKey::digest).collect();
+        let at_before = app.completed_results[2].completed_at;
+        app.set_capture_stage(pandora_core::protocol::CaptureStageMode::AsReturned);
+        let mut returned = linked_test_point(2);
+        returned.completed_at = at_before + chrono::Duration::seconds(30);
+        app.handle_event(EngineEvent::PointCompleted(returned));
+        assert_eq!(app.completed_results.len(), 5, "merged into the row");
+        assert!(app.completed_results[2].post_stats.is_some());
+        assert_ne!(app.completed_results[2].completed_at, at_before);
+        assert_eq!(app.selected_result_idx, Some(2));
+        assert_eq!(app.result_link.pinned(), Some(&pinned_key));
+        let ids_after: Vec<u64> = app.result_keys.iter().map(RecordKey::digest).collect();
+        assert_eq!(
+            ids_before, ids_after,
+            "grid row ids do not depend on completion time"
+        );
+    }
+
+    #[test]
+    fn grid_selection_survives_an_as_returned_merge() {
+        let mut app = app_with_points(4);
+        let ids: Vec<u64> = app.result_keys.iter().map(RecordKey::digest).collect();
+        let mut state = pandora_datavisualization::GridState::default();
+        state.selected_rows.insert(2);
+        state.mode = Some(pandora_datavisualization::SelectionMode::Row);
+        state.active_record = Some(2);
+        app.set_capture_stage(pandora_core::protocol::CaptureStageMode::AsReturned);
+        let mut returned = linked_test_point(2);
+        returned.completed_at = Utc::now() + chrono::Duration::seconds(30);
+        app.handle_event(EngineEvent::PointCompleted(returned));
+        let new_ids: Vec<u64> = app.result_keys.iter().map(RecordKey::digest).collect();
+        pandora_datavisualization::remap_selection(&mut state, &ids, &new_ids);
+        assert!(
+            state.selected_rows.contains(&2),
+            "row kept in the grid selection"
+        );
+        assert_eq!(state.active_record, Some(2));
+        assert_eq!(
+            state.mode,
+            Some(pandora_datavisualization::SelectionMode::Row)
+        );
+    }
+
+    #[test]
+    fn follow_live_tracks_the_newest_record_again() {
+        let mut app = app_with_points(3);
+        app.pin_result(0);
+        app.handle_event(EngineEvent::PointCompleted(linked_test_point(3)));
+        assert_eq!(app.focused_result_idx(), Some(0));
+        app.follow_live();
+        assert_eq!(app.selected_result_idx, None);
+        assert_eq!(app.focused_result_idx(), Some(3));
+        app.handle_event(EngineEvent::PointCompleted(linked_test_point(4)));
+        assert_eq!(app.focused_result_idx(), Some(4));
+        assert!(
+            app.selected_result_indices.contains(&4),
+            "newest row auto-selected"
+        );
+    }
+
+    #[test]
+    fn dataset_load_append_keeps_the_pin_and_replace_selects_the_first_row() {
+        let mut app = app_with_points(4);
+        let path = std::env::temp_dir().join("pandora_linked_selection_roundtrip.json");
+        let _ = std::fs::remove_file(&path);
+        app.save_results_dataset_to_path(&path).expect("save");
+
+        app.pin_result(2);
+        let pinned_key = app.result_keys[2].clone();
+        app.load_results_dataset_from_path(&path, true)
+            .expect("append");
+        assert_eq!(app.completed_results.len(), 8);
+        assert_eq!(app.selected_result_idx, Some(2));
+        assert_eq!(app.result_link.pinned(), Some(&pinned_key));
+        let keys: std::collections::HashSet<_> = app.result_keys.iter().collect();
+        assert_eq!(keys.len(), 8, "duplicated points keep distinct keys");
+
+        app.pin_result(3);
+        app.load_results_dataset_from_path(&path, false)
+            .expect("replace");
+        assert_eq!(app.completed_results.len(), 4);
+        assert_eq!(app.selected_result_idx, Some(0));
+        assert_eq!(app.result_link.pinned(), Some(&app.result_keys[0]));
+        assert!(app.selected_result_indices.contains(&0));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn plot_click_pins_the_record_and_requests_a_scroll() {
+        let mut app = app_with_points(4);
+        assert_eq!(app.scroll_to_result, None);
+        app.select_result_from_plot(1);
+        assert_eq!(app.selected_result_idx, Some(1));
+        assert_eq!(app.scroll_to_result, Some(1));
+        assert_eq!(app.result_link.pinned(), Some(&app.result_keys[1]));
+        // A later live result does not move it.
+        app.handle_event(EngineEvent::PointCompleted(linked_test_point(4)));
+        assert_eq!(app.selected_result_idx, Some(1));
+        assert_eq!(app.focused_result_idx(), Some(1));
+        // An out-of-range mark is ignored.
+        app.select_result_from_plot(99);
+        assert_eq!(app.selected_result_idx, Some(1));
+        assert_eq!(app.scroll_to_result, Some(1));
+        // Returning to live is explicit.
+        app.follow_live();
+        assert_eq!(app.focused_result_idx(), Some(4));
+    }
+
+    #[test]
+    fn plots_with_one_mark_per_result_render_with_a_pinned_record() {
+        let mut app = seeded_for_plots();
+        app.active_workspace = WorkspaceTab::GraphAndResults;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        for tab in [1, crate::panels::plots::PlotsPanel::THP_ENV] {
+            app.plot_tab = tab;
+            for pinned in [true, false] {
+                if pinned {
+                    app.pin_result(2);
+                } else {
+                    app.follow_live();
+                }
+                for _ in 0..3 {
+                    let _ = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ctx| app.update_ui(ctx),
+                    );
+                }
+            }
+        }
+        assert_eq!(app.selected_result_idx, None);
+    }
+
+    fn seeded_for_plots() -> Cal5700App {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.seed_demo_data();
+        app
+    }
+
+    #[test]
+    fn clearing_results_returns_to_follow() {
+        let mut app = app_with_points(3);
+        app.pin_result(1);
+        app.clear_all_data_results();
+        assert_eq!(app.selected_result_idx, None);
+        assert!(!app.result_link.is_pinned());
+        app.handle_event(EngineEvent::PointCompleted(linked_test_point(0)));
+        assert_eq!(app.focused_result_idx(), Some(0));
+        assert_eq!(app.selected_result_idx, None);
+    }
+
+    #[test]
+    fn pinned_result_that_disappears_falls_back_to_follow() {
+        let mut app = app_with_points(3);
+        app.pin_result(1);
+        app.completed_results.remove(1);
+        app.resync_result_selection();
+        assert_eq!(app.selected_result_idx, None);
+        assert!(!app.result_link.is_pinned());
     }
 }

@@ -86,6 +86,13 @@ pub fn sample_result() -> RangePointResult {
         run_id: None,
         attempt: None,
         capture_stage: None,
+        units_basis: None,
+        readback_source: None,
+        instrument_roles: None,
+        post_run_id: None,
+        post_attempt: None,
+        superseded_post: Vec::new(),
+        env_age_secs: None,
     }
 }
 

@@ -8,7 +8,7 @@ use crate::{
         ACV_3_23, DCI_VERIFY, DCV_3_18, OHM_3_16,
     },
     CableHarnessMode, CalibrationPhase, CalibratorBackupManifest, OperationMode, SampleBurstStats,
-    SpecGrade, WiringGroup,
+    SpecGrade, UnitsBasis, WiringGroup,
 };
 use chrono::{DateTime, Utc};
 pub use pandora_instruments::fluke5700::{
@@ -1551,6 +1551,42 @@ pub struct LiveSampleEvent {
     pub measured_freq_hz: Option<f64>,
 }
 
+/// Which instrument's readings make up the `pre_stats` burst of a point record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadbackSource {
+    /// HP 3458A multimeter on a real bus connection.
+    #[serde(rename = "hp3458a")]
+    Hp3458A,
+    /// Fluke 5790 AC measurement standard on a real bus connection.
+    #[serde(rename = "fluke5790")]
+    Fluke5790A,
+    /// The built-in simulator standing in for the HP 3458A.
+    #[serde(rename = "simulated_hp3458a")]
+    SimulatedHp3458A,
+    /// The built-in simulator standing in for the Fluke 5790.
+    #[serde(rename = "simulated_fluke5790")]
+    SimulatedFluke5790A,
+}
+
+/// Which instrument model or family played which role in one campaign run, as configured when the
+/// run started. Labels only: no serial numbers, bus addresses, endpoints or user tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstrumentRoles {
+    /// The calibrator or source under verification (for example `Fluke 5720A`).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The reference meter: `HP 3458A` when it is enabled, otherwise the Fluke 5790 when one is
+    /// configured.
+    #[serde(default)]
+    pub reference_meter: Option<String>,
+    /// The AC transfer standard: the Fluke 5790 model when one is configured for the run.
+    #[serde(default)]
+    pub ac_transfer_standard: Option<String>,
+    /// The environment (temperature, humidity, pressure) sensor when it is enabled.
+    #[serde(default)]
+    pub environment_sensor: Option<String>,
+}
+
 /// Completed Pre/Post (or Verification-only) point record for the Results Matrix and PDF Certificate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RangePointResult {
@@ -1560,10 +1596,20 @@ pub struct RangePointResult {
     pub function: String,
     pub range_token: String,
     pub point_label: String,
-    /// Nominal test point target (e.g. `1900.0` Ω for the `1.9 kΩ` resistance step); falls back to `nominal`.
+    /// The planned test point (e.g. `1900.0` Ω for the `1.9 kΩ` resistance step); falls back to
+    /// `nominal`. The engine programs the calibrator with this same value (a locked-range point
+    /// first programs the range's lock value, then steps to this one), so it is also the
+    /// programmed value. Placeholder records for skipped or faulted points carry the planned point
+    /// here too.
     #[serde(default)]
     pub nominal_setpoint: Option<f64>,
-    /// Actual UUT output value (`OUT?` true resistance on Ohms, or programmed output on V/A).
+    /// The value the point's statistics are relative to. On Ohms points this is the true
+    /// resistance the calibrator reported after programming (`OUT?` on the 57xx family, the
+    /// verified readback on the Datron), so it differs slightly from `nominal_setpoint`; on
+    /// volts and amps it is the programmed value (the magnitude for AC on the 5790 path) and no
+    /// separate calibrator readback is stored. Zero-amplitude points and skipped placeholders carry
+    /// `0.0`; faulted placeholders carry the planned value. For a run that
+    /// trims a range, this is the post-trim value and the pre-trim one is `pre_stats.nominal`.
     pub nominal: f64,
     pub unit: String,
     pub freq_hz: f64,
@@ -1620,6 +1666,88 @@ pub struct RangePointResult {
     /// `None` means written by an earlier release.
     #[serde(default)]
     pub capture_stage: Option<CaptureStageMode>,
+    /// What the ppm values of `pre_stats` (`errors_ppm`, `mean_ppm`, ...) are relative to: the
+    /// nominal value, a zero-reference scale at a zero nominal, or nothing (all zeros). `None`
+    /// means written by an earlier release; the same can be read from `pre_stats.nominal` and
+    /// `pre_stats.zero_ref_scale`.
+    #[serde(default)]
+    pub units_basis: Option<UnitsBasis>,
+    /// Which instrument's readings are in `pre_stats`. `None` means written by an earlier
+    /// release, or the record holds no readings (skipped or faulted points).
+    #[serde(default)]
+    pub readback_source: Option<ReadbackSource>,
+    /// Which instrument model or family played which role in the run that produced this record.
+    /// `None` means written by an earlier release.
+    #[serde(default)]
+    pub instrument_roles: Option<InstrumentRoles>,
+    /// Run id of the campaign run whose data is in `post_stats` (the As-Returned run that was
+    /// merged onto this row, or the run that produced a record carrying its own post-trim
+    /// statistics). `None` when there is no `post_stats`, or the row was written by an earlier release.
+    #[serde(default)]
+    pub post_run_id: Option<String>,
+    /// Attempt of that run's record (see `attempt`). `None` when unknown.
+    #[serde(default)]
+    pub post_attempt: Option<u32>,
+    /// As-Returned results this row held before a later As-Returned run replaced them, oldest
+    /// first. `post_stats` always holds the latest. Never shown in tables, plots or reports; kept
+    /// so a rerun does not discard the earlier data. Absent in the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded_post: Vec<SupersededPostStage>,
+    /// Seconds between the last environment reading used for this record and `completed_at`: how
+    /// stale the `env_*` values were. The reading time is when the sensor value was received (or
+    /// generated, in simulation), not when it was last polled. `None` when the record has no
+    /// environment values, or was written by an earlier release.
+    #[serde(default)]
+    pub env_age_secs: Option<f64>,
+}
+
+/// An As-Returned result that a later As-Returned run replaced on the same row of the results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupersededPostStage {
+    /// When that data was taken: the row's `completed_at` at the moment it was replaced. Merging
+    /// an As-Returned result always set `completed_at` to the time of that result, so this is the
+    /// time of the replaced data, in files from earlier releases too.
+    pub completed_at: DateTime<Utc>,
+    /// Run id of the replaced data (`post_run_id` of the row at that moment).
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Attempt of the replaced data (`post_attempt` of the row at that moment).
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    /// The replaced As-Returned statistics (`post_stats`).
+    pub stats: SampleBurstStats,
+    /// The replaced grade (`post_grade`).
+    pub grade: SpecGrade,
+    /// The replaced percentage of specification (`pct_of_spec_post`).
+    pub pct_of_spec: f64,
+    /// The row's TUR when it was replaced (merging a result that has a TUR overwrites the row's
+    /// TUR, so this is the TUR that went with the replaced data unless that result had none).
+    pub tur: Option<f64>,
+}
+
+impl RunConfiguration {
+    /// The instrument roles of a run with this configuration, using the model and family labels
+    /// the configuration holds. Contains no serial numbers, addresses or user tags.
+    pub fn instrument_roles(&self) -> InstrumentRoles {
+        let meter_5790 = self
+            .meter_5790a_endpoint
+            .is_some()
+            .then(|| self.fluke_5790_model.display_name().to_string());
+        let reference_meter = if self.meter_3458a_enabled {
+            Some("HP 3458A".to_string())
+        } else {
+            meter_5790.clone()
+        };
+        InstrumentRoles {
+            source: Some(self.calibrator_family.label().to_string()),
+            reference_meter,
+            ac_transfer_standard: meter_5790,
+            environment_sensor: self
+                .env_sensor
+                .enabled
+                .then(|| "LAN THP sensor".to_string()),
+        }
+    }
 }
 
 fn format_si_nominal(val: f64, unit: &str, ascii_units: bool) -> String {
@@ -3980,6 +4108,11 @@ pub fn default_editable_points_for_5790a_ac(
 /// - [`CaptureStageMode::AsReturned`]: pairs onto the matching As-Found row (`post_stats`,
 ///   `post_grade`, `pct_of_spec_post`), or promotes `incoming` with `post_stats` populated when
 ///   run standalone without a prior As-Found pass.
+///
+/// Pairing onto a row that already holds As-Returned data (a rerun) keeps what is shown identical
+/// (the row shows the latest data, the row count is unchanged), but first moves the replaced data
+/// to `superseded_post` (oldest first) so it is not lost. `post_run_id` and `post_attempt` name
+/// the run whose data is in `post_stats`.
 pub fn merge_point_result_for_stage(
     existing: &mut Vec<RangePointResult>,
     mut incoming: RangePointResult,
@@ -4030,10 +4163,25 @@ pub fn merge_point_result_for_stage(
 
     if let Some(idx) = match_idx {
         let row = &mut existing[idx];
+        // A rerun: keep the As-Returned data being replaced. `completed_at` is the time of the
+        // data currently in `post_stats`, because every merge sets it to the merged result's time.
+        if let Some(replaced) = row.post_stats.take() {
+            row.superseded_post.push(SupersededPostStage {
+                completed_at: row.completed_at,
+                run_id: row.post_run_id.clone(),
+                attempt: row.post_attempt,
+                stats: replaced,
+                grade: row.post_grade.unwrap_or(row.pre_grade),
+                pct_of_spec: row.pct_of_spec_post.unwrap_or(row.pct_of_spec_pre),
+                tur: row.tur,
+            });
+        }
         row.completed_at = incoming.completed_at;
         row.post_stats = Some(post_stats);
         row.post_grade = Some(post_grade);
         row.pct_of_spec_post = Some(pct_post);
+        row.post_run_id = incoming.run_id.clone();
+        row.post_attempt = incoming.attempt;
         if incoming.tur.is_some() {
             row.tur = incoming.tur;
         }
@@ -4041,8 +4189,126 @@ pub fn merge_point_result_for_stage(
         incoming.post_stats = Some(post_stats);
         incoming.post_grade = Some(post_grade);
         incoming.pct_of_spec_post = Some(pct_post);
+        incoming.post_run_id = incoming.run_id.clone();
+        incoming.post_attempt = incoming.attempt;
         existing.push(incoming);
     }
+}
+
+/// Identity of one result record, built without the row number or the completion time, both of
+/// which change over a record's life. The owner of the list turns it into whatever key type its
+/// views share; the fields mirror a linked-selection record key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecordKeyParts {
+    pub run: Option<String>,
+    /// Function, range, target and frequency of the first record of this group, as text.
+    pub point: String,
+    pub attempt: Option<u32>,
+    /// 0, 1, 2 ... among records of the same group, in list order.
+    pub ordinal: u32,
+}
+
+/// What identifies a point before duplicates are told apart: the same quantities
+/// [`merge_point_result_for_stage`] pairs rows by, plus run and attempt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointIdentity {
+    pub run_id: Option<String>,
+    pub function: String,
+    pub range_token: String,
+    pub target: f64,
+    pub freq_hz: f64,
+    pub attempt: Option<u32>,
+}
+
+impl PointIdentity {
+    /// Equality with the merge's tolerances: relative 1e-6 on the target, 1e-3 Hz on frequency.
+    fn same_point(&self, other: &PointIdentity) -> bool {
+        let tol = (self.target.abs() * 1e-6).max(1e-12);
+        self.run_id == other.run_id
+            && self.attempt == other.attempt
+            && self.function == other.function
+            && self.range_token == other.range_token
+            && (self.target - other.target).abs() <= tol
+            && (self.freq_hz - other.freq_hz).abs() <= 1e-3
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{}|{}|{:e}|{:.3}",
+            self.function, self.range_token, self.target, self.freq_hz
+        )
+    }
+}
+
+impl RangePointResult {
+    /// The point this record measured, independent of `index` and `completed_at`.
+    pub fn point_identity(&self) -> PointIdentity {
+        PointIdentity {
+            run_id: self.run_id.clone(),
+            function: self.function.trim().to_ascii_uppercase(),
+            range_token: self.range_token.trim().to_ascii_uppercase(),
+            target: self.nominal_setpoint.unwrap_or(self.nominal),
+            freq_hz: self.freq_hz,
+            attempt: self.attempt,
+        }
+    }
+}
+
+/// Stable key parts for every record of a result list.
+///
+/// Records the merge would treat as the same point share a group and are told apart by an
+/// ordinal counted in list order. A record's key depends only on the records before it, so
+/// appending never changes an existing key, and merging an As-Returned result into a row leaves
+/// that row's key alone. Records from files without a run id or attempt are keyed the same way
+/// (those fields are simply absent).
+pub fn record_key_parts(results: &[RangePointResult]) -> Vec<RecordKeyParts> {
+    use std::collections::HashMap;
+    struct Group {
+        identity: PointIdentity,
+        point: String,
+        count: u32,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    // Bucket by the exactly-compared fields so lookups stay short on long lists.
+    type BucketKey = (Option<String>, Option<u32>, String, String);
+    let mut buckets: HashMap<BucketKey, Vec<usize>> = HashMap::new();
+    let mut out = Vec::with_capacity(results.len());
+    for r in results {
+        let id = r.point_identity();
+        let bucket = buckets
+            .entry((
+                id.run_id.clone(),
+                id.attempt,
+                id.function.clone(),
+                id.range_token.clone(),
+            ))
+            .or_default();
+        let found = bucket
+            .iter()
+            .copied()
+            .find(|&g| groups[g].identity.same_point(&id));
+        let g = match found {
+            Some(g) => g,
+            None => {
+                groups.push(Group {
+                    point: id.describe(),
+                    identity: id,
+                    count: 0,
+                });
+                bucket.push(groups.len() - 1);
+                groups.len() - 1
+            }
+        };
+        let grp = &mut groups[g];
+        out.push(RecordKeyParts {
+            run: grp.identity.run_id.clone(),
+            point: grp.point.clone(),
+            attempt: grp.identity.attempt,
+            ordinal: grp.count,
+        });
+        grp.count += 1;
+    }
+    out
 }
 
 /// Read-only dry-run step describing the exact SCPI/GPIB command sequence, required standard,
@@ -4852,6 +5118,13 @@ mod tests {
             run_id: None,
             attempt: None,
             capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
         };
         assert!(zero_pt.is_zero_point());
         assert_eq!(zero_pt.human_cal_range(false), "220 mV");
@@ -5223,5 +5496,178 @@ mod tests {
         assert_eq!(load("10"), 10);
         assert_eq!(load("0"), 0);
         assert_eq!(load("4"), 4);
+    }
+
+    fn keyed_point(function: &str, range: &str, target: f64, freq_hz: f64) -> RangePointResult {
+        let stats = SampleBurstStats::compute_with_discard_and_scale(
+            target,
+            Some(0.22),
+            vec![0.42e-6, 0.38e-6, 0.40e-6, 0.40e-6],
+            0,
+            Some(1.0),
+        );
+        RangePointResult {
+            index: 0,
+            completed_at: Utc::now(),
+            phase: CalibrationPhase::PerformanceVerification,
+            function: function.to_string(),
+            range_token: range.to_string(),
+            point_label: String::new(),
+            nominal_setpoint: Some(target),
+            nominal: target,
+            unit: "V".to_string(),
+            freq_hz,
+            spec_ppm: 10.0,
+            ref_uncert_ppm: Some(1.0),
+            tur: Some(4.0),
+            pre_stats: stats,
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: SpecGrade::Good,
+            post_grade: None,
+            pct_of_spec_pre: 10.0,
+            pct_of_spec_post: None,
+            notes: String::new(),
+            spec_source: String::new(),
+            skipped_reason: None,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            env_temp_std_c: None,
+            env_rh_std_pct: None,
+            env_pressure_std_hpa: None,
+            env_sample_count: 0,
+            env_temp_samples_c: Vec::new(),
+            env_rh_samples_pct: Vec::new(),
+            env_pressure_samples_hpa: Vec::new(),
+            measured_freq_hz: None,
+            annotation: None,
+            run_id: None,
+            attempt: None,
+            capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
+        }
+    }
+
+    #[test]
+    fn record_keys_are_unique_for_duplicated_points() {
+        let p = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        let rows = vec![
+            p.clone(),
+            keyed_point("DCV", "DC11V", 5.0, 0.0),
+            p.clone(),
+            p.clone(),
+        ];
+        let keys = record_key_parts(&rows);
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), rows.len());
+        assert_eq!(keys[0].ordinal, 0);
+        assert_eq!(keys[2].ordinal, 1);
+        assert_eq!(keys[3].ordinal, 2);
+        assert_eq!(keys[1].ordinal, 0);
+        assert_eq!(keys[0].point, keys[2].point);
+    }
+
+    #[test]
+    fn record_keys_ignore_case_whitespace_and_merge_tolerances() {
+        let a = keyed_point("DCV", "DC11V", 10.0, 1000.0);
+        let mut b = keyed_point(" dcv ", "dc11v ", 10.0 * (1.0 + 5e-7), 1000.0005);
+        b.index = 7;
+        let keys = record_key_parts(&[a, b]);
+        assert_eq!(keys[0].point, keys[1].point);
+        assert_eq!(keys[1].ordinal, 1);
+        // Outside the tolerance they are different points.
+        let far = keyed_point("DCV", "DC11V", 10.001, 1000.0);
+        let keys = record_key_parts(&[keyed_point("DCV", "DC11V", 10.0, 1000.0), far]);
+        assert_ne!(keys[0].point, keys[1].point);
+        assert_eq!(keys[1].ordinal, 0);
+    }
+
+    #[test]
+    fn record_keys_use_the_setpoint_not_the_actual_output() {
+        let mut a = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        a.nominal = 10.0000123;
+        let b = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        let keys = record_key_parts(&[a, b]);
+        assert_eq!(keys[0].point, keys[1].point);
+    }
+
+    #[test]
+    fn record_keys_are_unchanged_by_appending() {
+        let mut rows = vec![
+            keyed_point("DCV", "DC11V", 10.0, 0.0),
+            keyed_point("DCV", "DC11V", 10.0, 0.0),
+            keyed_point("ACV", "AC2V", 1.0, 1000.0),
+        ];
+        let before = record_key_parts(&rows);
+        rows.push(keyed_point("DCV", "DC11V", 10.0, 0.0));
+        rows.push(keyed_point("OHMS", "R10K", 1e4, 0.0));
+        let after = record_key_parts(&rows);
+        assert_eq!(before[..], after[..before.len()]);
+    }
+
+    #[test]
+    fn record_keys_are_unchanged_by_renumbering_index() {
+        let mut rows = vec![
+            keyed_point("DCV", "DC11V", 10.0, 0.0),
+            keyed_point("DCV", "DC11V", 10.0, 0.0),
+        ];
+        let before = record_key_parts(&rows);
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.index = 100 + i;
+        }
+        assert_eq!(before, record_key_parts(&rows));
+    }
+
+    #[test]
+    fn record_keys_are_unchanged_by_an_as_returned_merge() {
+        let mut rows = Vec::new();
+        for t in [1.0, 10.0, 100.0] {
+            merge_point_result_for_stage(
+                &mut rows,
+                keyed_point("DCV", "DC110V", t, 0.0),
+                CaptureStageMode::AsFound,
+            );
+        }
+        let before = record_key_parts(&rows);
+        let mut returned = keyed_point("DCV", "DC110V", 10.0, 0.0);
+        returned.completed_at = Utc::now() + chrono::Duration::seconds(60);
+        returned.nominal = 10.000001;
+        merge_point_result_for_stage(&mut rows, returned, CaptureStageMode::AsReturned);
+        assert_eq!(rows.len(), 3, "the As-Returned result merged into a row");
+        assert!(rows[1].post_stats.is_some());
+        assert_eq!(before, record_key_parts(&rows));
+    }
+
+    #[test]
+    fn record_keys_separate_runs_and_attempts_and_serve_old_files() {
+        let mut a = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        let mut b = a.clone();
+        a.run_id = Some("run-1".into());
+        b.run_id = Some("run-2".into());
+        let mut c = a.clone();
+        c.attempt = Some(2);
+        let old1 = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        let old2 = keyed_point("DCV", "DC11V", 10.0, 0.0);
+        let keys = record_key_parts(&[a, b, c, old1, old2]);
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), 5);
+        assert_eq!(keys[3].run, None);
+        assert_eq!(keys[3].ordinal, 0);
+        assert_eq!(keys[4].ordinal, 1);
+        // Same input, same keys.
+        assert_eq!(
+            keys[3..],
+            record_key_parts(&[
+                keyed_point("DCV", "DC11V", 10.0, 0.0),
+                keyed_point("DCV", "DC11V", 10.0, 0.0),
+            ])[..]
+        );
     }
 }

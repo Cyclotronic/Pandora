@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.36] - 2026-12-16
+
+### Added
+- **Click a plot to find its row**: A left click on a bar of the % of spec plot, or on a point of the temperature, humidity or pressure plots, selects that result and scrolls the results table to it. The selected mark is outlined. Ctrl+click, right-click and middle-click keep their cursor and zoom functions.
+- **Per-run record journal**: Every calibration run writes `pandora_records_<run id>.jsonl` to its output folder while it runs: a start line, one line per point as it completes, and an end line that says whether the run was aborted. Each line is flushed as it is written, so a crash or power loss keeps every point already taken. The log names the file. A journal that cannot be written never stops a run. See `docs/RECORD-JOURNAL.md`.
+- **More context on each point record**: Point records now state what their ppm values are relative to (`units_basis`), which instrument took the readings (`readback_source`), the role each instrument played (`instrument_roles`, model labels only), and the age of the environment reading (`env_age_secs`). Files written by earlier releases load unchanged.
+- **Datalogger marks missed readings**: When readings are missed, the next good sample records the length of the gap and the number of failed reads. The plot line breaks at the gap and both CSV files gain a trailing `gap_before_s` column. Statistics are unchanged.
+- **Stability monitor remembers carried-forward temperatures**: Slot files gain a trailing `temp_imputed` column, so a temperature that was carried forward from an earlier sample stays excluded from the regression after the file is reloaded.
+
+### Changed
+- **An As-Returned rerun keeps the earlier result**: Repeating the As-Returned stage of a point still shows the newest result, and the result it replaced is now kept in the saved dataset (`superseded_post`) with the run it came from. Earlier releases discarded it.
+- **Selection follows the record**: A selected result stays selected when new points arrive, when an As-Returned result is merged into its row, and when a dataset is appended.
+- **Stability monitor slot files written by earlier releases are upgraded on the next sample**: the header and every row gain the new column, no value changes, and the untouched original is kept beside the file as `<name>.pre-migration`. If that copy cannot be made the file is left as it is and a warning is logged.
+- **Each instrument driver is split into capability, protocol, operation and service files**: code moved without change; the drivers' public names are the same.
+- **`docs/SETTINGS-AND-LIMITS.md`** source locations now refer to this release, and the rows for the 3458A calibration stamp, the 3458A calibration timeouts and the sweep soak time state what the code enforces today.
+
 ## [0.6.35] - 2026-12-16
 
 ### Added

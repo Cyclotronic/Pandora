@@ -14,11 +14,12 @@ use crate::{
         fluke_5790a_granular_acv_points, recompute_ac_flatness_relative_metrics,
         truncate_to_source_digits, AcFlatnessPointRecord, AcFlatnessSweepConfig, CalCheckSummary,
         CalibratorFamily, CaptureStageMode, CurrentPostChoice, EngineChannels, EngineCommand,
-        EngineEvent, EnvSensorConfig, GateCalibrator, GateContext, GateDecision, LabEnvSummary,
-        LinearityPointRecord, LinearityRefMeter, LinearitySweepConfig, LiveSampleEvent, LogLevel,
-        ManualBusOp, OperatorGate, PointDetectorChoice, RangePointResult, RunConfiguration,
-        SampleStage,
+        EngineEvent, EnvSensorConfig, GateCalibrator, GateContext, GateDecision, InstrumentRoles,
+        LabEnvSummary, LinearityPointRecord, LinearityRefMeter, LinearitySweepConfig,
+        LiveSampleEvent, LogLevel, ManualBusOp, OperatorGate, PointDetectorChoice,
+        RangePointResult, ReadbackSource, RunConfiguration, SampleStage,
     },
+    record_journal::{journal_file_name, RecordJournal},
     report, vault, CableHarnessMode, CalibrationPhase, SampleBurstStats, SpecGrade, WiringGroup,
 };
 use chrono::Utc;
@@ -111,6 +112,27 @@ fn new_run_id() -> String {
     let mixed = splitmix64_next(&mut state);
     let suffix = (((mixed >> 48) as u32) << 16) | (n & 0xFFFF);
     format!("{}-{suffix:08x}", now.format("%Y%m%dT%H%M%S%.3fZ"))
+}
+
+/// Source label for readings taken with the HP 3458A of this run (the simulator when its endpoint is simulated).
+fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
+    if matches!(config.meter_endpoint, EndpointConfig::Simulated { .. }) {
+        ReadbackSource::SimulatedHp3458A
+    } else {
+        ReadbackSource::Hp3458A
+    }
+}
+
+/// Source label for readings taken with the Fluke 5790 of this run (the simulator when its endpoint is simulated).
+fn readback_source_5790a(config: &RunConfiguration) -> ReadbackSource {
+    if matches!(
+        config.meter_5790a_endpoint,
+        Some(EndpointConfig::Simulated { .. })
+    ) {
+        ReadbackSource::SimulatedFluke5790A
+    } else {
+        ReadbackSource::Fluke5790A
+    }
 }
 
 fn splitmix64_next(state: &mut u64) -> u64 {
@@ -223,11 +245,13 @@ fn poll_env_sample_throttled(
     monitor: &pandora_transport::BusMonitor,
     simulated: bool,
     latest_env: &mut Option<(f64, f64, Option<f64>)>,
+    latest_read_at: &mut Option<chrono::DateTime<Utc>>,
     last_real_poll: &mut Option<Instant>,
     ev_tx: &Sender<EngineEvent>,
 ) -> Option<(f64, f64, Option<f64>)> {
     if !env_cfg.enabled {
         *latest_env = None;
+        *latest_read_at = None;
         return None;
     }
     if !simulated
@@ -248,6 +272,7 @@ fn poll_env_sample_throttled(
     match poll_thp_reading_monitored(&cfg, Some(monitor), simulated) {
         Ok(r) => {
             *latest_env = Some((r.temp_c, r.rh_pct, r.pressure_hpa));
+            *latest_read_at = Some(Utc::now());
         }
         Err(e) => {
             if latest_env.is_none() {
@@ -784,12 +809,15 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         skipped_wiring_group: None,
         latest_env: None,
         last_real_env_poll: None,
+        latest_env_read_at: None,
         active_campaign_harness: CableHarnessMode::IndividualLeads,
         hv_continuity_verified_for_wiring: false,
         shunt_continuity_verified_for_wiring: false,
         next_gate_id: 0,
         current_run_id: None,
         current_capture_stage: None,
+        current_instrument_roles: None,
+        journal: std::sync::Mutex::new(None),
         last_calibrator_ep: None,
         last_config: RunConfiguration::default(),
         last_phase_status,
@@ -823,6 +851,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         datalog_next_tick: None,
         datalog_needs_reconfigure: false,
         datalog_just_resumed_after_acal: false,
+        datalog_gaps: crate::datalogger::DatalogGapTracker::default(),
     };
 
     thread::Builder::new()
@@ -857,6 +886,8 @@ struct EngineWorker {
     skipped_wiring_group: Option<WiringGroup>,
     latest_env: Option<(f64, f64, Option<f64>)>,
     last_real_env_poll: Option<Instant>,
+    /// When `latest_env` was successfully read from the sensor (or generated, in simulation).
+    latest_env_read_at: Option<chrono::DateTime<Utc>>,
     active_campaign_harness: CableHarnessMode,
     hv_continuity_verified_for_wiring: bool,
     shunt_continuity_verified_for_wiring: bool,
@@ -865,6 +896,11 @@ struct EngineWorker {
     current_run_id: Option<String>,
     /// Capture stage of the campaign run in progress, stamped on its point records.
     current_capture_stage: Option<CaptureStageMode>,
+    /// Instrument roles of the campaign run in progress, stamped on its point records.
+    current_instrument_roles: Option<InstrumentRoles>,
+    /// Record journal of the campaign run in progress; `None` when there is none or it was dropped
+    /// after an error (see `journal_point`).
+    journal: std::sync::Mutex<Option<RecordJournal>>,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
     #[allow(dead_code)]
@@ -893,6 +929,7 @@ struct Cal72MonitorWorker {
     datalog_next_tick: Option<Instant>,
     datalog_needs_reconfigure: bool,
     datalog_just_resumed_after_acal: bool,
+    datalog_gaps: crate::datalogger::DatalogGapTracker,
 }
 
 #[derive(Debug)]
@@ -2133,6 +2170,9 @@ impl EngineWorker {
                         (true, format!("Campaign stopped on error: {e}"), Some(e))
                     }
                 };
+
+                // The single place every run ends: normally, aborted at a gate, by Reset All, or on an error.
+                self.journal_end(aborted);
 
                 let mut bundle_path = None;
                 if aborted {
@@ -3663,6 +3703,10 @@ impl EngineWorker {
     ) -> Result<String, CampaignAbort> {
         self.current_run_id = Some(new_run_id());
         self.current_capture_stage = Some(config.capture_stage);
+        self.current_instrument_roles = Some(config.instrument_roles());
+        if let Some(run_id) = self.current_run_id.clone() {
+            self.journal_begin(&config, &run_id);
+        }
         let meter_sim_ok = if config.meter_3458a_enabled {
             matches!(config.meter_endpoint, EndpointConfig::Simulated { .. })
         } else {
@@ -4068,6 +4112,7 @@ impl EngineWorker {
         self.active_wiring = None;
         self.skipped_wiring_group = None;
         self.latest_env = None;
+        self.latest_env_read_at = None;
         self.hv_continuity_verified_for_wiring = false;
         self.shunt_continuity_verified_for_wiring = false;
         self.active_campaign_harness = config.cable_harness;
@@ -4878,6 +4923,13 @@ impl EngineWorker {
                 run_id: None,
                 attempt: Some(1),
                 capture_stage: None,
+                units_basis: None,
+                readback_source: Some(readback_source_3458a(config)),
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                env_age_secs: None,
             });
         }
 
@@ -5416,6 +5468,13 @@ impl EngineWorker {
                             run_id: None,
                             attempt: None,
                             capture_stage: None,
+                            units_basis: None,
+                            readback_source: None,
+                            instrument_roles: None,
+                            post_run_id: None,
+                            post_attempt: None,
+                            superseded_post: Vec::new(),
+                            env_age_secs: None,
                         });
                     };
 
@@ -5623,6 +5682,13 @@ impl EngineWorker {
                             run_id: None,
                             attempt: None,
                             capture_stage: None,
+                            units_basis: None,
+                            readback_source: None,
+                            instrument_roles: None,
+                            post_run_id: None,
+                            post_attempt: None,
+                            superseded_post: Vec::new(),
+                            env_age_secs: None,
                         });
                         Ok(())
                     } else {
@@ -5872,6 +5938,7 @@ impl EngineWorker {
                                         &self.hub.monitor,
                                         is_both_sim,
                                         &mut self.latest_env,
+                                        &mut self.latest_env_read_at,
                                         &mut self.last_real_env_poll,
                                         &self.ev_tx,
                                     );
@@ -6104,6 +6171,13 @@ impl EngineWorker {
                         run_id: None,
                         attempt: Some(final_attempt),
                         capture_stage: None,
+                        units_basis: None,
+                        readback_source: Some(readback_source_5790a(config)),
+                        instrument_roles: None,
+                        post_run_id: None,
+                        post_attempt: None,
+                        superseded_post: Vec::new(),
+                        env_age_secs: None,
                     });
                     continue;
                 }
@@ -6660,6 +6734,13 @@ impl EngineWorker {
                     run_id: None,
                     attempt: Some(1),
                     capture_stage: None,
+                    units_basis: None,
+                    readback_source: Some(readback_source_3458a(config)),
+                    instrument_roles: None,
+                    post_run_id: None,
+                    post_attempt: None,
+                    superseded_post: Vec::new(),
+                    env_age_secs: None,
                 });
             }
         }
@@ -6740,6 +6821,7 @@ impl EngineWorker {
         let env_cfg_ref = &self.last_config.env_sensor;
         let mon_ref = &self.hub.monitor;
         let latest_env_ref = &mut self.latest_env;
+        let latest_read_at_ref = &mut self.latest_env_read_at;
         let last_poll_ref = &mut self.last_real_env_poll;
         let res = meter.read_burst_streaming_cancellable(
             total,
@@ -6755,6 +6837,7 @@ impl EngineWorker {
                     mon_ref,
                     is_sim_env,
                     latest_env_ref,
+                    latest_read_at_ref,
                     last_poll_ref,
                     ev_tx_ref,
                 );
@@ -8045,6 +8128,7 @@ impl EngineWorker {
     fn refresh_env_reading(&mut self, env_cfg: &EnvSensorConfig, simulated: bool) {
         if !env_cfg.enabled {
             self.latest_env = None;
+            self.latest_env_read_at = None;
             return;
         }
         let cfg = ThpSensorConfig {
@@ -8056,6 +8140,7 @@ impl EngineWorker {
         match poll_thp_reading_monitored(&cfg, Some(&self.hub.monitor), simulated) {
             Ok(r) => {
                 self.latest_env = Some((r.temp_c, r.rh_pct, r.pressure_hpa));
+                self.latest_env_read_at = Some(Utc::now());
             }
             Err(e) => {
                 if self.latest_env.is_none() {
@@ -11157,6 +11242,13 @@ impl EngineWorker {
                         run_id: None,
                         attempt: None,
                         capture_stage: None,
+                        units_basis: None,
+                        readback_source: None,
+                        instrument_roles: None,
+                        post_run_id: None,
+                        post_attempt: None,
+                        superseded_post: Vec::new(),
+                        env_age_secs: None,
                     });
                     completed_pts += 1;
                     continue;
@@ -11305,6 +11397,13 @@ impl EngineWorker {
                             run_id: None,
                             attempt: None,
                             capture_stage: None,
+                            units_basis: None,
+                            readback_source: None,
+                            instrument_roles: None,
+                            post_run_id: None,
+                            post_attempt: None,
+                            superseded_post: Vec::new(),
+                            env_age_secs: None,
                         });
                         *cp_cnt += 1;
                         Ok(())
@@ -11813,6 +11912,17 @@ impl EngineWorker {
                     run_id: None,
                     attempt: Some(1),
                     capture_stage: None,
+                    units_basis: None,
+                    readback_source: Some(if use_live_5790a {
+                        readback_source_5790a(config)
+                    } else {
+                        readback_source_3458a(config)
+                    }),
+                    instrument_roles: None,
+                    post_run_id: None,
+                    post_attempt: None,
+                    superseded_post: Vec::new(),
+                    env_age_secs: None,
                 });
                 completed_pts += 1;
             }
@@ -11846,12 +11956,103 @@ impl EngineWorker {
         });
     }
 
-    /// Sends a finished point record, stamping the run id and capture stage of the current run.
+    /// Sends a finished point record, stamping the run id, capture stage and instrument roles of
+    /// the current run and the units basis of its statistics.
     /// Every `PointCompleted` event from a campaign goes through here.
     fn emit_point(&self, mut result: RangePointResult) {
         result.run_id = self.current_run_id.clone();
         result.capture_stage = self.current_capture_stage;
+        result.instrument_roles = self.current_instrument_roles.clone();
+        result.units_basis = Some(result.pre_stats.units_basis());
+        if result.env_temp_c.is_some() {
+            result.env_age_secs = self.latest_env_read_at.map(|read_at| {
+                ((result.completed_at - read_at).num_milliseconds() as f64 / 1000.0).max(0.0)
+            });
+        }
+        if result.post_stats.is_some() {
+            // A record that carries its own post-trim statistics got them from this run.
+            result.post_run_id = result.run_id.clone();
+            result.post_attempt = result.attempt;
+        }
+        self.journal_point(&result);
         let _ = self.ev_tx.send(EngineEvent::PointCompleted(result));
+    }
+
+    fn journal_slot(&self) -> std::sync::MutexGuard<'_, Option<RecordJournal>> {
+        self.journal.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Warns once that the record journal could not be written; the caller drops the journal so
+    /// nothing further is attempted for the run, which carries on without it.
+    fn journal_warn(&self, path: &Path, error: &std::io::Error) {
+        self.log(
+            LogLevel::Warn,
+            format!(
+                "Record journal not written ({}): {error}. The run continues without it.",
+                path.display()
+            ),
+        );
+    }
+
+    /// Opens the record journal of the run that just started and writes its `run_start` line. No
+    /// journal is kept when the run has no output folder or the folder or file cannot be written.
+    fn journal_begin(&self, config: &RunConfiguration, run_id: &str) {
+        *self.journal_slot() = None;
+        if config.output_dir.as_os_str().is_empty() {
+            return;
+        }
+        // Unit tests that run a campaign with the default folder must not leave journals in the
+        // working directory; tests that want a journal pass a folder of their own.
+        #[cfg(test)]
+        if config.output_dir == RunConfiguration::default().output_dir {
+            return;
+        }
+        match RecordJournal::open(&config.output_dir, run_id) {
+            Ok(mut journal) => {
+                match journal.write_run_start(config.capture_stage, &config.instrument_roles()) {
+                    Ok(()) => {
+                        self.log(
+                            LogLevel::Info,
+                            format!("Record journal: {}", journal.path().display()),
+                        );
+                        *self.journal_slot() = Some(journal);
+                    }
+                    Err(e) => self.journal_warn(journal.path(), &e),
+                }
+            }
+            Err(e) => self.journal_warn(&config.output_dir.join(journal_file_name(run_id)), &e),
+        }
+    }
+
+    /// Appends one emitted point record to the journal of the current run, if there is one. The
+    /// first error drops the journal (after one warning) and nothing is ever returned to the run.
+    fn journal_point(&self, record: &RangePointResult) {
+        let failed = {
+            let mut slot = self.journal_slot();
+            match slot
+                .as_mut()
+                .map(|j| (j.write_point(record), j.path().to_path_buf()))
+            {
+                Some((Err(e), path)) => {
+                    *slot = None;
+                    Some((path, e))
+                }
+                _ => None,
+            }
+        };
+        if let Some((path, e)) = failed {
+            self.journal_warn(&path, &e);
+        }
+    }
+
+    /// Writes the `run_end` line and closes the journal of the run that just ended.
+    fn journal_end(&self, aborted: bool) {
+        let journal = self.journal_slot().take();
+        if let Some(mut journal) = journal {
+            if let Err(e) = journal.write_run_end(aborted) {
+                self.journal_warn(journal.path(), &e);
+            }
+        }
     }
 
     fn emit_error(&self, context: &str, message: String) {
@@ -12185,6 +12386,7 @@ impl Cal72MonitorWorker {
         }
         self.datalog_needs_reconfigure = true;
         self.datalog_just_resumed_after_acal = false;
+        self.datalog_gaps.reset();
         self.datalog_next_tick = Some(Instant::now());
         let msg = format!(
             "Datalogger started ({active_count} active meter(s)) — configuring parameters..."
@@ -12202,6 +12404,7 @@ impl Cal72MonitorWorker {
         self.datalog_next_tick = None;
         self.datalog_needs_reconfigure = false;
         self.datalog_just_resumed_after_acal = false;
+        self.datalog_gaps.reset();
         let _ = self.ev_tx.send(EngineEvent::DataloggerStatus {
             running: false,
             paused_for_acal: false,
@@ -12408,6 +12611,8 @@ impl Cal72MonitorWorker {
                                 env_rh_pct: env_thp.1,
                                 env_pressure_hpa: env_thp.2,
                                 resumed_after_acal,
+                                gap_before_s: None,
+                                failed_reads_before: None,
                             });
                         }
                         Err(e) => {
@@ -12424,6 +12629,19 @@ impl Cal72MonitorWorker {
                         format!("Datalogger readback connect failed on {}: {e}", m.label),
                     );
                 }
+            }
+        }
+
+        // Mark the first good sample after failed reads; meters that gave no sample this tick
+        // count one failed read. No placeholder samples are created.
+        for s in &mut batch {
+            let (gap, failed) = self.datalog_gaps.record_success(&s.slot_id, now_utc);
+            s.gap_before_s = gap;
+            s.failed_reads_before = failed;
+        }
+        for m in &active_meters {
+            if !batch.iter().any(|s| s.slot_id == m.slot_id) {
+                self.datalog_gaps.record_failure(&m.slot_id);
             }
         }
 
@@ -13080,11 +13298,15 @@ impl Cal72MonitorWorker {
             annotation: None,
         };
         let csv_path = slot.resolved_csv_path(&log_dir);
-        let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
+        let mut csv_notes = Vec::new();
+        let csv_res = cal72_monitor::append_sample_csv_noted(&csv_path, &sample, &mut csv_notes);
         hist.push(sample);
         let samples_snapshot = hist.clone();
         if let Err(e) = csv_res {
             self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
+        }
+        for note in csv_notes {
+            self.log(LogLevel::Warn, note);
         }
         let analysis =
             cal72_monitor::analyze_slot_with_limit(&slot.slot_id, &samples_snapshot, drift_limit);
@@ -13984,11 +14206,16 @@ impl Cal72MonitorWorker {
                 };
 
                 let csv_path = slot.resolved_csv_path(&log_dir);
-                let csv_res = cal72_monitor::append_sample_csv(&csv_path, &sample);
+                let mut csv_notes = Vec::new();
+                let csv_res =
+                    cal72_monitor::append_sample_csv_noted(&csv_path, &sample, &mut csv_notes);
                 hist.push(sample);
                 let samples_snapshot = hist.clone();
                 if let Err(e) = csv_res {
                     self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
+                }
+                for note in csv_notes {
+                    self.log(LogLevel::Warn, note);
                 }
 
                 polled_count += 1;
@@ -16072,6 +16299,426 @@ mod tests {
             );
             assert!(seen.insert(id.clone()), "duplicate run id {id}");
         }
+    }
+
+    #[test]
+    fn point_records_carry_units_basis_readback_source_and_instrument_roles() {
+        use crate::UnitsBasis;
+
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_basis_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.custom_points = one_dcv_point();
+        cfg.enabled_functions = vec!["DCV".into()];
+        cfg.env_sensor.enabled = true;
+
+        // Simulated 5720A and 3458A, a 10 V point: deviations are relative to the nominal value.
+        let pts = collect_points(&ch, cfg.clone());
+        assert!(!pts.is_empty());
+        for r in &pts {
+            assert_eq!(r.units_basis, Some(UnitsBasis::RelativeToNominal));
+            assert_eq!(r.units_basis, Some(r.pre_stats.units_basis()));
+            assert_eq!(r.readback_source, Some(ReadbackSource::SimulatedHp3458A));
+            let roles = r.instrument_roles.as_ref().expect("instrument roles");
+            assert_eq!(roles.source.as_deref(), Some("Fluke 5720A"));
+            assert_eq!(roles.reference_meter.as_deref(), Some("HP 3458A"));
+            assert_eq!(roles.ac_transfer_standard, None);
+            assert_eq!(roles.environment_sensor.as_deref(), Some("LAN THP sensor"));
+            // Only the four role labels are stored; nothing that identifies a unit or a link.
+            let v = serde_json::to_value(roles).unwrap();
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "ac_transfer_standard",
+                    "environment_sensor",
+                    "reference_meter",
+                    "source"
+                ]
+            );
+        }
+
+        // The Fluke 5790 as the only meter: its readings, and its roles.
+        let mut cfg5790 = cfg.clone();
+        cfg5790.meter_3458a_enabled = false;
+        cfg5790.env_sensor.enabled = false;
+        cfg5790.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
+            profile: "Sim5790A".into(),
+            pad: 6,
+        });
+        let pts5790 = collect_points(&ch, cfg5790);
+        assert!(!pts5790.is_empty());
+        for r in &pts5790 {
+            assert_eq!(r.readback_source, Some(ReadbackSource::SimulatedFluke5790A));
+            let roles = r.instrument_roles.as_ref().expect("instrument roles");
+            assert_eq!(roles.reference_meter.as_deref(), Some("Fluke 5790A"));
+            assert_eq!(roles.ac_transfer_standard.as_deref(), Some("Fluke 5790A"));
+            assert_eq!(roles.environment_sensor, None);
+        }
+
+        // A zero-volt point has no nominal to be relative to: the zero-reference scale is used.
+        let mut zero_cfg = cfg.clone();
+        zero_cfg.env_sensor.enabled = false;
+        zero_cfg.custom_points = one_dcv_point();
+        zero_cfg.custom_points[0].value = 0.0;
+        let zero_pts = collect_points(&ch, zero_cfg);
+        assert!(!zero_pts.is_empty());
+        for r in &zero_pts {
+            assert!(r.pre_stats.is_zero_nominal);
+            assert_eq!(
+                r.units_basis,
+                Some(UnitsBasis::RelativeToZeroReferenceScale)
+            );
+            assert!(r.pre_stats.zero_ref_scale.is_some());
+        }
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn point_records_carry_the_age_of_the_environment_reading() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_env_age_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.custom_points = one_dcv_point();
+        cfg.enabled_functions = vec!["DCV".into()];
+
+        let mut with_sensor = cfg.clone();
+        with_sensor.env_sensor.enabled = true;
+        let pts = collect_points(&ch, with_sensor);
+        assert!(!pts.is_empty());
+        for r in &pts {
+            assert!(r.env_temp_c.is_some(), "simulated sensor value attached");
+            let age = r.env_age_secs.expect("environment age");
+            assert!((0.0..120.0).contains(&age), "age {age}");
+        }
+
+        let mut without_sensor = cfg.clone();
+        without_sensor.env_sensor.enabled = false;
+        let pts = collect_points(&ch, without_sensor);
+        assert!(!pts.is_empty());
+        for r in &pts {
+            assert!(r.env_temp_c.is_none());
+            assert_eq!(r.env_age_secs, None);
+        }
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn as_returned_reruns_keep_earlier_results_named_by_their_runs() {
+        use crate::protocol::merge_point_result_for_stage;
+
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_rerun_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.custom_points = one_dcv_point();
+        cfg.enabled_functions = vec!["DCV".into()];
+
+        let mut rows = Vec::new();
+        let mut found_cfg = cfg.clone();
+        found_cfg.capture_stage = CaptureStageMode::AsFound;
+        let found = collect_points(&ch, found_cfg);
+        let n = found.len();
+        assert!(n >= 1);
+        for r in found.iter().cloned() {
+            merge_point_result_for_stage(&mut rows, r, CaptureStageMode::AsFound);
+        }
+        let mut run_ids = Vec::new();
+        for _ in 0..3 {
+            let mut returned_cfg = cfg.clone();
+            returned_cfg.capture_stage = CaptureStageMode::AsReturned;
+            let pts = collect_points(&ch, returned_cfg);
+            assert_eq!(pts.len(), n);
+            run_ids.push(pts[0].run_id.clone().expect("run id"));
+            for r in pts {
+                merge_point_result_for_stage(&mut rows, r, CaptureStageMode::AsReturned);
+            }
+        }
+
+        assert_eq!(rows.len(), n, "reruns must not add rows");
+        assert_eq!(rows[0].run_id, found[0].run_id, "As-Found data stays");
+        assert_eq!(rows[0].post_run_id.as_deref(), Some(run_ids[2].as_str()));
+        let history: Vec<_> = rows[0]
+            .superseded_post
+            .iter()
+            .map(|s| s.run_id.clone().unwrap())
+            .collect();
+        assert_eq!(history, vec![run_ids[0].clone(), run_ids[1].clone()]);
+        assert!(rows[0]
+            .superseded_post
+            .iter()
+            .all(|s| s.attempt == Some(1) && !s.stats.readings.is_empty()));
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    /// Every line of a run's journal file, parsed.
+    fn read_journal(dir: &Path, run_id: &str) -> Vec<serde_json::Value> {
+        let path = dir.join(format!("pandora_records_{run_id}.jsonl"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("journal {} not readable: {e}", path.display()));
+        text.lines()
+            .map(|l| serde_json::from_str(l).expect("every journal line is one JSON object"))
+            .collect()
+    }
+
+    fn journal_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .filter(|n| n.starts_with("pandora_records_"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn three_dcv_points_config(out_dir: &Path) -> RunConfiguration {
+        let mut cfg = sim_config(out_dir);
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.custom_points = vec![
+            stage_a_dcv_point("DC11V", 1.0, None),
+            stage_a_dcv_point("DC11V", 5.0, None),
+            stage_a_dcv_point("DC11V", 10.0, None),
+        ];
+        cfg.enabled_functions = vec!["DCV".into()];
+        cfg
+    }
+
+    #[test]
+    fn campaign_journal_holds_start_every_point_and_end() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_journal_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let cfg = three_dcv_points_config(&out_dir);
+        let points = collect_points(&ch, cfg.clone());
+        assert!(points.len() >= 3, "got {} point(s)", points.len());
+        let run_id = points[0].run_id.clone().expect("run id");
+
+        let lines = read_journal(&out_dir, &run_id);
+        assert_eq!(lines.len(), points.len() + 2);
+        for line in &lines {
+            assert_eq!(line["schema"], 1);
+        }
+        assert_eq!(lines[0]["kind"], "run_start");
+        assert_eq!(lines[0]["run_id"], run_id.as_str());
+        assert_eq!(lines[0]["capture_stage"], "as_found");
+        assert_eq!(lines[0]["instrument_roles"]["source"], "Fluke 5720A");
+        assert_eq!(lines[0]["app_version"], env!("CARGO_PKG_VERSION"));
+        for (line, emitted) in lines[1..=points.len()].iter().zip(&points) {
+            assert_eq!(line["kind"], "point");
+            let record: RangePointResult =
+                serde_json::from_value(line["record"].clone()).expect("record parses back");
+            assert_eq!(record.run_id, emitted.run_id);
+            assert_eq!(record.index, emitted.index);
+            assert_eq!(record.point_label, emitted.point_label);
+            assert_eq!(record.units_basis, emitted.units_basis);
+            assert_eq!(
+                record.pre_stats.readings.len(),
+                emitted.pre_stats.readings.len()
+            );
+        }
+        let last = lines.last().unwrap();
+        assert_eq!(last["kind"], "run_end");
+        assert_eq!(last["run_id"], run_id.as_str());
+        assert_eq!(last["aborted"], false);
+        assert_eq!(last["points_written"], points.len());
+        assert_eq!(
+            journal_files(&out_dir),
+            vec![format!("pandora_records_{run_id}.jsonl")]
+        );
+
+        // A second run writes a file of its own and leaves the first one untouched.
+        let again = collect_points(&ch, cfg);
+        let second_id = again[0].run_id.clone().expect("run id");
+        assert_ne!(second_id, run_id);
+        assert_eq!(journal_files(&out_dir).len(), 2);
+        assert_eq!(read_journal(&out_dir, &run_id).len(), lines.len());
+        assert_eq!(read_journal(&out_dir, &second_id).len(), again.len() + 2);
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn aborted_campaign_journal_ends_with_aborted_true() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_journal_abort_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.sim_fast_settle = false;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        let mut quick = stage_a_dcv_point("DC11V", 1.0, None);
+        quick.soak_delay_secs = Some(0.0);
+        let mut slow = stage_a_dcv_point("DC11V", 5.0, None);
+        slow.soak_delay_secs = Some(20.0);
+        cfg.custom_points = vec![quick, slow];
+        cfg.enabled_functions = vec!["DCV".into()];
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        // Interrupt while the second point is energised and settling.
+        let mut kept = Vec::new();
+        let mut interrupted = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match ch.event_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(EngineEvent::PointCompleted(r)) => kept.push(r),
+                Ok(EngineEvent::SettlingCountdown { total_secs, .. })
+                    if total_secs >= 5.0 && kept.len() == 1 =>
+                {
+                    ch.trigger_emergency_standby();
+                    interrupted = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(interrupted, "second point never reached its settling wait");
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline && finished.is_none() {
+            match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(EngineEvent::PointCompleted(r)) => kept.push(r),
+                Ok(EngineEvent::CampaignFinished { aborted, .. }) => finished = Some(aborted),
+                _ => {}
+            }
+        }
+        assert_eq!(finished, Some(true), "campaign did not finish as aborted");
+
+        let run_id = kept[0].run_id.clone().expect("run id");
+        let lines = read_journal(&out_dir, &run_id);
+        assert_eq!(lines.first().unwrap()["kind"], "run_start");
+        assert_eq!(lines.len(), kept.len() + 2);
+        let last = lines.last().unwrap();
+        assert_eq!(last["kind"], "run_end");
+        assert_eq!(last["aborted"], true);
+        assert_eq!(last["points_written"], kept.len());
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn unwritable_journal_folder_warns_once_and_the_run_completes() {
+        let ch = spawn_engine();
+        let blocker = std::env::temp_dir().join("pandora_record_journal_blocker");
+        let _ = std::fs::remove_dir_all(&blocker);
+        let _ = std::fs::remove_file(&blocker);
+        std::fs::write(&blocker, b"a regular file, not a folder").unwrap();
+        // The folder cannot be created because its parent is a file.
+        let out_dir = blocker.join("results");
+
+        let cfg = three_dcv_points_config(&out_dir);
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+        let mut points = 0usize;
+        let mut warnings = Vec::new();
+        let mut finished = None;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(30)) {
+            match ev {
+                EngineEvent::PointCompleted(_) => points += 1,
+                EngineEvent::Log { level, message, .. }
+                    if level == LogLevel::Warn && message.contains("Record journal") =>
+                {
+                    warnings.push(message)
+                }
+                EngineEvent::CampaignFinished { aborted, summary } => {
+                    finished = Some((aborted, summary));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (aborted, summary) = finished.expect("campaign did not finish");
+        assert!(
+            !aborted,
+            "a journal problem must not abort the run: {summary}"
+        );
+        assert!(points >= 3, "got {points} point(s)");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(!out_dir.exists());
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[test]
+    fn run_without_an_output_folder_writes_no_journal() {
+        let ch = spawn_engine();
+        let scratch = std::env::temp_dir().join("pandora_record_journal_no_folder_test");
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        let mut cfg = three_dcv_points_config(&scratch);
+        cfg.output_dir = PathBuf::new();
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+        let mut points = 0usize;
+        let mut warnings = 0usize;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(30)) {
+            match ev {
+                EngineEvent::PointCompleted(_) => points += 1,
+                EngineEvent::Log { level, message, .. }
+                    if level == LogLevel::Warn && message.contains("Record journal") =>
+                {
+                    warnings += 1
+                }
+                EngineEvent::CampaignFinished { aborted, summary } => {
+                    assert!(!aborted, "{summary}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(points >= 3);
+        assert_eq!(warnings, 0, "no folder is not a journal failure");
+        assert!(journal_files(&scratch).is_empty());
+        assert!(journal_files(Path::new(".")).is_empty());
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]

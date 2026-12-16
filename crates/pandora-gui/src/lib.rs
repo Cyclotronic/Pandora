@@ -9,6 +9,7 @@ pub mod file_dialog;
 pub mod formatting;
 pub mod grid;
 pub mod limits;
+pub mod linked_plot;
 pub mod panels;
 pub mod presets;
 pub mod screenshot;
@@ -447,6 +448,13 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             run_id: None,
             attempt: None,
             capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
         });
 
         let neg_stats = pandora_core::SampleBurstStats::compute_with_discard(
@@ -498,6 +506,13 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             run_id: None,
             attempt: None,
             capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
         });
 
         let hf_stats = pandora_core::SampleBurstStats::compute_with_discard(
@@ -549,6 +564,13 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             run_id: None,
             attempt: None,
             capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
         });
 
         let cert_pdf = out_dir.join(format!("{}_certificate.pdf", flavor.bin_name()));

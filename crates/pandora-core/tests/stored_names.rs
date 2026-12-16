@@ -20,6 +20,7 @@ const STEM_UPPER: &str = concat!("CAL5", "700");
 const LIB_SRC: &str = include_str!("../src/lib.rs");
 const VAULT_SRC: &str = include_str!("../src/vault.rs");
 const GUM_MC_SRC: &str = include_str!("../src/gum_mc.rs");
+const RECORD_JOURNAL_SRC: &str = include_str!("../src/record_journal.rs");
 
 const FIXED_SALT_HEX: &str = "00112233445566778899aabbccddeeff";
 const FIXED_PIN: &str = "4321";
@@ -150,4 +151,19 @@ fn suncal_environment_variables_are_pinned_in_source() {
             "environment variable {needle} missing from gum_mc.rs"
         );
     }
+}
+
+#[test]
+fn record_journal_file_name_is_pinned() {
+    // Written beside the results of every run; the prefix and extension are how a person (or a
+    // script) finds the journals, so they must not change.
+    assert_eq!(
+        pandora_core::record_journal::journal_file_name("20261216T153000.123Z-0123abcd"),
+        "pandora_records_20261216T153000.123Z-0123abcd.jsonl"
+    );
+    let needle = "\"pandora_records_\"";
+    assert!(
+        RECORD_JOURNAL_SRC.contains(needle),
+        "journal file-name prefix {needle} missing from record_journal.rs"
+    );
 }

@@ -8,6 +8,9 @@
 //! Boundary: this crate depends on `serde` only. It must not depend on any GUI
 //! or plotting toolkit, and the tests at the bottom of this file enforce that.
 
+pub mod linked;
+pub use linked::{LinkedSelection, RecordKey, Resolution, SampleKey};
+
 use std::collections::{BTreeSet, HashMap};
 
 /// Represents the content and metrology semantics of an individual grid cell.

@@ -14,7 +14,7 @@ use egui_plot::{
     Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon, VLine,
 };
 use pandora_core::{
-    compute_datalog_stats, export_datalog_csv, export_datalog_pdf_reports,
+    compute_datalog_stats, datalog_line_segments, export_datalog_csv, export_datalog_pdf_reports,
     export_datalog_suncal_reports, DatalogAcvMode, DatalogFunction, DatalogInputImpedance,
     DatalogMeterConfig, DatalogSample, DatalogSessionConfig, EngineCommand,
 };
@@ -609,12 +609,16 @@ impl Datalogger3458aPanel {
                                     );
                                     let pts: Vec<[f64; 2]> =
                                         samples.iter().map(|s| [s.elapsed_secs, s.value]).collect();
-                                    plot_ui.line(
-                                        Line::new(PlotPoints::new(pts.clone()))
-                                            .name(&cfg.label)
-                                            .color(pal.accent)
-                                            .width(1.8_f32),
-                                    );
+                                    // One line segment per gap-free run, same name and colour so the
+                                    // legend shows a single entry; the line is not drawn across a gap.
+                                    for seg in datalog_line_segments(&samples) {
+                                        plot_ui.line(
+                                            Line::new(PlotPoints::new(pts[seg].to_vec()))
+                                                .name(&cfg.label)
+                                                .color(pal.accent)
+                                                .width(1.8_f32),
+                                        );
+                                    }
                                     plot_ui.points(
                                         Points::new(PlotPoints::new(pts))
                                             .name("Samples")

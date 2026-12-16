@@ -418,7 +418,7 @@ impl PlotsPanel {
                                 || !app.live_post_samples.is_empty())
                             && ui.small_button("Follow Live Capture").clicked()
                         {
-                            app.selected_result_idx = None;
+                            app.follow_live();
                         }
                         if let Some(sel_pt) = app
                             .focused_result_idx()
@@ -511,7 +511,7 @@ impl PlotsPanel {
                             );
                         }
                         if ui.small_button("Follow Live Stream").clicked() {
-                            app.selected_result_idx = None;
+                            app.follow_live();
                         }
                     }
                 }
@@ -2060,23 +2060,32 @@ impl PlotsPanel {
     fn show_pct_spec_bars(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let mut pre_bars = Vec::new();
         let mut post_bars = Vec::new();
+        // Only a pinned record is highlighted; following live draws the bars as before.
+        let pinned = app.selected_result_idx;
+        let pinned_stroke = egui::Stroke::new(2.2_f32, pal.accent);
         for (i, r) in app.completed_results.iter().enumerate() {
             let x = (i + 1) as f64;
-            pre_bars.push(
-                Bar::new(x - 0.18, r.pct_of_spec_pre.clamp(-200.0, 200.0))
-                    .width(0.32)
-                    .name(format!("{} Pre", r.point_label))
-                    .fill(pal.pass),
-            );
+            let mut pre = Bar::new(x - 0.18, r.pct_of_spec_pre.clamp(-200.0, 200.0))
+                .width(0.32)
+                .name(format!("{} Pre", r.point_label))
+                .fill(pal.pass);
+            if pinned == Some(i) {
+                pre = pre.stroke(pinned_stroke);
+            }
+            pre_bars.push(pre);
             if let Some(post_pct) = r.pct_of_spec_post {
-                post_bars.push(
-                    Bar::new(x + 0.18, post_pct.clamp(-200.0, 200.0))
-                        .width(0.32)
-                        .name(format!("{} Post", r.point_label))
-                        .fill(pal.grade_color(r.effective_grade())),
-                );
+                let mut post = Bar::new(x + 0.18, post_pct.clamp(-200.0, 200.0))
+                    .width(0.32)
+                    .name(format!("{} Post", r.point_label))
+                    .fill(pal.grade_color(r.effective_grade()));
+                if pinned == Some(i) {
+                    post = post.stroke(pinned_stroke);
+                }
+                post_bars.push(post);
             }
         }
+        let record_count = app.completed_results.len();
+        let mut clicked_record: Option<usize> = None;
 
         let bar_max_x = (app.completed_results.len().max(4) as f64) + 1.0;
         with_subtle_plot_grid(ui, pal, |ui| {
@@ -2127,8 +2136,16 @@ impl PlotsPanel {
                     if !post_bars.is_empty() {
                         plot_ui.bar_chart(BarChart::new(post_bars).name("As-Left (% Spec)"));
                     }
+                    if crate::linked_plot::is_selecting_click(plot_ui.response()) {
+                        clicked_record = plot_ui
+                            .pointer_coordinate()
+                            .and_then(|p| crate::linked_plot::bar_record_at(p.x, record_count));
+                    }
                 });
         });
+        if let Some(i) = clicked_record {
+            app.select_result_from_plot(i);
+        }
     }
 
     fn show_vault_shift_plot(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
@@ -2911,6 +2928,8 @@ impl PlotsPanel {
             },
         );
         let nonce = app.cal72_plot_bounds_nonce;
+        let pinned = app.selected_result_idx;
+        let clicked_record = std::cell::Cell::new(None::<usize>);
 
         let draw_one_thp = |ui: &mut egui::Ui,
                             id_str: &'static str,
@@ -2984,6 +3003,35 @@ impl PlotsPanel {
                             plot_ui
                                 .line(Line::new(xy.clone()).name(title).width(2.0_f32).color(col));
                             plot_ui.points(Points::new(xy).radius(4.2_f32).color(col));
+                            // Mark x is the record position + 1.
+                            let marks: Vec<(usize, [f64; 2])> = pts
+                                .iter()
+                                .map(|&(x, y, _)| ((x.round() as usize).saturating_sub(1), [x, y]))
+                                .collect();
+                            if let Some(&(_, at)) = marks.iter().find(|m| Some(m.0) == pinned) {
+                                plot_ui.points(
+                                    Points::new(vec![at])
+                                        .radius(7.5_f32)
+                                        .filled(false)
+                                        .color(pal.accent),
+                                );
+                            }
+                            if crate::linked_plot::is_selecting_click(plot_ui.response()) {
+                                if let Some(ptr) = plot_ui.pointer_coordinate() {
+                                    let b = plot_ui.plot_bounds();
+                                    let rect = plot_ui.response().rect;
+                                    if let Some(rec) = crate::linked_plot::nearest_mark_within(
+                                        &marks,
+                                        [ptr.x, ptr.y],
+                                        b.min(),
+                                        b.max(),
+                                        [f64::from(rect.width()), f64::from(rect.height())],
+                                        crate::linked_plot::PICK_THRESHOLD_PX,
+                                    ) {
+                                        clicked_record.set(Some(rec));
+                                    }
+                                }
+                            }
                         }
                     });
             });
@@ -3048,6 +3096,9 @@ impl PlotsPanel {
                 pr_bounds,
                 pal.good,
             );
+        }
+        if let Some(i) = clicked_record.get() {
+            app.select_result_from_plot(i);
         }
     }
 }

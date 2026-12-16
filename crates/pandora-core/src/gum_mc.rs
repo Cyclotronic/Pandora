@@ -218,6 +218,13 @@ pub fn compute_live_samples_gum_mc(
         run_id: None,
         attempt: None,
         capture_stage: None,
+        units_basis: None,
+        readback_source: None,
+        instrument_roles: None,
+        post_run_id: None,
+        post_attempt: None,
+        superseded_post: Vec::new(),
+        env_age_secs: None,
     };
 
     Some(compute_point_gum_mc(&tmp_pt, false, in_ppm, 0))
@@ -1016,6 +1023,13 @@ mod tests {
             run_id: None,
             attempt: None,
             capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            env_age_secs: None,
         };
 
         let dist_ppm = compute_point_gum_mc(&pt, false, true, 50_000);
@@ -1313,6 +1327,13 @@ mod tests {
                 run_id: None,
                 attempt: None,
                 capture_stage: None,
+                units_basis: None,
+                readback_source: None,
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                env_age_secs: None,
             }
         };
 

@@ -11,6 +11,7 @@ pub mod manual_specs;
 pub mod mcp;
 pub mod pps;
 pub mod protocol;
+pub mod record_journal;
 pub mod report;
 pub mod vault;
 pub mod vi_export;
@@ -377,6 +378,24 @@ fn stride_decimate_slice(values: &[f64], max_points: usize) -> Vec<f64> {
         .collect()
 }
 
+/// What the relative values of a [`SampleBurstStats`] (`errors_ppm`, `mean_ppm`, `median_ppm`,
+/// `stdev_ppm` and the uncertainties derived from them) are relative to. The stored numbers are
+/// always parts per million of that basis; `%` (above 500 ppm) and absolute `µV`/`mΩ`/`nA` are
+/// only ways the display shows them. Derived from `nominal` and `zero_ref_scale` exactly as the
+/// statistics are computed, see [`SampleBurstStats::units_basis`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitsBasis {
+    /// The nominal value is not zero: each deviation is `(reading - nominal) / |nominal| * 1e6`.
+    RelativeToNominal,
+    /// The nominal value is zero and a zero-reference scale (the range full-scale or locked range
+    /// value) was supplied: each deviation is `(reading - 0) / |scale| * 1e6`, i.e. ppm of that scale.
+    RelativeToZeroReferenceScale,
+    /// The nominal value is zero and no zero-reference scale was supplied: the statistics store
+    /// `0.0` for every ppm value, so only the absolute `mean` and `readings` carry information.
+    NotComputed,
+}
+
 /// Statistical summary of a multi-reading measurement burst (`NReads` at `NPLC`),
 /// using Hampel/MAD + leave-one-out studentized outlier detection (unmasked at `N <= 8`)
 /// and a two-sided Student-`t` regression test for intra-burst settling drift.
@@ -432,6 +451,22 @@ pub struct SampleBurstStats {
 }
 
 impl SampleBurstStats {
+    /// Names what the ppm values of these statistics are relative to. Uses the same test as the
+    /// computation (`|nominal| > 1e-15`, then a finite non-zero `zero_ref_scale`), so it describes
+    /// the stored numbers rather than the way they are displayed.
+    pub fn units_basis(&self) -> UnitsBasis {
+        if self.nominal.abs() > 1e-15 {
+            UnitsBasis::RelativeToNominal
+        } else if self
+            .zero_ref_scale
+            .is_some_and(|v| v.is_finite() && v.abs() > 1e-15)
+        {
+            UnitsBasis::RelativeToZeroReferenceScale
+        } else {
+            UnitsBasis::NotComputed
+        }
+    }
+
     /// Sample standard deviation ($1\sigma$) in physical SI units (`V`, `Ω`, or `A`).
     pub fn stdev_si(&self) -> f64 {
         let denom = if self.nominal.abs() > 1e-15 {
@@ -1112,5 +1147,34 @@ mod burst_stats_tests {
         assert!((st.stdev_ppm - 0.5).abs() < 1e-3);
         assert!(st.sem_ppm < 0.001);
         assert!((st.full_meas_uncert_ppm.unwrap() - 2.15).abs() < 0.01);
+    }
+
+    #[test]
+    fn units_basis_names_what_the_ppm_values_are_relative_to() {
+        let readings = vec![10.000_01, 10.000_02, 10.000_03];
+
+        let at_nominal = SampleBurstStats::compute_with_scale(10.0, Some(5.0), readings.clone());
+        assert_eq!(at_nominal.units_basis(), UnitsBasis::RelativeToNominal);
+        // A non-zero nominal ignores any zero-reference scale: deviations are relative to 10 V.
+        assert!((at_nominal.errors_ppm[0] - 1.0).abs() < 1e-6);
+
+        let at_zero = SampleBurstStats::compute_with_scale(0.0, Some(2.0), vec![1e-6, 2e-6]);
+        assert_eq!(
+            at_zero.units_basis(),
+            UnitsBasis::RelativeToZeroReferenceScale
+        );
+        // 1 uV against a 2 V scale is 0.5 ppm.
+        assert!((at_zero.errors_ppm[0] - 0.5).abs() < 1e-9);
+
+        let no_scale = SampleBurstStats::compute_with_scale(0.0, None, vec![1e-6, 2e-6]);
+        assert_eq!(no_scale.units_basis(), UnitsBasis::NotComputed);
+        assert!(no_scale.errors_ppm.iter().all(|&e| e == 0.0));
+        assert_eq!(no_scale.mean_ppm, 0.0);
+
+        let bad_scale = SampleBurstStats::compute_with_scale(0.0, Some(f64::NAN), vec![1e-6]);
+        assert_eq!(bad_scale.units_basis(), UnitsBasis::NotComputed);
+
+        let json = serde_json::to_string(&UnitsBasis::RelativeToZeroReferenceScale).unwrap();
+        assert_eq!(json, "\"relative_to_zero_reference_scale\"");
     }
 }
