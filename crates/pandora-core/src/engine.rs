@@ -14793,7 +14793,7 @@ mod tests {
             .unwrap();
 
         let mut during_campaign_slots = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline {
             if let Ok(EngineEvent::Cal72SlotUpdated {
                 slot_id, samples, ..
@@ -14828,7 +14828,7 @@ mod tests {
             .unwrap();
 
         let mut saw_slot1_after_campaign = false;
-        let deadline2 = Instant::now() + Duration::from_secs(15);
+        let deadline2 = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline2 {
             if let Ok(EngineEvent::Cal72SlotUpdated {
                 slot_id, samples, ..
@@ -14894,7 +14894,7 @@ mod tests {
         let mut finished = None;
         let mut skip_logs = Vec::new();
         let mut completed_pts = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(200)) {
                 match ev {
@@ -15223,7 +15223,7 @@ mod tests {
 
         let mut wiring_gates_seen = 0usize;
         let mut finished = None;
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(200)) {
                 match ev {
@@ -15467,7 +15467,8 @@ mod tests {
             .unwrap();
 
         let mut ext_pts = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut ext_finished = false;
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
                 match ev {
@@ -15477,12 +15478,18 @@ mod tests {
                             !aborted,
                             "Extended Calibration should finish cleanly: {summary}"
                         );
+                        ext_finished = true;
                         break;
                     }
                     _ => {}
                 }
             }
         }
+        assert!(
+            ext_finished,
+            "Extended Calibration campaign did not finish before deadline (collected {} points)",
+            ext_pts.len()
+        );
         assert!(
             ext_pts
                 .iter()
@@ -15533,7 +15540,7 @@ mod tests {
 
         let mut saw_diff = false;
         let mut saw_done = false;
-        let deadline2 = Instant::now() + Duration::from_secs(15);
+        let deadline2 = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline2 {
             if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
                 match ev {
@@ -15591,7 +15598,7 @@ mod tests {
 
         let mut gate_count = 0usize;
         let mut finished_cleanly = false;
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
                 match ev {

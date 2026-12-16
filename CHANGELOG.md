@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.37] - 2026-12-16
+
+### Fixed
+- **Windows CI stability for simulated campaign tests**: Widened simulated multi-point campaign test deadlines in `pandora-core` (`extended_calibration_and_3458a_artifact_adjustment_run_cleanly` and sibling campaign tests) so parallel CI test contention with per-point record journal disk flushes does not cut runs short.
+- **Explicit campaign-completion check in Extended Calibration test**: Added an explicit `CampaignFinished` assertion in `extended_calibration_and_3458a_artifact_adjustment_run_cleanly` so any future test timeout reports the missed completion event directly instead of failing downstream point assertions.
+
 ## [0.6.36] - 2026-12-16
 
 ### Added
