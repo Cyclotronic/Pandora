@@ -1525,7 +1525,10 @@ impl SequencerPanel {
                                             .high_current_shunt_ohms,
                                     )
                                     .speed(0.01)
-                                    .range(0.0001..=1000.0)
+                                    .range(
+                                        crate::limits::HIGH_CURRENT_SHUNT_OHMS_MIN
+                                            ..=crate::limits::HIGH_CURRENT_SHUNT_OHMS_MAX,
+                                    )
                                     .suffix(" Ω"),
                                 );
                                 ui.add_enabled(
@@ -1647,7 +1650,10 @@ impl SequencerPanel {
                                 ui.horizontal_wrapped(|ui| {
                                     let samples_resp = ui.add(
                                         egui::DragValue::new(&mut app.config.readings_per_point)
-                                            .range(1..=1_000_000)
+                                            .range(
+                                                crate::limits::READINGS_PER_POINT_MIN
+                                                    ..=crate::limits::READINGS_PER_POINT_MAX,
+                                            )
                                             .suffix(" reads"),
                                     );
                                     let max_rej = app.config.readings_per_point.saturating_sub(1);
@@ -1696,7 +1702,10 @@ impl SequencerPanel {
                                                 &mut app.config.meter_ocomp_delay_secs,
                                             )
                                             .speed(0.05)
-                                            .range(0.0..=5.0)
+                                            .range(
+                                                crate::limits::OCOMP_DELAY_MIN_SECS
+                                                    ..=crate::limits::OCOMP_DELAY_MAX_SECS,
+                                            )
                                             .fixed_decimals(2)
                                             .prefix("DELAY ")
                                             .suffix(" s"),

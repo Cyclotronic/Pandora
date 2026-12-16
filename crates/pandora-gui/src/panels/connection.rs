@@ -984,7 +984,10 @@ impl ConnectionPanel {
                                                         &mut app.config.meter_ocomp_delay_secs,
                                                     )
                                                     .speed(0.05)
-                                                    .range(0.0..=5.0)
+                                                    .range(
+                                                        crate::limits::OCOMP_DELAY_MIN_SECS
+                                                            ..=crate::limits::OCOMP_DELAY_MAX_SECS,
+                                                    )
                                                     .fixed_decimals(2)
                                                     .prefix("DELAY ")
                                                     .suffix(" s"),

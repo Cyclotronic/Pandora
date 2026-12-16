@@ -10,7 +10,7 @@ Pandora is a suite of **independent, bench-focused metrology applications** buil
 Core architectural invariants:
 
 1. **Independent ownership per application**: Each executable owns its runner, connections, settings, records, and bundled offline help. No central engine, daemon discovery, or mandatory background service is required.
-2. **Zero UI stalls**: `eframe` / `egui` never blocks on instrument I/O while GPIB instruments perform multi-second settling, 100-NPLC integrations, `ACAL ALL` (~11–14 min hardware execution; `1200 s` driver timeout), or 62-step internal `CAL_ADJ` sweeps.
+2. **Zero UI stalls**: `eframe` / `egui` never blocks on instrument I/O while GPIB instruments perform multi-second settling, 100-NPLC integrations, `ACAL ALL` (~11–14 min hardware execution; `1500 s` driver timeout), or 62-step internal `CAL_ADJ` sweeps.
 3. **Complete, uncapped bus visibility**: Microsecond-timed bus traces and session activity logs retain full session history without arbitrary row cutoffs, backed by durable per-session `.jsonl` flight logs and explicit storage-error reporting.
 4. **Hardware safety at the transport and engine boundary**: Read-only allowlists by default, `OUT?` / `RANGE?` / `ISR?` readback before `OPER`, `> 100 V` high-voltage confirmation, mandatory pre-write backups, explicit operator reauthorization for persistent writes, and automatic `STBY` / `1000 V` reference parking on abort, error, or scope drop.
 5. **Strict separation of saved connections, requested tests, and active reservations**: A saved endpoint is only an address-book entry; an unused instrument receives zero traffic.
@@ -194,7 +194,7 @@ Use proportional type for navigation and labels, and monospace for readings wher
 
 ### 5.3 Opt-in remote operation and fault / retry policy
 
-- **Opt-in web server**: Disabled by default on launch (`auto_start = false`). Desktop and web actions enter the same local command handler; monotonic sequence IDs and unique gate IDs reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. Browser disconnects never interrupt unattended monitoring or trigger instrument commands.
+- **Opt-in web server**: Disabled by default on launch (`web_security.enabled = false`). Desktop and web actions enter the same local command handler; monotonic sequence IDs and unique gate IDs reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. Browser disconnects never interrupt unattended monitoring or trigger instrument commands.
 - **Fault and disconnect response**:
   - Stop normal campaign execution immediately on fault or out-of-band transport error.
   - Execute approved shutdown (`STBY`, `5790A` `RANGE 1000` park, optional interface clear) only while control of that device is trustworthy; if communication is lost, mark hardware `STATE UNKNOWN`, isolate the resource, and require operator reconciliation without issuing blindly queued commands or clearing a shared bus held by another job.

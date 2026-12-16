@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.31] - 2026-12-16
+
+### Fixed
+- **Datron sweeps shortened the soak time**: On Datron calibrators the linearity sweep waited at most 30 s and the AC flatness sweep at most 60 s per step, whatever soak was set (the sweep panels allow up to 600 s). Both now wait the full requested time, show the countdown, and can be aborted during the wait; the source is driven to standby on abort. Fluke sweeps already honoured the full soak and are unchanged.
+- **Settings loaded from files used different limits from their controls**: Readings per point from a workflow preset was capped at 2,000 (control: 1,000,000), OCOMP delay was accepted up to 10 s (control: 5 s), and the high-current shunt value had no bound when loaded. Each now uses its control's limit.
+
+### Added
+- **File format tests**: New tests and fixture files pin every file format the applications read back or write (dataset and export JSON, slot CSV, bus journal, and the results, linearity, AC flatness, datalog and curve-trace exports), so existing files keep loading as record fields are added.
+
+### Changed
+- **Design document corrected**: `DESIGN.md` now gives the `ACAL ALL` driver timeout as 1500 s and names the web interface's start setting as it is in the configuration (`web_security.enabled`, off by default), matching the code.
+
 ## [0.6.30] - 2026-12-16
 
 ### Fixed

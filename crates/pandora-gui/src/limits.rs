@@ -5,7 +5,7 @@
 //! old file cannot put a value into a run that the controls would never allow. A value that is
 //! not a number falls back to the default; an infinite value is held to the nearest bound.
 
-use pandora_core::protocol::Artifact3458AConfig;
+use pandora_core::protocol::{Artifact3458AConfig, ExtendedStandardsConfig};
 
 /// Lowest integration time, in power-line cycles.
 pub const NPLC_MIN: f64 = 0.001;
@@ -30,6 +30,23 @@ pub const SHUNT_OHMS_MAX: f64 = 10.0;
 /// External shunt resistance used by default and when a file holds a value that is not a number.
 pub const SHUNT_OHMS_DEFAULT: f64 = 0.1;
 
+/// Fewest readings taken at one point.
+pub const READINGS_PER_POINT_MIN: usize = 1;
+/// Most readings taken at one point.
+pub const READINGS_PER_POINT_MAX: usize = 1_000_000;
+
+/// Shortest 3458A ohms OCOMP delay, in seconds.
+pub const OCOMP_DELAY_MIN_SECS: f64 = 0.0;
+/// Longest 3458A ohms OCOMP delay, in seconds.
+pub const OCOMP_DELAY_MAX_SECS: f64 = 5.0;
+/// OCOMP delay used when a file holds a value that is not a number (the run default).
+pub const OCOMP_DELAY_DEFAULT_SECS: f64 = 0.2;
+
+/// Lowest high-current shunt resistance, in ohms.
+pub const HIGH_CURRENT_SHUNT_OHMS_MIN: f64 = 0.0001;
+/// Highest high-current shunt resistance, in ohms.
+pub const HIGH_CURRENT_SHUNT_OHMS_MAX: f64 = 1000.0;
+
 fn bound(value: f64, min: f64, max: f64, default: f64) -> f64 {
     if value.is_nan() {
         default
@@ -46,6 +63,32 @@ pub fn bound_nplc(nplc: f64) -> f64 {
 /// Holds a loaded external shunt resistance to the control's range.
 pub fn bound_shunt_ohms(ohms: f64) -> f64 {
     bound(ohms, SHUNT_OHMS_MIN, SHUNT_OHMS_MAX, SHUNT_OHMS_DEFAULT)
+}
+
+/// Holds a loaded readings-per-point count to the control's range.
+pub fn bound_readings_per_point(readings: usize) -> usize {
+    readings.clamp(READINGS_PER_POINT_MIN, READINGS_PER_POINT_MAX)
+}
+
+/// Holds a loaded OCOMP delay to the control's range.
+pub fn bound_ocomp_delay_secs(secs: f64) -> f64 {
+    bound(
+        secs,
+        OCOMP_DELAY_MIN_SECS,
+        OCOMP_DELAY_MAX_SECS,
+        OCOMP_DELAY_DEFAULT_SECS,
+    )
+}
+
+/// Holds the loaded high-current shunt value to the control's range; a value that is not a number
+/// becomes the default.
+pub fn bound_high_current_shunt(standards: &mut ExtendedStandardsConfig) {
+    standards.high_current_shunt_ohms = bound(
+        standards.high_current_shunt_ohms,
+        HIGH_CURRENT_SHUNT_OHMS_MIN,
+        HIGH_CURRENT_SHUNT_OHMS_MAX,
+        ExtendedStandardsConfig::default().high_current_shunt_ohms,
+    );
 }
 
 /// Holds the loaded 3458A 10 V and 10 kΩ reference values to the controls' ranges.
@@ -86,6 +129,41 @@ mod tests {
         assert_eq!(bound_shunt_ohms(f64::INFINITY), SHUNT_OHMS_MAX);
         assert_eq!(bound_shunt_ohms(f64::NAN), SHUNT_OHMS_DEFAULT);
         assert_eq!(bound_shunt_ohms(0.25), 0.25);
+    }
+
+    #[test]
+    fn readings_per_point_is_held_to_the_control_range() {
+        assert_eq!(bound_readings_per_point(0), READINGS_PER_POINT_MIN);
+        assert_eq!(bound_readings_per_point(5_000_000), READINGS_PER_POINT_MAX);
+        assert_eq!(bound_readings_per_point(50_000), 50_000);
+    }
+
+    #[test]
+    fn ocomp_delay_is_held_to_the_control_range() {
+        assert_eq!(bound_ocomp_delay_secs(7.5), OCOMP_DELAY_MAX_SECS);
+        assert_eq!(bound_ocomp_delay_secs(-1.0), OCOMP_DELAY_MIN_SECS);
+        assert_eq!(bound_ocomp_delay_secs(f64::INFINITY), OCOMP_DELAY_MAX_SECS);
+        assert_eq!(bound_ocomp_delay_secs(f64::NAN), OCOMP_DELAY_DEFAULT_SECS);
+        assert_eq!(bound_ocomp_delay_secs(2.5), 2.5);
+    }
+
+    #[test]
+    fn high_current_shunt_is_held_to_the_control_range() {
+        let mut s = ExtendedStandardsConfig {
+            high_current_shunt_ohms: 5000.0,
+            ..ExtendedStandardsConfig::default()
+        };
+        bound_high_current_shunt(&mut s);
+        assert_eq!(s.high_current_shunt_ohms, HIGH_CURRENT_SHUNT_OHMS_MAX);
+        s.high_current_shunt_ohms = 0.0;
+        bound_high_current_shunt(&mut s);
+        assert_eq!(s.high_current_shunt_ohms, HIGH_CURRENT_SHUNT_OHMS_MIN);
+        s.high_current_shunt_ohms = f64::NAN;
+        bound_high_current_shunt(&mut s);
+        assert_eq!(s.high_current_shunt_ohms, 0.1);
+        s.high_current_shunt_ohms = 0.25;
+        bound_high_current_shunt(&mut s);
+        assert_eq!(s.high_current_shunt_ohms, 0.25);
     }
 
     #[test]

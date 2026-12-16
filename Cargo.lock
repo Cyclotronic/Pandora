@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-core"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-gui"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "chrono",
  "eframe",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-transport"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "chrono",
  "crossbeam-channel",

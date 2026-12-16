@@ -1741,6 +1741,7 @@ impl Cal5700App {
             self.config.io_timeout_secs = snap.io_timeout_secs.clamp(1, 4_294_967);
             self.config.io_timeout_ms = snap.io_timeout_ms.map(|ms| ms.max(1_000));
             self.config.extended_standards = snap.extended_standards.clone();
+            crate::limits::bound_high_current_shunt(&mut self.config.extended_standards);
             self.config.artifact_3458a = snap.artifact_3458a.clone();
             crate::limits::bound_artifact_3458a(&mut self.config.artifact_3458a);
             self.config.meter_has_opt002 = snap.meter_has_opt002;
@@ -1753,7 +1754,8 @@ impl Cal5700App {
                 snap.meter_ref_tier
             };
             self.config.meter_ocomp_mode = snap.meter_ocomp_mode;
-            self.config.meter_ocomp_delay_secs = snap.meter_ocomp_delay_secs.clamp(0.0, 10.0);
+            self.config.meter_ocomp_delay_secs =
+                crate::limits::bound_ocomp_delay_secs(snap.meter_ocomp_delay_secs);
             self.config.meter_3458a_blank_display = snap.meter_3458a_blank_display;
             self.shunt_enabled = snap.shunt_enabled;
             self.shunt_ohms_val = crate::limits::bound_shunt_ohms(snap.shunt_ohms_val);
@@ -1768,7 +1770,8 @@ impl Cal5700App {
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
             self.config.nplc = crate::limits::bound_nplc(snap.nplc);
-            self.config.readings_per_point = snap.readings_per_point.clamp(1, 1_000_000);
+            self.config.readings_per_point =
+                crate::limits::bound_readings_per_point(snap.readings_per_point);
             self.config.discard_first_readings = snap
                 .discard_first_readings
                 .min(self.config.readings_per_point.saturating_sub(1));
@@ -2016,7 +2019,8 @@ impl Cal5700App {
                 p.meter_ref_tier
             };
             self.config.meter_ocomp_mode = p.meter_ocomp_mode;
-            self.config.meter_ocomp_delay_secs = p.meter_ocomp_delay_secs.clamp(0.0, 10.0);
+            self.config.meter_ocomp_delay_secs =
+                crate::limits::bound_ocomp_delay_secs(p.meter_ocomp_delay_secs);
             self.shunt_enabled = p.shunt_enabled;
             self.shunt_ohms_val = crate::limits::bound_shunt_ohms(p.shunt_ohms_val);
             self.config.artifact_10v_pos = p.artifact_10v_pos;
@@ -2120,7 +2124,8 @@ impl Cal5700App {
             }
             self.config.perform_adjustment = p.perform_adjustment;
             self.config.nplc = crate::limits::bound_nplc(p.nplc);
-            self.config.readings_per_point = p.readings_per_point.clamp(1, 2000);
+            self.config.readings_per_point =
+                crate::limits::bound_readings_per_point(p.readings_per_point);
             self.config.discard_first_readings = p
                 .discard_first_readings
                 .min(self.config.readings_per_point.saturating_sub(1));
@@ -2128,7 +2133,8 @@ impl Cal5700App {
             self.config.ref_spec_interval = p.ref_spec_interval;
             self.config.meter_ref_tier = p.meter_ref_tier;
             self.config.meter_ocomp_mode = p.meter_ocomp_mode;
-            self.config.meter_ocomp_delay_secs = p.meter_ocomp_delay_secs.clamp(0.0, 10.0);
+            self.config.meter_ocomp_delay_secs =
+                crate::limits::bound_ocomp_delay_secs(p.meter_ocomp_delay_secs);
             self.output_dir_text = p.output_dir_text;
             self.config.cable_harness = p.cable_harness;
             self.sync_config_from_forms();
@@ -2244,7 +2250,8 @@ impl Cal5700App {
         if let Some(ref mut ms) = self.config.io_timeout_ms {
             *ms = (*ms).max(1_000);
         }
-        self.config.readings_per_point = self.config.readings_per_point.clamp(1, 10_000_000);
+        self.config.readings_per_point =
+            crate::limits::bound_readings_per_point(self.config.readings_per_point);
         self.config.discard_first_readings = self
             .config
             .discard_first_readings
@@ -6816,6 +6823,66 @@ mod tests {
         assert_eq!(out.shunt_ohms_val, 0.25);
         assert_eq!(out.config.artifact_3458a.exact_10v, 10.000_123);
         assert_eq!(out.config.artifact_3458a.exact_10k_ohm, 10_000.015);
+    }
+
+    #[test]
+    fn snapshot_loader_holds_readings_ocomp_delay_and_high_current_shunt_to_the_gui_limits() {
+        use crate::limits::*;
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        let base = app.build_snapshot_for_store();
+        let load = |edit: &dyn Fn(&mut LastSessionSnapshot)| {
+            let mut snap = base.clone();
+            edit(&mut snap);
+            let store = UserProfilesStore {
+                last_session: Some(snap),
+                ..Default::default()
+            };
+            let (ch, _rx, _tx) = EngineChannels::dummy();
+            let mut loaded = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch, true);
+            loaded.apply_loaded_store(store, true, false);
+            loaded
+        };
+
+        let out = load(&|s| {
+            s.readings_per_point = 5_000_000;
+            s.meter_ocomp_delay_secs = 8.0;
+            s.extended_standards.high_current_shunt_ohms = 5000.0;
+        });
+        assert_eq!(out.config.readings_per_point, READINGS_PER_POINT_MAX);
+        assert_eq!(out.config.meter_ocomp_delay_secs, OCOMP_DELAY_MAX_SECS);
+        assert_eq!(
+            out.config.extended_standards.high_current_shunt_ohms,
+            HIGH_CURRENT_SHUNT_OHMS_MAX
+        );
+
+        let out = load(&|s| {
+            s.readings_per_point = 0;
+            s.meter_ocomp_delay_secs = -1.0;
+            s.extended_standards.high_current_shunt_ohms = 0.0;
+        });
+        assert_eq!(out.config.readings_per_point, READINGS_PER_POINT_MIN);
+        assert_eq!(out.config.meter_ocomp_delay_secs, OCOMP_DELAY_MIN_SECS);
+        assert_eq!(
+            out.config.extended_standards.high_current_shunt_ohms,
+            HIGH_CURRENT_SHUNT_OHMS_MIN
+        );
+
+        let out = load(&|s| {
+            s.meter_ocomp_delay_secs = f64::NAN;
+            s.extended_standards.high_current_shunt_ohms = f64::NAN;
+        });
+        assert_eq!(out.config.meter_ocomp_delay_secs, OCOMP_DELAY_DEFAULT_SECS);
+        assert_eq!(out.config.extended_standards.high_current_shunt_ohms, 0.1);
+
+        let out = load(&|s| {
+            s.readings_per_point = 50_000;
+            s.meter_ocomp_delay_secs = 3.5;
+            s.extended_standards.high_current_shunt_ohms = 0.25;
+        });
+        assert_eq!(out.config.readings_per_point, 50_000);
+        assert_eq!(out.config.meter_ocomp_delay_secs, 3.5);
+        assert_eq!(out.config.extended_standards.high_current_shunt_ohms, 0.25);
     }
 
     #[test]

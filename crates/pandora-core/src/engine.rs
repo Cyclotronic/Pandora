@@ -82,6 +82,20 @@ fn upgrade_gate_mode_allow_hv(mode: WriteGateMode) -> WriteGateMode {
     }
 }
 
+/// Settling time actually waited for one sweep step. The operator's requested soak is honoured in
+/// full (the sweep panels allow up to 600 s); a negative or not-a-number request waits not at all.
+/// `fast_settle_secs` is the simulator shortcut, applied only when it is `Some`.
+fn effective_sweep_soak_secs(requested_secs: f64, fast_settle_secs: Option<f64>) -> f64 {
+    if let Some(fast) = fast_settle_secs {
+        return fast;
+    }
+    if requested_secs.is_finite() {
+        requested_secs.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 fn splitmix64_next(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -6816,6 +6830,27 @@ impl EngineWorker {
         Ok(())
     }
 
+    /// Abortable settling wait with a countdown for a calibrator that is parked by the caller.
+    /// Emergency standby and shutdown are checked every 100 ms; on abort the caller puts its own
+    /// source in standby.
+    fn wait_with_countdown_no_stby(&mut self, label: &str, secs: f64) -> Result<(), CampaignAbort> {
+        if !secs.is_finite() || secs <= 0.0 {
+            return Ok(());
+        }
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < secs {
+            self.check_abort_no_stby()?;
+            let rem = (secs - start.elapsed().as_secs_f64()).max(0.0);
+            let _ = self.ev_tx.send(EngineEvent::SettlingCountdown {
+                point_label: label.to_string(),
+                remaining_secs: rem,
+                total_secs: secs,
+            });
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
     fn wait_with_countdown_and_abort(
         &mut self,
         fluke: &mut Fluke5700Driver,
@@ -8481,11 +8516,10 @@ impl EngineWorker {
                     let _ = self.ev_tx.send(EngineEvent::CalibratorState(cs.clone()));
                 }
 
-                let eff_soak = if is_both_sim && config.sim_fast_settle {
-                    0.01
-                } else {
-                    sweep.soak_secs.max(0.0)
-                };
+                let eff_soak = effective_sweep_soak_secs(
+                    sweep.soak_secs,
+                    (is_both_sim && config.sim_fast_settle).then_some(0.01),
+                );
                 if self
                     .wait_with_countdown_and_abort(&mut fluke, "Linearity soak", eff_soak)
                     .is_err()
@@ -8904,8 +8938,20 @@ impl EngineWorker {
                 };
                 let _ = self.ev_tx.send(EngineEvent::CalibratorState(live_st));
 
-                if !(is_both_sim && config.sim_fast_settle) && sweep.soak_secs > 0.0 {
-                    thread::sleep(Duration::from_secs_f64(sweep.soak_secs.min(30.0)));
+                let eff_soak = effective_sweep_soak_secs(
+                    sweep.soak_secs,
+                    (is_both_sim && config.sim_fast_settle).then_some(0.0),
+                );
+                if self
+                    .wait_with_countdown_no_stby("Linearity soak", eff_soak)
+                    .is_err()
+                {
+                    let _ = datron.standby();
+                    release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                    if use_5790a || meter_5790.is_some() {
+                        self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                    }
+                    return Err((records, "Aborted during soak".to_string()));
                 }
                 self.refresh_env_reading(&config.env_sensor, is_both_sim);
 
@@ -9461,11 +9507,10 @@ impl EngineWorker {
                             )
                         });
 
-                    let eff_soak = if is_both_sim && config.sim_fast_settle {
-                        0.01
-                    } else {
-                        sweep.soak_secs.max(0.0)
-                    };
+                    let eff_soak = effective_sweep_soak_secs(
+                        sweep.soak_secs,
+                        (is_both_sim && config.sim_fast_settle).then_some(0.01),
+                    );
                     if self
                         .wait_with_countdown_and_abort(&mut fluke, "AC Flatness soak", eff_soak)
                         .is_err()
@@ -9899,37 +9944,24 @@ impl EngineWorker {
                             cal_temp_c: None,
                             last_fault: None,
                         }));
-                    let eff_soak = if is_both_sim && config.sim_fast_settle {
-                        0.0
-                    } else {
-                        sweep.soak_secs.clamp(0.0, 60.0)
-                    };
-                    if eff_soak > 0.0 {
-                        let soak_start = Instant::now();
-                        while soak_start.elapsed().as_secs_f64() < eff_soak {
-                            if self.check_abort_no_stby().is_err() {
-                                let _ = datron.standby();
-                                release_3458_only(&mut meter_3458);
-                                if use_5790a || meter_5790.is_some() {
-                                    self.emergency_reset_and_park_5790a(
-                                        &park_cfg,
-                                        meter_5790.as_mut(),
-                                    );
-                                }
-                                recompute_ac_flatness_relative_metrics(
-                                    &mut records,
-                                    sweep.ref_freq_hz,
-                                );
-                                return Err((records, "Aborted during soak".to_string()));
-                            }
-                            let rem = (eff_soak - soak_start.elapsed().as_secs_f64()).max(0.0);
-                            let _ = self.ev_tx.send(EngineEvent::SettlingCountdown {
-                                point_label: format!("R{} @ {freq_hz:.0} Hz", req.range_code),
-                                remaining_secs: rem,
-                                total_secs: eff_soak,
-                            });
-                            thread::sleep(Duration::from_millis(100));
+                    let eff_soak = effective_sweep_soak_secs(
+                        sweep.soak_secs,
+                        (is_both_sim && config.sim_fast_settle).then_some(0.0),
+                    );
+                    if self
+                        .wait_with_countdown_no_stby(
+                            &format!("R{} @ {freq_hz:.0} Hz", req.range_code),
+                            eff_soak,
+                        )
+                        .is_err()
+                    {
+                        let _ = datron.standby();
+                        release_3458_only(&mut meter_3458);
+                        if use_5790a || meter_5790.is_some() {
+                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
                         }
+                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                        return Err((records, "Aborted during soak".to_string()));
                     }
                     self.refresh_env_reading(&config.env_sensor, is_both_sim);
                     let total_reads = sweep.samples_per_step.max(1) + sweep.reject_first_samples;
@@ -15379,6 +15411,157 @@ mod tests {
             }
         }
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn sweep_soak_is_the_full_requested_time_and_never_negative() {
+        assert_eq!(effective_sweep_soak_secs(120.0, None), 120.0);
+        assert_eq!(effective_sweep_soak_secs(600.0, None), 600.0);
+        assert_eq!(effective_sweep_soak_secs(0.0, None), 0.0);
+        assert_eq!(effective_sweep_soak_secs(-5.0, None), 0.0);
+        assert_eq!(effective_sweep_soak_secs(f64::NAN, None), 0.0);
+        assert_eq!(effective_sweep_soak_secs(f64::INFINITY, None), 0.0);
+        // The simulator shortcut replaces the request whatever it was.
+        assert_eq!(effective_sweep_soak_secs(120.0, Some(0.01)), 0.01);
+        assert_eq!(effective_sweep_soak_secs(120.0, Some(0.0)), 0.0);
+    }
+
+    fn datron_sim_sweep_config(out_dir: &std::path::Path) -> RunConfiguration {
+        RunConfiguration {
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "datron4808".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            },
+            calibrator_family: CalibratorFamily::Datron4808,
+            enabled_functions: vec!["DCV".into()],
+            readings_per_point: 1,
+            sim_fast_settle: false,
+            auto_confirm_gates_in_sim: true,
+            output_dir: out_dir.to_path_buf(),
+            ..Default::default()
+        }
+    }
+
+    /// Waits for a settling countdown whose total is `total_secs`, returning the total it reported.
+    fn first_countdown_total(ch: &EngineChannels, label_part: &str) -> Option<f64> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(EngineEvent::SettlingCountdown {
+                point_label,
+                total_secs,
+                ..
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                if point_label.contains(label_part) {
+                    return Some(total_secs);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn datron_linearity_soak_beyond_the_old_cap_counts_down_in_full_and_aborts_promptly() {
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub);
+        let out_dir = std::env::temp_dir().join("pandora_datron_lin_soak_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let sweep = LinearitySweepConfig {
+            function: "DCV".into(),
+            full_scale_value: 10.0,
+            start_pct_fs: 10.0,
+            stop_pct_fs: 20.0,
+            step_count: 2,
+            soak_secs: 120.0,
+            source_digits: 4.5,
+            dmm_range_override: Some(10.0),
+            ..Default::default()
+        };
+        ch.cmd_tx
+            .send(EngineCommand::StartLinearitySweep {
+                config: datron_sim_sweep_config(&out_dir),
+                sweep,
+            })
+            .unwrap();
+        let total = first_countdown_total(&ch, "Linearity soak")
+            .expect("the Datron linearity soak showed no countdown");
+        assert_eq!(total, 120.0, "the soak must not be shortened");
+        let t0 = Instant::now();
+        ch.trigger_emergency_standby();
+        let mut aborted = None;
+        while t0.elapsed() < Duration::from_secs(5) && aborted.is_none() {
+            if let Ok(EngineEvent::LinearitySweepCompleted { aborted: a, .. }) =
+                ch.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                aborted = Some(a);
+            }
+        }
+        assert_eq!(
+            aborted,
+            Some(true),
+            "the sweep did not stop during the soak"
+        );
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn datron_ac_flatness_soak_beyond_the_old_cap_counts_down_in_full_and_aborts_promptly() {
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub);
+        let out_dir = std::env::temp_dir().join("pandora_datron_acflat_soak_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let sweep = AcFlatnessSweepConfig {
+            function: "ACV".into(),
+            range_token: "AUTO".into(),
+            unit: "V".into(),
+            amp_start: 1.0,
+            amp_stop: 1.0,
+            amp_step: 1.0,
+            freq_start_hz: 1000.0,
+            freq_stop_hz: 2000.0,
+            freq_step_hz: 1000.0,
+            ref_freq_hz: 1000.0,
+            ref_meter: LinearityRefMeter::Fluke5790A,
+            soak_secs: 120.0,
+            samples_per_step: 1,
+            reject_first_samples: 0,
+            ..Default::default()
+        };
+        ch.cmd_tx
+            .send(EngineCommand::StartAcFlatnessSweep {
+                config: RunConfiguration {
+                    meter_5790a_endpoint: Some(EndpointConfig::Simulated {
+                        profile: "Sim5790A".into(),
+                        pad: 6,
+                    }),
+                    ..datron_sim_sweep_config(&out_dir)
+                },
+                sweep,
+            })
+            .unwrap();
+        let total = first_countdown_total(&ch, " Hz")
+            .expect("the Datron AC flatness soak showed no countdown");
+        assert_eq!(total, 120.0, "the soak must not be shortened");
+        let t0 = Instant::now();
+        ch.trigger_emergency_standby();
+        let mut aborted = None;
+        while t0.elapsed() < Duration::from_secs(5) && aborted.is_none() {
+            if let Ok(EngineEvent::AcFlatnessSweepCompleted { aborted: a, .. }) =
+                ch.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                aborted = Some(a);
+            }
+        }
+        assert_eq!(
+            aborted,
+            Some(true),
+            "the sweep did not stop during the soak"
+        );
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 
