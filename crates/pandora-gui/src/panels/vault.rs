@@ -353,7 +353,7 @@ impl VaultPanel {
 
             let is_filtered = app.vault_changed_only || app.vault_cat_filter != 0;
 
-            let rows: Vec<usize> = if is_filtered {
+            let mut rows: Vec<usize> = if is_filtered {
                 diff.rows
                     .iter()
                     .enumerate()
@@ -375,6 +375,17 @@ impl VaultPanel {
             } else {
                 (0..diff.rows.len()).collect()
             };
+
+            // View-only column sort: only this local row list is reordered; `diff` is untouched.
+            const VAULT_HEADER_COUNT: usize = 7;
+            if let Some(sort) =
+                crate::grid::Grid::stored_sort(ui, "vault_diff", VAULT_HEADER_COUNT)
+            {
+                let order = crate::grid::sort_permutation(rows.len(), Some(sort), |r| {
+                    Self::format_diff_row_cell(&diff.rows[rows[r]], sort.column)
+                });
+                rows = order.into_iter().map(|p| rows[p]).collect();
+            }
 
             let ids: Vec<u64> = rows
                 .iter()
@@ -428,10 +439,11 @@ impl VaultPanel {
                 .column(Column::remainder())
                 .header(26.0, |mut h| {
                     for (c, title) in HEADERS.iter().enumerate() {
+                        let title = format!("{title}{}", grid.sort_marker(c));
                         let resp = grid.column(&mut h, true, |ui| {
-                            ui.label(RichText::new(*title).strong().color(pal.text_secondary));
+                            ui.label(RichText::new(title).strong().color(pal.text_secondary));
                         });
-                        grid.header(&resp, c);
+                        grid.sort_header(&resp, c);
                     }
                 })
                 .body(|body| {

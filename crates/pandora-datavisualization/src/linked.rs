@@ -141,9 +141,212 @@ impl LinkedSelection {
     }
 }
 
+/// Key of one row of a sweep or log table: the `source` (panel, meter or slot), the row's own
+/// sequence number and its capture time in microseconds since the Unix epoch. None of the three
+/// depends on where the row currently sits in a vector, so the key survives appends and replaced
+/// lists. Rows that still collide are separated by [`separate_repeated_keys`].
+pub fn row_key(source: &str, sequence: u64, stamp_micros: i64) -> RecordKey {
+    RecordKey::new(None, format!("{source}|{sequence}|{stamp_micros}"), None, 0)
+}
+
+/// Gives keys that repeat an increasing `ordinal`, in list order, so every key in the list is
+/// distinct. Keys that are already unique are returned unchanged.
+pub fn separate_repeated_keys(mut keys: Vec<RecordKey>) -> Vec<RecordKey> {
+    let mut seen: std::collections::HashMap<(Option<String>, String, Option<u32>), u32> =
+        std::collections::HashMap::new();
+    for k in &mut keys {
+        let n = seen
+            .entry((k.run.clone(), k.point.clone(), k.attempt))
+            .or_insert(0);
+        k.ordinal = *n;
+        *n += 1;
+    }
+    keys
+}
+
+/// The link between a plot that draws one mark per row and the table of those rows.
+///
+/// The selection is held as a [`RecordKey`], never as a row number: [`RowLink::sync`] re-finds the
+/// row after the list changed. Rows arriving while a row is pinned do not move the pin; the only
+/// ways back to following live data are [`RowLink::follow_live`] and the pinned row disappearing.
+#[derive(Clone, Debug, Default)]
+pub struct RowLink {
+    selection: LinkedSelection,
+    keys: Vec<RecordKey>,
+    selected: Option<usize>,
+    scroll: Option<usize>,
+}
+
+impl RowLink {
+    /// Re-resolves the selection against the current row keys (in row order).
+    pub fn sync(&mut self, keys: Vec<RecordKey>) -> Resolution {
+        let res = self.selection.on_records_changed(&keys);
+        self.selected = res.index();
+        if self.selected.is_none() {
+            self.scroll = None;
+        }
+        self.keys = keys;
+        res
+    }
+
+    /// Pins the row at `idx` (a click in the table). False, and no change, when `idx` is not a row.
+    pub fn pin(&mut self, idx: usize) -> bool {
+        match self.keys.get(idx) {
+            Some(k) => {
+                self.selection.pin(k.clone());
+                self.selected = Some(idx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A click on a plot mark: pins the row and asks the table to scroll to it.
+    pub fn select_from_plot(&mut self, idx: usize) -> bool {
+        let ok = self.pin(idx);
+        if ok {
+            self.scroll = Some(idx);
+        }
+        ok
+    }
+
+    /// Returns to following live data. Never happens implicitly while a row is pinned.
+    pub fn follow_live(&mut self) {
+        self.selection.follow_live();
+        self.selected = None;
+        self.scroll = None;
+    }
+
+    /// Position of the pinned row in the list last given to [`RowLink::sync`].
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.selection.is_pinned()
+    }
+
+    pub fn pinned_key(&self) -> Option<&RecordKey> {
+        self.selection.pinned()
+    }
+
+    /// Row the table should scroll to, once.
+    pub fn take_scroll(&mut self) -> Option<usize> {
+        self.scroll.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rk(seq: u64) -> RecordKey {
+        row_key("S", seq, 1_000_000 * seq as i64)
+    }
+
+    #[test]
+    fn row_key_depends_on_source_sequence_and_time_only() {
+        assert_eq!(row_key("a", 3, 77), row_key("a", 3, 77));
+        assert_ne!(row_key("a", 3, 77), row_key("b", 3, 77));
+        assert_ne!(row_key("a", 3, 77), row_key("a", 4, 77));
+        assert_ne!(row_key("a", 3, 77), row_key("a", 3, 78));
+    }
+
+    #[test]
+    fn repeated_keys_are_separated_in_list_order() {
+        let keys = separate_repeated_keys(vec![rk(1), rk(2), rk(1), rk(1)]);
+        let ordinals: Vec<u32> = keys.iter().map(|k| k.ordinal).collect();
+        assert_eq!(ordinals, vec![0, 0, 1, 2]);
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), 4);
+        let again = separate_repeated_keys(vec![rk(5), rk(6)]);
+        assert!(again.iter().all(|k| k.ordinal == 0));
+    }
+
+    #[test]
+    fn plot_click_pins_the_row_and_requests_one_scroll() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1), rk(2), rk(3)]);
+        assert!(link.select_from_plot(1));
+        assert_eq!(link.selected(), Some(1));
+        assert!(link.is_pinned());
+        assert_eq!(link.pinned_key(), Some(&rk(2)));
+        assert_eq!(link.take_scroll(), Some(1));
+        assert_eq!(link.take_scroll(), None);
+    }
+
+    #[test]
+    fn pin_from_the_table_does_not_scroll() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1), rk(2)]);
+        assert!(link.pin(0));
+        assert_eq!(link.selected(), Some(0));
+        assert_eq!(link.take_scroll(), None);
+    }
+
+    #[test]
+    fn out_of_range_click_changes_nothing() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1), rk(2)]);
+        link.select_from_plot(1);
+        assert!(!link.select_from_plot(9));
+        assert_eq!(link.selected(), Some(1));
+        assert_eq!(link.pinned_key(), Some(&rk(2)));
+    }
+
+    #[test]
+    fn appended_rows_keep_the_pinned_row() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1), rk(2), rk(3)]);
+        link.pin(1);
+        link.sync(vec![rk(1), rk(2), rk(3), rk(4), rk(5)]);
+        assert_eq!(link.selected(), Some(1));
+        assert_eq!(link.pinned_key(), Some(&rk(2)));
+    }
+
+    #[test]
+    fn rows_ahead_of_the_pin_move_its_position_not_its_identity() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(2), rk(3)]);
+        link.pin(1);
+        link.sync(vec![rk(0), rk(1), rk(2), rk(3)]);
+        assert_eq!(link.selected(), Some(3));
+        assert_eq!(link.pinned_key(), Some(&rk(3)));
+    }
+
+    #[test]
+    fn following_stays_following_as_rows_arrive() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1)]);
+        link.sync(vec![rk(1), rk(2)]);
+        assert_eq!(link.selected(), None);
+        assert!(!link.is_pinned());
+    }
+
+    #[test]
+    fn replaced_list_without_the_row_drops_to_following() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1), rk(2)]);
+        link.select_from_plot(1);
+        let res = link.sync(vec![rk(10), rk(11)]);
+        assert_eq!(res, Resolution::Dropped);
+        assert_eq!(link.selected(), None);
+        assert_eq!(link.take_scroll(), None);
+        assert!(!link.is_pinned());
+    }
+
+    #[test]
+    fn returning_to_live_is_explicit() {
+        let mut link = RowLink::default();
+        link.sync(vec![rk(1), rk(2)]);
+        link.select_from_plot(0);
+        link.sync(vec![rk(1), rk(2), rk(3)]);
+        assert!(link.is_pinned());
+        link.follow_live();
+        assert!(!link.is_pinned());
+        assert_eq!(link.selected(), None);
+        assert_eq!(link.take_scroll(), None);
+    }
 
     fn key(point: &str, ordinal: u32) -> RecordKey {
         RecordKey::new(Some("run-a".into()), point.into(), None, ordinal)

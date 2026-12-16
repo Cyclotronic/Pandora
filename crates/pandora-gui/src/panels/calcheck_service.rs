@@ -14,6 +14,7 @@ use pandora_core::{
     LinearityAuxMeter, LinearityPointRecord, LinearityPreAcal, LinearityRefMeter,
     LinearitySweepConfig, RangePointResult, RunConfiguration,
 };
+use pandora_datavisualization::{row_key, separate_repeated_keys, RecordKey, RowLink};
 use pandora_instruments::{
     format_3458a_range_label, format_5790a_range_label, CalFunction, CalibratorLiveState,
     Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS, HP3458A_ACI_RANGES_A,
@@ -1195,6 +1196,35 @@ type SuncalPendingSlot = std::sync::Arc<
     std::sync::Mutex<Option<Result<pandora_core::gum_mc::SuncalHostArtifacts, String>>>,
 >;
 
+#[cfg(test)]
+const TEST_MARK_POSITIONS: &str = "linearity_test_mark_positions";
+#[cfg(test)]
+const TEST_TABLE_SCROLL: &str = "linearity_test_table_scroll";
+
+/// Stable keys for the sweep rows: step number and capture time, never the row position.
+pub fn linearity_row_keys(records: &[LinearityPointRecord]) -> Vec<RecordKey> {
+    separate_repeated_keys(
+        records
+            .iter()
+            .map(|r| {
+                row_key(
+                    "linearity",
+                    r.step_index as u64,
+                    r.completed_at.timestamp_micros(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Row positions ordered by nominal setpoint (stable for equal setpoints): the order the sweep
+/// curve is drawn and smoothed in.
+pub fn linearity_plot_order(records: &[LinearityPointRecord]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_by(|&a, &b| records[a].nominal.total_cmp(&records[b].nominal));
+    order
+}
+
 /// Self-contained UI panel for DUT Linearity (`-FS..+FS`) and AC Flatness sweeps,
 /// supporting multi-meter fleets (up to 8 HP 3458A DMMs), human-readable range selection,
 /// Pre-Sweep `ACAL`, `±1σ` repeatability error bars, physical `-FS..+FS` X-axis, full-viewport
@@ -1214,7 +1244,8 @@ pub struct LinearitySweepPanel {
     pub y_max_ppm: f64,
     pub reset_bounds_nonce: u64,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
-    pub selected_record_idx: Option<usize>,
+    /// Row selected by clicking a plot mark or a table row; follows live data when not pinned.
+    pub link: RowLink,
     pub suncal_reports: std::collections::BTreeMap<usize, (PathBuf, PathBuf)>,
     pub suncal_pending: Option<(usize, SuncalPendingSlot)>,
     pub last_table_panel_rect: Option<egui::Rect>,
@@ -1236,7 +1267,7 @@ impl Default for LinearitySweepPanel {
             y_max_ppm: 0.25,
             reset_bounds_nonce: 0,
             status_banner: None,
-            selected_record_idx: None,
+            link: RowLink::default(),
             suncal_reports: std::collections::BTreeMap::new(),
             suncal_pending: None,
             last_table_panel_rect: None,
@@ -1347,15 +1378,28 @@ fn smooth_series(pts: &[[f64; 2]], win: usize) -> Vec<[f64; 2]> {
 }
 
 impl LinearitySweepPanel {
+    /// Re-finds the selected row after `records` changed. A pinned row that is gone returns the
+    /// selection to following live data.
+    pub fn sync_link(&mut self) {
+        self.link.sync(linearity_row_keys(&self.records));
+    }
+
+    /// Row currently selected (clicked in the plot or the table), if any.
+    pub fn selected_record_idx(&self) -> Option<usize> {
+        self.link.selected()
+    }
+
     pub fn on_point_completed(&mut self, record: LinearityPointRecord) {
         self.records.push(record);
         compute_best_fit_inl_ppm_fs(&mut self.records, self.sweep.full_scale_value);
+        self.sync_link();
         self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
     }
 
     pub fn on_sweep_completed(&mut self, mut records: Vec<LinearityPointRecord>, aborted: bool) {
         compute_best_fit_inl_ppm_fs(&mut records, self.sweep.full_scale_value);
         self.records = records;
+        self.sync_link();
         self.running = false;
         self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
         self.status_banner = Some((
@@ -1866,7 +1910,8 @@ impl LinearitySweepPanel {
                         m.endpoint = form.to_endpoint();
                     }
                     self.records.clear();
-                    self.selected_record_idx = None;
+                    self.link.follow_live();
+                    self.sync_link();
                     self.suncal_reports.clear();
                     self.suncal_pending = None;
                     self.running = true;
@@ -2242,6 +2287,7 @@ impl LinearitySweepPanel {
         pal: &Palette,
         meter_state: Option<&Meter3458ALiveState>,
     ) {
+        self.sync_link();
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
@@ -2371,8 +2417,11 @@ impl LinearitySweepPanel {
             });
             ui.add_space(4.0);
 
-            let mut sorted_pts: Vec<&LinearityPointRecord> = self.records.iter().collect();
-            sorted_pts.sort_by(|a, b| a.nominal.total_cmp(&b.nominal));
+            let plot_order = linearity_plot_order(&self.records);
+            let sorted_pts: Vec<&LinearityPointRecord> =
+                plot_order.iter().map(|&i| &self.records[i]).collect();
+            let pinned = self.link.selected();
+            let mut clicked: Option<usize> = None;
 
             let fs = self.sweep.full_scale_value.abs().max(1e-9);
             let x_of = |r: &LinearityPointRecord| -> f64 {
@@ -2511,6 +2560,8 @@ impl LinearitySweepPanel {
                         Some((x_lo_bound, x_hi_bound)),
                         Some((fit_y0, fit_y1)),
                     );
+                    // One mark per sweep row (primary and auxiliary meters): `(row, [x, y])`.
+                    let mut marks: Vec<(usize, [f64; 2])> = Vec::new();
                     let b = plot_ui.plot_bounds();
                     let active_x_span = {
                         let s = (b.max()[0] - b.min()[0]).abs();
@@ -2561,6 +2612,7 @@ impl LinearitySweepPanel {
                         }
                     }
 
+                    marks.extend(plot_order.iter().zip(curve.iter()).map(|(&i, &p)| (i, p)));
                     if !curve.is_empty() {
                         plot_ui.line(
                             Line::new(curve.clone())
@@ -2590,8 +2642,10 @@ impl LinearitySweepPanel {
                         let mut aux_lbl = format!("Aux #{}", ai + 1);
                         let mut aux_raw: Vec<[f64; 2]> = Vec::new();
                         let mut aux_sigs: Vec<f64> = Vec::new();
-                        for r in &sorted_pts {
+                        let mut aux_rows: Vec<usize> = Vec::new();
+                        for (k, r) in sorted_pts.iter().enumerate() {
                             if let Some(ar) = r.aux_readings.get(ai) {
+                                aux_rows.push(plot_order[k]);
                                 aux_lbl = ar.label.clone();
                                 let ay = if self.plot_raw_error_instead_of_inl {
                                     ar.raw_error_ppm_fs
@@ -2603,6 +2657,7 @@ impl LinearitySweepPanel {
                             }
                         }
                         let aux_curve = smooth_series(&aux_raw, self.sweep.smoothing_window);
+                        marks.extend(aux_rows.iter().zip(aux_curve.iter()).map(|(&i, &p)| (i, p)));
                         if self.show_error_bars {
                             for (&[xv, yv], &sig) in aux_curve.iter().zip(aux_sigs.iter()) {
                                 if sig > 0.0 {
@@ -2646,8 +2701,57 @@ impl LinearitySweepPanel {
                             );
                         }
                     }
+
+                    #[cfg(test)]
+                    {
+                        let at: Vec<(usize, egui::Pos2)> = marks
+                            .iter()
+                            .map(|&(i, p)| {
+                                (
+                                    i,
+                                    plot_ui.screen_from_plot(egui_plot::PlotPoint::new(p[0], p[1])),
+                                )
+                            })
+                            .collect();
+                        plot_ui
+                            .ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::new(TEST_MARK_POSITIONS), at));
+                    }
+
+                    // The selected row's marks are outlined in the accent colour.
+                    let outlined: Vec<[f64; 2]> = marks
+                        .iter()
+                        .filter(|m| Some(m.0) == pinned)
+                        .map(|m| m.1)
+                        .collect();
+                    if !outlined.is_empty() {
+                        plot_ui.points(
+                            Points::new(outlined)
+                                .radius(7.5_f32)
+                                .filled(false)
+                                .color(pal.accent),
+                        );
+                    }
+                    // A plain left click on a mark selects its row; a click on empty plot does nothing.
+                    if crate::linked_plot::is_selecting_click(plot_ui.response()) {
+                        if let Some(ptr) = plot_ui.pointer_coordinate() {
+                            let b = plot_ui.plot_bounds();
+                            let rect = plot_ui.response().rect;
+                            clicked = crate::linked_plot::nearest_mark_within(
+                                &marks,
+                                [ptr.x, ptr.y],
+                                b.min(),
+                                b.max(),
+                                [f64::from(rect.width()), f64::from(rect.height())],
+                                crate::linked_plot::PICK_THRESHOLD_PX,
+                            );
+                        }
+                    }
                 });
             });
+            if let Some(i) = clicked {
+                self.link.select_from_plot(i);
+            }
         });
     }
 
@@ -2695,8 +2799,19 @@ impl LinearitySweepPanel {
                     .size(13.5)
                     .strong(),
                 );
+                if self.link.is_pinned()
+                    && ui
+                        .small_button("Follow live")
+                        .on_hover_text(
+                            "Release the selected row; the Suncal buttons go back to the newest step",
+                        )
+                        .clicked()
+                {
+                    self.link.follow_live();
+                }
                 if let Some(sel_rec) = self
-                    .selected_record_idx
+                    .link
+                    .selected()
                     .and_then(|i| self.records.get(i))
                     .or_else(|| self.records.last())
                     .cloned()
@@ -2803,7 +2918,13 @@ impl LinearitySweepPanel {
                 ids,
                 |r, c| Self::build_linearity_cell(&records[r], c).0,
             );
-            grid.state.active_record=self.selected_record_idx;
+            grid.state.active_record = self.link.selected();
+            if let Some(target) = self.link.take_scroll() {
+                grid.state.scroll_target = Some(target);
+                #[cfg(test)]
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new(TEST_TABLE_SCROLL), target));
+            }
             grid.toolbar(ui);
             ui.add_space(2.0);
 
@@ -2889,7 +3010,7 @@ impl LinearitySweepPanel {
                 });
 
             if let Some(activated) = grid.finish(ui, out.inner_rect) {
-                self.selected_record_idx = Some(activated);
+                self.link.pin(activated);
             }
             if let Some(pdf_p) = deferred_open_pdf {
                 crate::app::Cal5700App::open_file_with_os_default(&pdf_p);
@@ -3239,5 +3360,231 @@ mod tests {
         let cleaned = sanitize_calcheck_history_rows(rows);
         assert_eq!(cleaned.len(), 1);
         assert_eq!(cleaned[0].constant_or_range, "DC11V");
+    }
+
+    fn lin_rec(step: usize, nominal: f64, aux: bool) -> LinearityPointRecord {
+        LinearityPointRecord {
+            step_index: step,
+            sweep_order_index: step,
+            completed_at: chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + step as i64, 0)
+                .unwrap(),
+            function: "DCV".into(),
+            range_token: "DC11V".into(),
+            pct_full_scale: nominal * 10.0,
+            nominal,
+            unit: "V".into(),
+            freq_hz: 0.0,
+            measured_mean: nominal,
+            measured_median: nominal,
+            raw_error_ppm_fs: step as f64 * 0.05,
+            inl_residual_ppm_fs: 0.0,
+            stdev_ppm_fs: 0.02,
+            kept_samples: 10,
+            discarded_samples: 0,
+            meter_temp_c: None,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            aux_readings: if aux {
+                vec![pandora_core::LinearityMeterReading {
+                    label: "Aux A".into(),
+                    measured_mean: nominal + 1e-4 * (step * step) as f64,
+                    raw_error_ppm_fs: 1.0 + step as f64 * 0.1,
+                    inl_residual_ppm_fs: 0.0,
+                    stdev_ppm_fs: 0.02,
+                    meter_temp_c: None,
+                }]
+            } else {
+                Vec::new()
+            },
+            annotation: None,
+        }
+    }
+
+    /// Four steps captured out of setpoint order, so row position and curve position differ.
+    fn lin_panel(aux: bool) -> LinearitySweepPanel {
+        let mut p = LinearitySweepPanel::default();
+        p.sweep.full_scale_value = 10.0;
+        p.sweep.smoothing_window = 1;
+        for (step, nominal) in [(0, 5.0), (1, -10.0), (2, 0.0), (3, 10.0)] {
+            p.on_point_completed(lin_rec(step, nominal, aux));
+        }
+        p
+    }
+
+    #[test]
+    fn plot_order_is_by_setpoint_and_maps_back_to_rows() {
+        let p = lin_panel(false);
+        assert_eq!(linearity_plot_order(&p.records), vec![1, 2, 0, 3]);
+        assert_eq!(linearity_plot_order(&[]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn linearity_row_keys_follow_the_step_not_its_position() {
+        let a = lin_rec(0, 1.0, false);
+        let b = lin_rec(1, 2.0, false);
+        let before = linearity_row_keys(&[a.clone(), b.clone()]);
+        let after = linearity_row_keys(&[a.clone(), b.clone(), lin_rec(2, 3.0, false)]);
+        assert_eq!(before[..], after[..2]);
+        let mut later = a.clone();
+        later.completed_at += chrono::Duration::seconds(30);
+        assert_ne!(linearity_row_keys(&[a])[0], linearity_row_keys(&[later])[0]);
+        let dup = linearity_row_keys(&[b.clone(), b]);
+        assert_ne!(dup[0], dup[1]);
+    }
+
+    #[test]
+    fn linearity_rows_arriving_while_pinned_do_not_move_the_selection() {
+        let mut p = lin_panel(false);
+        assert_eq!(p.selected_record_idx(), None);
+        assert!(p.link.select_from_plot(2));
+        let key = p.link.pinned_key().cloned();
+        p.on_point_completed(lin_rec(4, 2.5, false));
+        p.on_point_completed(lin_rec(5, 7.5, false));
+        assert_eq!(p.selected_record_idx(), Some(2));
+        assert_eq!(p.link.pinned_key().cloned(), key);
+        let mut all = p.records.clone();
+        all.insert(0, lin_rec(9, -5.0, false));
+        p.on_sweep_completed(all, false);
+        assert_eq!(p.selected_record_idx(), Some(3));
+        p.on_sweep_completed(vec![lin_rec(0, 1.0, false)], false);
+        assert_eq!(p.selected_record_idx(), None);
+        assert!(!p.link.is_pinned());
+    }
+
+    fn run_lin<'a>(panel: &'a mut LinearitySweepPanel) -> impl FnMut(&egui::Context) + 'a {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let config = RunConfiguration::default();
+        let pal = Palette::for_mode(crate::theme::ThemeMode::Dark);
+        move |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel.show(ui, &pal, &config, &channels, None, None, None, false, false);
+            });
+        }
+    }
+
+    fn settle(ctx: &egui::Context, run: &mut dyn FnMut(&egui::Context), t: &mut f64) {
+        for _ in 0..3 {
+            crate::linked_plot::sim::frame(ctx, vec![], egui::Modifiers::NONE, t, run);
+        }
+    }
+
+    fn lin_marks(ctx: &egui::Context) -> Vec<(usize, egui::Pos2)> {
+        ctx.data(|d| d.get_temp::<Vec<(usize, egui::Pos2)>>(egui::Id::new(TEST_MARK_POSITIONS)))
+            .expect("the plot published its mark positions")
+    }
+
+    #[test]
+    fn a_selecting_click_on_a_mark_pins_its_row_and_scrolls_the_table() {
+        let mut panel = lin_panel(true);
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut run = run_lin(&mut panel);
+        settle(&ctx, &mut run, &mut t);
+        let marks = lin_marks(&ctx);
+        // Primary and auxiliary meter: two marks per row.
+        assert_eq!(marks.len(), 8);
+        // Row 0 is the +5 V step, drawn third in the curve.
+        let primary = marks.iter().find(|m| m.0 == 0).unwrap().1;
+        crate::linked_plot::sim::click(
+            &ctx,
+            primary,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            &mut t,
+            &mut run,
+        );
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), Some(0));
+        assert_eq!(
+            panel.link.pinned_key(),
+            Some(&linearity_row_keys(&panel.records)[0])
+        );
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<usize>(egui::Id::new(TEST_TABLE_SCROLL))),
+            Some(0)
+        );
+        // Clicking the auxiliary meter's mark selects its row too, here row 3 (the +10 V step).
+        assert_ne!(
+            marks.iter().find(|m| m.0 == 3).unwrap().1,
+            marks.iter().rfind(|m| m.0 == 3).unwrap().1,
+            "the auxiliary mark sits apart from the primary one"
+        );
+        let mut run = run_lin(&mut panel);
+        let aux = *marks.iter().rfind(|m| m.0 == 3).unwrap();
+        crate::linked_plot::sim::click(
+            &ctx,
+            aux.1,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            &mut t,
+            &mut run,
+        );
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), Some(3));
+        // A new step arrives: the selection stays on the same step.
+        panel.on_point_completed(lin_rec(4, 2.5, true));
+        let mut run = run_lin(&mut panel);
+        settle(&ctx, &mut run, &mut t);
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), Some(3));
+    }
+
+    #[test]
+    fn linearity_other_gestures_and_empty_plot_clicks_do_not_select() {
+        let mut panel = lin_panel(false);
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut run = run_lin(&mut panel);
+        settle(&ctx, &mut run, &mut t);
+        let at = lin_marks(&ctx)[1].1;
+        let gestures = [
+            (egui::PointerButton::Primary, egui::Modifiers::CTRL),
+            (egui::PointerButton::Primary, egui::Modifiers::SHIFT),
+            (egui::PointerButton::Primary, egui::Modifiers::ALT),
+            (egui::PointerButton::Secondary, egui::Modifiers::NONE),
+            (egui::PointerButton::Middle, egui::Modifiers::NONE),
+        ];
+        for (button, mods) in gestures {
+            crate::linked_plot::sim::click(&ctx, at, button, mods, &mut t, &mut run);
+        }
+        let empty = egui::pos2(at.x + 30.0, at.y + 70.0);
+        crate::linked_plot::sim::click(
+            &ctx,
+            empty,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            &mut t,
+            &mut run,
+        );
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), None);
+        assert!(!panel.link.is_pinned());
+    }
+
+    #[test]
+    fn linearity_panel_renders_with_a_pinned_row_and_with_none() {
+        for aux in [false, true] {
+            for raw in [false, true] {
+                let mut panel = lin_panel(aux);
+                panel.plot_raw_error_instead_of_inl = raw;
+                let ctx = egui::Context::default();
+                let mut t = 0.0;
+                let mut run = run_lin(&mut panel);
+                settle(&ctx, &mut run, &mut t);
+                drop(run);
+                assert_eq!(panel.selected_record_idx(), None);
+                panel.link.select_from_plot(1);
+                let mut run = run_lin(&mut panel);
+                settle(&ctx, &mut run, &mut t);
+                drop(run);
+                assert_eq!(panel.selected_record_idx(), Some(1));
+                panel.link.follow_live();
+                let mut run = run_lin(&mut panel);
+                settle(&ctx, &mut run, &mut t);
+                drop(run);
+                assert_eq!(panel.selected_record_idx(), None);
+            }
+        }
     }
 }

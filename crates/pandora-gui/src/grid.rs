@@ -12,9 +12,9 @@ use std::collections::HashMap;
 // The renderer-independent model lives in `pandora-datavisualization`; re-exported so
 // existing `grid::Cell`, `grid::GridState`, ... paths keep working.
 pub use pandora_datavisualization::{
-    defend_formula, escape_tsv_field, format_raw_numeric, remap_selection, serialize_tsv_display,
-    serialize_tsv_machine, summarize, Cell, CellKind, GridState, Mods, SelectionMode,
-    SelectionSummary,
+    compare_cells, defend_formula, escape_tsv_field, format_raw_numeric, remap_selection,
+    serialize_tsv_display, serialize_tsv_machine, sort_permutation, summarize, Cell, CellKind,
+    GridState, Mods, SelectionMode, SelectionSummary, SortDirection, SortSpec,
 };
 
 /// Generic, lazy-evaluating high-density table grid.
@@ -38,6 +38,18 @@ where
 impl Grid {
     pub fn sense() -> Sense {
         Sense::click_and_drag() - Sense::FOCUSABLE
+    }
+
+    /// The view-only sort of the grid named `name`, as left by the previous frame, or `None`
+    /// (procedure order). A caller that opts in to sorting reads this before building its row
+    /// ids, reorders its row list with [`sort_permutation`], and calls [`Grid::sort_header`]
+    /// from its header cells. The sort is held with the grid's in-memory state only.
+    pub fn stored_sort(ui: &Ui, name: impl std::hash::Hash, columns: usize) -> Option<SortSpec> {
+        let id = ui.make_persistent_id(name);
+        ui.ctx()
+            .data(|d| d.get_temp::<GridState>(id))
+            .and_then(|state| state.sort)
+            .filter(|sort| sort.column < columns)
     }
 }
 
@@ -159,6 +171,33 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.state.selected_cols.insert(c);
         }
     }
+    /// Header indicator to append to the title of column `c`: ` ▲`, ` ▼` or nothing.
+    pub fn sort_marker(&self, c: usize) -> &'static str {
+        SortSpec::marker(self.state.sort, c)
+    }
+
+    /// Header handling for a grid that sorts. A plain click cycles the column's sort
+    /// (ascending, descending, procedure order) and leaves the row selection alone;
+    /// Ctrl/Cmd+click keeps the original column selection. Resizing is not affected: the
+    /// table's column-edge handle is a separate widget laid over the gap between header cells,
+    /// so a press there never reaches the cell, and a drag that starts on a cell is not a click.
+    pub fn sort_header(&mut self, resp: &Response, c: usize) {
+        if resp.ctx.input(|i| i.modifiers.command) {
+            self.header(resp, c);
+            return;
+        }
+        self.header_rect = Some(match self.header_rect {
+            Some(prev) => prev.union(resp.rect),
+            None => resp.rect,
+        });
+        if resp.clicked() && !resp.dragged() {
+            // Like any header click, take keyboard focus so arrows and copy keep working.
+            self.acquire(&resp.ctx);
+            self.state.sort = SortSpec::cycle(self.state.sort, c);
+            resp.ctx.request_repaint();
+        }
+    }
+
     fn press(&mut self, r: usize, c: usize, mods: Modifiers) {
         self.state.press(
             r,
@@ -670,6 +709,90 @@ mod tests {
         assert_eq!(summary.max, 30.0);
         assert_eq!(summary.avg, 20.0);
         assert_eq!(summary.common_unit, Some("V".to_string()));
+    }
+
+    #[test]
+    fn sort_is_never_serialized_and_only_sortable_headers_cycle_it() {
+        let state = GridState {
+            sort: SortSpec::cycle(None, 1),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(!json.contains("sort"), "{json}");
+        let restored: GridState = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.sort, None);
+
+        // `header` (grids that do not sort) leaves the sort alone; `sort_header` cycles it.
+        use egui::{Event, PointerButton, Pos2, RawInput};
+        let ctx = egui::Context::default();
+        let sort_seen = std::cell::RefCell::new(Vec::new());
+        let run = |events: Vec<Event>, sortable: bool| {
+            let mut pos = Pos2::ZERO;
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300., 200.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut grid =
+                            Grid::new(ui, "sortable", &["A", "B"], vec![1, 2], |_, _| {
+                                Cell::text("x")
+                            });
+                        egui_extras::TableBuilder::new(ui)
+                            .columns(egui_extras::Column::exact(80.), 2)
+                            .header(20., |mut h| {
+                                let resp = grid.column(&mut h, true, |ui| {
+                                    ui.label("A");
+                                });
+                                pos = resp.rect.center();
+                                if sortable {
+                                    grid.sort_header(&resp, 0);
+                                } else {
+                                    grid.header(&resp, 0);
+                                }
+                                let resp = grid.column(&mut h, true, |ui| {
+                                    ui.label("B");
+                                });
+                                if sortable {
+                                    grid.sort_header(&resp, 1);
+                                } else {
+                                    grid.header(&resp, 1);
+                                }
+                            })
+                            .body(|_| {});
+                        let _ = grid.finish(
+                            ui,
+                            Rect::from_min_size(Pos2::new(0., 20.), egui::vec2(160., 80.)),
+                        );
+                        sort_seen
+                            .borrow_mut()
+                            .push((grid.state.sort, grid.state.mode));
+                    });
+                },
+            );
+            pos
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(vec![], true);
+        let pos = run(vec![], true);
+        run(vec![Event::PointerMoved(pos), button(pos, true)], true);
+        run(vec![button(pos, false)], true);
+        let (sort, mode) = *sort_seen.borrow().last().unwrap();
+        assert_eq!(sort, SortSpec::cycle(None, 0));
+        assert_eq!(mode, None, "a sort click does not select the column");
+        // The plain `header` still selects the column and leaves the sort as it was.
+        run(vec![Event::PointerMoved(pos), button(pos, true)], false);
+        run(vec![button(pos, false)], false);
+        let (sort, mode) = *sort_seen.borrow().last().unwrap();
+        assert_eq!(sort, SortSpec::cycle(None, 0));
+        assert_eq!(mode, Some(SelectionMode::Column));
     }
 
     #[test]

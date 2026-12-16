@@ -4,7 +4,7 @@
 
 use crate::app::Cal5700App;
 use crate::file_dialog::{pick_open_dataset_json, pick_save_dataset_json, DialogOutcome};
-use crate::grid::{Cell, Grid};
+use crate::grid::{sort_permutation, Cell, Grid};
 use crate::panels::stage::{stage_label, stage_stats};
 use crate::theme::{card_frame, draw_pill, Palette};
 use chrono::Utc;
@@ -72,6 +72,9 @@ pub const RESULTS_COL_HEADERS: &[&str] = &[
     "Flags / Notes",
     "Annotation",
 ];
+
+/// Name of the results table's grid; the grid keeps its selection and sort under it.
+const RESULTS_GRID_NAME: &str = "results_matrix_grid";
 
 const RESULTS_COL_TIPS: &[&str] = &[
     "Click row to select; drag or Shift+Click to select range",
@@ -695,7 +698,7 @@ impl ResultsPanel {
                 return;
             }
 
-            let filtered_indices: Vec<usize> = app
+            let mut filtered_indices: Vec<usize> = app
                 .completed_results
                 .iter()
                 .enumerate()
@@ -716,6 +719,22 @@ impl ResultsPanel {
                 })
                 .map(|(i, _)| i)
                 .collect();
+
+            // View-only column sort: only the order of this local row list changes. The
+            // recorded results, their ids and every export keep procedure order, and the
+            // grid follows rows by id, so selection stays on the same records.
+            if let Some(sort) =
+                Grid::stored_sort(ui, RESULTS_GRID_NAME, RESULTS_COL_HEADERS.len())
+            {
+                let order = sort_permutation(filtered_indices.len(), Some(sort), |r| {
+                    result_cell(
+                        &app.completed_results[filtered_indices[r]],
+                        as_returned,
+                        sort.column,
+                    )
+                });
+                filtered_indices = order.into_iter().map(|p| filtered_indices[p]).collect();
+            }
 
             let mut deferred_open_pdf: Option<std::path::PathBuf> = None;
             let mut pending_ann_edits: Vec<(usize, String)> = Vec::new();
@@ -740,7 +759,7 @@ impl ResultsPanel {
 
             let mut grid = Grid::new(
                 ui,
-                "results_matrix_grid",
+                RESULTS_GRID_NAME,
                 RESULTS_COL_HEADERS,
                 ids,
                 |r, c| {
@@ -801,11 +820,14 @@ impl ResultsPanel {
                                 .zip(RESULTS_COL_TIPS.iter())
                                 .enumerate()
                             {
+                                let title = format!("{title}{}", grid.sort_marker(c));
                                 let resp = grid.column(&mut header, true, |ui| {
                                     ui.label(RichText::new(title).strong().color(pal.text_secondary))
                                         .on_hover_text(tip);
                                 });
-                                grid.header(&resp, c);
+                                #[cfg(test)]
+                                ui_record_test_header(&resp, c);
+                                grid.sort_header(&resp, c);
                             }
                         })
                         .body(|body| {
@@ -1070,6 +1092,10 @@ impl ResultsPanel {
                     }
                 }
             }
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::new("results-test-grid"), grid.state.clone())
+            });
             let sel_rows = grid.selected_rows();
             let row_mode_active = grid.state.mode == Some(crate::grid::SelectionMode::Row);
             let grid_focused = grid.state.is_focused;
@@ -1102,6 +1128,12 @@ impl ResultsPanel {
             }
         });
     }
+}
+
+#[cfg(test)]
+fn ui_record_test_header(resp: &egui::Response, col: usize) {
+    resp.ctx
+        .data_mut(|d| d.insert_temp(egui::Id::new(("results-test-header", col)), resp.rect));
 }
 
 #[cfg(test)]

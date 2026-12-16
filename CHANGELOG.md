@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.38] - 2026-12-16
+
+### Added
+- **Sort the results table by any column**: Click a column header of the results table, or of the constants comparison table, to sort ascending; click again for descending, and a third time to return to procedure order. A small triangle after the header text shows the direction. Sorting changes only what is shown: the recorded results, saved datasets, exports and the order in which the procedure runs are untouched. Empty values sort last and equal values keep procedure order. The sort is not saved.
+- **Click a plot point to find its row on the AC flatness and linearity plots**: A plain left click on a point selects its row in the table beside the plot and scrolls to it, and the selected point is outlined. New points arriving during a sweep do not move the selection; a `Follow live` button appears while a row is selected and returns to the newest row.
+
+### Changed
+- **Selecting a whole column on the two sortable tables is now Ctrl+click on its header**, because a plain click sorts.
+- **Full-precision copy (`Ctrl+Shift+D`) now protects header and unit cells**: a header or unit that starts with `=`, `+`, `-` or `@` is written so that a spreadsheet treats it as text, as text cells already were. Numbers are unchanged.
+
 ## [0.6.37] - 2026-12-16
 
 ### Fixed

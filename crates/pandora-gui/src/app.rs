@@ -8035,6 +8035,180 @@ mod tests {
         assert_eq!(copied, [app.completed_results[row].clean_test_point(false)]);
     }
 
+    /// Runs one frame of the whole app and returns any text it asked the system to copy.
+    fn results_frame(
+        ctx: &egui::Context,
+        app: &mut Cal5700App,
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
+        )
+        .platform_output
+        .commands
+        .into_iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn results_click(ctx: &egui::Context, app: &mut Cal5700App, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        results_frame(ctx, app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        results_frame(ctx, app, vec![button(false)]);
+        results_frame(ctx, app, vec![]);
+        results_frame(ctx, app, vec![]);
+    }
+
+    fn results_header_rect(ctx: &egui::Context, col: usize) -> egui::Rect {
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("results-test-header", col))))
+            .expect("rendered header")
+    }
+
+    fn results_cell_center(ctx: &egui::Context, row: usize) -> egui::Pos2 {
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("results-test-point", row))))
+            .expect("rendered Test Point")
+            .center()
+    }
+
+    #[test]
+    fn sorting_the_results_table_changes_only_the_view() {
+        let mut app = app_with_points(5);
+        app.active_workspace = WorkspaceTab::GraphAndResults;
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            results_frame(&ctx, &mut app, vec![]);
+        }
+        let n = app.completed_results.len();
+        let procedure: Vec<(usize, String)> = app
+            .completed_results
+            .iter()
+            .map(|r| (r.index, r.clean_test_point(false)))
+            .collect();
+        let digests: Vec<u64> = app.result_keys.iter().map(RecordKey::digest).collect();
+        assert!(
+            procedure.windows(2).all(|w| w[0].0 < w[1].0),
+            "test needs distinct, increasing point numbers: {procedure:?}"
+        );
+        let sort_state = || {
+            ctx.data(|d| {
+                d.get_temp::<pandora_datavisualization::GridState>(egui::Id::new(
+                    "results-test-grid",
+                ))
+            })
+        };
+
+        // Dragging the edge between two headers resizes the column and never sorts.
+        let (h0, h1) = (results_header_rect(&ctx, 0), results_header_rect(&ctx, 1));
+        let edge = egui::pos2((h0.right() + h1.left()) / 2.0, h0.center().y);
+        let moved = edge + egui::vec2(25.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        results_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(edge)]);
+        results_frame(&ctx, &mut app, vec![button(edge, true)]);
+        results_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(moved)]);
+        results_frame(&ctx, &mut app, vec![button(moved, false)]);
+        results_frame(&ctx, &mut app, vec![]);
+        assert!(
+            results_header_rect(&ctx, 1).left() > h1.left() + 10.0,
+            "edge drag resized column 0"
+        );
+        assert_eq!(sort_state().and_then(|s| s.sort), None);
+        // A drag that starts inside a header cell is not a click either.
+        let inside = results_header_rect(&ctx, 2).center();
+        results_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(inside)]);
+        results_frame(&ctx, &mut app, vec![button(inside, true)]);
+        let away = inside + egui::vec2(12.0, 0.0);
+        results_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(away)]);
+        results_frame(&ctx, &mut app, vec![button(away, false)]);
+        results_frame(&ctx, &mut app, vec![]);
+        assert_eq!(sort_state().and_then(|s| s.sort), None);
+
+        // Select the record in view row 1.
+        results_click(&ctx, &mut app, results_cell_center(&ctx, 1));
+        assert_eq!(app.selected_result_idx, Some(1));
+        let selected_point = procedure[1].1.clone();
+
+        // First click on "#": ascending, which for this column is still procedure order.
+        let header = results_header_rect(&ctx, 0).center();
+        results_click(&ctx, &mut app, header);
+        let state = sort_state().expect("grid state");
+        assert_eq!(
+            state.sort.map(|s| (s.column, s.direction)),
+            Some((0, pandora_datavisualization::SortDirection::Ascending))
+        );
+        assert_eq!(
+            app.selected_result_idx,
+            Some(1),
+            "a header click keeps the selection"
+        );
+
+        // Second click: descending. Displayed order reverses, the data does not.
+        results_click(&ctx, &mut app, header);
+        let state = sort_state().unwrap();
+        assert_eq!(
+            state.sort.map(|s| s.direction),
+            Some(pandora_datavisualization::SortDirection::Descending)
+        );
+        let now: Vec<(usize, String)> = app
+            .completed_results
+            .iter()
+            .map(|r| (r.index, r.clean_test_point(false)))
+            .collect();
+        assert_eq!(now, procedure, "completed_results keeps procedure order");
+        let digests_now: Vec<u64> = app.result_keys.iter().map(RecordKey::digest).collect();
+        assert_eq!(digests_now, digests, "record ids are unchanged");
+        // The grid selection followed the record: it sits in view row n - 2 now.
+        assert_eq!(state.focused_cell, Some((n - 2, 2)));
+        assert_eq!(app.selected_result_idx, Some(1));
+        let copied = results_frame(&ctx, &mut app, vec![egui::Event::Copy]);
+        assert_eq!(copied, [selected_point], "copy takes the selected record");
+
+        // View row 0 now shows the last record; navigating from it moves in displayed order.
+        results_click(&ctx, &mut app, results_cell_center(&ctx, 0));
+        assert_eq!(app.selected_result_idx, Some(n - 1));
+        let down = egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let copied = results_frame(&ctx, &mut app, vec![down]);
+        assert!(copied.is_empty());
+        let copied = results_frame(&ctx, &mut app, vec![egui::Event::Copy]);
+        assert_eq!(copied, [procedure[n - 2].1.clone()], "next displayed row");
+
+        // Third click restores procedure order, still without touching the data.
+        results_click(&ctx, &mut app, header);
+        assert_eq!(sort_state().and_then(|s| s.sort), None);
+        results_click(&ctx, &mut app, results_cell_center(&ctx, 0));
+        assert_eq!(app.selected_result_idx, Some(0));
+        let now: Vec<(usize, String)> = app
+            .completed_results
+            .iter()
+            .map(|r| (r.index, r.clean_test_point(false)))
+            .collect();
+        assert_eq!(now, procedure);
+    }
+
     #[test]
     fn fullscreen_toggle_escape_exit_and_persistence_work() {
         let (ch, _rx, _tx) = EngineChannels::dummy();

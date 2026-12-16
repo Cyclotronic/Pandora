@@ -9,7 +9,9 @@
 //! or plotting toolkit, and the tests at the bottom of this file enforce that.
 
 pub mod linked;
-pub use linked::{LinkedSelection, RecordKey, Resolution, SampleKey};
+pub use linked::{
+    row_key, separate_repeated_keys, LinkedSelection, RecordKey, Resolution, RowLink, SampleKey,
+};
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -105,6 +107,115 @@ pub struct GridState {
     pub next_scroll: f64,
     pub active_record: Option<usize>,
     pub is_focused: bool,
+    /// View-only column sort. Never written to any file; `None` shows procedure order.
+    #[serde(skip)]
+    pub sort: Option<SortSpec>,
+}
+
+/// Direction of a view-only column sort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+/// Column and direction of a view-only sort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortSpec {
+    pub column: usize,
+    pub direction: SortDirection,
+}
+
+impl SortSpec {
+    /// Next state after a click on the header of `column`: ascending, then descending,
+    /// then back to procedure order (`None`). A different column starts at ascending.
+    pub fn cycle(current: Option<SortSpec>, column: usize) -> Option<SortSpec> {
+        let direction = match current {
+            Some(s) if s.column == column => match s.direction {
+                SortDirection::Ascending => SortDirection::Descending,
+                SortDirection::Descending => return None,
+            },
+            _ => SortDirection::Ascending,
+        };
+        Some(SortSpec { column, direction })
+    }
+
+    /// Header indicator for `column` under this sort: a small triangle, or `""`.
+    pub fn marker(sort: Option<SortSpec>, column: usize) -> &'static str {
+        match sort {
+            Some(s) if s.column == column => match s.direction {
+                SortDirection::Ascending => " ▲",
+                SortDirection::Descending => " ▼",
+            },
+            _ => "",
+        }
+    }
+}
+
+/// What a cell contributes to a sort.
+#[derive(Clone, Debug, PartialEq)]
+enum SortKey {
+    /// Empty, blank or NaN cells; these always sort last.
+    Missing,
+    Number(f64),
+    Text(String),
+}
+
+fn sort_key(cell: &Cell) -> SortKey {
+    match &cell.kind {
+        CellKind::Number { raw, .. } if !raw.is_nan() => SortKey::Number(*raw),
+        CellKind::Compound { fields } => fields
+            .iter()
+            .find_map(|(_, v)| v.filter(|v| !v.is_nan()))
+            .map_or(SortKey::Missing, SortKey::Number),
+        CellKind::Text => {
+            let text = cell.display.trim();
+            if text.is_empty() {
+                SortKey::Missing
+            } else {
+                SortKey::Text(text.to_lowercase())
+            }
+        }
+        CellKind::Number { .. } | CellKind::Empty => SortKey::Missing,
+    }
+}
+
+fn compare_keys(a: &SortKey, b: &SortKey, direction: SortDirection) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let ordered = match (a, b) {
+        (SortKey::Missing, SortKey::Missing) => return Ordering::Equal,
+        (SortKey::Missing, _) => return Ordering::Greater,
+        (_, SortKey::Missing) => return Ordering::Less,
+        (SortKey::Number(x), SortKey::Number(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
+        (SortKey::Number(_), SortKey::Text(_)) => Ordering::Less,
+        (SortKey::Text(_), SortKey::Number(_)) => Ordering::Greater,
+    };
+    match direction {
+        SortDirection::Ascending => ordered,
+        SortDirection::Descending => ordered.reverse(),
+    }
+}
+
+/// Orders two cells for a view sort. Numbers compare by raw value, text case-insensitively
+/// (numbers before text), and missing values (empty, blank, NaN) are last in both directions.
+pub fn compare_cells(a: &Cell, b: &Cell, direction: SortDirection) -> std::cmp::Ordering {
+    compare_keys(&sort_key(a), &sort_key(b), direction)
+}
+
+/// Builds the display order for `len` rows: `result[display_row] == source_row`.
+/// With no sort this is the identity (procedure order). The sort is stable, so ties keep
+/// procedure order. `cell_for_row` is called once per row for the sort column.
+pub fn sort_permutation<F>(len: usize, sort: Option<SortSpec>, mut cell_for_row: F) -> Vec<usize>
+where
+    F: FnMut(usize) -> Cell,
+{
+    let mut order: Vec<usize> = (0..len).collect();
+    if let Some(spec) = sort {
+        let keys: Vec<SortKey> = (0..len).map(|r| sort_key(&cell_for_row(r))).collect();
+        order.sort_by(|&a, &b| compare_keys(&keys[a], &keys[b], spec.direction));
+    }
+    order
 }
 
 /// Selection statistics computed over numeric cells.
@@ -253,7 +364,8 @@ where
             .collect::<Vec<_>>()
             .join("\t")
     };
-    let mut lines = vec![join(names)];
+    // Header and unit-column names are text a spreadsheet would parse like any other cell.
+    let mut lines = vec![join(names.iter().map(|n| defend_formula(n)).collect())];
     for &r in rows {
         let mut values = Vec::new();
         for (c, mixed, fields) in &schema {
@@ -277,7 +389,7 @@ where
             };
             values.push(v);
             if *mixed {
-                values.push(u);
+                values.push(defend_formula(&u));
             }
         }
         lines.push(join(values));
@@ -319,6 +431,13 @@ pub fn remap_selection(clean_state: &mut GridState, previous: &[u64], ids: &[u64
     if previous == ids {
         return;
     }
+    // The sort is a view setting, not a selection: resetting the selection keeps it.
+    let sort = clean_state.sort;
+    remap_selection_rows(clean_state, previous, ids);
+    clean_state.sort = sort;
+}
+
+fn remap_selection_rows(clean_state: &mut GridState, previous: &[u64], ids: &[u64]) {
     if ids.is_empty() {
         *clean_state = GridState::default();
     } else if !previous.is_empty()
@@ -760,6 +879,68 @@ mod tests {
         assert_eq!(lines[1], "1\t'=RiskCommand\t10\t10\t0.12");
     }
 
+    #[test]
+    fn machine_copy_defends_header_cells() {
+        for lead in ["=", "+", "-", "@"] {
+            let hostile = format!("{lead}cmd|' /C calc'!A0");
+            let headers = vec!["#".to_string(), hostile.clone(), "Plain".to_string()];
+            let cell_fn = |_: usize, c: usize| match c {
+                0 => Cell::text("1"),
+                1 => Cell::number("1 V", 1.0, "V"),
+                _ => Cell::text("ok"),
+            };
+            let tsv = serialize_tsv_machine(&[0], &[0, 1, 2], &headers, &cell_fn);
+            let header_line = tsv.lines().next().unwrap();
+            assert_eq!(header_line, format!("#\t'{hostile} [V]\tPlain"));
+        }
+        // A defended header keeps its tab and newline escaping.
+        let headers = vec!["=a\tb\nc".to_string()];
+        let tsv = serialize_tsv_machine(&[0], &[0], &headers, &|_, _| Cell::text("x"));
+        assert_eq!(tsv, "'=a\\tb\\nc\nx");
+    }
+
+    #[test]
+    fn machine_copy_defends_unit_cells_and_compound_labels() {
+        let headers = vec!["Reading".to_string(), "Detail".to_string()];
+        let cell_fn = |r: usize, c: usize| match (r, c) {
+            (0, 0) => Cell::number("1", 1.0, "=HYPERLINK(\"x\")"),
+            (1, 0) => Cell::number("2", -2.0, "A"),
+            (_, 0) => Cell::empty(""),
+            _ => Cell::compound(
+                "d",
+                vec![("+Gain", Some(-1.5)), ("-Offset [uV]", Some(2.0))],
+            ),
+        };
+        let tsv = serialize_tsv_machine(&[0, 1], &[0, 1], &headers, &cell_fn);
+        let lines: Vec<&str> = tsv.lines().collect();
+        assert_eq!(lines[0], "Reading\tReading unit\t'+Gain\t'-Offset [uV]");
+        // Numbers are never altered, even when negative; the hostile unit is defended.
+        assert_eq!(lines[1], "1\t'=HYPERLINK(\"x\")\t-1.5\t2");
+        assert_eq!(lines[2], "-2\tA\t-1.5\t2");
+    }
+
+    #[test]
+    fn machine_copy_leaves_ordinary_headers_and_units_untouched() {
+        let headers = vec!["#".to_string(), "Reading".to_string(), "Mixed".to_string()];
+        let cell_fn = |r: usize, c: usize| match (r, c) {
+            (_, 0) => Cell::text("1"),
+            (_, 1) => Cell::number("10 V", 10.0, "V"),
+            (0, _) => Cell::number("1", 1.0, "V"),
+            _ => Cell::number("2", -2.0, "A"),
+        };
+        let tsv = serialize_tsv_machine(&[0, 1], &[0, 1, 2], &headers, &cell_fn);
+        assert_eq!(
+            tsv,
+            "#\tReading [V]\tMixed\tMixed unit\n1\t10\t1\tV\n1\t10\t-2\tA"
+        );
+        // The display copy never defends anything.
+        let hostile = vec!["=H".to_string()];
+        assert_eq!(
+            serialize_tsv_display(&[0], &[0], true, &hostile, &|_, _| Cell::text("=x")),
+            "=H\n=x"
+        );
+    }
+
     fn row_press(state: &mut GridState, r: usize, mods: Mods) {
         state.press(r, 0, mods);
     }
@@ -988,6 +1169,186 @@ mod tests {
         remap_selection(&mut state, &previous, &[2, 9, 3, 1, 4]);
         assert_eq!(state.mode, None);
         assert_eq!(state.range_start, None);
+    }
+
+    fn spec(column: usize, direction: SortDirection) -> Option<SortSpec> {
+        Some(SortSpec { column, direction })
+    }
+
+    #[test]
+    fn sort_numbers_compare_by_raw_value_not_display_text() {
+        // As text "10 V" < "9 V" and "-1" sorts oddly; raw values decide.
+        let cells = [
+            Cell::number("10 V", 10.0, "V"),
+            Cell::number("9 V", 9.0, "V"),
+            Cell::number("-1 V", -1.0, "V"),
+            Cell::number("0.5 V", 0.5, "V"),
+        ];
+        let asc = sort_permutation(4, spec(0, SortDirection::Ascending), |r| cells[r].clone());
+        assert_eq!(asc, [2, 3, 1, 0]);
+        let desc = sort_permutation(4, spec(0, SortDirection::Descending), |r| cells[r].clone());
+        assert_eq!(desc, [0, 1, 3, 2]);
+    }
+
+    #[test]
+    fn sort_text_is_case_insensitive() {
+        let cells = [
+            Cell::text("pass"),
+            Cell::text("Fail"),
+            Cell::text("PASS"),
+            Cell::text("apple"),
+        ];
+        let asc = sort_permutation(4, spec(0, SortDirection::Ascending), |r| cells[r].clone());
+        // "pass" and "PASS" tie, so they keep procedure order (0 before 2).
+        assert_eq!(asc, [3, 1, 0, 2]);
+        let desc = sort_permutation(4, spec(0, SortDirection::Descending), |r| cells[r].clone());
+        assert_eq!(desc, [0, 2, 1, 3]);
+    }
+
+    #[test]
+    fn sort_puts_missing_values_last_in_both_directions() {
+        let cells = [
+            Cell::empty("—"),
+            Cell::number("2", 2.0, ""),
+            Cell::text("   "),
+            Cell::number("nan", f64::NAN, ""),
+            Cell::number("1", 1.0, ""),
+            Cell::compound("c", vec![("a", None)]),
+        ];
+        for direction in [SortDirection::Ascending, SortDirection::Descending] {
+            let order = sort_permutation(6, spec(0, direction), |r| cells[r].clone());
+            let (present, missing) = order.split_at(2);
+            let expected: &[usize] = if direction == SortDirection::Ascending {
+                &[4, 1]
+            } else {
+                &[1, 4]
+            };
+            assert_eq!(present, expected);
+            // Missing rows keep procedure order behind the present ones.
+            assert_eq!(missing, [0, 2, 3, 5]);
+        }
+    }
+
+    #[test]
+    fn sort_ties_keep_procedure_order_and_no_sort_is_identity() {
+        let cells = [
+            Cell::number("a", 1.0, ""),
+            Cell::number("b", 0.0, ""),
+            Cell::number("c", 1.0, ""),
+            Cell::number("d", -0.0, ""),
+            Cell::number("e", 1.0, ""),
+        ];
+        let asc = sort_permutation(5, spec(0, SortDirection::Ascending), |r| cells[r].clone());
+        // 0.0 and -0.0 are equal; the three 1.0 values stay in procedure order.
+        assert_eq!(asc, [1, 3, 0, 2, 4]);
+        let desc = sort_permutation(5, spec(0, SortDirection::Descending), |r| cells[r].clone());
+        assert_eq!(desc, [0, 2, 4, 1, 3]);
+        let mut calls = 0;
+        let none = sort_permutation(5, None, |r| {
+            calls += 1;
+            cells[r].clone()
+        });
+        assert_eq!(none, [0, 1, 2, 3, 4]);
+        assert_eq!(calls, 0, "no sort reads no cells");
+        assert!(
+            sort_permutation(0, spec(0, SortDirection::Ascending), |_| Cell::empty("")).is_empty()
+        );
+    }
+
+    #[test]
+    fn sort_handles_nan_infinity_mixed_kinds_and_compound_without_panic() {
+        let cells = [
+            Cell::text("b"),
+            Cell::number("inf", f64::INFINITY, ""),
+            Cell::number("nan", f64::NAN, ""),
+            Cell::number("1", 1.0, ""),
+            Cell::compound("c", vec![("a", None), ("b", Some(0.5))]),
+            Cell::number("-inf", f64::NEG_INFINITY, ""),
+            Cell::text("A"),
+        ];
+        let asc = sort_permutation(7, spec(0, SortDirection::Ascending), |r| cells[r].clone());
+        // Numbers (including the compound's first value) before text, NaN last.
+        assert_eq!(asc, [5, 4, 3, 1, 6, 0, 2]);
+        let desc = sort_permutation(7, spec(0, SortDirection::Descending), |r| cells[r].clone());
+        assert_eq!(desc, [0, 6, 1, 3, 4, 5, 2]);
+        assert_eq!(
+            compare_cells(
+                &Cell::number("nan", f64::NAN, ""),
+                &Cell::number("nan", f64::NAN, ""),
+                SortDirection::Ascending
+            ),
+            std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn sort_permutation_is_a_permutation_for_every_input() {
+        let cells: Vec<Cell> = (0..200)
+            .map(|i| match i % 5 {
+                0 => Cell::number("n", (i % 7) as f64, ""),
+                1 => Cell::text(["x", "Y", "z", ""][i % 4]),
+                2 => Cell::empty(""),
+                3 => Cell::number("nan", f64::NAN, ""),
+                _ => Cell::compound("c", vec![("a", Some(i as f64))]),
+            })
+            .collect();
+        for direction in [SortDirection::Ascending, SortDirection::Descending] {
+            let mut order = sort_permutation(200, spec(0, direction), |r| cells[r].clone());
+            order.sort_unstable();
+            assert_eq!(order, (0..200).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn sort_click_cycles_ascending_descending_procedure_order() {
+        let a = SortSpec::cycle(None, 3);
+        assert_eq!(a, spec(3, SortDirection::Ascending));
+        let d = SortSpec::cycle(a, 3);
+        assert_eq!(d, spec(3, SortDirection::Descending));
+        assert_eq!(
+            SortSpec::cycle(d, 3),
+            None,
+            "third click restores procedure order"
+        );
+        // Another column starts again at ascending.
+        assert_eq!(SortSpec::cycle(d, 1), spec(1, SortDirection::Ascending));
+        assert_eq!(SortSpec::marker(a, 3), " ▲");
+        assert_eq!(SortSpec::marker(d, 3), " ▼");
+        assert_eq!(SortSpec::marker(d, 2), "");
+        assert_eq!(SortSpec::marker(None, 3), "");
+    }
+
+    #[test]
+    fn sort_survives_selection_resets() {
+        let mut state = GridState {
+            sort: spec(2, SortDirection::Descending),
+            ..Default::default()
+        };
+        row_press(&mut state, 1, Mods::NONE);
+        // An unrelated dataset resets the selection but not the view's sort.
+        remap_selection(&mut state, &[1, 2, 3], &[7, 8, 9]);
+        assert_eq!(state.mode, None);
+        assert_eq!(state.sort, spec(2, SortDirection::Descending));
+        remap_selection(&mut state, &[7, 8, 9], &[]);
+        assert_eq!(state.sort, spec(2, SortDirection::Descending));
+        assert_eq!(GridState::default().sort, None);
+    }
+
+    #[test]
+    fn selection_follows_rows_when_the_display_order_is_a_sort() {
+        // Row ids in procedure order, then in a sorted display order.
+        let procedure = [10u64, 20, 30, 40];
+        let mut state = GridState::default();
+        row_press(&mut state, 1, Mods::NONE);
+        row_press(&mut state, 3, Mods::COMMAND);
+        state.active_record = Some(1);
+        let sorted = [40u64, 20, 30, 10];
+        remap_selection(&mut state, &procedure, &sorted);
+        assert_eq!(state.selected_rows(), [0, 1]);
+        assert_eq!(state.active_record, Some(1));
+        // Back to procedure order: the same two rows are selected.
+        remap_selection(&mut state, &sorted, &procedure);
+        assert_eq!(state.selected_rows(), [1, 3]);
     }
 
     #[test]

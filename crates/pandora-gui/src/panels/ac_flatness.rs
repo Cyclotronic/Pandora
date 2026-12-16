@@ -18,6 +18,7 @@ use pandora_core::{
     AcFlatnessSweepConfig, EngineChannels, EngineCommand, LinearityPreAcal, LinearityRefMeter,
     RangePointResult, RunConfiguration,
 };
+use pandora_datavisualization::{row_key, separate_repeated_keys, RecordKey, RowLink};
 use pandora_instruments::{
     format_3458a_range_label, format_5790a_range_label, CalFunction, CalibratorLiveState,
     Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS, HP3458A_ACI_RANGES_A,
@@ -191,6 +192,75 @@ fn heat_color_for_error(abs_ppm: f64, spec_ppm: Option<f64>, pal: &Palette) -> C
     }
 }
 
+#[cfg(test)]
+const TEST_MARK_POSITIONS: &str = "ac_flatness_test_mark_positions";
+#[cfg(test)]
+const TEST_TABLE_SCROLL: &str = "ac_flatness_test_table_scroll";
+
+/// Stable keys for the sweep rows: point number and capture time, never the row position.
+pub fn flatness_row_keys(records: &[AcFlatnessPointRecord]) -> Vec<RecordKey> {
+    separate_repeated_keys(
+        records
+            .iter()
+            .map(|r| {
+                row_key(
+                    "ac_flatness",
+                    r.point_index as u64,
+                    r.completed_at.timestamp_micros(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// X coordinate of a record's mark: the programmed frequency, as log10 on a logarithmic axis.
+pub fn flatness_mark_x(f_hz: f64, log_x: bool) -> f64 {
+    if log_x {
+        f_hz.max(1.0).log10()
+    } else {
+        f_hz
+    }
+}
+
+/// Y coordinate of a record's mark in plot view `mode` (0 = amplitude, 1 = deviation,
+/// 2 = flatness against the reference, 3 = gain in mdB).
+pub fn flatness_mark_y(r: &AcFlatnessPointRecord, mode: usize, use_pct: bool) -> f64 {
+    match mode {
+        0 => r.programmed_amplitude,
+        1 => {
+            if use_pct {
+                r.error_pct
+            } else {
+                r.error_ppm
+            }
+        }
+        2 => r.flatness_vs_ref_ppm.unwrap_or(0.0),
+        _ => r.error_db * 1_000.0,
+    }
+}
+
+/// `(row, [x, y])` for every record: exactly one mark per table row in every plot view.
+pub fn flatness_marks(
+    records: &[AcFlatnessPointRecord],
+    mode: usize,
+    use_pct: bool,
+    log_x: bool,
+) -> Vec<(usize, [f64; 2])> {
+    records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            (
+                i,
+                [
+                    flatness_mark_x(r.programmed_freq_hz, log_x),
+                    flatness_mark_y(r, mode, use_pct),
+                ],
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct AcFlatnessPanel {
     pub sweep: AcFlatnessSweepConfig,
@@ -202,7 +272,8 @@ pub struct AcFlatnessPanel {
     pub force_pct_units: bool,
     pub show_error_bars: bool,
     pub reset_bounds_nonce: u64,
-    pub selected_record_idx: Option<usize>,
+    /// Row selected by clicking a plot mark or a table row; follows live data when not pinned.
+    pub link: RowLink,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
     pub last_table_panel_rect: Option<egui::Rect>,
 }
@@ -217,7 +288,7 @@ impl Default for AcFlatnessPanel {
             force_pct_units: false,
             show_error_bars: true,
             reset_bounds_nonce: 0,
-            selected_record_idx: None,
+            link: RowLink::default(),
             status_banner: None,
             last_table_panel_rect: None,
         }
@@ -234,15 +305,28 @@ impl AcFlatnessPanel {
         }
     }
 
+    /// Re-finds the selected row after `records` changed. A pinned row that is gone returns the
+    /// selection to following live data.
+    pub fn sync_link(&mut self) {
+        self.link.sync(flatness_row_keys(&self.records));
+    }
+
+    /// Row currently selected (clicked in the plot or the table), if any.
+    pub fn selected_record_idx(&self) -> Option<usize> {
+        self.link.selected()
+    }
+
     pub fn on_point_completed(&mut self, record: AcFlatnessPointRecord) {
         self.records.push(record);
         recompute_ac_flatness_relative_metrics(&mut self.records, self.sweep.ref_freq_hz);
+        self.sync_link();
         self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
     }
 
     pub fn on_sweep_completed(&mut self, mut records: Vec<AcFlatnessPointRecord>, aborted: bool) {
         recompute_ac_flatness_relative_metrics(&mut records, self.sweep.ref_freq_hz);
         self.records = records;
+        self.sync_link();
         self.running = false;
         self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
         self.status_banner = Some((
@@ -681,7 +765,8 @@ impl AcFlatnessPanel {
                     .clicked()
                 {
                     self.records.clear();
-                    self.selected_record_idx = None;
+                    self.link.follow_live();
+                    self.sync_link();
                     self.running = true;
                     let _ = channels.cmd_tx.send(EngineCommand::StartAcFlatnessSweep {
                         config: config.clone(),
@@ -901,6 +986,7 @@ impl AcFlatnessPanel {
     }
 
     fn show_scatter_plot_card(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        self.sync_link();
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
@@ -953,13 +1039,7 @@ impl AcFlatnessPanel {
             let use_pct = self.force_pct_units || max_abs_ppm > 500.0;
 
             let is_log_x = self.sweep.freq_scale == AcFlatnessFreqScale::Logarithmic;
-            let x_coord = |f_hz: f64| -> f64 {
-                if is_log_x {
-                    f_hz.max(1.0).log10()
-                } else {
-                    f_hz
-                }
-            };
+            let x_coord = |f_hz: f64| -> f64 { flatness_mark_x(f_hz, is_log_x) };
             let mut f_lo = self
                 .sweep
                 .freq_start_hz
@@ -1012,18 +1092,7 @@ impl AcFlatnessPanel {
             };
 
             let y_val_of = |r: &AcFlatnessPointRecord| -> f64 {
-                match self.plot_mode {
-                    0 => r.programmed_amplitude,
-                    1 => {
-                        if use_pct {
-                            r.error_pct
-                        } else {
-                            r.error_ppm
-                        }
-                    }
-                    2 => r.flatness_vs_ref_ppm.unwrap_or(0.0),
-                    _ => r.error_db * 1_000.0,
-                }
+                flatness_mark_y(r, self.plot_mode, use_pct)
             };
 
             let mut y_lo = f64::INFINITY;
@@ -1068,6 +1137,9 @@ impl AcFlatnessPanel {
                 ^ ((is_log_x as u64) << 22);
 
             let plot_h = (ui.available_height() - 4.0).max(145.0);
+            let pinned = self.link.selected();
+            let marks = flatness_marks(&self.records, self.plot_mode, use_pct, is_log_x);
+            let mut clicked: Option<usize> = None;
             let records_for_hover = self.records.clone();
             let mode_for_hover = self.plot_mode;
 
@@ -1404,8 +1476,49 @@ impl AcFlatnessPanel {
                             );
                         }
                     }
+
+                    #[cfg(test)]
+                    {
+                        let at: Vec<egui::Pos2> = marks
+                            .iter()
+                            .map(|&(_, p)| {
+                                plot_ui.screen_from_plot(egui_plot::PlotPoint::new(p[0], p[1]))
+                            })
+                            .collect();
+                        plot_ui
+                            .ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::new(TEST_MARK_POSITIONS), at));
+                    }
+
+                    // The selected row's mark is outlined in the accent colour.
+                    if let Some(&(_, at)) = marks.iter().find(|m| Some(m.0) == pinned) {
+                        plot_ui.points(
+                            Points::new(vec![at])
+                                .radius(7.5_f32)
+                                .filled(false)
+                                .color(pal.accent),
+                        );
+                    }
+                    // A plain left click on a mark selects its row; a click on empty plot does nothing.
+                    if crate::linked_plot::is_selecting_click(plot_ui.response()) {
+                        if let Some(ptr) = plot_ui.pointer_coordinate() {
+                            let b = plot_ui.plot_bounds();
+                            let rect = plot_ui.response().rect;
+                            clicked = crate::linked_plot::nearest_mark_within(
+                                &marks,
+                                [ptr.x, ptr.y],
+                                b.min(),
+                                b.max(),
+                                [f64::from(rect.width()), f64::from(rect.height())],
+                                crate::linked_plot::PICK_THRESHOLD_PX,
+                            );
+                        }
+                    }
                 });
             });
+            if let Some(i) = clicked {
+                self.link.select_from_plot(i);
+            }
         });
     }
 
@@ -1422,6 +1535,14 @@ impl AcFlatnessPanel {
                     .size(13.5)
                     .strong(),
                 );
+                if self.link.is_pinned()
+                    && ui
+                        .small_button("Follow live")
+                        .on_hover_text("Release the selected row; new points no longer wait for a click")
+                        .clicked()
+                {
+                    self.link.follow_live();
+                }
             });
             ui.add_space(4.0);
 
@@ -1446,7 +1567,13 @@ impl AcFlatnessPanel {
                 ids,
                 |r, c| Self::build_cell(&records[r], c).0,
             );
-            grid.state.active_record=self.selected_record_idx;
+            grid.state.active_record = self.link.selected();
+            if let Some(target) = self.link.take_scroll() {
+                grid.state.scroll_target = Some(target);
+                #[cfg(test)]
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new(TEST_TABLE_SCROLL), target));
+            }
             grid.toolbar(ui);
             ui.add_space(2.0);
 
@@ -1496,7 +1623,7 @@ impl AcFlatnessPanel {
                 });
 
             if let Some(s) = grid.finish(ui, out.inner_rect) {
-                self.selected_record_idx = Some(s);
+                self.link.pin(s);
             }
         });
     }
@@ -1665,5 +1792,256 @@ mod tests {
         );
         assert!(c9_text.contains("23.45°C"));
         assert!(c9_text.contains("45.2%RH"));
+    }
+
+    fn rec(i: usize, freq_hz: f64, err_ppm: f64) -> AcFlatnessPointRecord {
+        AcFlatnessPointRecord {
+            point_index: i,
+            amp_index: 0,
+            freq_index: i,
+            range_token: "AC2.2V".into(),
+            unit: "V".into(),
+            programmed_amplitude: 1.0,
+            programmed_freq_hz: freq_hz,
+            function: "ACV".into(),
+            measured_median: 1.0,
+            abs_error: 0.0,
+            measured_freq_hz: None,
+            ref_uncert_ppm: None,
+            pct_of_spec: None,
+            meter_temp_c: None,
+            measured_mean: 1.0,
+            stdev_ppm: 0.5,
+            error_ppm: err_ppm,
+            error_pct: err_ppm / 10_000.0,
+            error_db: err_ppm * 8.7e-6,
+            flatness_vs_ref_ppm: Some(err_ppm / 2.0),
+            uut_spec_ppm: Some(50.0),
+            kept_samples: 10,
+            discarded_samples: 0,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            completed_at: chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + i as i64, 0)
+                .unwrap(),
+            annotation: None,
+        }
+    }
+
+    fn panel_with(n: usize) -> AcFlatnessPanel {
+        let mut p = AcFlatnessPanel::default();
+        for i in 0..n {
+            p.on_point_completed(rec(
+                i,
+                1_000.0 * 10f64.powi(i as i32 % 4),
+                i as f64 * 3.0 - 4.0,
+            ));
+        }
+        p
+    }
+
+    #[test]
+    fn every_plot_view_has_one_mark_per_row() {
+        let records: Vec<_> = (0..5)
+            .map(|i| rec(i, 100.0 * (i + 1) as f64, i as f64))
+            .collect();
+        for mode in 0..4 {
+            for log_x in [false, true] {
+                let marks = flatness_marks(&records, mode, false, log_x);
+                let rows: Vec<usize> = marks.iter().map(|m| m.0).collect();
+                assert_eq!(rows, vec![0, 1, 2, 3, 4], "mode {mode}");
+            }
+        }
+        let m = flatness_marks(&records, 1, false, false);
+        assert_eq!(m[2].1, [300.0, 2.0]);
+        let m = flatness_marks(&records, 1, true, true);
+        assert!((m[2].1[0] - 300.0f64.log10()).abs() < 1e-12);
+        assert!((m[2].1[1] - records[2].error_pct).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_click_picks_the_nearest_mark_and_empty_plot_picks_nothing() {
+        let records: Vec<_> = (0..3)
+            .map(|i| rec(i, 1_000.0 * (i + 1) as f64, 0.0))
+            .collect();
+        let marks = flatness_marks(&records, 1, false, false);
+        // 4000 Hz across 800 px: 5 Hz per px; y span 20 over 200 px.
+        let pick = |x: f64, y: f64| {
+            crate::linked_plot::nearest_mark_within(
+                &marks,
+                [x, y],
+                [0.0, -10.0],
+                [4_000.0, 10.0],
+                [800.0, 200.0],
+                crate::linked_plot::PICK_THRESHOLD_PX,
+            )
+        };
+        assert_eq!(pick(2_050.0, 0.5), Some(1));
+        assert_eq!(pick(3_000.0, 0.0), Some(2));
+        assert_eq!(pick(1_500.0, 0.0), None);
+        assert_eq!(pick(2_000.0, 8.0), None);
+    }
+
+    #[test]
+    fn row_keys_follow_the_point_not_its_position() {
+        let a = rec(0, 100.0, 1.0);
+        let b = rec(1, 200.0, 2.0);
+        let before = flatness_row_keys(&[a.clone(), b.clone()]);
+        let after = flatness_row_keys(&[a.clone(), b.clone(), rec(2, 300.0, 3.0)]);
+        assert_eq!(before[..], after[..2]);
+        // The same point number from a later sweep is another row.
+        let mut again = a.clone();
+        again.completed_at += chrono::Duration::seconds(60);
+        assert_ne!(flatness_row_keys(&[a])[0], flatness_row_keys(&[again])[0]);
+        // Rows that collide completely are still distinct.
+        let dup = flatness_row_keys(&[b.clone(), b]);
+        assert_ne!(dup[0], dup[1]);
+    }
+
+    #[test]
+    fn rows_arriving_while_pinned_do_not_move_the_selection() {
+        let mut p = panel_with(3);
+        assert_eq!(p.selected_record_idx(), None);
+        assert!(p.link.select_from_plot(1));
+        let key = p.link.pinned_key().cloned();
+        p.on_point_completed(rec(3, 5_000.0, 1.0));
+        p.on_point_completed(rec(4, 6_000.0, 1.0));
+        assert_eq!(p.selected_record_idx(), Some(1));
+        assert_eq!(p.link.pinned_key().cloned(), key);
+        // A finished sweep that still holds the row keeps it, at its new position.
+        let mut all = p.records.clone();
+        all.insert(0, rec(9, 50.0, 0.0));
+        p.on_sweep_completed(all, false);
+        assert_eq!(p.selected_record_idx(), Some(2));
+        // A new sweep without it returns to following; going back to live is explicit otherwise.
+        p.on_sweep_completed(vec![rec(0, 1.0, 0.0)], false);
+        assert_eq!(p.selected_record_idx(), None);
+        assert!(!p.link.is_pinned());
+    }
+
+    fn run_panel<'a>(panel: &'a mut AcFlatnessPanel) -> impl FnMut(&egui::Context) + 'a {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let config = RunConfiguration::default();
+        let pal = Palette::for_mode(crate::theme::ThemeMode::Dark);
+        move |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel.show(ui, &pal, &config, &channels, None, None, None, false, false);
+            });
+        }
+    }
+
+    fn settle(ctx: &egui::Context, run: &mut dyn FnMut(&egui::Context), t: &mut f64) {
+        for _ in 0..3 {
+            crate::linked_plot::sim::frame(ctx, vec![], egui::Modifiers::NONE, t, run);
+        }
+    }
+
+    fn mark_positions(ctx: &egui::Context) -> Vec<egui::Pos2> {
+        ctx.data(|d| d.get_temp::<Vec<egui::Pos2>>(egui::Id::new(TEST_MARK_POSITIONS)))
+            .expect("the plot published its mark positions")
+    }
+
+    #[test]
+    fn a_selecting_click_on_a_mark_pins_its_row_and_scrolls_the_table() {
+        let mut panel = panel_with(4);
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut run = run_panel(&mut panel);
+        settle(&ctx, &mut run, &mut t);
+        let at = mark_positions(&ctx);
+        assert_eq!(at.len(), 4);
+        crate::linked_plot::sim::click(
+            &ctx,
+            at[2],
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            &mut t,
+            &mut run,
+        );
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), Some(2));
+        assert_eq!(
+            panel.link.pinned_key(),
+            Some(&flatness_row_keys(&panel.records)[2])
+        );
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<usize>(egui::Id::new(TEST_TABLE_SCROLL))),
+            Some(2)
+        );
+        // New rows arrive while pinned: the selection stays on the same point.
+        panel.on_point_completed(rec(4, 7_000.0, 2.0));
+        let mut run = run_panel(&mut panel);
+        settle(&ctx, &mut run, &mut t);
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), Some(2));
+    }
+
+    #[test]
+    fn other_gestures_and_empty_plot_clicks_do_not_select() {
+        let mut panel = panel_with(4);
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut run = run_panel(&mut panel);
+        settle(&ctx, &mut run, &mut t);
+        let at = mark_positions(&ctx)[1];
+        let ctrl = egui::Modifiers::CTRL;
+        let shift = egui::Modifiers::SHIFT;
+        let alt = egui::Modifiers::ALT;
+        let gestures = [
+            (egui::PointerButton::Primary, ctrl),
+            (egui::PointerButton::Primary, shift),
+            (egui::PointerButton::Primary, alt),
+            (egui::PointerButton::Secondary, egui::Modifiers::NONE),
+            (egui::PointerButton::Middle, egui::Modifiers::NONE),
+        ];
+        for (button, mods) in gestures {
+            crate::linked_plot::sim::click(&ctx, at, button, mods, &mut t, &mut run);
+        }
+        // A plain click well away from every mark, inside the plot.
+        let empty = egui::pos2(at.x + 400.0, at.y + 60.0);
+        crate::linked_plot::sim::click(
+            &ctx,
+            empty,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            &mut t,
+            &mut run,
+        );
+        drop(run);
+        assert_eq!(panel.selected_record_idx(), None);
+        assert!(!panel.link.is_pinned());
+    }
+
+    #[test]
+    fn panel_renders_with_a_pinned_row_and_with_none() {
+        for mode in 0..4 {
+            for log in [false, true] {
+                let mut panel = panel_with(5);
+                panel.plot_mode = mode;
+                if log {
+                    panel.sweep.freq_scale = AcFlatnessFreqScale::Logarithmic;
+                }
+                let ctx = egui::Context::default();
+                let mut t = 0.0;
+                let mut run = run_panel(&mut panel);
+                settle(&ctx, &mut run, &mut t);
+                drop(run);
+                assert_eq!(panel.selected_record_idx(), None);
+                panel.link.select_from_plot(3);
+                let mut run = run_panel(&mut panel);
+                settle(&ctx, &mut run, &mut t);
+                drop(run);
+                assert_eq!(
+                    panel.selected_record_idx(),
+                    Some(3),
+                    "mode {mode} log {log}"
+                );
+                panel.link.follow_live();
+                let mut run = run_panel(&mut panel);
+                settle(&ctx, &mut run, &mut t);
+                drop(run);
+                assert_eq!(panel.selected_record_idx(), None);
+            }
+        }
     }
 }

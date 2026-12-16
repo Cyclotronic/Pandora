@@ -58,6 +58,62 @@ pub fn is_selecting_click(response: &egui::Response) -> bool {
         && response.ctx.input(|i| i.modifiers.is_none())
 }
 
+/// Drives a context through whole frames with scripted pointer input, for tests that click on a
+/// rendered panel.
+#[cfg(test)]
+pub(crate) mod sim {
+    use eframe::egui;
+
+    /// Screen the simulated panels are laid out on.
+    pub fn screen() -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0))
+    }
+
+    /// One frame with `events` and the held `modifiers`; `t` is the clock and advances 50 ms.
+    pub fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+        t: &mut f64,
+        run: &mut dyn FnMut(&egui::Context),
+    ) {
+        *t += 0.05;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                time: Some(*t),
+                events,
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| run(ctx),
+        );
+    }
+
+    /// Moves to `pos`, presses `button` and releases it, one frame each. The clock first moves on
+    /// a second, so two calls are two separate clicks and never a double-click.
+    pub fn click(
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+        t: &mut f64,
+        run: &mut dyn FnMut(&egui::Context),
+    ) {
+        *t += 1.0;
+        frame(ctx, vec![egui::Event::PointerMoved(pos)], modifiers, t, run);
+        for pressed in [true, false] {
+            let ev = egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            };
+            frame(ctx, vec![ev], modifiers, t, run);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
