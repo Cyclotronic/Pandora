@@ -31,6 +31,67 @@ pub use pandora_transport::TransportError;
 pub use scanner::{scan_gpib_bus, GpibScanHit, GpibScannedKind};
 pub use units::human_calibrator_range_label;
 
+/// Offline reference text for one instrument family (operation, communication, service),
+/// embedded in the binary at build time so help browsing needs no network and no instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstrumentReferenceDocs {
+    /// Display name of the instrument family.
+    pub family: &'static str,
+    pub operation_md: &'static str,
+    pub communication_md: &'static str,
+    pub service_md: &'static str,
+}
+
+/// Embedded reference text for the meter and calibrator families, in a fixed order:
+/// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A.
+pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 4] {
+    static HP3458A: InstrumentReferenceDocs = hp3458a::REFERENCE_DOCS;
+    static FLUKE5700: InstrumentReferenceDocs = fluke5700::REFERENCE_DOCS;
+    static DATRON4708: InstrumentReferenceDocs = datron4708::REFERENCE_DOCS;
+    static FLUKE5790A: InstrumentReferenceDocs = fluke5790a::REFERENCE_DOCS;
+    [&HP3458A, &FLUKE5700, &DATRON4708, &FLUKE5790A]
+}
+
+#[cfg(test)]
+mod reference_docs_tests {
+    use super::*;
+
+    #[test]
+    fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
+        let all = all_reference_docs();
+        assert_eq!(all.len(), 4);
+        for docs in all {
+            assert!(!docs.family.trim().is_empty());
+            for (name, text) in [
+                ("operation", docs.operation_md),
+                ("communication", docs.communication_md),
+                ("service", docs.service_md),
+            ] {
+                assert!(
+                    text.starts_with("# "),
+                    "{} {name} text must begin with a `# ` title",
+                    docs.family
+                );
+                assert!(
+                    text.lines().count() > 1,
+                    "{} {name} text is only a title",
+                    docs.family
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn family_names_are_distinct() {
+        let all = all_reference_docs();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a.family, b.family);
+            }
+        }
+    }
+}
+
 /// Hardware state truthfulness indicator: never show cached values when hardware state is unverified.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

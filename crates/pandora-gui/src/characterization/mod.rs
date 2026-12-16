@@ -1844,7 +1844,7 @@ impl CharacterizationApp {
                                 .config
                                 .channel_map
                                 .common_return_channel
-                                .map(&ch_label)
+                                .map(ch_label)
                                 .unwrap_or_else(|| "Chassis LO / GNDU (Default)".to_string());
                             egui::ComboBox::from_id_salt("map_common_ch")
                                 .selected_text(ret_text)
@@ -1881,7 +1881,7 @@ impl CharacterizationApp {
                                 .config
                                 .channel_map
                                 .sense_monitor_channel
-                                .map(&ch_label)
+                                .map(ch_label)
                                 .unwrap_or_else(|| {
                                     if self.config.delta_mode.enabled {
                                         format!(

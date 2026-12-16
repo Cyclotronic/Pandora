@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-core"
-version = "0.6.34"
+version = "0.6.35"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2210,8 +2210,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pandora-datavisualization"
+version = "0.6.35"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "pandora-gui"
-version = "0.6.34"
+version = "0.6.35"
 dependencies = [
  "chrono",
  "eframe",
@@ -2219,6 +2226,7 @@ dependencies = [
  "egui_extras",
  "egui_plot",
  "pandora-core",
+ "pandora-datavisualization",
  "pandora-instruments",
  "pandora-transport",
  "serde",
@@ -2229,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments"
-version = "0.6.34"
+version = "0.6.35"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2241,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-transport"
-version = "0.6.34"
+version = "0.6.35"
 dependencies = [
  "chrono",
  "crossbeam-channel",

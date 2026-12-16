@@ -215,6 +215,9 @@ pub fn compute_live_samples_gum_mc(
         env_pressure_samples_hpa: Vec::new(),
         measured_freq_hz: last.measured_freq_hz,
         annotation: None,
+        run_id: None,
+        attempt: None,
+        capture_stage: None,
     };
 
     Some(compute_point_gum_mc(&tmp_pt, false, in_ppm, 0))
@@ -1010,6 +1013,9 @@ mod tests {
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
             annotation: None,
+            run_id: None,
+            attempt: None,
+            capture_stage: None,
         };
 
         let dist_ppm = compute_point_gum_mc(&pt, false, true, 50_000);
@@ -1304,6 +1310,9 @@ mod tests {
                 env_rh_samples_pct: Vec::new(),
                 env_pressure_samples_hpa: Vec::new(),
                 annotation: None,
+                run_id: None,
+                attempt: None,
+                capture_stage: None,
             }
         };
 

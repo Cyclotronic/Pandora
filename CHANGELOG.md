@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.35] - 2026-12-16
+
+### Added
+- **Instrument reference inside the applications**: The `Help & Wiring` window in `Pandora-57xx`, `Pandora-Datron` and `Pandora-3458A` gains an `Instrument Reference` tab with Operation, Communication and Service pages for the 3458A, the 5700A/5720A/5730A, the Datron 4708/4808 and the 5790A. The pages are built into the application; browsing them sends nothing to an instrument and starts no network listener. The Operation and Service pages are new and were written from, and checked against, the driver code.
+- **Run identity on point records**: Each calibration point record now carries the run it came from (`run_id`), which try produced it (`attempt`) and the capture stage of that run (`capture_stage`). They are saved in dataset and export JSON. Files written by earlier releases load unchanged.
+
+### Changed
+- **Printable help opens without the web server**: `Open Printable View in Browser` and the service panel's printable help link now open a local copy of the built-in guide from the temporary folder. They no longer start the embedded web server. The `/help` page is still served when the web server is running.
+- **Instrument command references moved beside their drivers**: The four command reference documents moved from `docs/commands/` to `crates/pandora-instruments/src/<family>/docs/communication.md`, so each instrument family keeps its driver and its documents together. `docs/commands/README.md` links to the new places.
+- **Internal structure, no change in behaviour**: Each instrument driver now has its own folder, and the table model (cells, selection rules, summaries and clipboard text) moved into a new `pandora-datavisualization` crate that does not depend on the GUI toolkit.
+
+### Fixed
+- **Linux build checks**: Two lint errors in the channel mapping panel made the Linux lint step fail; the build checks pass on Linux again.
+
 ## [0.6.34] - 2026-12-16
 
 ### Fixed

@@ -8,11 +8,11 @@ For calibrator selection, manual coverage and open source gaps, see the [model m
 
 | Instrument / Standard | Protocol | Used By | Reference |
 | :--- | :--- | :--- | :--- |
-| Fluke 5700A / 5720A / 5730A (+ 5725A) | IEEE-488.2 (SCPI-like) | `Pandora-57xx` | [fluke-5700a-5720a-5730a.md](fluke-5700a-5720a-5730a.md) |
-| Datron / Wavetek 4708 & 4808 | R2D2 IEEE-488 (`=` / EOI) | `Pandora-Datron` | [datron-4708-4808.md](datron-4708-4808.md) |
-| HP / Agilent / Keysight 3458A (Std / Opt 002 / HFL) | HPL (HP-IB) | `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A` | [hp-3458a-hpl.md](hp-3458a-hpl.md) |
+| Fluke 5700A / 5720A / 5730A (+ 5725A) | IEEE-488.2 (SCPI-like) | `Pandora-57xx` | [fluke-5700a-5720a-5730a.md](../../crates/pandora-instruments/src/fluke5700/docs/communication.md) |
+| Datron / Wavetek 4708 & 4808 | R2D2 IEEE-488 (`=` / EOI) | `Pandora-Datron` | [datron-4708-4808.md](../../crates/pandora-instruments/src/datron4708/docs/communication.md) |
+| HP / Agilent / Keysight 3458A (Std / Opt 002 / HFL) | HPL (HP-IB) | `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A` | [hp-3458a-hpl.md](../../crates/pandora-instruments/src/hp3458a/docs/communication.md) |
 | Fluke 1620A DewK / LAN BME280 THP Server | TCP ASCII (`READ?1` / `READ?3`) | `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A` | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
-| Fluke 5790A AC Measurement Standard | IEEE-488 + Coaxial Guard | `Pandora-57xx` (Extended) | [fluke-5790a.md](fluke-5790a.md) |
+| Fluke 5790A AC Measurement Standard | IEEE-488 + Coaxial Guard | `Pandora-57xx` (Extended) | [fluke-5790a.md](../../crates/pandora-instruments/src/fluke5790a/docs/communication.md) |
 | Fluke 752A Reference Divider | Passive `10:1` / `100:1` | `Pandora-57xx` (Extended) | [environment-and-transfer-standards.md](environment-and-transfer-standards.md) |
 
 ---

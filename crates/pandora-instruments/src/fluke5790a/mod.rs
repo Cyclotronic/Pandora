@@ -21,6 +21,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
+/// Offline reference text for this family, embedded at build time.
+pub const REFERENCE_DOCS: crate::InstrumentReferenceDocs = crate::InstrumentReferenceDocs {
+    family: "Fluke 5790A",
+    operation_md: include_str!("docs/operation.md"),
+    communication_md: include_str!("docs/communication.md"),
+    service_md: include_str!("docs/service.md"),
+};
+
 #[derive(Debug, Error)]
 pub enum Fluke5790AError {
     #[error("Transport error: {0}")]

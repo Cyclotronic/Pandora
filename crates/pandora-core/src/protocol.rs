@@ -1607,6 +1607,19 @@ pub struct RangePointResult {
     /// Optional operator point/row annotation.
     #[serde(default)]
     pub annotation: Option<String>,
+    /// Identifier of the campaign run that produced this record; the same on every point of one
+    /// run. `None` means the record was written by an earlier release or not made by a run.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Which try produced this record: 1 for the first try, 2 for the first retry, and so on.
+    /// `None` means written by an earlier release, or the record is not a measurement result
+    /// (skipped or faulted points).
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    /// Capture stage (as-found or as-returned) of the run when the point was measured.
+    /// `None` means written by an earlier release.
+    #[serde(default)]
+    pub capture_stage: Option<CaptureStageMode>,
 }
 
 fn format_si_nominal(val: f64, unit: &str, ascii_units: bool) -> String {
@@ -4836,6 +4849,9 @@ mod tests {
             env_pressure_samples_hpa: vec![1012.0, 1012.05, 1011.95, 1012.0],
             measured_freq_hz: None,
             annotation: None,
+            run_id: None,
+            attempt: None,
+            capture_stage: None,
         };
         assert!(zero_pt.is_zero_point());
         assert_eq!(zero_pt.human_cal_range(false), "220 mV");

@@ -618,6 +618,7 @@ pub struct Cal5700App {
     pub update_check_state: Arc<Mutex<UpdateUiState>>,
     pub wiring_guide_modal_open: bool,
     pub wiring_guide_tab: usize,
+    pub help_reference: crate::panels::help_reference::HelpReferenceState,
     pub service_3458a: crate::panels::service_3458a::Service3458aState,
     pub datalogger_3458a: crate::panels::datalogger_3458a::Datalogger3458aState,
 
@@ -763,24 +764,31 @@ impl Cal5700App {
         self.wiring_guide_modal_open = true;
     }
 
-    /// Serves the printable HTML Help guide directly from embedded memory over HTTP (`/help`),
-    /// automatically starting the embedded web server if needed (never touches `file://` paths).
+    /// Opens the printable Help guide in the default browser from a copy written under the system
+    /// temporary folder. The embedded page is self-contained, so this never starts the embedded
+    /// web server (the `/help` route is still served when the server is running for other reasons).
     pub fn open_printable_help_in_browser(&mut self, ctx: &egui::Context, anchor: &str) {
         let frag = if anchor.is_empty() || anchor.starts_with('#') {
             anchor.to_string()
         } else {
             format!("#{anchor}")
         };
-        if self.web_server_handle.is_none() {
-            self.start_or_restart_web_server();
+        match write_printable_help_file(&printable_help_dir()) {
+            Ok(path) => {
+                let url = file_url_for_path(&path, &frag);
+                ctx.open_url(egui::OpenUrl::new_tab(&url));
+                self.push_log(
+                    LogLevel::Info,
+                    format!("Opened printable Help in browser -> {}", path.display()),
+                );
+            }
+            Err(e) => {
+                self.push_log(
+                    LogLevel::Error,
+                    format!("Could not write the printable Help page: {e}"),
+                );
+            }
         }
-        let base_url = self.clickable_local_web_url();
-        let url = format!("{base_url}/help{frag}");
-        ctx.open_url(egui::OpenUrl::new_tab(&url));
-        self.push_log(
-            LogLevel::Info,
-            format!("Opened printable Help in browser -> {url}"),
-        );
     }
 
     /// Returns the primary clickable HTTP URL (`http://127.0.0.1:6380` or custom IP:port).
@@ -1182,6 +1190,7 @@ impl Cal5700App {
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             wiring_guide_modal_open: false,
             wiring_guide_tab: 0,
+            help_reference: crate::panels::help_reference::HelpReferenceState::default(),
             service_3458a: crate::panels::service_3458a::Service3458aState::default(),
             datalogger_3458a: crate::panels::datalogger_3458a::Datalogger3458aState::default(),
             detected_lan_ip,
@@ -3133,6 +3142,9 @@ impl Cal5700App {
                 env_rh_samples_pct: Vec::new(),
                 env_pressure_samples_hpa: Vec::new(),
                 annotation: None,
+                run_id: None,
+                attempt: None,
+                capture_stage: None,
             });
         }
         self.selected_result_idx = Some(2);
@@ -6023,9 +6035,122 @@ impl Cal5700App {
     }
 }
 
+/// Folder under the system temporary folder that holds the printable Help copy.
+pub fn printable_help_dir() -> PathBuf {
+    std::env::temp_dir().join("pandora-help")
+}
+
+/// Writes the embedded printable Help page to `dir/wiring_help.html` (creating `dir` on demand and
+/// overwriting any earlier copy) and returns the file path.
+pub fn write_printable_help_file(dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("wiring_help.html");
+    std::fs::write(&path, crate::web_server::WIRING_HELP_HTML)?;
+    Ok(path)
+}
+
+/// Builds a `file://` URL for an absolute `path`, percent-encoding anything outside the
+/// unreserved set, and appends `fragment` (empty or starting with `#`).
+pub fn file_url_for_path(path: &Path, fragment: &str) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut url = String::from(if raw.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                url.push(char::from(b));
+            }
+            other => url.push_str(&format!("%{other:02X}")),
+        }
+    }
+    url.push_str(fragment);
+    url
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_help_file_content_equals_the_embedded_page() {
+        let dir = std::env::temp_dir().join(format!("pandora-help-test-{}", std::process::id()));
+        let first = write_printable_help_file(&dir).expect("first write");
+        let second = write_printable_help_file(&dir).expect("overwrite");
+        assert_eq!(first, second);
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            crate::web_server::WIRING_HELP_HTML
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            printable_help_dir(),
+            std::env::temp_dir().join("pandora-help")
+        );
+    }
+
+    #[test]
+    fn file_urls_encode_spaces_and_keep_the_fragment() {
+        assert_eq!(
+            file_url_for_path(
+                Path::new("C:\\Users\\A B\\pandora-help\\wiring_help.html"),
+                "#models"
+            ),
+            "file:///C:/Users/A%20B/pandora-help/wiring_help.html#models"
+        );
+        assert_eq!(
+            file_url_for_path(Path::new("/tmp/pandora-help/wiring_help.html"), ""),
+            "file:///tmp/pandora-help/wiring_help.html"
+        );
+    }
+
+    #[test]
+    fn opening_printable_help_never_starts_the_web_server() {
+        let ctx = egui::Context::default();
+        for flavor in [
+            AppFlavor::Cal57xx,
+            AppFlavor::Datron4708,
+            AppFlavor::Study3458a,
+        ] {
+            let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
+            assert!(app.web_server_handle.is_none());
+            app.open_printable_help_in_browser(&ctx, "#models");
+            assert!(app.web_server_handle.is_none());
+            assert!(app.web_running_bind().is_none());
+            let page = printable_help_dir().join("wiring_help.html");
+            assert_eq!(
+                std::fs::read_to_string(page).unwrap(),
+                crate::web_server::WIRING_HELP_HTML
+            );
+        }
+    }
+
+    #[test]
+    fn help_modal_instrument_reference_tab_renders_in_every_flavor() {
+        use crate::panels::help_reference::{HelpDocKind, REFERENCE_TAB};
+        let ctx = egui::Context::default();
+        for flavor in [
+            AppFlavor::Cal57xx,
+            AppFlavor::Datron4708,
+            AppFlavor::Study3458a,
+        ] {
+            let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+            let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
+            app.wiring_guide_modal_open = true;
+            app.wiring_guide_tab = REFERENCE_TAB;
+            for doc in HelpDocKind::ALL {
+                app.help_reference.doc = doc;
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    app.update_ui(ctx);
+                });
+            }
+            assert!(app.wiring_guide_modal_open);
+            assert!(app.web_server_handle.is_none());
+        }
+    }
 
     #[test]
     fn headless_ui_renders_both_flavors_themes_and_modals_without_panic() {
@@ -7226,6 +7351,9 @@ mod tests {
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
             annotation: None,
+            run_id: None,
+            attempt: None,
+            capture_stage: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
         pandora_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)

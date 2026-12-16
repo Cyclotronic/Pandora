@@ -7,6 +7,7 @@ pub mod connection;
 pub mod datalogger_3458a;
 pub mod gpib_monitor;
 pub mod header;
+pub mod help_reference;
 pub mod modals;
 pub mod options_drawer;
 pub mod plots;

@@ -1,6 +1,6 @@
 # Fluke 5700A / 5720A / 5730A (+ 5725A) IEEE-488 Command Reference
 
-IEEE-488.2 command and protocol reference for the Fluke Series II 5700A/5720A and 5730A. Confirm the firmware and emulation mode before applying model-specific commands. See the [model and manual matrix](calibrator-models.md) for the Series I and EP variants, and the [calibration reference](calibrator-calibration-reference.md) for the relevant manual sections.
+IEEE-488.2 command and protocol reference for the Fluke Series II 5700A/5720A and 5730A. Confirm the firmware and emulation mode before applying model-specific commands. See the [model and manual matrix](../../../../../docs/commands/calibrator-models.md) for the Series I and EP variants, and the [calibration reference](../../../../../docs/commands/calibrator-calibration-reference.md) for the relevant manual sections.
 
 Primary sources are the Series II Operators Manual (PN 601622, Chapters 4, 5 and 7), the companion Programming Reference (PN 601655), and the 5730A Operators Manual (Chapters 5–7, including Table 6-5). Treat any firmware observation below as revision-specific. [Series II operator manual](https://assets.fluke.com/manuals/5700a___omeng0200.pdf) · [Series II programming guide](https://www.minerva-calibration.com/wp-content/uploads/2017/07/5700A-5720A-Remote-Programming-Reference-Guide.pdf) · [5730A manuals](https://www.fluke.com/en-us/product/calibration-tools/electrical-calibration/electrical-calibrators/5730a)
 

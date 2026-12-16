@@ -18,6 +18,14 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
 
+/// Offline reference text for this family, embedded at build time.
+pub const REFERENCE_DOCS: crate::InstrumentReferenceDocs = crate::InstrumentReferenceDocs {
+    family: "Datron / Wavetek 4708 / 4808",
+    operation_md: include_str!("docs/operation.md"),
+    communication_md: include_str!("docs/communication.md"),
+    service_md: include_str!("docs/service.md"),
+};
+
 const DEFAULT_DATRON_TIMEOUT: Duration = Duration::from_secs(15);
 const DATRON_OHM_DECADES: [f64; 8] = [10.0, 100.0, 1.0e3, 10.0e3, 100.0e3, 1.0e6, 10.0e6, 100.0e6];
 

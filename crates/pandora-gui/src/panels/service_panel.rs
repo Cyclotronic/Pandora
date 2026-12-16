@@ -287,22 +287,18 @@ impl ServicePanel {
                         }
 
                         ui.separator();
-                        let help_url = format!("{active_local_url}/help");
                         if ui
                             .link(
-                                RichText::new("Printable Help (/help) ↗")
+                                RichText::new("Printable Help (offline page) ↗")
                                     .monospace()
                                     .size(12.6),
                             )
+                            .on_hover_text("Opens a local copy of the printable help; the web server is not used")
                             .clicked()
                         {
-                            if app.web_running_bind().is_none() {
-                                app.start_or_restart_web_server();
-                            }
-                            let u = format!("{}/help", app.clickable_local_web_url());
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(&u));
+                            let ctx = ui.ctx().clone();
+                            app.open_printable_help_in_browser(&ctx, "");
                         }
-                        let _ = help_url;
                     });
                 });
 

@@ -6,6 +6,14 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use thiserror::Error;
 
+/// Offline reference text for this family, embedded at build time.
+pub const REFERENCE_DOCS: crate::InstrumentReferenceDocs = crate::InstrumentReferenceDocs {
+    family: "HP / Agilent / Keysight 3458A",
+    operation_md: include_str!("docs/operation.md"),
+    communication_md: include_str!("docs/communication.md"),
+    service_md: include_str!("docs/service.md"),
+};
+
 #[derive(Debug, Error)]
 pub enum MeterError {
     #[error("Transport error: {0}")]

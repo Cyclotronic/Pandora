@@ -3,12 +3,13 @@ members = [
     "crates/pandora-transport",
     "crates/pandora-instruments",
     "crates/pandora-core",
+    "crates/pandora-datavisualization",
     "crates/pandora-gui",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.6.34"
+version = "0.6.35"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
@@ -37,6 +38,7 @@ printpdf = "0.7"
 pandora-transport = { path = "crates/pandora-transport" }
 pandora-instruments = { path = "crates/pandora-instruments" }
 pandora-core = { path = "crates/pandora-core" }
+pandora-datavisualization = { path = "crates/pandora-datavisualization" }
 
 [profile.release]
 codegen-units = 1

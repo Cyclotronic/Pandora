@@ -19,6 +19,8 @@ use pandora_core::{CalibrationDatasetFile, SpecGrade};
 const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "annotation",
     "applied_adjustment",
+    "attempt",
+    "capture_stage",
     "completed_at",
     "env_pressure_hpa",
     "env_pressure_samples_hpa",
@@ -47,6 +49,7 @@ const RANGE_POINT_RESULT_KEYS: &[&str] = &[
     "pre_stats",
     "range_token",
     "ref_uncert_ppm",
+    "run_id",
     "skipped_reason",
     "spec_ppm",
     "spec_source",
@@ -112,6 +115,13 @@ fn assert_keys(what: &str, actual: Vec<String>, expected: &[&str]) {
 /// The four points every fixture holds, checked field by field.
 fn assert_fixture_points(ds: &CalibrationDatasetFile) {
     assert_eq!(ds.results.len(), 4);
+
+    // Files from before run ids existed carry none of the run-identity members.
+    for r in &ds.results {
+        assert_eq!(r.run_id, None);
+        assert_eq!(r.attempt, None);
+        assert_eq!(r.capture_stage, None);
+    }
 
     let r0 = &ds.results[0];
     assert_eq!(r0.index, 0);
@@ -320,6 +330,22 @@ fn range_point_result_key_names_are_pinned() {
 }
 
 #[test]
+fn run_identity_members_round_trip_through_json() {
+    let mut stamped = sample_result();
+    stamped.run_id = Some("20261216T153000.123Z-0123abcd".to_string());
+    stamped.attempt = Some(2);
+    stamped.capture_stage = Some(pandora_core::protocol::CaptureStageMode::AsReturned);
+    let value = serde_json::to_value(&stamped).unwrap();
+    assert_eq!(value["run_id"], "20261216T153000.123Z-0123abcd");
+    assert_eq!(value["attempt"], 2);
+    assert_eq!(value["capture_stage"], "as_returned");
+    let back: pandora_core::RangePointResult = serde_json::from_value(value).unwrap();
+    assert_eq!(back.run_id, stamped.run_id);
+    assert_eq!(back.attempt, Some(2));
+    assert_eq!(back.capture_stage, stamped.capture_stage);
+}
+
+#[test]
 fn sample_burst_stats_key_names_are_pinned() {
     let value = serde_json::to_value(&sample_result().pre_stats).unwrap();
     assert_keys(
@@ -354,6 +380,9 @@ const POINT_DEFAULTED_KEYS: &[&str] = &[
     "env_pressure_samples_hpa",
     "measured_freq_hz",
     "annotation",
+    "run_id",
+    "attempt",
+    "capture_stage",
 ];
 
 const STATS_DEFAULTED_KEYS: &[&str] = &[

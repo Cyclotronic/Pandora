@@ -66,7 +66,7 @@ The migration was completed in release 0.6.28. First-party Cargo packages and di
 | `cal5700-instruments` | `pandora-instruments` | `pandora_instruments` | Per-family instrument drivers, capabilities, specs, readback/recovery, service routines, and co-located offline reference docs. |
 | `cal5700-core` | `pandora-core` | `pandora_core` | Measurement records, metrology/uncertainty math, calibration & stability engines, PPS, vault, diagnostics, and PDF/CSV/JSON reports. |
 | `cal5700-gui` | `pandora-gui` | `pandora_gui` | Desktop shell, panels, theme, opt-in web server, and the three standalone binaries. |
-| *(planned extraction)* | `pandora-datavisualization` | `pandora_datavisualization` | Shared virtualized tables, selection/clipboard rules, scientific plots, and linked graph ↔ table selection (formatting & selection rules independent of `egui`). |
+| *(new crate)* | `pandora-datavisualization` | `pandora_datavisualization` | Renderer-independent table model (typed cells, selection rules, summaries, clipboard text builders; `serde` only). Virtualized rendering and scientific plots stay in `pandora-gui` for now. |
 
 Future domain crates follow the same `pandora-` convention (`pandora-metrology`, `pandora-calibration`, `pandora-stability`, `pandora-web`) only where dependency or test isolation genuinely benefits — starting as clean modules before extracting crates.
 

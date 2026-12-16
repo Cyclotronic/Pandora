@@ -3247,6 +3247,9 @@ mod tests {
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
             annotation: None,
+            run_id: None,
+            attempt: None,
+            capture_stage: None,
         }
     }
 

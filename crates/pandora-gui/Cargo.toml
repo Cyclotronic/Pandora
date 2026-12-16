@@ -41,3 +41,4 @@ tracing-subscriber.workspace = true
 pandora-transport.workspace = true
 pandora-instruments.workspace = true
 pandora-core.workspace = true
+pandora-datavisualization.workspace = true

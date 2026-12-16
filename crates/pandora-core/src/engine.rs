@@ -96,6 +96,23 @@ fn effective_sweep_soak_secs(requested_secs: f64, fast_settle_secs: Option<f64>)
     }
 }
 
+/// Builds the identifier stamped on every point record of one campaign run: the UTC start time to
+/// the millisecond plus eight hex digits, e.g. `20261216T153000.123Z-9f3a0007`. The low 16 bits of
+/// the suffix are a process-wide counter (so ids made in one process never repeat); the high 16 bits
+/// are mixed from the process id and the clock (so two processes starting in the same millisecond
+/// differ). It carries no host name, user name or path.
+fn new_run_id() -> String {
+    use std::sync::atomic::AtomicU32;
+    static RUN_COUNTER: AtomicU32 = AtomicU32::new(0);
+    let now = Utc::now();
+    let n = RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = now.timestamp_nanos_opt().unwrap_or(0) as u64;
+    let mut state = nanos ^ (u64::from(std::process::id()) << 32);
+    let mixed = splitmix64_next(&mut state);
+    let suffix = (((mixed >> 48) as u32) << 16) | (n & 0xFFFF);
+    format!("{}-{suffix:08x}", now.format("%Y%m%dT%H%M%S%.3fZ"))
+}
+
 fn splitmix64_next(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -771,6 +788,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         hv_continuity_verified_for_wiring: false,
         shunt_continuity_verified_for_wiring: false,
         next_gate_id: 0,
+        current_run_id: None,
+        current_capture_stage: None,
         last_calibrator_ep: None,
         last_config: RunConfiguration::default(),
         last_phase_status,
@@ -842,6 +861,10 @@ struct EngineWorker {
     hv_continuity_verified_for_wiring: bool,
     shunt_continuity_verified_for_wiring: bool,
     next_gate_id: u64,
+    /// Identifier of the campaign run in progress, stamped on its point records.
+    current_run_id: Option<String>,
+    /// Capture stage of the campaign run in progress, stamped on its point records.
+    current_capture_stage: Option<CaptureStageMode>,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
     #[allow(dead_code)]
@@ -3638,6 +3661,8 @@ impl EngineWorker {
         config: RunConfiguration,
         phases: Vec<CalibrationPhase>,
     ) -> Result<String, CampaignAbort> {
+        self.current_run_id = Some(new_run_id());
+        self.current_capture_stage = Some(config.capture_stage);
         let meter_sim_ok = if config.meter_3458a_enabled {
             matches!(config.meter_endpoint, EndpointConfig::Simulated { .. })
         } else {
@@ -4814,45 +4839,46 @@ impl EngineWorker {
             let env_f = point_env.into_fields();
             let idx = *point_counter;
             *point_counter += 1;
-            let _ = self
-                .ev_tx
-                .send(EngineEvent::PointCompleted(RangePointResult {
-                    index: idx,
-                    completed_at: Utc::now(),
-                    phase: CalibrationPhase::RangeAdjustment,
-                    function: pt.function.to_string(),
-                    range_token: pt.range_token.to_string(),
-                    point_label,
-                    nominal_setpoint: Some(pt.cal_value),
-                    nominal: final_uut_nominal,
-                    unit: pt.unit.to_string(),
-                    freq_hz: pt.freq_hz,
-                    spec_ppm,
-                    ref_uncert_ppm,
-                    tur,
-                    pre_stats,
-                    post_stats,
-                    applied_adjustment,
-                    pre_grade,
-                    post_grade,
-                    pct_of_spec_pre: pct_pre,
-                    pct_of_spec_post,
-                    notes: pt_notes,
-                    spec_source,
-                    skipped_reason: None,
-                    env_temp_c: env_f.env_temp_c,
-                    env_rh_pct: env_f.env_rh_pct,
-                    env_pressure_hpa: env_f.env_pressure_hpa,
-                    env_temp_std_c: env_f.env_temp_std_c,
-                    env_rh_std_pct: env_f.env_rh_std_pct,
-                    env_pressure_std_hpa: env_f.env_pressure_std_hpa,
-                    env_sample_count: env_f.env_sample_count,
-                    env_temp_samples_c: env_f.env_temp_samples_c,
-                    env_rh_samples_pct: env_f.env_rh_samples_pct,
-                    env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
-                    measured_freq_hz: (pt.freq_hz > 0.0).then_some(pt.freq_hz),
-                    annotation: None,
-                }));
+            self.emit_point(RangePointResult {
+                index: idx,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::RangeAdjustment,
+                function: pt.function.to_string(),
+                range_token: pt.range_token.to_string(),
+                point_label,
+                nominal_setpoint: Some(pt.cal_value),
+                nominal: final_uut_nominal,
+                unit: pt.unit.to_string(),
+                freq_hz: pt.freq_hz,
+                spec_ppm,
+                ref_uncert_ppm,
+                tur,
+                pre_stats,
+                post_stats,
+                applied_adjustment,
+                pre_grade,
+                post_grade,
+                pct_of_spec_pre: pct_pre,
+                pct_of_spec_post,
+                notes: pt_notes,
+                spec_source,
+                skipped_reason: None,
+                env_temp_c: env_f.env_temp_c,
+                env_rh_pct: env_f.env_rh_pct,
+                env_pressure_hpa: env_f.env_pressure_hpa,
+                env_temp_std_c: env_f.env_temp_std_c,
+                env_rh_std_pct: env_f.env_rh_std_pct,
+                env_pressure_std_hpa: env_f.env_pressure_std_hpa,
+                env_sample_count: env_f.env_sample_count,
+                env_temp_samples_c: env_f.env_temp_samples_c,
+                env_rh_samples_pct: env_f.env_rh_samples_pct,
+                env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
+                measured_freq_hz: (pt.freq_hz > 0.0).then_some(pt.freq_hz),
+                annotation: None,
+                run_id: None,
+                attempt: Some(1),
+                capture_stage: None,
+            });
         }
 
         Ok(())
@@ -5346,50 +5372,51 @@ impl EngineWorker {
                             notes.push_str(" | ");
                             notes.push_str(en);
                         }
-                        let _ = this
-                            .ev_tx
-                            .send(EngineEvent::PointCompleted(RangePointResult {
-                                index: idx,
-                                completed_at: Utc::now(),
-                                phase: CalibrationPhase::PerformanceVerification,
-                                function: func_code.to_string(),
-                                range_token: row.range_token.clone(),
-                                point_label: point_label.clone(),
-                                nominal_setpoint: Some(row.nominal),
-                                nominal: 0.0,
-                                unit: unit_str.to_string(),
-                                freq_hz: row.freq_hz,
-                                spec_ppm: row.spec_fallback_ppm,
-                                ref_uncert_ppm: None,
-                                tur: None,
-                                pre_stats: SampleBurstStats::compute_with_discard(
-                                    row.nominal,
-                                    Vec::new(),
-                                    0,
-                                    None,
-                                ),
-                                post_stats: None,
-                                applied_adjustment: None,
-                                pre_grade: SpecGrade::Weak,
-                                post_grade: None,
-                                pct_of_spec_pre: 0.0,
-                                pct_of_spec_post: None,
-                                notes,
-                                spec_source: "Protocol table (skipped)".to_string(),
-                                skipped_reason: Some(reason),
-                                env_temp_c: None,
-                                env_rh_pct: None,
-                                env_pressure_hpa: None,
-                                env_temp_std_c: None,
-                                env_rh_std_pct: None,
-                                env_pressure_std_hpa: None,
-                                env_sample_count: 0,
-                                env_temp_samples_c: Vec::new(),
-                                env_rh_samples_pct: Vec::new(),
-                                env_pressure_samples_hpa: Vec::new(),
-                                measured_freq_hz: None,
-                                annotation: None,
-                            }));
+                        this.emit_point(RangePointResult {
+                            index: idx,
+                            completed_at: Utc::now(),
+                            phase: CalibrationPhase::PerformanceVerification,
+                            function: func_code.to_string(),
+                            range_token: row.range_token.clone(),
+                            point_label: point_label.clone(),
+                            nominal_setpoint: Some(row.nominal),
+                            nominal: 0.0,
+                            unit: unit_str.to_string(),
+                            freq_hz: row.freq_hz,
+                            spec_ppm: row.spec_fallback_ppm,
+                            ref_uncert_ppm: None,
+                            tur: None,
+                            pre_stats: SampleBurstStats::compute_with_discard(
+                                row.nominal,
+                                Vec::new(),
+                                0,
+                                None,
+                            ),
+                            post_stats: None,
+                            applied_adjustment: None,
+                            pre_grade: SpecGrade::Weak,
+                            post_grade: None,
+                            pct_of_spec_pre: 0.0,
+                            pct_of_spec_post: None,
+                            notes,
+                            spec_source: "Protocol table (skipped)".to_string(),
+                            skipped_reason: Some(reason),
+                            env_temp_c: None,
+                            env_rh_pct: None,
+                            env_pressure_hpa: None,
+                            env_temp_std_c: None,
+                            env_rh_std_pct: None,
+                            env_pressure_std_hpa: None,
+                            env_sample_count: 0,
+                            env_temp_samples_c: Vec::new(),
+                            env_rh_samples_pct: Vec::new(),
+                            env_pressure_samples_hpa: Vec::new(),
+                            measured_freq_hz: None,
+                            annotation: None,
+                            run_id: None,
+                            attempt: None,
+                            capture_stage: None,
+                        });
                     };
 
                 self.wait_if_paused()?;
@@ -5552,50 +5579,51 @@ impl EngineWorker {
                         this.failed_link_target = None;
                         let idx = *pc;
                         *pc += 1;
-                        let _ = this
-                            .ev_tx
-                            .send(EngineEvent::PointCompleted(RangePointResult {
-                                index: idx,
-                                completed_at: Utc::now(),
-                                phase: CalibrationPhase::PerformanceVerification,
-                                function: func_code.to_string(),
-                                range_token: row.range_token.clone(),
-                                point_label: point_label.clone(),
-                                nominal_setpoint: Some(row.nominal),
-                                nominal: row.nominal,
-                                unit: unit_str.to_string(),
-                                freq_hz: row.freq_hz,
-                                spec_ppm: row.spec_fallback_ppm,
-                                ref_uncert_ppm: None,
-                                tur: None,
-                                pre_stats: SampleBurstStats::compute_with_discard(
-                                    row.nominal,
-                                    Vec::new(),
-                                    0,
-                                    None,
-                                ),
-                                post_stats: None,
-                                applied_adjustment: None,
-                                pre_grade: SpecGrade::Fail,
-                                post_grade: None,
-                                pct_of_spec_pre: 999.9,
-                                pct_of_spec_post: None,
-                                notes: format!("FAULT (continued): {err_msg}"),
-                                spec_source: "Fault diagnostic capture".to_string(),
-                                skipped_reason: None,
-                                env_temp_c: None,
-                                env_rh_pct: None,
-                                env_pressure_hpa: None,
-                                env_temp_std_c: None,
-                                env_rh_std_pct: None,
-                                env_pressure_std_hpa: None,
-                                env_sample_count: 0,
-                                env_temp_samples_c: Vec::new(),
-                                env_rh_samples_pct: Vec::new(),
-                                env_pressure_samples_hpa: Vec::new(),
-                                measured_freq_hz: None,
-                                annotation: None,
-                            }));
+                        this.emit_point(RangePointResult {
+                            index: idx,
+                            completed_at: Utc::now(),
+                            phase: CalibrationPhase::PerformanceVerification,
+                            function: func_code.to_string(),
+                            range_token: row.range_token.clone(),
+                            point_label: point_label.clone(),
+                            nominal_setpoint: Some(row.nominal),
+                            nominal: row.nominal,
+                            unit: unit_str.to_string(),
+                            freq_hz: row.freq_hz,
+                            spec_ppm: row.spec_fallback_ppm,
+                            ref_uncert_ppm: None,
+                            tur: None,
+                            pre_stats: SampleBurstStats::compute_with_discard(
+                                row.nominal,
+                                Vec::new(),
+                                0,
+                                None,
+                            ),
+                            post_stats: None,
+                            applied_adjustment: None,
+                            pre_grade: SpecGrade::Fail,
+                            post_grade: None,
+                            pct_of_spec_pre: 999.9,
+                            pct_of_spec_post: None,
+                            notes: format!("FAULT (continued): {err_msg}"),
+                            spec_source: "Fault diagnostic capture".to_string(),
+                            skipped_reason: None,
+                            env_temp_c: None,
+                            env_rh_pct: None,
+                            env_pressure_hpa: None,
+                            env_temp_std_c: None,
+                            env_rh_std_pct: None,
+                            env_pressure_std_hpa: None,
+                            env_sample_count: 0,
+                            env_temp_samples_c: Vec::new(),
+                            env_rh_samples_pct: Vec::new(),
+                            env_pressure_samples_hpa: Vec::new(),
+                            measured_freq_hz: None,
+                            annotation: None,
+                            run_id: None,
+                            attempt: None,
+                            capture_stage: None,
+                        });
                         Ok(())
                     } else {
                         Err(CampaignAbort::Error(err_msg))
@@ -5688,6 +5716,7 @@ impl EngineWorker {
                     let mut final_live_5790_u: Option<f64> = None;
                     let mut final_latest_5790_freq_hz: Option<f64> = None;
                     let mut final_err: Option<String> = None;
+                    let mut final_attempt: u32 = 1;
 
                     for attempt in 0..max_attempts {
                         if attempt > 0 {
@@ -5923,6 +5952,7 @@ impl EngineWorker {
                         final_spec_source = spec_source;
                         final_live_5790_u = live_5790_u;
                         final_latest_5790_freq_hz = latest_5790_freq_hz;
+                        final_attempt = u32::try_from(attempt + 1).unwrap_or(u32::MAX);
                         final_err = None;
                         break;
                     }
@@ -6035,45 +6065,46 @@ impl EngineWorker {
                     let env_f = burst_env.into_fields();
                     let idx = *point_counter;
                     *point_counter += 1;
-                    let _ = self
-                        .ev_tx
-                        .send(EngineEvent::PointCompleted(RangePointResult {
-                            index: idx,
-                            completed_at: Utc::now(),
-                            phase: CalibrationPhase::PerformanceVerification,
-                            function: func_code.to_string(),
-                            range_token: row.range_token,
-                            point_label,
-                            nominal_setpoint: Some(row.nominal),
-                            nominal: ref_nominal,
-                            unit: unit_str.to_string(),
-                            freq_hz: row.freq_hz,
-                            spec_ppm,
-                            ref_uncert_ppm,
-                            tur,
-                            pre_stats,
-                            post_stats: None,
-                            applied_adjustment: None,
-                            pre_grade,
-                            post_grade: None,
-                            pct_of_spec_pre: pct_pre,
-                            pct_of_spec_post: None,
-                            notes,
-                            spec_source,
-                            skipped_reason: None,
-                            env_temp_c: env_f.env_temp_c,
-                            env_rh_pct: env_f.env_rh_pct,
-                            env_pressure_hpa: env_f.env_pressure_hpa,
-                            env_temp_std_c: env_f.env_temp_std_c,
-                            env_rh_std_pct: env_f.env_rh_std_pct,
-                            env_pressure_std_hpa: env_f.env_pressure_std_hpa,
-                            env_sample_count: env_f.env_sample_count,
-                            env_temp_samples_c: env_f.env_temp_samples_c,
-                            env_rh_samples_pct: env_f.env_rh_samples_pct,
-                            env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
-                            measured_freq_hz: latest_5790_freq_hz,
-                            annotation: None,
-                        }));
+                    self.emit_point(RangePointResult {
+                        index: idx,
+                        completed_at: Utc::now(),
+                        phase: CalibrationPhase::PerformanceVerification,
+                        function: func_code.to_string(),
+                        range_token: row.range_token,
+                        point_label,
+                        nominal_setpoint: Some(row.nominal),
+                        nominal: ref_nominal,
+                        unit: unit_str.to_string(),
+                        freq_hz: row.freq_hz,
+                        spec_ppm,
+                        ref_uncert_ppm,
+                        tur,
+                        pre_stats,
+                        post_stats: None,
+                        applied_adjustment: None,
+                        pre_grade,
+                        post_grade: None,
+                        pct_of_spec_pre: pct_pre,
+                        pct_of_spec_post: None,
+                        notes,
+                        spec_source,
+                        skipped_reason: None,
+                        env_temp_c: env_f.env_temp_c,
+                        env_rh_pct: env_f.env_rh_pct,
+                        env_pressure_hpa: env_f.env_pressure_hpa,
+                        env_temp_std_c: env_f.env_temp_std_c,
+                        env_rh_std_pct: env_f.env_rh_std_pct,
+                        env_pressure_std_hpa: env_f.env_pressure_std_hpa,
+                        env_sample_count: env_f.env_sample_count,
+                        env_temp_samples_c: env_f.env_temp_samples_c,
+                        env_rh_samples_pct: env_f.env_rh_samples_pct,
+                        env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
+                        measured_freq_hz: latest_5790_freq_hz,
+                        annotation: None,
+                        run_id: None,
+                        attempt: Some(final_attempt),
+                        capture_stage: None,
+                    });
                     continue;
                 }
 
@@ -6590,45 +6621,46 @@ impl EngineWorker {
                 let env_f = burst_env.into_fields();
                 let idx = *point_counter;
                 *point_counter += 1;
-                let _ = self
-                    .ev_tx
-                    .send(EngineEvent::PointCompleted(RangePointResult {
-                        index: idx,
-                        completed_at: Utc::now(),
-                        phase: CalibrationPhase::PerformanceVerification,
-                        function: func_code.to_string(),
-                        range_token: row.range_token,
-                        point_label,
-                        nominal_setpoint: Some(row.nominal),
-                        nominal: ref_nominal,
-                        unit: unit_str.to_string(),
-                        freq_hz: row.freq_hz,
-                        spec_ppm,
-                        ref_uncert_ppm,
-                        tur,
-                        pre_stats,
-                        post_stats: None,
-                        applied_adjustment: None,
-                        pre_grade,
-                        post_grade: None,
-                        pct_of_spec_pre: pct_pre,
-                        pct_of_spec_post: None,
-                        notes,
-                        spec_source,
-                        skipped_reason: None,
-                        env_temp_c: env_f.env_temp_c,
-                        env_rh_pct: env_f.env_rh_pct,
-                        env_pressure_hpa: env_f.env_pressure_hpa,
-                        env_temp_std_c: env_f.env_temp_std_c,
-                        env_rh_std_pct: env_f.env_rh_std_pct,
-                        env_pressure_std_hpa: env_f.env_pressure_std_hpa,
-                        env_sample_count: env_f.env_sample_count,
-                        env_temp_samples_c: env_f.env_temp_samples_c,
-                        env_rh_samples_pct: env_f.env_rh_samples_pct,
-                        env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
-                        measured_freq_hz: row_freq,
-                        annotation: None,
-                    }));
+                self.emit_point(RangePointResult {
+                    index: idx,
+                    completed_at: Utc::now(),
+                    phase: CalibrationPhase::PerformanceVerification,
+                    function: func_code.to_string(),
+                    range_token: row.range_token,
+                    point_label,
+                    nominal_setpoint: Some(row.nominal),
+                    nominal: ref_nominal,
+                    unit: unit_str.to_string(),
+                    freq_hz: row.freq_hz,
+                    spec_ppm,
+                    ref_uncert_ppm,
+                    tur,
+                    pre_stats,
+                    post_stats: None,
+                    applied_adjustment: None,
+                    pre_grade,
+                    post_grade: None,
+                    pct_of_spec_pre: pct_pre,
+                    pct_of_spec_post: None,
+                    notes,
+                    spec_source,
+                    skipped_reason: None,
+                    env_temp_c: env_f.env_temp_c,
+                    env_rh_pct: env_f.env_rh_pct,
+                    env_pressure_hpa: env_f.env_pressure_hpa,
+                    env_temp_std_c: env_f.env_temp_std_c,
+                    env_rh_std_pct: env_f.env_rh_std_pct,
+                    env_pressure_std_hpa: env_f.env_pressure_std_hpa,
+                    env_sample_count: env_f.env_sample_count,
+                    env_temp_samples_c: env_f.env_temp_samples_c,
+                    env_rh_samples_pct: env_f.env_rh_samples_pct,
+                    env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
+                    measured_freq_hz: row_freq,
+                    annotation: None,
+                    run_id: None,
+                    attempt: Some(1),
+                    capture_stage: None,
+                });
             }
         }
 
@@ -11080,51 +11112,52 @@ impl EngineWorker {
                         "Exceeds direct HP 3458A input envelope (enable Fluke 5790A / external shunt)"
                             .to_string()
                     };
-                    let _ = self
-                        .ev_tx
-                        .send(EngineEvent::PointCompleted(RangePointResult {
-                            index: completed_pts,
-                            completed_at: Utc::now(),
-                            phase: CalibrationPhase::PerformanceVerification,
-                            function: fc.to_string(),
-                            range_token: range_tok,
-                            point_label,
-                            nominal_setpoint: Some(pt.nominal_value),
-                            nominal: 0.0,
-                            unit: pt.unit.to_string(),
-                            freq_hz,
-                            spec_ppm,
-                            ref_uncert_ppm: None,
-                            tur: None,
-                            pre_stats: SampleBurstStats::compute_with_discard_and_scale(
-                                pt.nominal_value,
-                                pt.zero_ref_scale,
-                                Vec::new(),
-                                0,
-                                None,
-                            ),
-                            post_stats: None,
-                            applied_adjustment: None,
-                            pre_grade: SpecGrade::Weak,
-                            post_grade: None,
-                            pct_of_spec_pre: 0.0,
-                            pct_of_spec_post: None,
-                            notes: format!("SKIPPED: {reason}"),
-                            spec_source: format!("{} Section 7", target_model.display_name()),
-                            skipped_reason: Some(reason),
-                            env_temp_c: None,
-                            env_rh_pct: None,
-                            env_pressure_hpa: None,
-                            env_temp_std_c: None,
-                            env_rh_std_pct: None,
-                            env_pressure_std_hpa: None,
-                            env_sample_count: 0,
-                            env_temp_samples_c: Vec::new(),
-                            env_rh_samples_pct: Vec::new(),
-                            env_pressure_samples_hpa: Vec::new(),
-                            measured_freq_hz: None,
-                            annotation: None,
-                        }));
+                    self.emit_point(RangePointResult {
+                        index: completed_pts,
+                        completed_at: Utc::now(),
+                        phase: CalibrationPhase::PerformanceVerification,
+                        function: fc.to_string(),
+                        range_token: range_tok,
+                        point_label,
+                        nominal_setpoint: Some(pt.nominal_value),
+                        nominal: 0.0,
+                        unit: pt.unit.to_string(),
+                        freq_hz,
+                        spec_ppm,
+                        ref_uncert_ppm: None,
+                        tur: None,
+                        pre_stats: SampleBurstStats::compute_with_discard_and_scale(
+                            pt.nominal_value,
+                            pt.zero_ref_scale,
+                            Vec::new(),
+                            0,
+                            None,
+                        ),
+                        post_stats: None,
+                        applied_adjustment: None,
+                        pre_grade: SpecGrade::Weak,
+                        post_grade: None,
+                        pct_of_spec_pre: 0.0,
+                        pct_of_spec_post: None,
+                        notes: format!("SKIPPED: {reason}"),
+                        spec_source: format!("{} Section 7", target_model.display_name()),
+                        skipped_reason: Some(reason),
+                        env_temp_c: None,
+                        env_rh_pct: None,
+                        env_pressure_hpa: None,
+                        env_temp_std_c: None,
+                        env_rh_std_pct: None,
+                        env_pressure_std_hpa: None,
+                        env_sample_count: 0,
+                        env_temp_samples_c: Vec::new(),
+                        env_rh_samples_pct: Vec::new(),
+                        env_pressure_samples_hpa: Vec::new(),
+                        measured_freq_hz: None,
+                        annotation: None,
+                        run_id: None,
+                        attempt: None,
+                        capture_stage: None,
+                    });
                     completed_pts += 1;
                     continue;
                 }
@@ -11227,51 +11260,52 @@ impl EngineWorker {
                                 "Datron point {point_label} faulted (`Don't stop with faults` active): {err_msg}"
                             ),
                         );
-                        let _ = this
-                            .ev_tx
-                            .send(EngineEvent::PointCompleted(RangePointResult {
-                                index: *cp_cnt,
-                                completed_at: Utc::now(),
-                                phase: CalibrationPhase::PerformanceVerification,
-                                function: fc.to_string(),
-                                range_token: range_tok.clone(),
-                                point_label: point_label.clone(),
-                                nominal_setpoint: Some(pt.nominal_value),
-                                nominal: pt.nominal_value,
-                                unit: pt.unit.to_string(),
-                                freq_hz,
-                                spec_ppm,
-                                ref_uncert_ppm: None,
-                                tur: None,
-                                pre_stats: SampleBurstStats::compute_with_discard_and_scale(
-                                    pt.nominal_value,
-                                    pt.zero_ref_scale,
-                                    Vec::new(),
-                                    0,
-                                    None,
-                                ),
-                                post_stats: None,
-                                applied_adjustment: None,
-                                pre_grade: SpecGrade::Fail,
-                                post_grade: None,
-                                pct_of_spec_pre: 999.9,
-                                pct_of_spec_post: None,
-                                notes: format!("FAULT (continued): {err_msg}"),
-                                spec_source: "Fault diagnostic capture".to_string(),
-                                skipped_reason: None,
-                                env_temp_c: None,
-                                env_rh_pct: None,
-                                env_pressure_hpa: None,
-                                env_temp_std_c: None,
-                                env_rh_std_pct: None,
-                                env_pressure_std_hpa: None,
-                                env_sample_count: 0,
-                                env_temp_samples_c: Vec::new(),
-                                env_rh_samples_pct: Vec::new(),
-                                env_pressure_samples_hpa: Vec::new(),
-                                measured_freq_hz: None,
-                                annotation: None,
-                            }));
+                        this.emit_point(RangePointResult {
+                            index: *cp_cnt,
+                            completed_at: Utc::now(),
+                            phase: CalibrationPhase::PerformanceVerification,
+                            function: fc.to_string(),
+                            range_token: range_tok.clone(),
+                            point_label: point_label.clone(),
+                            nominal_setpoint: Some(pt.nominal_value),
+                            nominal: pt.nominal_value,
+                            unit: pt.unit.to_string(),
+                            freq_hz,
+                            spec_ppm,
+                            ref_uncert_ppm: None,
+                            tur: None,
+                            pre_stats: SampleBurstStats::compute_with_discard_and_scale(
+                                pt.nominal_value,
+                                pt.zero_ref_scale,
+                                Vec::new(),
+                                0,
+                                None,
+                            ),
+                            post_stats: None,
+                            applied_adjustment: None,
+                            pre_grade: SpecGrade::Fail,
+                            post_grade: None,
+                            pct_of_spec_pre: 999.9,
+                            pct_of_spec_post: None,
+                            notes: format!("FAULT (continued): {err_msg}"),
+                            spec_source: "Fault diagnostic capture".to_string(),
+                            skipped_reason: None,
+                            env_temp_c: None,
+                            env_rh_pct: None,
+                            env_pressure_hpa: None,
+                            env_temp_std_c: None,
+                            env_rh_std_pct: None,
+                            env_pressure_std_hpa: None,
+                            env_sample_count: 0,
+                            env_temp_samples_c: Vec::new(),
+                            env_rh_samples_pct: Vec::new(),
+                            env_pressure_samples_hpa: Vec::new(),
+                            measured_freq_hz: None,
+                            annotation: None,
+                            run_id: None,
+                            attempt: None,
+                            capture_stage: None,
+                        });
                         *cp_cnt += 1;
                         Ok(())
                     } else {
@@ -11736,49 +11770,50 @@ impl EngineWorker {
                     format!("Lead setup {}", pt.lead_setup.code())
                 };
 
-                let _ = self
-                    .ev_tx
-                    .send(EngineEvent::PointCompleted(RangePointResult {
-                        index: completed_pts,
-                        completed_at: Utc::now(),
-                        phase: CalibrationPhase::PerformanceVerification,
-                        function: fc.to_string(),
-                        range_token: range_tok,
-                        point_label,
-                        nominal_setpoint: Some(pt.nominal_value),
-                        nominal: ref_nominal,
-                        unit: pt.unit.to_string(),
-                        freq_hz,
-                        spec_ppm,
-                        ref_uncert_ppm,
-                        tur,
-                        pre_stats,
-                        post_stats: None,
-                        applied_adjustment: None,
-                        pre_grade,
-                        post_grade: None,
-                        pct_of_spec_pre: pct_pre,
-                        pct_of_spec_post: None,
-                        notes: std_note,
-                        spec_source: format!(
-                            "{} ({})",
-                            target_model.display_name(),
-                            spec_interval.label()
-                        ),
-                        skipped_reason: None,
-                        env_temp_c: env_t,
-                        env_rh_pct: env_h,
-                        env_pressure_hpa: env_p,
-                        env_temp_std_c: None,
-                        env_rh_std_pct: None,
-                        env_pressure_std_hpa: None,
-                        env_sample_count: 0,
-                        env_temp_samples_c: Vec::new(),
-                        env_rh_samples_pct: Vec::new(),
-                        env_pressure_samples_hpa: Vec::new(),
-                        measured_freq_hz: meas_freq,
-                        annotation: None,
-                    }));
+                self.emit_point(RangePointResult {
+                    index: completed_pts,
+                    completed_at: Utc::now(),
+                    phase: CalibrationPhase::PerformanceVerification,
+                    function: fc.to_string(),
+                    range_token: range_tok,
+                    point_label,
+                    nominal_setpoint: Some(pt.nominal_value),
+                    nominal: ref_nominal,
+                    unit: pt.unit.to_string(),
+                    freq_hz,
+                    spec_ppm,
+                    ref_uncert_ppm,
+                    tur,
+                    pre_stats,
+                    post_stats: None,
+                    applied_adjustment: None,
+                    pre_grade,
+                    post_grade: None,
+                    pct_of_spec_pre: pct_pre,
+                    pct_of_spec_post: None,
+                    notes: std_note,
+                    spec_source: format!(
+                        "{} ({})",
+                        target_model.display_name(),
+                        spec_interval.label()
+                    ),
+                    skipped_reason: None,
+                    env_temp_c: env_t,
+                    env_rh_pct: env_h,
+                    env_pressure_hpa: env_p,
+                    env_temp_std_c: None,
+                    env_rh_std_pct: None,
+                    env_pressure_std_hpa: None,
+                    env_sample_count: 0,
+                    env_temp_samples_c: Vec::new(),
+                    env_rh_samples_pct: Vec::new(),
+                    env_pressure_samples_hpa: Vec::new(),
+                    measured_freq_hz: meas_freq,
+                    annotation: None,
+                    run_id: None,
+                    attempt: Some(1),
+                    capture_stage: None,
+                });
                 completed_pts += 1;
             }
         }
@@ -11809,6 +11844,14 @@ impl EngineWorker {
             progress_0_to_1: progress_0_to_1.clamp(0.0, 1.0),
             running,
         });
+    }
+
+    /// Sends a finished point record, stamping the run id and capture stage of the current run.
+    /// Every `PointCompleted` event from a campaign goes through here.
+    fn emit_point(&self, mut result: RangePointResult) {
+        result.run_id = self.current_run_id.clone();
+        result.capture_stage = self.current_capture_stage;
+        let _ = self.ev_tx.send(EngineEvent::PointCompleted(result));
     }
 
     fn emit_error(&self, context: &str, message: String) {
@@ -15904,6 +15947,130 @@ mod tests {
             sim_fast_settle: true,
             output_dir: out_dir.to_path_buf(),
             ..Default::default()
+        }
+    }
+
+    fn one_dcv_point() -> Vec<crate::protocol::EditableTestPoint> {
+        vec![crate::protocol::EditableTestPoint {
+            enabled: true,
+            function: "DCV".into(),
+            range_token: "DC11V".into(),
+            value: 10.0,
+            unit: "V".into(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: crate::protocol::default_point_retries(),
+            gate_before: None,
+            parallel_triggers: Vec::new(),
+        }]
+    }
+
+    /// Runs one verification campaign on the engine and returns every point record it emitted.
+    fn collect_points(ch: &EngineChannels, cfg: RunConfiguration) -> Vec<RangePointResult> {
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+        let mut results = Vec::new();
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(30)) {
+            match ev {
+                EngineEvent::PointCompleted(r) => results.push(r),
+                EngineEvent::CampaignFinished { aborted, summary } => {
+                    assert!(!aborted, "campaign aborted: {summary}");
+                    return results;
+                }
+                _ => {}
+            }
+        }
+        panic!("campaign did not finish; got {} point(s)", results.len());
+    }
+
+    #[test]
+    fn point_records_carry_run_id_attempt_and_capture_stage() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_record_ids_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.custom_points = one_dcv_point();
+        cfg.enabled_functions = vec!["DCV".into()];
+
+        let mut found_cfg = cfg.clone();
+        found_cfg.capture_stage = CaptureStageMode::AsFound;
+        let first = collect_points(&ch, found_cfg);
+        let mut returned_cfg = cfg.clone();
+        returned_cfg.capture_stage = CaptureStageMode::AsReturned;
+        let second = collect_points(&ch, returned_cfg);
+
+        assert!(!first.is_empty() && !second.is_empty());
+        let first_id = first[0].run_id.clone().expect("run id on first run");
+        let second_id = second[0].run_id.clone().expect("run id on second run");
+        assert_ne!(first_id, second_id, "two runs must not share a run id");
+        for r in &first {
+            assert_eq!(r.run_id.as_deref(), Some(first_id.as_str()));
+            assert_eq!(r.capture_stage, Some(CaptureStageMode::AsFound));
+            assert_eq!(r.attempt, Some(1));
+        }
+        for r in &second {
+            assert_eq!(r.run_id.as_deref(), Some(second_id.as_str()));
+            assert_eq!(r.capture_stage, Some(CaptureStageMode::AsReturned));
+            assert_eq!(r.attempt, Some(1));
+        }
+
+        // The 5790A retry path reports which try produced the record; a clean point is try 1.
+        let mut cfg5790 = cfg.clone();
+        cfg5790.meter_3458a_enabled = false;
+        cfg5790.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
+            profile: "Sim5790A".into(),
+            pad: 6,
+        });
+        let third = collect_points(&ch, cfg5790);
+        assert!(!third.is_empty());
+        for r in &third {
+            assert_eq!(r.attempt, Some(1));
+            assert_eq!(r.run_id, third[0].run_id);
+            assert!(r.run_id.is_some());
+        }
+        assert_ne!(third[0].run_id.as_deref(), Some(first_id.as_str()));
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn run_ids_are_unique_and_filename_safe() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..20_000 {
+            let id = new_run_id();
+            // 20261216T153000.123Z-0123abcd
+            let (stamp, suffix) = id.split_once('-').expect("stamp-suffix");
+            assert_eq!(stamp.len(), 20, "{id}");
+            assert!(stamp.ends_with('Z') && stamp.as_bytes()[8] == b'T', "{id}");
+            assert_eq!(stamp.as_bytes()[15], b'.', "{id}");
+            assert!(
+                stamp[..15].chars().all(|c| c.is_ascii_digit() || c == 'T'),
+                "{id}"
+            );
+            assert_eq!(suffix.len(), 8, "{id}");
+            assert!(
+                suffix
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+                "{id}"
+            );
+            assert!(seen.insert(id.clone()), "duplicate run id {id}");
         }
     }
 

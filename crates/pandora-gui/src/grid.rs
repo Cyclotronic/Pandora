@@ -7,279 +7,15 @@
 //! and cell inspection.
 
 use egui::{Color32, Id, Key, Modifiers, Rect, Response, Sense, Stroke, Ui};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
-/// Represents the content and metrology semantics of an individual grid cell.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CellKind {
-    /// Arbitrary human-readable text.
-    Text,
-    /// Finite raw floating point number with an associated physical unit.
-    Number { raw: f64, unit: String },
-    /// Empty or missing measurement value.
-    Empty,
-    /// Compound cell containing multiple subfields (e.g., nominal + deviation + uncertainty).
-    /// Field labels include physical units.
-    Compound { fields: Vec<(String, Option<f64>)> },
-}
-
-/// Grid cell with display representation and typed data semantics.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cell {
-    pub display: String,
-    pub kind: CellKind,
-}
-
-impl Cell {
-    /// Creates a plain text cell.
-    pub fn text(display: impl ToString) -> Self {
-        Self {
-            display: display.to_string(),
-            kind: CellKind::Text,
-        }
-    }
-
-    /// Creates a numeric cell with raw measurement value and unit.
-    pub fn number(display: impl ToString, raw: f64, unit: &str) -> Self {
-        Self {
-            display: display.to_string(),
-            kind: CellKind::Number {
-                raw,
-                unit: unit.to_string(),
-            },
-        }
-    }
-
-    /// Creates an empty cell with placeholder display text.
-    pub fn empty(display: impl ToString) -> Self {
-        Self {
-            display: display.to_string(),
-            kind: CellKind::Empty,
-        }
-    }
-
-    /// Creates a compound cell with multiple labeled subfields.
-    /// Each field label is expected to contain its respective units.
-    pub fn compound(display: impl ToString, fields: Vec<(&str, Option<f64>)>) -> Self {
-        Self {
-            display: display.to_string(),
-            kind: CellKind::Compound {
-                fields: fields
-                    .into_iter()
-                    .map(|(label, val)| (label.to_string(), val))
-                    .collect(),
-            },
-        }
-    }
-}
-
-/// Selection mode of the grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SelectionMode {
-    /// Contiguous or disjoint row selection.
-    Row,
-    /// 2D rectangular cell selection.
-    Range,
-    /// Column selection.
-    Column,
-}
-
-/// Persistent and interactive state of the grid across frames.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct GridState {
-    pub focused_cell: Option<(usize, usize)>,
-    pub anchor_cell: Option<(usize, usize)>,
-    pub selected_rows: BTreeSet<usize>,
-    pub selected_cols: BTreeSet<usize>,
-    pub range_start: Option<(usize, usize)>,
-    pub range_end: Option<(usize, usize)>,
-    pub mode: Option<SelectionMode>,
-    pub scroll_target: Option<usize>,
-    pub editing_cell: Option<(usize, usize)>,
-    pub edit_buffer: String,
-    pub dragging: bool,
-    pub next_scroll: f64,
-    pub active_record: Option<usize>,
-    pub is_focused: bool,
-}
-
-/// Selection statistics computed over numeric cells.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SelectionSummary {
-    pub total_cells: usize,
-    pub row_count: usize,
-    pub col_count: usize,
-    pub numeric_count: usize,
-    pub sum: f64,
-    pub min: f64,
-    pub max: f64,
-    pub avg: f64,
-    pub common_unit: Option<String>,
-}
-
-/// Formats a finite IEEE-754 float as strict ASCII without a leading `+` sign.
-pub fn format_raw_numeric(val: f64) -> String {
-    if val.is_finite() {
-        val.to_string()
-    } else {
-        String::new()
-    }
-}
-
-/// Formula injection defense for spreadsheet exports.
-/// Prepends `'` if a text field starts with `=`, `+`, `-`, `@`, `\t`, or `\r`.
-pub fn defend_formula(s: &str) -> String {
-    if s.trim_start().starts_with(['=', '+', '-', '@'])
-        || s.starts_with('+')
-        || s.starts_with('-')
-        || s.starts_with('@')
-        || s.starts_with('\t')
-        || s.starts_with('\r')
-    {
-        format!("'{}", s)
-    } else {
-        s.to_string()
-    }
-}
-
-/// Keep a single physical field even for multiline protocol and log cells.
-pub fn escape_tsv_field(s: &str) -> String {
-    s.replace('\0', "\\0")
-        .replace('\t', "\\t")
-        .replace("\r\n", "\\n")
-        .replace(['\r', '\n'], "\\n")
-}
-
-/// Serializes grid contents to TSV in human-displayed format without trailing newline.
-pub fn serialize_tsv_display<F>(
-    rows: &[usize],
-    cols: &[usize],
-    include_headers: bool,
-    headers: &[String],
-    cell_fn: &F,
-) -> String
-where
-    F: Fn(usize, usize) -> Cell,
-{
-    let mut lines = Vec::new();
-
-    if include_headers {
-        let header_line = cols
-            .iter()
-            .map(|&c| {
-                let h = headers.get(c).map(|s| s.as_str()).unwrap_or("");
-                escape_tsv_field(h)
-            })
-            .collect::<Vec<_>>()
-            .join("\t");
-        lines.push(header_line);
-    }
-
-    for &r in rows {
-        let row_line = cols
-            .iter()
-            .map(|&c| {
-                let cell = cell_fn(r, c);
-                escape_tsv_field(&cell.display)
-            })
-            .collect::<Vec<_>>()
-            .join("\t");
-        lines.push(row_line);
-    }
-
-    lines.join("\n")
-}
-
-/// Serializes grid contents to machine-readable TSV format with headers and no trailing newline.
-/// Includes formula defense, raw finite ASCII numbers without plus, unit preservation,
-/// and compound subfield expansion.
-pub fn serialize_tsv_machine<F>(
-    rows: &[usize],
-    cols: &[usize],
-    headers: &[String],
-    cell_fn: &F,
-) -> String
-where
-    F: Fn(usize, usize) -> Cell,
-{
-    // Determine the schema from all selected records, including mixed ranges.
-    let mut schema = Vec::new();
-    let mut names = Vec::new();
-    for &c in cols {
-        let mut fields = Vec::new();
-        let mut units = BTreeSet::new();
-        for &r in rows {
-            match cell_fn(r, c).kind {
-                CellKind::Number { unit, .. } => {
-                    units.insert(unit);
-                }
-                CellKind::Compound { fields: parts } => {
-                    for (k, _) in parts {
-                        if !fields.contains(&k) {
-                            fields.push(k)
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mixed = units.len() > 1;
-        if fields.is_empty() {
-            let h = &headers[c];
-            let unit = units.first().map(String::as_str).unwrap_or("");
-            names.push(
-                if mixed || unit.is_empty() || h.ends_with(&format!("[{unit}]")) {
-                    h.clone()
-                } else {
-                    format!("{h} [{unit}]")
-                },
-            );
-            if mixed {
-                names.push(format!("{h} unit"));
-            }
-        } else {
-            names.extend(fields.iter().cloned());
-        }
-        schema.push((c, mixed, fields));
-    }
-    let join = |values: Vec<String>| {
-        values
-            .iter()
-            .map(|s| escape_tsv_field(s))
-            .collect::<Vec<_>>()
-            .join("\t")
-    };
-    let mut lines = vec![join(names)];
-    for &r in rows {
-        let mut values = Vec::new();
-        for (c, mixed, fields) in &schema {
-            let cell = cell_fn(r, *c);
-            if !fields.is_empty() {
-                for name in fields {
-                    let value = match &cell.kind {
-                        CellKind::Compound { fields } => {
-                            fields.iter().find(|(k, _)| k == name).and_then(|(_, v)| *v)
-                        }
-                        _ => None,
-                    };
-                    values.push(value.map(format_raw_numeric).unwrap_or_default());
-                }
-                continue;
-            }
-            let (v, u) = match cell.kind {
-                CellKind::Number { raw, unit } => (format_raw_numeric(raw), unit),
-                CellKind::Text => (defend_formula(&cell.display), String::new()),
-                _ => Default::default(),
-            };
-            values.push(v);
-            if *mixed {
-                values.push(u);
-            }
-        }
-        lines.push(join(values));
-    }
-    lines.join("\n")
-}
+// The renderer-independent model lives in `pandora-datavisualization`; re-exported so
+// existing `grid::Cell`, `grid::GridState`, ... paths keep working.
+pub use pandora_datavisualization::{
+    defend_formula, escape_tsv_field, format_raw_numeric, remap_selection, serialize_tsv_display,
+    serialize_tsv_machine, summarize, Cell, CellKind, GridState, Mods, SelectionMode,
+    SelectionSummary,
+};
 
 /// Generic, lazy-evaluating high-density table grid.
 pub struct Grid<F = fn(usize, usize) -> Cell>
@@ -326,75 +62,7 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         ui.ctx().data_mut(|d| {
             let previous = d.get_temp_mut_or_default::<Vec<u64>>(id.with("records"));
             if *previous != ids {
-                if ids.is_empty() {
-                    clean_state = GridState::default();
-                } else if !previous.is_empty()
-                    && ids.len() > previous.len()
-                    && ids[..previous.len()] == previous[..]
-                {
-                    // O(1) pure append fast-path (e.g. live calibration / sweep points arriving).
-                } else if !previous.is_empty()
-                    && ids.len() > previous.len()
-                    && ids[ids.len() - previous.len()..] == previous[..]
-                {
-                    // O(|selected|) pure prepend fast-path (e.g. 50,000+ live I/O & activity log frames).
-                    let delta = ids.len() - previous.len();
-                    clean_state.selected_rows = clean_state
-                        .selected_rows
-                        .iter()
-                        .map(|&r| r + delta)
-                        .collect();
-                    clean_state.anchor_cell = clean_state.anchor_cell.map(|(r, c)| (r + delta, c));
-                    clean_state.focused_cell =
-                        clean_state.focused_cell.map(|(r, c)| (r + delta, c));
-                    clean_state.editing_cell =
-                        clean_state.editing_cell.map(|(r, c)| (r + delta, c));
-                    clean_state.range_start = clean_state.range_start.map(|(r, c)| (r + delta, c));
-                    clean_state.range_end = clean_state.range_end.map(|(r, c)| (r + delta, c));
-                    clean_state.active_record = clean_state.active_record.map(|r| r + delta);
-                } else {
-                    let mut positions = HashMap::new();
-                    if clean_state.mode.is_some()
-                        || clean_state.focused_cell.is_some()
-                        || clean_state.editing_cell.is_some()
-                        || clean_state.active_record.is_some()
-                    {
-                        positions.extend(ids.iter().enumerate().map(|(i, &k)| (k, i)));
-                    }
-                    let resolve =
-                        |i: usize| previous.get(i).and_then(|k| positions.get(k)).copied();
-                    let point =
-                        |p: Option<(usize, usize)>| p.and_then(|(r, c)| resolve(r).map(|i| (i, c)));
-                    clean_state.selected_rows = clean_state
-                        .selected_rows
-                        .iter()
-                        .filter_map(|&r| resolve(r))
-                        .collect();
-                    if clean_state.mode == Some(SelectionMode::Row)
-                        && clean_state.selected_rows.is_empty()
-                    {
-                        clean_state.mode = None;
-                    }
-                    clean_state.anchor_cell = point(clean_state.anchor_cell);
-                    clean_state.focused_cell = point(clean_state.focused_cell);
-                    clean_state.editing_cell = point(clean_state.editing_cell);
-                    clean_state.active_record = clean_state.active_record.and_then(resolve);
-                    if let (Some(a), Some(b)) = (clean_state.range_start, clean_state.range_end) {
-                        let mut mapped: Vec<_> =
-                            (a.0.min(b.0)..=a.0.max(b.0)).filter_map(resolve).collect();
-                        mapped.sort_unstable();
-                        if let (Some(&lo), Some(&hi)) = (mapped.first(), mapped.last()) {
-                            if hi - lo + 1 == mapped.len() {
-                                clean_state.range_start = Some((lo, a.1));
-                                clean_state.range_end = Some((hi, b.1));
-                            } else {
-                                clean_state = GridState::default();
-                            }
-                        } else if clean_state.mode == Some(SelectionMode::Range) {
-                            clean_state = GridState::default();
-                        }
-                    }
-                }
+                remap_selection(&mut clean_state, previous.as_slice(), &ids);
                 if let Some((er, ec)) = clean_state.editing_cell {
                     if er < ids.len() && ec < headers.len() {
                         clean_state.edit_buffer = cell_fn(er, ec).display;
@@ -428,14 +96,10 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 
     /// Tests whether view row index `r` is selected.
     pub fn selected_row(&self, r: usize) -> bool {
-        self.state.mode == Some(SelectionMode::Row) && self.state.selected_rows.contains(&r)
+        self.state.is_row_selected(r)
     }
     pub fn selected_rows(&self) -> Vec<usize> {
-        if self.state.mode == Some(SelectionMode::Row) {
-            self.state.selected_rows.iter().copied().collect()
-        } else {
-            Vec::new()
-        }
+        self.state.selected_rows()
     }
 
     /// Disables egui selectable labels inside individual cells to allow uninterrupted
@@ -464,96 +128,13 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 
     pub fn compute_summary(&self) -> SelectionSummary {
         let (rows, cols) = self.get_selected_row_col_slices();
-        let mut summary = SelectionSummary {
-            total_cells: rows.len() * cols.len(),
-            row_count: rows.len(),
-            col_count: cols.len(),
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
-            ..Default::default()
-        };
-
-        let mut unit_mismatch = false;
-        let mut first_unit: Option<String> = None;
-
-        for &r in &rows {
-            for &c in &cols {
-                let cell = (self.cell_fn)(r, c);
-                if let CellKind::Number { raw, unit } = cell.kind {
-                    if raw.is_finite() {
-                        summary.numeric_count += 1;
-                        summary.sum += raw;
-                        if raw < summary.min {
-                            summary.min = raw;
-                        }
-                        if raw > summary.max {
-                            summary.max = raw;
-                        }
-
-                        if !unit.is_empty() {
-                            if let Some(ref u) = first_unit {
-                                if u != &unit {
-                                    unit_mismatch = true;
-                                }
-                            } else {
-                                first_unit = Some(unit);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if summary.numeric_count > 0 {
-            summary.avg = summary.sum / summary.numeric_count as f64;
-            if !unit_mismatch {
-                summary.common_unit = first_unit;
-            }
-        } else {
-            summary.min = 0.0;
-            summary.max = 0.0;
-        }
-
-        summary
+        summarize(&rows, &cols, &self.cell_fn)
     }
 
     /// Resolves the current row and column index sets represented by the selection.
     fn get_selected_row_col_slices(&self) -> (Vec<usize>, Vec<usize>) {
-        let num_rows = self.ids.len();
-        let num_cols = self.headers.len();
-
-        match self.state.mode {
-            Some(SelectionMode::Row) => {
-                let rows: Vec<usize> = self.state.selected_rows.iter().copied().collect();
-                let cols: Vec<usize> = (0..num_cols).collect();
-                (rows, cols)
-            }
-            Some(SelectionMode::Column) => {
-                let rows: Vec<usize> = (0..num_rows).collect();
-                let cols: Vec<usize> = self.state.selected_cols.iter().copied().collect();
-                (rows, cols)
-            }
-            Some(SelectionMode::Range) => {
-                if let (Some(start), Some(end)) = (self.state.range_start, self.state.range_end) {
-                    let min_r = start.0.min(end.0);
-                    let max_r = start.0.max(end.0).min(num_rows.saturating_sub(1));
-                    let min_c = start.1.min(end.1);
-                    let max_c = start.1.max(end.1).min(num_cols.saturating_sub(1));
-                    let rows: Vec<usize> = (min_r..=max_r).collect();
-                    let cols: Vec<usize> = (min_c..=max_c).collect();
-                    (rows, cols)
-                } else {
-                    (Vec::new(), Vec::new())
-                }
-            }
-            None => {
-                if let Some((r, c)) = self.state.focused_cell {
-                    (vec![r], vec![c])
-                } else {
-                    (Vec::new(), Vec::new())
-                }
-            }
-        }
+        self.state
+            .selected_row_col_slices(self.ids.len(), self.headers.len())
     }
 
     /// Kept as a lightweight no-op so tables retain the clean `v0.6.9` layout without extra
@@ -579,38 +160,14 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         }
     }
     fn press(&mut self, r: usize, c: usize, mods: Modifiers) {
-        let anchor = self.state.anchor_cell.unwrap_or((r, c));
-        let rows =
-            c == 0 || mods.command || (mods.shift && self.state.mode == Some(SelectionMode::Row));
-        if rows {
-            if mods.shift {
-                if !mods.command {
-                    self.state.selected_rows.clear();
-                }
-                self.state
-                    .selected_rows
-                    .extend(anchor.0.min(r)..=anchor.0.max(r));
-            } else if mods.command {
-                if self.state.mode == Some(SelectionMode::Range) {
-                    self.state.selected_rows.insert(anchor.0);
-                }
-                if !self.state.selected_rows.insert(r) {
-                    self.state.selected_rows.remove(&r);
-                }
-            } else {
-                self.state.selected_rows = BTreeSet::from([r]);
-            }
-            self.state.mode = Some(SelectionMode::Row);
-            self.state.range_start = None;
-            self.state.range_end = None;
-        } else {
-            self.clear_selection();
-            self.state.mode = Some(SelectionMode::Range);
-            self.state.range_start = Some(if mods.shift { anchor } else { (r, c) });
-            self.state.range_end = Some((r, c));
-        }
-        self.state.anchor_cell = Some(if mods.shift { anchor } else { (r, c) });
-        self.state.focused_cell = Some((r, c));
+        self.state.press(
+            r,
+            c,
+            Mods {
+                shift: mods.shift,
+                command: mods.command,
+            },
+        );
         self.newly_activated = Some(r);
     }
     pub fn cell(&mut self, resp: &Response, r: usize, c: usize) {
@@ -664,22 +221,7 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 
     /// Determines if cell `(r, c)` is part of the current active selection.
     pub fn is_cell_selected(&self, r: usize, c: usize) -> bool {
-        match self.state.mode {
-            Some(SelectionMode::Row) => self.state.selected_rows.contains(&r),
-            Some(SelectionMode::Column) => self.state.selected_cols.contains(&c),
-            Some(SelectionMode::Range) => {
-                if let (Some(start), Some(end)) = (self.state.range_start, self.state.range_end) {
-                    let min_r = start.0.min(end.0);
-                    let max_r = start.0.max(end.0);
-                    let min_c = start.1.min(end.1);
-                    let max_c = start.1.max(end.1);
-                    r >= min_r && r <= max_r && c >= min_c && c <= max_c
-                } else {
-                    false
-                }
-            }
-            None => self.state.focused_cell == Some((r, c)),
-        }
+        self.state.is_cell_selected(r, c)
     }
 
     /// Renders search highlights, selection background fill, and single perimeter border.
@@ -723,61 +265,18 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 
     /// Computes which borders of cell `(r, c)` form the outer perimeter of the selection.
     fn get_selection_boundary_flags(&self, r: usize, c: usize) -> (bool, bool, bool, bool) {
-        let num_cols = self.headers.len();
-        match self.state.mode {
-            Some(SelectionMode::Range) => {
-                if let (Some(start), Some(end)) = (self.state.range_start, self.state.range_end) {
-                    let min_r = start.0.min(end.0);
-                    let max_r = start.0.max(end.0);
-                    let min_c = start.1.min(end.1);
-                    let max_c = start.1.max(end.1);
-
-                    (r == min_r, r == max_r, c == min_c, c == max_c)
-                } else {
-                    (true, true, true, true)
-                }
-            }
-            Some(SelectionMode::Row) => {
-                let top = r == 0 || !self.state.selected_rows.contains(&(r - 1));
-                let bottom = !self.state.selected_rows.contains(&(r + 1));
-                let left = c == 0;
-                let right = c + 1 == num_cols;
-                (top, bottom, left, right)
-            }
-            Some(SelectionMode::Column) => {
-                let left = c == 0 || !self.state.selected_cols.contains(&(c - 1));
-                let right = !self.state.selected_cols.contains(&(c + 1));
-                let top = r == 0;
-                let bottom = r + 1 == self.ids.len();
-                (top, bottom, left, right)
-            }
-            None => (true, true, true, true),
-        }
+        self.state
+            .selection_boundary_flags(r, c, self.ids.len(), self.headers.len())
     }
 
     /// Selects all rows and cells visible in the table.
     pub fn select_all(&mut self) {
-        self.clear_selection();
-        let num_rows = self.ids.len();
-        let num_cols = self.headers.len();
-        if num_rows > 0 && num_cols > 0 {
-            self.state.mode = Some(SelectionMode::Range);
-            self.state.range_start = Some((0, 0));
-            self.state.range_end = Some((num_rows - 1, num_cols - 1));
-            self.state.anchor_cell = Some((0, 0));
-            self.state.focused_cell = Some((0, 0));
-        }
+        self.state.select_all(self.ids.len(), self.headers.len());
     }
 
     /// Clears any active selection.
     pub fn clear_selection(&mut self) {
-        self.state.focused_cell = None;
-        self.state.anchor_cell = None;
-        self.state.selected_rows.clear();
-        self.state.selected_cols.clear();
-        self.state.range_start = None;
-        self.state.range_end = None;
-        self.state.mode = None;
+        self.state.clear_selection();
     }
 
     /// Serializes and writes current selection to system clipboard.
@@ -1130,148 +629,6 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_cell_constructors() {
-        let text_cell = Cell::text("5700A Calibrator");
-        assert_eq!(text_cell.display, "5700A Calibrator");
-        assert_eq!(text_cell.kind, CellKind::Text);
-
-        let num_cell = Cell::number("10.000000 V", 10.0, "V");
-        assert_eq!(num_cell.display, "10.000000 V");
-        match num_cell.kind {
-            CellKind::Number { raw, unit } => {
-                assert_eq!(raw, 10.0);
-                assert_eq!(unit, "V");
-            }
-            _ => panic!("Expected Number kind"),
-        }
-
-        let empty_cell = Cell::empty("--");
-        assert_eq!(empty_cell.display, "--");
-        assert_eq!(empty_cell.kind, CellKind::Empty);
-
-        let compound_cell = Cell::compound(
-            "10 V (+2.5 ppm)",
-            vec![("Nominal [V]", Some(10.0)), ("Deviation [ppm]", Some(2.5))],
-        );
-        assert_eq!(compound_cell.display, "10 V (+2.5 ppm)");
-        match compound_cell.kind {
-            CellKind::Compound { fields } => {
-                assert_eq!(fields.len(), 2);
-                assert_eq!(fields[0], ("Nominal [V]".to_string(), Some(10.0)));
-                assert_eq!(fields[1], ("Deviation [ppm]".to_string(), Some(2.5)));
-            }
-            _ => panic!("Expected Compound kind"),
-        }
-    }
-
-    #[test]
-    fn test_format_raw_numeric() {
-        assert_eq!(format_raw_numeric(42.0), "42");
-        assert_eq!(format_raw_numeric(-0.00125), "-0.00125");
-        assert_eq!(format_raw_numeric(f64::NAN), "");
-        assert_eq!(format_raw_numeric(f64::INFINITY), "");
-        assert_eq!(format_raw_numeric(f64::NEG_INFINITY), "");
-    }
-
-    #[test]
-    fn test_defend_formula() {
-        assert_eq!(defend_formula("Normal Text"), "Normal Text");
-        assert_eq!(defend_formula("=SUM(A1:A10)"), "'=SUM(A1:A10)");
-        assert_eq!(defend_formula("+12345"), "'+12345");
-        assert_eq!(defend_formula("-54321"), "'-54321");
-        assert_eq!(defend_formula("@EXEC"), "'@EXEC");
-        assert_eq!(defend_formula("\tTabbed"), "'\tTabbed");
-        assert_eq!(defend_formula("\rReturn"), "'\rReturn");
-    }
-
-    #[test]
-    fn test_escape_tsv_field() {
-        assert_eq!(escape_tsv_field("standard"), "standard");
-        assert_eq!(escape_tsv_field("hello\tworld"), "hello\\tworld");
-        assert_eq!(escape_tsv_field("line1\nline2"), "line1\\nline2");
-    }
-
-    #[test]
-    fn test_serialize_tsv_display_no_headers() {
-        let headers = vec![
-            "#".to_string(),
-            "Instrument".to_string(),
-            "Reading".to_string(),
-        ];
-        let cell_fn = |r: usize, c: usize| -> Cell {
-            match (r, c) {
-                (0, 0) => Cell::text("1"),
-                (0, 1) => Cell::text("Fluke 5720A"),
-                (0, 2) => Cell::number("10.000002 V", 10.000002, "V"),
-                (1, 0) => Cell::text("2"),
-                (1, 1) => Cell::text("HP 3458A"),
-                (1, 2) => Cell::number("9.999998 V", 9.999998, "V"),
-                _ => Cell::empty(""),
-            }
-        };
-
-        let tsv = serialize_tsv_display(&[0, 1], &[0, 1, 2], false, &headers, &cell_fn);
-        assert!(!tsv.ends_with('\n'));
-        let lines: Vec<&str> = tsv.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "1\tFluke 5720A\t10.000002 V");
-        assert_eq!(lines[1], "2\tHP 3458A\t9.999998 V");
-    }
-
-    #[test]
-    fn test_serialize_tsv_display_with_headers() {
-        let headers = vec![
-            "#".to_string(),
-            "Instrument".to_string(),
-            "Status".to_string(),
-        ];
-        let cell_fn = |r: usize, c: usize| -> Cell {
-            match (r, c) {
-                (0, 0) => Cell::text("1"),
-                (0, 1) => Cell::text("Datron 4708"),
-                (0, 2) => Cell::text("LOCKED"),
-                _ => Cell::empty(""),
-            }
-        };
-
-        let tsv = serialize_tsv_display(&[0], &[0, 1, 2], true, &headers, &cell_fn);
-        assert!(!tsv.ends_with('\n'));
-        let lines: Vec<&str> = tsv.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "#\tInstrument\tStatus");
-        assert_eq!(lines[1], "1\tDatron 4708\tLOCKED");
-    }
-
-    #[test]
-    fn test_serialize_tsv_machine() {
-        let headers = vec![
-            "#".to_string(),
-            "Standard".to_string(),
-            "Output".to_string(),
-            "Detail".to_string(),
-        ];
-        let cell_fn = |r: usize, c: usize| -> Cell {
-            match (r, c) {
-                (0, 0) => Cell::text("1"),
-                (0, 1) => Cell::text("=RiskCommand"),
-                (0, 2) => Cell::number("10.000000 V", 10.0, "V"),
-                (0, 3) => Cell::compound(
-                    "Primary",
-                    vec![("Nominal [V]", Some(10.0)), ("Noise [uV]", Some(0.12))],
-                ),
-                _ => Cell::empty(""),
-            }
-        };
-
-        let tsv = serialize_tsv_machine(&[0], &[0, 1, 2, 3], &headers, &cell_fn);
-        assert!(!tsv.ends_with('\n'));
-        let lines: Vec<&str> = tsv.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "#\tStandard\tOutput [V]\tNominal [V]\tNoise [uV]");
-        assert_eq!(lines[1], "1\t'=RiskCommand\t10\t10\t0.12");
-    }
 
     #[test]
     fn test_summary_calculation() {

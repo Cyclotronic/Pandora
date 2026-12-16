@@ -2,6 +2,7 @@
 //! featuring crisp `egui::Painter` vector instrument binding-post diagrams.
 
 use crate::app::Cal5700App;
+use crate::panels::help_reference::{REFERENCE_TAB, REFERENCE_TAB_LABEL};
 use crate::theme::{draw_pill, Palette};
 use crate::AppFlavor;
 use eframe::egui::{
@@ -1764,6 +1765,23 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
     );
 }
 
+/// Embedded offline instrument reference page of `Help & Wiring` (no I/O of any kind).
+fn show_instrument_reference_page(app: &mut Cal5700App, ui: &mut egui::Ui, help_h: f32) {
+    crate::panels::help_reference::draw(
+        ui,
+        &mut app.help_reference,
+        app.flavor,
+        (help_h - 200.0).max(160.0),
+    );
+    ui.add_space(10.0);
+    if ui
+        .add_sized([100.0, 36.0], egui::Button::new("Close"))
+        .clicked()
+    {
+        app.wiring_guide_modal_open = false;
+    }
+}
+
 /// Structured Datron 4708 / 4808 help & model reference inside `Help & Wiring`.
 fn show_datron_lead_help(
     app: &mut Cal5700App,
@@ -1774,7 +1792,11 @@ fn show_datron_lead_help(
     use pandora_core::datron_specs::DatronLeadSetup;
     use pandora_core::protocol::CalibratorFamily;
 
-    let cur_tab = app.wiring_guide_tab.min(4);
+    let cur_tab = if app.wiring_guide_tab == REFERENCE_TAB {
+        REFERENCE_TAB
+    } else {
+        app.wiring_guide_tab.min(4)
+    };
     ui.horizontal_wrapped(|ui| {
         for (idx, lbl) in [
             (0usize, "1. Selected Model (4708 vs 4808)"),
@@ -1782,6 +1804,7 @@ fn show_datron_lead_help(
             (2, "3. R2D2 IEEE-488, BCD Digits & HV"),
             (3, "4. Sec. 7 Calibration & Sec. 8 Adjustment"),
             (4, "5. Options, Model 4600 & Self-Test"),
+            (REFERENCE_TAB, REFERENCE_TAB_LABEL),
         ] {
             if ui.selectable_label(cur_tab == idx, lbl).clicked() {
                 app.wiring_guide_tab = idx;
@@ -1789,6 +1812,12 @@ fn show_datron_lead_help(
         }
     });
     ui.add_space(8.0);
+
+    if cur_tab == REFERENCE_TAB {
+        let help_h = (ctx.screen_rect().height() - 56.0).max(200.0);
+        show_instrument_reference_page(app, ui, help_h);
+        return;
+    }
 
     Frame::NONE
         .fill(pal.card_alt_bg)
@@ -2052,8 +2081,18 @@ impl Modals {
                         ] {
                             ui.selectable_value(&mut app.wiring_guide_tab, idx, lbl);
                         }
+                        ui.selectable_value(
+                            &mut app.wiring_guide_tab,
+                            REFERENCE_TAB,
+                            REFERENCE_TAB_LABEL,
+                        );
                     });
                     ui.add_space(8.0);
+
+                    if app.wiring_guide_tab == REFERENCE_TAB {
+                        show_instrument_reference_page(app, ui, help_h);
+                        return;
+                    }
 
                     if app.wiring_guide_tab == 12 {
                         use pandora_core::protocol::CalibratorFamily;
@@ -2294,7 +2333,7 @@ impl Modals {
                                 egui::Button::new("Open Printable View in Browser ↗"),
                             )
                             .on_hover_text(
-                                "Serves the self-contained printable guide directly from memory over HTTP (/help)",
+                                "Opens a local copy of the self-contained printable guide; the web server is not used",
                             )
                             .clicked()
                         {
@@ -2327,7 +2366,11 @@ impl Modals {
                     );
                     ui.add_space(6.0);
 
-                    let cur_tab = app.wiring_guide_tab.min(5);
+                    let cur_tab = if app.wiring_guide_tab == REFERENCE_TAB {
+                        REFERENCE_TAB
+                    } else {
+                        app.wiring_guide_tab.min(5)
+                    };
                     ui.horizontal_wrapped(|ui| {
                         for (idx, lbl) in [
                             (0usize, "1. Parallel Multi-Meter ACAL"),
@@ -2336,6 +2379,7 @@ impl Modals {
                             (3, "4. Log Import & Templates"),
                             (4, "5. Web URL & OS Services"),
                             (5, "6. 3458A Tiers & HPL Protocol"),
+                            (REFERENCE_TAB, REFERENCE_TAB_LABEL),
                         ] {
                             if ui.selectable_label(cur_tab == idx, lbl).clicked() {
                                 app.wiring_guide_tab = idx;
@@ -2343,6 +2387,11 @@ impl Modals {
                         }
                     });
                     ui.add_space(8.0);
+
+                    if app.wiring_guide_tab == REFERENCE_TAB {
+                        show_instrument_reference_page(app, ui, help_h);
+                        return;
+                    }
 
                     let lines: &[&str] = match app.wiring_guide_tab.min(5) {
                         0 => &[
