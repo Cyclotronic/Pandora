@@ -127,7 +127,7 @@ Apply the same interaction tests to desktop and web where the feature is offered
 | Windows x64, Linux x64 and macOS Apple Silicon | Retain existing release targets |
 | Linux ARM64 | Prioritize Raspberry Pi OS 64-bit desktop and headless Lite |
 | Windows ARM64 and Intel macOS | Add native builds and qualify required drivers |
-| 32-bit systems | Evaluate against a specific bench requirement |
+| 32-bit systems | Required — support legacy 32-bit-only Raspberry Pi and older PC hosts |
 
 Report build, simulation, desktop, headless web and physical interface results
 separately. Test fresh installations and writable data paths. A missing optional

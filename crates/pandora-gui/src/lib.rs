@@ -682,7 +682,7 @@ fn print_help(flavor: AppFlavor) {
 }
 
 #[cfg(windows)]
-fn attach_parent_console_if_unredirected() {
+pub(crate) fn attach_parent_console_if_unredirected() {
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     extern "system" {
@@ -742,9 +742,39 @@ fn forward_mcp_over_http(
     }
 }
 
+/// Returns `true` only when CLI arguments request an explicit console/headless/service
+/// subcommand that expects stdout/stderr output on the launching terminal. Normal desktop
+/// GUI launches return `false` so Windows GUI binaries never attach to or print back into
+/// a parent `cmd.exe` / PowerShell prompt or batch script.
+pub(crate) fn cli_args_need_console(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "-h" | "--help"
+                | "-V"
+                | "--version"
+                | "--smoke"
+                | "--export-qa-pack"
+                | "--headless"
+                | "--mcp"
+                | "--attach"
+                | "--write-systemd"
+                | "--install-service"
+                | "--uninstall-service"
+                | "--start-service"
+                | "--stop-service"
+                | "--service-status"
+        )
+    })
+}
+
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
     #[cfg(windows)]
-    attach_parent_console_if_unredirected();
+    if cli_args_need_console(&args) {
+        attach_parent_console_if_unredirected();
+    }
 
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -774,7 +804,6 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let mut cli_service_action: Option<&'static str> = None;
     let mut cli_write_systemd: Option<PathBuf> = None;
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1053,8 +1082,6 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let initial_fullscreen = screenshot_dir.is_none() && (cli_fullscreen || saved_start_fullscreen);
 
     let win_title = flavor.window_title();
-    println!("{win_title}");
-    println!("{CLI_CREDITS_LINE}");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(win_title)
@@ -1106,4 +1133,61 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod entrypoint_tests {
+    use super::cli_args_need_console;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn normal_gui_launches_never_attach_parent_console() {
+        assert!(!cli_args_need_console(&args(&[])));
+        assert!(!cli_args_need_console(&args(&["--sim"])));
+        assert!(!cli_args_need_console(&args(&["--fullscreen"])));
+        assert!(!cli_args_need_console(&args(&["--fresh-session"])));
+        assert!(!cli_args_need_console(&args(&["--web", "127.0.0.1:6380"])));
+        assert!(!cli_args_need_console(&args(&["--config", "bench.json"])));
+        assert!(!cli_args_need_console(&args(&[
+            "--capture-screenshots",
+            "out"
+        ])));
+    }
+
+    #[test]
+    fn explicit_cli_modes_attach_parent_console() {
+        for flag in [
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+            "--smoke",
+            "--export-qa-pack",
+            "--headless",
+            "--mcp",
+            "--attach",
+            "--write-systemd",
+            "--install-service",
+            "--uninstall-service",
+            "--start-service",
+            "--stop-service",
+            "--service-status",
+        ] {
+            assert!(
+                cli_args_need_console(&args(&[flag])),
+                "expected {flag} to request parent console attachment"
+            );
+        }
+    }
+
+    #[test]
+    fn web_ui_includes_host_offline_header_indicator() {
+        let html = include_str!("web_ui.html");
+        assert!(html.contains("id=\"hdr-host-offline\""));
+        assert!(html.contains("Offline, missing connection to the host app"));
+        assert!(html.contains("updateHostOfflineBanner"));
+    }
 }

@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.32] - 2026-12-16
+
+### Fixed
+- **Silent desktop GUI launch from console / batch scripts**: Launching `Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`, or `Pandora-Characterization` from a Windows console or batch script no longer attaches to the parent console or prints startup title/credits back into the command prompt. Explicit CLI subcommands (`--help`, `--version`, `--smoke`, `--headless`, `--mcp`, `--export-qa-pack`, and service commands) still attach to the parent console and print their expected output.
+
+### Added
+- **Web UI offline host indicator**: When the browser remote loses connection to the running Pandora host application, the header now displays `Offline, missing connection to the host app` while preserving the last received state. On reconnect, the badge clears automatically and the browser refreshes to the host's live state; the host application continues running uninterrupted regardless of browser disconnects.
+
+### Changed
+- **Architecture & platform documentation**: Updated `DESIGN.md` and `docs/architecture/design-principles.md` to record 32-bit platform support as a required target (legacy 32-bit Raspberry Pi and older PC hosts), document shared GPIB controller busy-wait behavior (waiting and respecting configured per-app I/O timeouts), and specify the browser remote offline header and host continuity behavior.
+
 ## [0.6.31] - 2026-12-16
 
 ### Fixed

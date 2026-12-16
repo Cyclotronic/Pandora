@@ -1490,7 +1490,11 @@ pub fn characterization_window_title() -> String {
 
 /// Entrypoint for the standalone `Pandora-Characterization` binary.
 pub fn run_characterization_entrypoint() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if crate::cli_args_need_console(&args) {
+        crate::attach_parent_console_if_unredirected();
+    }
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{}", characterization_window_title());
         println!("{}", crate::CLI_CREDITS_LINE);
@@ -1520,9 +1524,6 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         println!("{}", crate::CLI_CREDITS_LINE);
         return Ok(());
     }
-
-    println!("{}", characterization_window_title());
-    println!("{}", crate::CLI_CREDITS_LINE);
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

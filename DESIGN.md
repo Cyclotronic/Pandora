@@ -111,7 +111,7 @@ Tables and scientific plots share a single visualization boundary (originating f
 
 ## 4. Operator workspace and electrical metrology UX
 
-`crates/cal5700-gui` builds three standalone executables with independent state files (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, `Pandora-3458A.local.json`) and opt-in web interfaces (off by default; stepping ports `6380..=6389` when enabled so all three tools can run concurrently).
+`crates/pandora-gui` builds three standalone executables with independent state files (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, `Pandora-3458A.local.json`) and opt-in web interfaces (off by default; stepping ports `6380..=6389` when enabled so all three tools can run concurrently).
 
 On startup, each tool provides explicit **Resume** and **New Fresh Session** controls. Resume reloads saved state and appends to active CSV logs. New Fresh Session moves prior CSV logs into a timestamped `archive_<UTC>/` directory before resetting the study to Day 0.
 
@@ -175,7 +175,7 @@ Design each screen around the decision the operator came to make:
 
 ### 4.4 Type, surfaces, and color
 
-Use proportional type for navigation and labels, and monospace for readings where signs and decimal places matter. Make the primary measurement larger than its supporting statistics. Group related controls with alignment, spacing, and flat surfaces with crisp card borders. Use one highlight across selected rows/cells without painting an outer viewport outline around the entire table. Preserve amber source and cyan reference readouts in both themes, pair verdict colors with text, keep `Good` emerald distinct from `Pass` sapphire blue, and keep Emergency Standby visually distinct from routine actions. Exact tokens live in [`theme.rs`](crates/cal5700-gui/src/theme.rs).
+Use proportional type for navigation and labels, and monospace for readings where signs and decimal places matter. Make the primary measurement larger than its supporting statistics. Group related controls with alignment, spacing, and flat surfaces with crisp card borders. Use one highlight across selected rows/cells without painting an outer viewport outline around the entire table. Preserve amber source and cyan reference readouts in both themes, pair verdict colors with text, keep `Good` emerald distinct from `Pass` sapphire blue, and keep Emergency Standby visually distinct from routine actions. Exact tokens live in [`theme.rs`](crates/pandora-gui/src/theme.rs).
 
 ## 5. Connections, measurement records, remote operation, and fault policy
 
@@ -183,7 +183,7 @@ Use proportional type for navigation and labels, and monospace for readings wher
 
 - **Address book vs active roles**: Saved endpoints never trigger automatic connections. Selecting tests creates required instrument roles, and the pre-run preview lists exact instruments, routes, wiring, and options before `Start`. A saved but unselected reference (e.g., a configured `5790A` during a `4808 + 3458A` DCV run) receives zero traffic.
 - **Per-test reference routing**: Each test point carries its own reference route so normal (`HP 3458A`) and alternate (`Fluke 5790A`) ACV/ACI suites can coexist in the same campaign with distinct ranges, timing, and wiring.
-- **One application per instrument**: An instrument is set up for one experiment and driven by one application at a time. Access to a shared bus is serialized within an application; there is no lock between separate applications, and driving one instrument or one shared bus from two applications at once is unsupported.
+- **Shared GPIB controllers and per-app ownership**: Running independent tools on a common GPIB controller is commonplace on metrology benches. Access to a shared bus is serialized within each application, and there is no cross-process lock between separate applications; if a controller or interface is temporarily busy, an application simply waits and respects its configured I/O timeouts.
 
 ### 5.2 Protocol and common measurement record
 
@@ -194,7 +194,7 @@ Use proportional type for navigation and labels, and monospace for readings wher
 
 ### 5.3 Opt-in remote operation and fault / retry policy
 
-- **Opt-in web server**: Disabled by default on launch (`web_security.enabled = false`). Desktop and web actions enter the same local command handler; monotonic sequence IDs and unique gate IDs reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. Browser disconnects never interrupt unattended monitoring or trigger instrument commands.
+- **Opt-in web server**: Disabled by default on launch (`web_security.enabled = false`). The browser acts as a remote view/controller for the running host application; desktop and web actions enter the same local command handler, and monotonic sequence IDs and unique gate IDs reject stale tabs, out-of-order responses, and replayed `Start` or gate confirmations. If the browser disconnects, it retains the last known state and shows `Offline, missing connection to the host app` in the header, then resyncs to the current host state on reconnect. The host application continues its protocol and acquisition regardless of whether a browser is connected.
 - **Fault and disconnect response**:
   - Stop normal campaign execution immediately on fault or out-of-band transport error.
   - Execute approved shutdown (`STBY`, `5790A` `RANGE 1000` park, optional interface clear) only while control of that device is trustworthy; if communication is lost, mark hardware `STATE UNKNOWN`, isolate the resource, and require operator reconciliation without issuing blindly queued commands or clearing a shared bus held by another job.
@@ -252,7 +252,7 @@ Release qualification records build, simulator, desktop UI, headless web, and ph
 | Linux ARM64 (incl. Raspberry Pi OS 64-bit Desktop & Lite) | `aarch64-unknown-linux-gnu` | **Priority addition** — requires portable `c_char` VISA FFI, updater asset mapping, and Pi 4/5 Ethernet + headless web validation. |
 | Intel macOS | `x86_64-apple-darwin` | **Optional** — add native asset & updater mapping when requested and verified. |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | **Optional** — add native build & static CRT target config; qualify vendor VISA separately. |
-| 32-bit Raspberry Pi OS | Board/ABI-specific | **Deferred** unless an active bench requires 32-bit OS support. |
+| 32-bit systems (Raspberry Pi OS 32-bit & legacy 32-bit PCs) | `armv7-unknown-linux-gnueabihf`, `i686-pc-windows-msvc`, `i686-unknown-linux-gnu` | **Required** — bench requirement for legacy 32-bit-only Raspberry Pi and older PC hosts (build/qualification targets to be added and verified). |
 
 ### 8.2 Engineering alignment sequence
 

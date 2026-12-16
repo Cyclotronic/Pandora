@@ -220,6 +220,7 @@
 <header class="topbar">
   <span class="brand" id="app-brand">Pandora</span>
   <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.6.0</button>
+  <span id="hdr-host-offline" class="chip chip-bad" style="display:none" role="status" aria-live="polite">Offline, missing connection to the host app</span>
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
   <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
@@ -342,6 +343,7 @@ let S = {
   isoTarget: null,
   isoTol: 0.055,
   state: null,
+  hostOffline: false,
   activityLogFull: [],
   activityLogSeq: null,
   deep: null,
@@ -463,6 +465,9 @@ async function api(path, method='GET', body=null) {
   if (res.status === 401 && path !== '/api/auth') {
     openPinModal();
     throw new Error('PIN required');
+  }
+  if (!res.ok) {
+    throw new Error('HTTP ' + res.status);
   }
   return res.json();
 }
@@ -750,6 +755,12 @@ async function fetchDeepAndRender() {
   render();
 }
 
+function updateHostOfflineBanner() {
+  const el = document.getElementById('hdr-host-offline');
+  if (!el) return;
+  el.style.display = S.hostOffline ? 'inline-flex' : 'none';
+}
+
 async function pollState() {
   const seq = ++stateSeq;
   try {
@@ -770,13 +781,19 @@ async function pollState() {
       st.activity_log = S.activityLogFull;
     }
     S.state = st;
+    S.hostOffline = false;
+    updateHostOfflineBanner();
     updateHeader();
     if (typeof S.driftSub === 'number') {
       await fetchDeepAndRender();
     } else {
       render();
     }
-  } catch (_) {}
+  } catch (_) {
+    if (seq < stateSeq) return;
+    S.hostOffline = true;
+    updateHostOfflineBanner();
+  }
 }
 
 function updateHeader() {
@@ -2236,6 +2253,8 @@ function showSampleInWebTable(slotIdx, sampleIdx, focusAnnotation) {
   });
 })();
 
+window.addEventListener('offline', () => { S.hostOffline = true; updateHostOfflineBanner(); });
+window.addEventListener('online', () => { pollState(); });
 pollState();
 setInterval(pollState, 1500);
 </script>
