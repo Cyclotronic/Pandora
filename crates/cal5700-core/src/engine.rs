@@ -16531,4 +16531,450 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
     }
+
+    /// Builds a minimal custom-table DCV point for the stage A regression reproductions.
+    fn stage_a_dcv_point(
+        range_token: &str,
+        value: f64,
+        gate_before: Option<&str>,
+    ) -> crate::protocol::EditableTestPoint {
+        crate::protocol::EditableTestPoint {
+            enabled: true,
+            function: "DCV".into(),
+            range_token: range_token.into(),
+            value,
+            unit: "V".into(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: crate::protocol::default_point_retries(),
+            gate_before: gate_before.map(str::to_string),
+            parallel_triggers: Vec::new(),
+        }
+    }
+
+    /// Design 5.1: a saved but unselected reference receives zero traffic. The engine treats
+    /// `meter_5790a_endpoint == None` as "not selected" (the GUI only fills it when the 5790A is
+    /// enabled or required), so connect, precheck and a run on an HP 3458A bench must leave the
+    /// 5790A address completely silent, while the same flow with the endpoint set does talk to it.
+    #[test]
+    fn inactive_5790a_reference_receives_no_bus_traffic_on_connect_precheck_or_run() {
+        let out_dir = std::env::temp_dir().join("cal5700_stage_a_inactive_5790a_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut traffic_counts = Vec::new();
+        for ref_selected in [false, true] {
+            let hub = TransportHub::new();
+            let ch = spawn_engine_with_hub(hub.clone());
+            let mut cfg = sim_config(&out_dir);
+            cfg.meter_3458a_enabled = true;
+            cfg.use_5790a_for_acv = false;
+            cfg.use_5790a_for_aci = false;
+            cfg.meter_5790a_endpoint = ref_selected.then(|| EndpointConfig::Simulated {
+                profile: "Sim5790A".into(),
+                pad: 6,
+            });
+            cfg.readings_per_point = 2;
+            cfg.discard_first_readings = 0;
+            cfg.point_profile = VerificationPointProfile::CustomTable;
+            cfg.custom_points = vec![
+                stage_a_dcv_point("DC11V", 1.0, None),
+                stage_a_dcv_point("DC11V", 10.0, None),
+            ];
+            cfg.enabled_functions = vec!["DCV".into()];
+
+            // Connect
+            ch.cmd_tx
+                .send(EngineCommand::ConnectAndPoll {
+                    config: cfg.clone(),
+                })
+                .unwrap();
+            let mut got_meter = false;
+            while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(3)) {
+                match ev {
+                    EngineEvent::MeterState(_) => {
+                        got_meter = true;
+                        break;
+                    }
+                    EngineEvent::Error { context, message } => {
+                        panic!("ConnectAndPoll failed in {context}: {message}");
+                    }
+                    _ => {}
+                }
+            }
+            assert!(got_meter, "ConnectAndPoll must report the HP 3458A state");
+            std::thread::sleep(Duration::from_millis(100));
+
+            // Precheck
+            ch.cmd_tx
+                .send(EngineCommand::PrecheckBench {
+                    config: cfg.clone(),
+                })
+                .unwrap();
+            let mut precheck_ok = None;
+            while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+                if let EngineEvent::PrecheckCompleted { ok, .. } = ev {
+                    precheck_ok = Some(ok);
+                    break;
+                }
+            }
+            assert_eq!(precheck_ok, Some(true));
+
+            // Short run
+            ch.cmd_tx
+                .send(EngineCommand::StartCampaign {
+                    config: cfg.clone(),
+                    phases: vec![CalibrationPhase::PerformanceVerification],
+                })
+                .unwrap();
+            let mut completed = 0usize;
+            let mut finished = false;
+            while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(15)) {
+                match ev {
+                    EngineEvent::PointCompleted(r) => {
+                        assert!(r.skipped_reason.is_none(), "unexpected skip: {r:?}");
+                        completed += 1;
+                    }
+                    EngineEvent::CampaignFinished { aborted, summary } => {
+                        assert!(!aborted, "campaign aborted: {summary}");
+                        finished = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(finished, "short run did not finish");
+            assert_eq!(completed, 2);
+
+            let events = hub.monitor.all_events_chronological();
+            assert!(
+                events.iter().any(|e| e.target.contains("3458")),
+                "the active HP 3458A must have been used"
+            );
+            traffic_counts.push(events.iter().filter(|e| e.target.contains("5790")).count());
+            let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        }
+
+        assert_eq!(
+            traffic_counts[0], 0,
+            "an unselected 5790A endpoint must receive no bus traffic at all"
+        );
+        assert!(
+            traffic_counts[1] > 0,
+            "control: a selected 5790A endpoint is expected to see bus traffic"
+        );
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    /// Design 1.4 and 5.3: an operator interruption in the middle of a run stops it at once, the
+    /// source is left in standby, points that already completed are kept, and the abort is recorded.
+    #[test]
+    fn emergency_standby_mid_point_keeps_completed_points_parks_source_and_records_abort() {
+        let hub = TransportHub::new();
+        let bus_rx = hub.monitor.subscribe();
+        let ch = spawn_engine_with_hub(hub.clone());
+        let out_dir = std::env::temp_dir().join("cal5700_stage_a_interrupt_operator_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.sim_fast_settle = false;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        let mut quick = stage_a_dcv_point("DC11V", 1.0, None);
+        quick.soak_delay_secs = Some(0.0);
+        let mut slow = stage_a_dcv_point("DC11V", 5.0, None);
+        slow.soak_delay_secs = Some(20.0);
+        let mut never_reached = stage_a_dcv_point("DC11V", 10.0, None);
+        never_reached.soak_delay_secs = Some(0.0);
+        cfg.custom_points = vec![quick, slow, never_reached];
+        cfg.enabled_functions = vec!["DCV".into()];
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        // Interrupt while the second point is energised and settling.
+        let mut kept = Vec::new();
+        let mut interrupted = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            match ch.event_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(EngineEvent::PointCompleted(r)) => kept.push(r),
+                Ok(EngineEvent::SettlingCountdown { total_secs, .. })
+                    if total_secs >= 5.0 && kept.len() == 1 =>
+                {
+                    while bus_rx.try_recv().is_ok() {}
+                    ch.trigger_emergency_standby();
+                    interrupted = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(interrupted, "second point never reached its settling wait");
+
+        let mut abort_reason = None;
+        let mut bundle_path = None;
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline && finished.is_none() {
+            match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(EngineEvent::PointCompleted(r)) => kept.push(r),
+                Ok(EngineEvent::CampaignAborted {
+                    reason,
+                    auto_bundle_path,
+                }) => {
+                    abort_reason = Some(reason);
+                    bundle_path = auto_bundle_path;
+                }
+                Ok(EngineEvent::CampaignFinished { aborted, summary }) => {
+                    finished = Some((aborted, summary));
+                }
+                _ => {}
+            }
+        }
+
+        // The run ended as an abort and the record says why.
+        let (aborted, summary) = finished.expect("interrupted run must finish");
+        assert!(aborted, "interrupted run must be reported as aborted");
+        assert!(
+            summary.contains("STANDBY") && !summary.contains("UNKNOWN"),
+            "summary must confirm the source is in standby: {summary}"
+        );
+        assert_eq!(abort_reason.as_deref(), Some("Reset All"));
+        let bundle = bundle_path.expect("an interrupted run must leave a diagnostic bundle");
+        assert!(bundle.is_file(), "diagnostic bundle missing: {bundle:?}");
+
+        // The completed point is kept; the interrupted and later points are not recorded.
+        assert_eq!(kept.len(), 1, "only the completed point may be kept");
+        assert!(kept[0].skipped_reason.is_none());
+        assert!((kept[0].nominal - 1.0).abs() < 1e-6);
+
+        // The source ends in standby and is never re-energised after the interruption.
+        let post: Vec<_> = std::iter::from_fn(|| bus_rx.try_recv().ok()).collect();
+        assert!(
+            !post.iter().any(|e| {
+                e.direction == cal5700_transport::BusDirection::Tx
+                    && e.payload.trim().to_ascii_uppercase().starts_with("OPER")
+            }),
+            "OPER must not be sent after the interruption; events={post:?}"
+        );
+        assert!(
+            post.iter().any(|e| {
+                e.direction == cal5700_transport::BusDirection::Tx
+                    && e.payload.trim().eq_ignore_ascii_case("STBY")
+            }),
+            "the source must be sent to STBY after the interruption"
+        );
+        assert!(
+            !hub.sim_bench.lock().calibrator.operate,
+            "the simulated source must be left in standby"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    /// What a run that loses its HP 3458A link while the second point settles left behind.
+    struct StageALinkLossRun {
+        kept: Vec<RangePointResult>,
+        errors: Vec<(String, String)>,
+        unknown_targets: Vec<String>,
+        finished: Option<(bool, String)>,
+        abort_reason: Option<String>,
+        bundle_path: Option<PathBuf>,
+        bundle_exists: bool,
+        bus_after_loss: Vec<cal5700_transport::BusEvent>,
+        source_operating: bool,
+    }
+
+    /// Runs three DCV points; while the second one is energised and settling the simulated HP 3458A
+    /// starts answering without EOI, which the transport reports as a read timeout.
+    fn stage_a_run_with_meter_link_loss() -> StageALinkLossRun {
+        let hub = TransportHub::new();
+        let bus_rx = hub.monitor.subscribe();
+        let ch = spawn_engine_with_hub(hub.clone());
+        static RUN_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let out_dir = std::env::temp_dir().join(format!(
+            "cal5700_stage_a_interrupt_transport_test_{}_{}",
+            std::process::id(),
+            RUN_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mut cfg = sim_config(&out_dir);
+        cfg.sim_fast_settle = false;
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+        cfg.io_timeout_secs = 1;
+        cfg.point_profile = VerificationPointProfile::CustomTable;
+        let mut quick = stage_a_dcv_point("DC11V", 1.0, None);
+        quick.soak_delay_secs = Some(0.0);
+        let mut lossy = stage_a_dcv_point("DC11V", 5.0, None);
+        lossy.soak_delay_secs = Some(2.0);
+        let mut never_reached = stage_a_dcv_point("DC11V", 10.0, None);
+        never_reached.soak_delay_secs = Some(0.0);
+        cfg.custom_points = vec![quick, lossy, never_reached];
+        cfg.enabled_functions = vec!["DCV".into()];
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        let link_down = Arc::new(AtomicBool::new(false));
+        let saboteur = {
+            let bench = hub.sim_bench.clone();
+            let link_down = link_down.clone();
+            std::thread::spawn(move || {
+                while !link_down.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_secs(20) && link_down.load(Ordering::SeqCst) {
+                    {
+                        let mut b = bench.lock();
+                        b.meter.end_mode = "OFF".to_string();
+                        b.meter.strict_eoi_framing = true;
+                    }
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            })
+        };
+
+        let mut run = StageALinkLossRun {
+            kept: Vec::new(),
+            errors: Vec::new(),
+            unknown_targets: Vec::new(),
+            finished: None,
+            abort_reason: None,
+            bundle_path: None,
+            bundle_exists: false,
+            bus_after_loss: Vec::new(),
+            source_operating: true,
+        };
+        let mut cut = false;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline && run.finished.is_none() {
+            match ch.event_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(EngineEvent::PointCompleted(r)) => run.kept.push(r),
+                Ok(EngineEvent::SettlingCountdown { total_secs, .. })
+                    if total_secs >= 1.0 && run.kept.len() == 1 && !cut =>
+                {
+                    while bus_rx.try_recv().is_ok() {}
+                    cut = true;
+                    link_down.store(true, Ordering::SeqCst);
+                }
+                Ok(EngineEvent::Error { context, message }) => run.errors.push((context, message)),
+                Ok(EngineEvent::InstrumentStateUnknown { target, .. }) => {
+                    run.unknown_targets.push(target)
+                }
+                Ok(EngineEvent::CampaignAborted {
+                    reason,
+                    auto_bundle_path,
+                }) => {
+                    run.abort_reason = Some(reason);
+                    run.bundle_path = auto_bundle_path;
+                }
+                Ok(EngineEvent::CampaignFinished { aborted, summary }) => {
+                    run.finished = Some((aborted, summary));
+                }
+                _ => {}
+            }
+        }
+        // Allow trailing shutdown traffic, then release the saboteur.
+        std::thread::sleep(Duration::from_millis(200));
+        while let Ok(ev) = ch.event_rx.try_recv() {
+            if let EngineEvent::InstrumentStateUnknown { target, .. } = ev {
+                run.unknown_targets.push(target);
+            }
+        }
+        run.bus_after_loss = std::iter::from_fn(|| bus_rx.try_recv().ok()).collect();
+        run.source_operating = hub.sim_bench.lock().calibrator.operate;
+        link_down.store(false, Ordering::SeqCst);
+        saboteur.join().unwrap();
+        assert!(cut, "second point never reached its settling wait");
+        run.bundle_exists = run.bundle_path.as_ref().is_some_and(|p| p.is_file());
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+        run
+    }
+
+    /// Design 5.3: a transport failure in the middle of a point stops the campaign, keeps the
+    /// points that already completed, never energises the source again, leaves it in standby, and
+    /// reports the fault instead of continuing with later points.
+    #[test]
+    fn transport_loss_mid_point_aborts_run_keeps_completed_points_and_parks_source() {
+        let run = stage_a_run_with_meter_link_loss();
+
+        let (aborted, summary) = run
+            .finished
+            .clone()
+            .expect("a run that loses its meter must finish");
+        assert!(aborted, "transport loss must abort the run: {summary}");
+        assert!(
+            !run.errors.is_empty(),
+            "the transport fault must be reported as an error"
+        );
+        let reason = run
+            .abort_reason
+            .clone()
+            .expect("the abort must be recorded");
+        assert!(!reason.is_empty());
+        assert!(
+            run.bundle_exists,
+            "an aborted run must leave a diagnostic bundle; got {:?}",
+            run.bundle_path
+        );
+
+        // Only the point that finished before the loss is kept.
+        assert_eq!(run.kept.len(), 1, "only the completed point may be kept");
+        assert!(run.kept[0].skipped_reason.is_none());
+        assert!((run.kept[0].nominal - 1.0).abs() < 1e-6);
+
+        // The source is not energised again and ends in standby.
+        assert!(
+            !run.bus_after_loss.iter().any(|e| {
+                e.direction == cal5700_transport::BusDirection::Tx
+                    && e.payload.trim().to_ascii_uppercase().starts_with("OPER")
+            }),
+            "OPER must not be sent after the transport loss; events={:?}",
+            run.bus_after_loss
+        );
+        assert!(
+            !run.source_operating,
+            "the simulated source must be left in standby"
+        );
+    }
+
+    /// Design 5.3: when communication with a device is lost, that device is marked `STATE UNKNOWN`
+    /// while a calibrator that was parked and verified is not.
+    #[test]
+    #[ignore = "engine attributes the lost HP 3458A link to the calibrator (emit_error target by context text)"]
+    fn transport_loss_mid_point_marks_the_lost_meter_state_unknown() {
+        let run = stage_a_run_with_meter_link_loss();
+        assert!(
+            run.unknown_targets.iter().any(|t| t == "meter_3458a"),
+            "the lost HP 3458A must be reported STATE UNKNOWN; got targets {:?}",
+            run.unknown_targets
+        );
+        assert!(
+            !run.unknown_targets.iter().any(|t| t == "calibrator"),
+            "a calibrator that was parked in standby must not be reported STATE UNKNOWN; got targets {:?}",
+            run.unknown_targets
+        );
+    }
 }

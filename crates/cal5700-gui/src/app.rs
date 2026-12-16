@@ -6310,6 +6310,142 @@ mod tests {
         }
     }
 
+    /// Collects the visible text rectangles drawn by `shape` (clipped to `clip`), recursing into
+    /// grouped shapes.
+    fn stage_a_collect_text_rects(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Text(t) => {
+                // One rectangle per painted row, so a wrapped label's empty leading space is not
+                // mistaken for ink.
+                for row in &t.galley.rows {
+                    let text: String = row.glyphs.iter().map(|g| g.chr).collect();
+                    let rect = row
+                        .visuals
+                        .mesh_bounds
+                        .translate(t.pos.to_vec2())
+                        .intersect(clip);
+                    if !text.trim().is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
+                        out.push((text.trim().to_string(), rect));
+                    }
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    stage_a_collect_text_rects(s, clip, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Design 4.1: at narrow widths the command bar moves optional commands to a second row, and
+    /// its controls never draw over one another or outside the window. The rectangles are the text
+    /// extents egui paints for the bar (labels, buttons and status pills), clipped as drawn.
+    #[test]
+    fn header_controls_do_not_overlap_at_narrow_window_widths() {
+        for flavor in [
+            AppFlavor::Cal57xx,
+            AppFlavor::Datron4708,
+            AppFlavor::Study3458a,
+        ] {
+            for running in [false, true] {
+                for width in [640.0_f32, 800.0, 1024.0] {
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 960.0));
+                    let ctx = egui::Context::default();
+                    let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+                    let mut app = Cal5700App::new_for_flavor(flavor, channels, true);
+                    app.seed_demo_data();
+                    app.cal72_active = false;
+                    app.phase_status = if running {
+                        (
+                            Some(CalibrationPhase::PerformanceVerification),
+                            "Measuring 10 V".into(),
+                            0.25,
+                            true,
+                        )
+                    } else {
+                        (None, "Idle".into(), 0.0, false)
+                    };
+
+                    let mut boxes: Vec<(String, egui::Rect)> = Vec::new();
+                    let mut header = egui::Rect::NOTHING;
+                    for _ in 0..5 {
+                        let raw = egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        };
+                        let out = ctx.run(raw, |ctx| {
+                            app.update_ui(ctx);
+                        });
+                        header = egui::containers::panel::PanelState::load(
+                            &ctx,
+                            egui::Id::new("top_func_bar"),
+                        )
+                        .expect("top command bar must be laid out")
+                        .rect;
+                        let mut all = Vec::new();
+                        for clipped in &out.shapes {
+                            stage_a_collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all);
+                        }
+                        boxes = all
+                            .into_iter()
+                            .filter(|(_, r)| header.contains(r.center()))
+                            .collect();
+                    }
+
+                    let ctx_msg = format!("{flavor:?} running={running} width={width}");
+                    assert!(
+                        boxes.len() >= 3,
+                        "header must paint its controls ({ctx_msg}): {boxes:?}"
+                    );
+                    for (name, rect) in &boxes {
+                        assert!(
+                            rect.min.x >= -0.5 && rect.max.x <= width + 0.5,
+                            "header control {name:?} leaves the window ({ctx_msg}): {rect:?}"
+                        );
+                    }
+                    for (i, (name_a, a)) in boxes.iter().enumerate() {
+                        for (name_b, b) in &boxes[i + 1..] {
+                            let overlap = a.intersect(*b);
+                            assert!(
+                                overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                                "header controls overlap ({ctx_msg}): {name_a:?} {a:?} vs {name_b:?} {b:?} (header {header:?})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inactive_5790a_reference_is_not_handed_to_the_engine() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        // A saved 5790A endpoint that is not selected for this run stays in the address book only.
+        app.config.meter_3458a_enabled = true;
+        app.config.use_5790a_for_acv = false;
+        app.config.use_5790a_for_aci = false;
+        app.meter_5790a_enabled = false;
+        app.sync_config_from_forms();
+        assert!(
+            app.config.meter_5790a_endpoint.is_none(),
+            "an unselected 5790A must not be given to the engine"
+        );
+        // Selecting it creates the role.
+        app.meter_5790a_enabled = true;
+        app.sync_config_from_forms();
+        assert!(app.config.meter_5790a_endpoint.is_some());
+        app.meter_5790a_enabled = false;
+        app.sync_config_from_forms();
+        assert!(app.config.meter_5790a_endpoint.is_none());
+    }
+
     #[test]
     fn regression_v056_running_status_meter_toggle_and_gum_negative_point_zero_jump() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
