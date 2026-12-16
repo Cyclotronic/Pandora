@@ -1,8 +1,26 @@
 # Changelog
 
-All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-Characterization`) are documented in this file.
+All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
+
+## [0.6.33] - 2026-12-16
+
+### Changed
+- **Renamed to Pandora Parametric Analyzer (`Pandora-PPA`)**: Renamed the standalone characterization application, binary, window title, CLI banners, and release assets from `Pandora-Characterization` to `Pandora Parametric Analyzer (PPA)` (`Pandora-PPA`), with automatic local settings migration from `Pandora-Characterization.local.json` to `Pandora-PPA.local.json`.
+- **Flexible Keithley 2400 Series & 2600 Series multi-model / multi-instrument support**: Replaced fixed single-model Keithley 2400, 2602, and 2635A entries with universal **Keithley 2400 Series** (11 models: 2400, 2401, 2410, 2420, 2425, 2430, 2440, 2450, 2460, 2461, 2470; up to 4 stacked units) and **Keithley 2600 Series** (10 single- and dual-channel models: 2601A/B, 2602A/B, 2604B, 2611A/B, 2612A/B, 2614B, 2635A/B, 2636A/B, 2651A, 2657A; up to 4 TSP-Link nodes / 8 channels) with per-model SOA envelopes and `*IDN?` model auto-detection.
+
+### Added
+- **Virtual Channel Mapping & Slot Rewiring workspace**: Added a dedicated `Channel Mapping & Rewiring` tab in `Pandora-PPA` so operators can map any installed physical mainframe slot, SMU channel, or stacked unit to Primary Sweep, Secondary Step, Common/Return (LO/GNDU), and Voltage Sense/VMU roles with custom bench terminal labels.
+- **PDF and Excel (`.xlsx`) export + Clear All Data**: Added Landscape A4 vector PDF characterization report export (with header metadata, extracted KPIs, vector I-V curve plot, and paginated measurement table), multi-sheet OOXML Excel (`.xlsx`) export (`Summary` + `Measurements` with full-precision numeric cells), and a `Clear All Data` action in `Data Table & Export`.
+- **GPIB Bus Scanner & Manual I/O Console in PPA**: Upgraded the `I/O Stream Log` workspace in `Pandora-PPA` to match `Pandora-57xx` with a `GPIB Bus Scanner` subtab (with `Use as Primary` / `Use as Detector` assignment), `.log` diagnostic export, `Clear Interface (DCL)`, and a persistent manual `Query` / `Write` / `Read` / `Clear` console.
+- **Rendered Markdown Reference Docs**: Replaced raw plain-text rendering in `Reference Docs` with a native Markdown renderer supporting headings, striped tables, fenced code blocks with copy buttons, lists, blockquotes, and inline bold/code spans.
+- **Keithley 6517 Series, 6485/6487, and 487 Electrometers**: Added support for Keithley 6517 / 6517A / 6517B electrometers, 6485 and 6487 picoammeters, and legacy IEEE-488.1 DDC Keithley 487 picoammeters/voltage sources, complete with Zero Check / HV interlock handling and embedded offline reference docs.
+- **Keithley 6430 Sub-Femtoamp Remote SourceMeter**: Added support for Keithley 6430 in both **Mainframe Only** (10 pA resolution) and **Mainframe + Remote PreAmp** (10 aA / 1 pA range) configurations with embedded offline reference docs.
+- **Delta-Mode Low-Resistance configuration**: Added a `Delta-Mode Low-R` topology and universal external detector pairing (Keithley 2182 / 2182A nanovoltmeter, HP 3458A, Keithley 2001/2002, or generic SCPI voltmeter) usable with any supported current source, implementing 3-point alternating `+I / -I / +I` thermal EMF and linear drift cancellation.
+
+### Fixed
+- **VI-Tracer plot overflow and stale instrument axis labels**: Fixed `Multi-VI` pane width/height allocation in `Pandora-PPA` so plots never overflow off the right edge of the window across Single, Dual, and 8-pane Multi-VI layouts (enforced in the `--smoke` check), and synchronized pane titles, bound channels, and axis labels immediately whenever the active instrument family, model, or modular slot configuration changes.
 
 ## [0.6.32] - 2026-12-16
 

@@ -54,8 +54,8 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
     painter.text(
         Pos2::new(inst_rect.left() + 12.0, inst_rect.top() + 12.0),
         egui::Align2::LEFT_TOP,
-        cfg.family.short_label(),
-        FontId::proportional(15.0),
+        cfg.active_instrument_summary(),
+        FontId::proportional(14.5),
         pal.text_primary,
     );
     painter.text(
@@ -95,8 +95,9 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
 
     let is_4w = cfg.primary.sense_mode == SmuSenseMode::FourWireKelvin;
     let is_3term = cfg.topology.requires_step_channel();
-    let ch1_name = channel_terminal_prefix(cfg.family, cfg.primary.channel_id);
-    let ch2_name = channel_terminal_prefix(cfg.family, cfg.secondary.channel_id);
+    let is_delta = cfg.topology.is_delta_mode() || cfg.delta_mode.enabled;
+    let ch1_name = channel_terminal_prefix(cfg, cfg.primary.channel_id);
+    let ch2_name = channel_terminal_prefix(cfg, cfg.secondary.channel_id);
 
     let col_force_hi = Color32::from_rgb(248, 113, 113); // crimson HI
     let col_sense_hi = Color32::from_rgb(251, 191, 36); // amber Sense HI
@@ -116,6 +117,7 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
         ViTestTopology::ThreeTerminalMosfetOutput | ViTestTopology::ThreeTerminalJfetOutput => {
             "Drain (D)"
         }
+        ViTestTopology::DeltaModeLowResistance => "Shunt Force I+ (+I/-I)",
     };
     draw_wire(
         &painter,
@@ -130,8 +132,25 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
     );
     y += step_y;
 
-    // 2. Primary SENSE HI (4W Kelvin)
-    if is_4w {
+    // 2. Primary SENSE HI (4W Kelvin or External Delta-Mode Nanovoltmeter)
+    if is_delta {
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            &format!(
+                "{} CH{} HI",
+                cfg.delta_mode.detector.short_label(),
+                cfg.delta_mode.detector_channel
+            ),
+            "DUT Kelvin Sense V+",
+            col_sense_hi,
+            2.0,
+            pal,
+        );
+        y += step_y;
+    } else if is_4w {
         draw_wire(
             &painter,
             inst_rect.right(),
@@ -173,7 +192,11 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
     if cfg.primary.guard_enabled {
         let g_label = if matches!(
             cfg.family,
-            SmuFamily::Keithley2635A | SmuFamily::Keithley237 | SmuFamily::Hp4142B
+            SmuFamily::Keithley2600Series
+                | SmuFamily::Keithley6430
+                | SmuFamily::KeithleyElectrometer
+                | SmuFamily::Keithley237
+                | SmuFamily::Hp4142B
         ) {
             "TRIAX GUARD (Inner Shield)"
         } else {
@@ -193,8 +216,10 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
         y += step_y;
     }
 
-    // 5. Common LO / GNDU
-    let lo_inst = if cfg.family == SmuFamily::Hp4142B {
+    // 5. Common LO / GNDU (respects user Virtual Channel Mapping)
+    let lo_inst = if let Some(ret_ch) = cfg.channel_map.common_return_channel {
+        format!("{} (Mapped Common)", channel_terminal_prefix(cfg, ret_ch))
+    } else if cfg.family == SmuFamily::Hp4142B {
         "GNDU (0 V Common)".to_string()
     } else if is_3term {
         format!("{ch1_name} LO + {ch2_name} LO")
@@ -209,6 +234,7 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
         ViTestTopology::ThreeTerminalMosfetOutput | ViTestTopology::ThreeTerminalJfetOutput => {
             "Source (S) — Common"
         }
+        ViTestTopology::DeltaModeLowResistance => "Shunt Force I− & Sense V−",
     };
     draw_wire(
         &painter,
@@ -270,13 +296,27 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
             }
             if matches!(
                 cfg.family,
-                SmuFamily::Keithley2635A | SmuFamily::Keithley237 | SmuFamily::Hp4142B
+                SmuFamily::Keithley2600Series
+                    | SmuFamily::KeithleyElectrometer
+                    | SmuFamily::Keithley237
+                    | SmuFamily::Hp4142B
             ) {
                 ui.label(
                     egui::RichText::new(
-                        "• Hardware Safety Interlock: close test-fixture lid interlock before sourcing > 40 V (mandatory for 200 V / 1000 V / 1100 V ranges).",
+                        "• Hardware Safety Interlock: close test-fixture lid interlock before sourcing > 40 V (mandatory for 200 V / 500 V / 1000 V / 3000 V ranges).",
                     )
                     .color(pal.source_digits),
+                );
+            }
+            if is_delta {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "• Delta-Mode Low-Resistance: pair {} (Force +I/−I) with {} ({}) using twisted low-thermal-EMF copper Kelvin leads directly on the DUT potential terminals.",
+                        cfg.active_instrument_summary(),
+                        cfg.delta_mode.detector.label(),
+                        cfg.delta_mode.detector_endpoint.bus_summary()
+                    ))
+                    .color(pal.cyan),
                 );
             }
             if is_4w {
@@ -326,18 +366,20 @@ fn draw_wire(
     );
 }
 
-fn channel_terminal_prefix(family: SmuFamily, ch: u8) -> String {
-    match family {
-        SmuFamily::Keithley2400 => "CH1".to_string(),
-        SmuFamily::Hp4142B => format!("SLOT {ch}"),
-        SmuFamily::Keithley2602 => {
-            if ch == 2 {
-                "SMU B".to_string()
-            } else {
-                "SMU A".to_string()
-            }
+fn channel_terminal_prefix(cfg: &ViTracerConfig, ch: u8) -> String {
+    if let Some(note) = cfg.channel_map.custom_terminal_notes.get(&ch) {
+        if !note.trim().is_empty() {
+            return format!("CH{ch} ({})", note.trim());
         }
-        SmuFamily::Keithley2635A => "SMU A (Triax)".to_string(),
+    }
+    match cfg.family {
+        SmuFamily::Keithley2400 => format!("Unit {ch} (2400-Ser)"),
+        SmuFamily::Hp4142B => format!("SLOT {ch}"),
+        SmuFamily::Keithley2600Series => cfg.k2600_series.tsp_channel_expr(ch).to_ascii_uppercase(),
+        SmuFamily::Keithley6430 => "6430 (Triax)".to_string(),
+        SmuFamily::KeithleyElectrometer => {
+            format!("{} (Triax)", cfg.electrometer_model.short_code())
+        }
         SmuFamily::Keithley237 => "CH1 (Triax HV)".to_string(),
         SmuFamily::KeysightU2722A => format!("CH{ch} (@{ch})"),
     }
@@ -351,5 +393,6 @@ fn dut_short_name(topology: ViTestTopology) -> &'static str {
         ViTestTopology::ThreeTerminalBjtOutput => "3-Terminal BJT (C / B / E)",
         ViTestTopology::ThreeTerminalMosfetOutput => "3-Terminal MOSFET (D / G / S)",
         ViTestTopology::ThreeTerminalJfetOutput => "3-Terminal JFET (D / G / S)",
+        ViTestTopology::DeltaModeLowResistance => "4-Wire Low-R Shunt (Delta-Mode)",
     }
 }

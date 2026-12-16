@@ -1,21 +1,28 @@
-//! Core VI-Tracer measurement planning, envelope validation, semiconductor parameter
-//! extraction, CSV/JSON export, and non-blocking sweep worker for `Pandora - Characterization`.
+//! Core Parametric Analyzer (PPA) measurement planning, virtual channel mapping, Delta-Mode
+//! low-resistance orchestration, envelope validation, semiconductor parameter extraction,
+//! CSV/JSON/PDF/XLSX export, bus scanner/manual I/O, and non-blocking sweep worker.
 
 use chrono::{DateTime, Utc};
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use pandora_instruments::smu::sim_dut::{evaluate_sim_dut, SimDutProfile};
+use pandora_instruments::scanner::{scan_gpib_bus, GpibScanHit};
+use pandora_instruments::smu::sim_dut::{
+    evaluate_sim_delta_voltage, evaluate_sim_dut, SimDutProfile,
+};
 use pandora_instruments::smu::{
-    Hp4142SlotConfig, SmuChannelSetup, SmuChannelSpec, SmuFamily, SmuInterlockState,
-    SmuOutputGuard, SmuPointReading, SmuProtocol, SmuSenseMode, SmuSourceMode,
+    compute_delta_voltage, DeltaDetectorKind, Hp4142SlotConfig, Keithley2400SeriesConfig,
+    Keithley2600SeriesConfig, Keithley6430Option, KeithleyElectrometerModel, SmuChannelSetup,
+    SmuChannelSpec, SmuFamily, SmuInterlockState, SmuOutputGuard, SmuPointReading, SmuProtocol,
+    SmuSenseMode, SmuSourceMode,
 };
 use pandora_instruments::HardwareStateCertainty;
 use pandora_transport::{BusDirection, BusEvent, EndpointConfig, TransportHub, WriteGateMode};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Standard semiconductor & passive component test topologies for VI-Tracer.
+/// Standard semiconductor, passive, and Delta-Mode test topologies for Pandora Parametric Analyzer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ViTestTopology {
@@ -26,16 +33,18 @@ pub enum ViTestTopology {
     ThreeTerminalBjtOutput,
     ThreeTerminalMosfetOutput,
     ThreeTerminalJfetOutput,
+    DeltaModeLowResistance,
 }
 
 impl ViTestTopology {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::TwoTerminalDiode,
         Self::TwoTerminalZener,
         Self::TwoTerminalResistor,
         Self::ThreeTerminalBjtOutput,
         Self::ThreeTerminalMosfetOutput,
         Self::ThreeTerminalJfetOutput,
+        Self::DeltaModeLowResistance,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -48,6 +57,9 @@ impl ViTestTopology {
                 "3-Term MOSFET Output Family (Id vs Vds, stepped Vgs)"
             }
             Self::ThreeTerminalJfetOutput => "3-Term JFET Output Family (Id vs Vds, stepped Vgs)",
+            Self::DeltaModeLowResistance => {
+                "Delta-Mode Low-R (V_delta vs I, +I/-I + Nanovoltmeter)"
+            }
         }
     }
 
@@ -60,6 +72,10 @@ impl ViTestTopology {
         )
     }
 
+    pub const fn is_delta_mode(self) -> bool {
+        matches!(self, Self::DeltaModeLowResistance)
+    }
+
     pub const fn x_axis_label(self) -> &'static str {
         match self {
             Self::TwoTerminalDiode | Self::TwoTerminalZener | Self::TwoTerminalResistor => {
@@ -69,6 +85,7 @@ impl ViTestTopology {
             Self::ThreeTerminalMosfetOutput | Self::ThreeTerminalJfetOutput => {
                 "Drain-Source Voltage Vds (V)"
             }
+            Self::DeltaModeLowResistance => "Delta Voltage V_delta (V)",
         }
     }
 
@@ -81,6 +98,7 @@ impl ViTestTopology {
             Self::ThreeTerminalMosfetOutput | Self::ThreeTerminalJfetOutput => {
                 "Drain Current Id (A)"
             }
+            Self::DeltaModeLowResistance => "Alternating Source Current I (A)",
         }
     }
 
@@ -100,6 +118,7 @@ impl ViTestTopology {
             Self::ThreeTerminalBjtOutput => SimDutProfile::NpnBjt2N2222,
             Self::ThreeTerminalMosfetOutput => SimDutProfile::NMosfet2N7000,
             Self::ThreeTerminalJfetOutput => SimDutProfile::NJfet2N5457,
+            Self::DeltaModeLowResistance => SimDutProfile::LowOhmShunt10mOhm,
         }
     }
 }
@@ -156,12 +175,75 @@ pub struct ViStepChannelConfig {
     pub compliance_limit: f64,
 }
 
-/// Complete VI-Tracer setup persisted per bench.
+/// User-configurable virtual channel mapping / slot rewiring so PPA adapts to the operator's
+/// existing physical bench connections rather than forcing fixed slot assignments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ChannelMappingConfig {
+    /// Optional physical slot/channel designated as Common / Return (e.g., GNDU or dedicated SMU at 0 V).
+    #[serde(default)]
+    pub common_return_channel: Option<u8>,
+    /// Optional physical slot/channel designated as Voltage Sense / Monitor (e.g., HP 41424A VMU).
+    #[serde(default)]
+    pub sense_monitor_channel: Option<u8>,
+    /// Optional physical slot/channel designated as Guard / Auxiliary bias.
+    #[serde(default)]
+    pub guard_channel: Option<u8>,
+    /// Optional user-defined bench terminal labels keyed by physical channel/slot ID.
+    #[serde(default)]
+    pub custom_terminal_notes: BTreeMap<u8, String>,
+}
+
+/// Delta-Mode configuration pairing any supported PPA current source with an external
+/// precision nanovoltmeter / voltmeter (e.g., Keithley 2182A).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeltaModeConfig {
+    pub enabled: bool,
+    pub detector: DeltaDetectorKind,
+    pub detector_endpoint: EndpointConfig,
+    pub detector_channel: u8,
+    pub detector_nplc: f64,
+    pub alternating_cycles: usize,
+    pub source_delay_ms: u32,
+    pub cancel_thermal_emf: bool,
+}
+
+impl Default for DeltaModeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            detector: DeltaDetectorKind::Keithley2182A,
+            detector_endpoint: EndpointConfig::Simulated {
+                profile: "Keithley 2182A".to_string(),
+                pad: DeltaDetectorKind::Keithley2182A.default_gpib_pad(),
+            },
+            detector_channel: 1,
+            detector_nplc: 1.0,
+            alternating_cycles: 3,
+            source_delay_ms: 10,
+            cancel_thermal_emf: true,
+        }
+    }
+}
+
+/// Complete Parametric Analyzer (PPA) setup persisted per bench.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViTracerConfig {
     pub family: SmuFamily,
     pub endpoint: EndpointConfig,
+    #[serde(default)]
     pub hp4142_slots: Hp4142SlotConfig,
+    #[serde(default)]
+    pub k2400_series: Keithley2400SeriesConfig,
+    #[serde(default)]
+    pub k2600_series: Keithley2600SeriesConfig,
+    #[serde(default)]
+    pub electrometer_model: KeithleyElectrometerModel,
+    #[serde(default)]
+    pub k6430_option: Keithley6430Option,
+    #[serde(default)]
+    pub channel_map: ChannelMappingConfig,
+    #[serde(default)]
+    pub delta_mode: DeltaModeConfig,
     pub topology: ViTestTopology,
     pub sim_dut: SimDutProfile,
     pub primary: ViPrimarySweepConfig,
@@ -173,17 +255,65 @@ pub struct ViTracerConfig {
 impl Default for ViTracerConfig {
     fn default() -> Self {
         Self::preset_for(
-            SmuFamily::Keithley2602,
+            SmuFamily::Keithley2600Series,
             ViTestTopology::ThreeTerminalBjtOutput,
         )
     }
 }
 
 impl ViTracerConfig {
-    /// Returns the active channels for the selected instrument (and HP 4142B slot config).
+    /// Human-readable active instrument summary including selected series model / node count / preamp option.
+    pub fn active_instrument_summary(&self) -> String {
+        match self.family {
+            SmuFamily::Keithley2400 => {
+                let first = self
+                    .k2400_series
+                    .units
+                    .first()
+                    .map(|u| u.model.short_code())
+                    .unwrap_or("2400");
+                let n = self.k2400_series.units.len().max(1);
+                if n > 1 {
+                    format!("Keithley {first} Series ({n} units)")
+                } else {
+                    format!("Keithley {first}")
+                }
+            }
+            SmuFamily::Keithley2600Series => {
+                let first = self
+                    .k2600_series
+                    .nodes
+                    .first()
+                    .map(|n| n.model.short_code())
+                    .unwrap_or("2602A/B");
+                let n = self.k2600_series.nodes.len().max(1);
+                if n > 1 {
+                    format!("Keithley {first} Series ({n} TSP nodes)")
+                } else {
+                    format!("Keithley {first}")
+                }
+            }
+            SmuFamily::Keithley6430 => match self.k6430_option {
+                Keithley6430Option::MainframeOnly => "Keithley 6430 (Mainframe)".to_string(),
+                Keithley6430Option::MainframeWithPreAmp => {
+                    "Keithley 6430 (Mainframe + PreAmp)".to_string()
+                }
+            },
+            SmuFamily::KeithleyElectrometer => {
+                format!("Keithley {}", self.electrometer_model.short_code())
+            }
+            other => other.short_label().to_string(),
+        }
+    }
+
+    /// Returns the active channels for the selected instrument, model, and multi-unit/slot configuration.
     pub fn active_channels(&self) -> Vec<SmuChannelSpec> {
         match self.family {
             SmuFamily::Hp4142B => self.hp4142_slots.active_channels(),
+            SmuFamily::Keithley2400 => self.k2400_series.active_channels(),
+            SmuFamily::Keithley2600Series => self.k2600_series.active_channels(),
+            SmuFamily::Keithley6430 => vec![self.k6430_option.channel_spec()],
+            SmuFamily::KeithleyElectrometer => vec![self.electrometer_model.channel_spec()],
             other => other.default_channels(),
         }
     }
@@ -191,19 +321,28 @@ impl ViTracerConfig {
     /// Generates an OEM-safe default configuration for a `(family, topology)` pair.
     pub fn preset_for(family: SmuFamily, topology: ViTestTopology) -> Self {
         let hp4142_slots = Hp4142SlotConfig::default_rack();
+        let k2400_series = Keithley2400SeriesConfig::default();
+        let k2600_series = Keithley2600SeriesConfig::default();
+        let electrometer_model = KeithleyElectrometerModel::default();
+        let k6430_option = Keithley6430Option::default();
         let channels = match family {
             SmuFamily::Hp4142B => hp4142_slots.active_channels(),
+            SmuFamily::Keithley2400 => k2400_series.active_channels(),
+            SmuFamily::Keithley2600Series => k2600_series.active_channels(),
+            SmuFamily::Keithley6430 => vec![k6430_option.channel_spec()],
+            SmuFamily::KeithleyElectrometer => vec![electrometer_model.channel_spec()],
             other => other.default_channels(),
         };
         let ch1 = channels.first().map(|c| c.channel_id).unwrap_or(1);
         let ch2 = channels.get(1).map(|c| c.channel_id).unwrap_or(ch1);
 
-        let (start, stop, points, comp, sec) = match topology {
+        let (src_mode, start, stop, points, comp, sec) = match topology {
             ViTestTopology::TwoTerminalDiode => (
+                SmuSourceMode::Voltage,
                 -1.0,
                 1.2,
                 56,
-                0.05,
+                0.005,
                 ViStepChannelConfig {
                     enabled: false,
                     channel_id: ch2,
@@ -215,10 +354,11 @@ impl ViTracerConfig {
                 },
             ),
             ViTestTopology::TwoTerminalZener => (
+                SmuSourceMode::Voltage,
                 -6.2,
                 1.0,
                 73,
-                0.04,
+                0.005,
                 ViStepChannelConfig {
                     enabled: false,
                     channel_id: ch2,
@@ -230,10 +370,11 @@ impl ViTracerConfig {
                 },
             ),
             ViTestTopology::TwoTerminalResistor => (
+                SmuSourceMode::Voltage,
                 -5.0,
                 5.0,
                 41,
-                0.02,
+                0.01,
                 ViStepChannelConfig {
                     enabled: false,
                     channel_id: ch2,
@@ -245,6 +386,7 @@ impl ViTracerConfig {
                 },
             ),
             ViTestTopology::ThreeTerminalBjtOutput => (
+                SmuSourceMode::Voltage,
                 0.0,
                 10.0,
                 41,
@@ -260,6 +402,7 @@ impl ViTracerConfig {
                 },
             ),
             ViTestTopology::ThreeTerminalMosfetOutput => (
+                SmuSourceMode::Voltage,
                 0.0,
                 10.0,
                 41,
@@ -275,6 +418,7 @@ impl ViTracerConfig {
                 },
             ),
             ViTestTopology::ThreeTerminalJfetOutput => (
+                SmuSourceMode::Voltage,
                 0.0,
                 10.0,
                 41,
@@ -289,6 +433,27 @@ impl ViTracerConfig {
                     compliance_limit: 0.005,
                 },
             ),
+            ViTestTopology::DeltaModeLowResistance => (
+                SmuSourceMode::Current,
+                0.001,
+                0.010,
+                19,
+                1.0,
+                ViStepChannelConfig {
+                    enabled: false,
+                    channel_id: ch2,
+                    source_mode: SmuSourceMode::Current,
+                    start: 0.0,
+                    step: 0.0,
+                    count: 1,
+                    compliance_limit: 1.0,
+                },
+            ),
+        };
+
+        let delta_mode = DeltaModeConfig {
+            enabled: topology.is_delta_mode(),
+            ..DeltaModeConfig::default()
         };
 
         Self {
@@ -298,11 +463,17 @@ impl ViTracerConfig {
                 pad: family.default_gpib_pad(),
             },
             hp4142_slots,
+            k2400_series,
+            k2600_series,
+            electrometer_model,
+            k6430_option,
+            channel_map: ChannelMappingConfig::default(),
+            delta_mode,
             topology,
             sim_dut: topology.default_sim_dut(),
             primary: ViPrimarySweepConfig {
                 channel_id: ch1,
-                source_mode: SmuSourceMode::Voltage,
+                source_mode: src_mode,
                 scale: SweepScale::Linear,
                 start,
                 stop,
@@ -456,12 +627,12 @@ impl ViTracerConfig {
                 ));
             } else if channels.len() < 2 {
                 issues.push(ViValidationIssue::error(format!(
-                    "{} has only 1 SMU channel. Select a multi-channel SMU (Keithley 2602, HP 4142B, Keysight U2722A) for 3-terminal curve families.",
-                    self.family.short_label()
+                    "{} has only 1 SMU channel. Add another unit/node in Instrument & Modules or select a multi-channel SMU (Keithley 2600 Series, HP 4142B, Keysight U2722A).",
+                    self.active_instrument_summary()
                 )));
             } else if self.secondary.channel_id == self.primary.channel_id {
                 issues.push(ViValidationIssue::error(
-                    "Secondary Step Channel must be different from Primary Sweep Channel.",
+                    "Secondary Step Channel must be mapped to a different physical slot/channel than Primary Sweep Channel (check Channel Mapping & Rewiring).",
                 ));
             } else if let Some(s_ch) = channels
                 .iter()
@@ -480,6 +651,23 @@ impl ViTracerConfig {
                     )));
                 }
             }
+        }
+
+        if self.family == SmuFamily::KeithleyElectrometer
+            && !self.electrometer_model.has_internal_vsource()
+            && (self.primary.start.abs() > 1e-9 || self.primary.stop.abs() > 1e-9)
+        {
+            issues.push(ViValidationIssue::warning(
+                "Keithley 6485 is a measure-only picoammeter (no internal V-source). Zero-bias leakage monitoring or external V-source is required.",
+            ));
+        }
+
+        if (self.delta_mode.enabled || self.topology.is_delta_mode())
+            && self.primary.source_mode != SmuSourceMode::Current
+        {
+            issues.push(ViValidationIssue::warning(
+                "Delta-Mode Low-Resistance sweeps normally use Force I (Current) alternating +I/-I with an external nanovoltmeter.",
+            ));
         }
 
         issues
@@ -721,6 +909,28 @@ pub fn extract_vi_parameters(
                 }
             }
         }
+        ViTestTopology::DeltaModeLowResistance => {
+            let mut sum_ii = 0.0;
+            let mut sum_iv = 0.0;
+            for p in &all_pts {
+                if !p.compliance_hit {
+                    sum_ii += p.i_measured * p.i_measured;
+                    sum_iv += p.i_measured * p.v_measured;
+                }
+            }
+            if sum_ii > 1e-18 {
+                let r_ohm = sum_iv / sum_ii;
+                let r_str = if r_ohm.abs() < 1e-3 {
+                    format!("{:.3} µΩ", r_ohm * 1e6)
+                } else if r_ohm.abs() < 1.0 {
+                    format!("{:.4} mΩ", r_ohm * 1e3)
+                } else {
+                    format!("{r_ohm:.5} Ω")
+                };
+                out.summary_items
+                    .push(("Delta Resistance R_Δ".to_string(), r_str));
+            }
+        }
     }
 
     out.summary_items.push((
@@ -762,13 +972,36 @@ pub fn export_family_csv(family: &ViCurveFamily) -> String {
     out
 }
 
-/// Commands sent from the `Pandora-Characterization` UI thread to the background VI-Tracer worker.
+/// Manual interactive GPIB operation issued from the PPA I/O Stream Log console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualBusOpKind {
+    Write,
+    Read,
+    Query,
+    Clear,
+}
+
+/// Commands sent from the `Pandora-PPA` UI thread to the background VI-Tracer worker.
 #[derive(Debug, Clone)]
 pub enum ViTracerCommand {
-    RunSweep(ViTracerConfig),
+    RunSweep(Box<ViTracerConfig>),
     StopSweep,
     EmergencyOutputsOff(SmuFamily, EndpointConfig),
     QueryIdentity(SmuFamily, EndpointConfig),
+    ManualBusOp {
+        target_label: String,
+        endpoint: EndpointConfig,
+        op: ManualBusOpKind,
+        command: String,
+        timeout_ms: u64,
+    },
+    ScanGpibBus {
+        base_endpoint: EndpointConfig,
+        start_pad: u8,
+        end_pad: u8,
+        probe_scpi_idn: bool,
+    },
+    CancelBusScan,
 }
 
 /// Events streamed back from the background VI-Tracer worker to the UI thread.
@@ -776,7 +1009,7 @@ pub enum ViTracerCommand {
 pub enum ViTracerEvent {
     RunStarted {
         run_id: u64,
-        config: ViTracerConfig,
+        config: Box<ViTracerConfig>,
     },
     TraceStarted {
         run_id: u64,
@@ -794,6 +1027,21 @@ pub enum ViTracerEvent {
         idn: String,
         hp4142_slots: Option<Hp4142SlotConfig>,
     },
+    ManualBusResult {
+        op: String,
+        target: String,
+        reply: Result<String, String>,
+        elapsed_ms: u64,
+    },
+    GpibScanProgress {
+        pad: u8,
+        end_pad: u8,
+        hit: Option<GpibScanHit>,
+    },
+    GpibScanFinished {
+        total_hits: usize,
+        cancelled: bool,
+    },
     HardwareState(HardwareStateCertainty),
     Bus(BusEvent),
     StatusMessage(String),
@@ -805,6 +1053,7 @@ pub struct ViTracerChannels {
     pub cmd_tx: Sender<ViTracerCommand>,
     pub ev_rx: Receiver<ViTracerEvent>,
     pub emergency_stop: Arc<AtomicBool>,
+    pub scan_cancel: Arc<AtomicBool>,
 }
 
 /// Spawns the background VI-Tracer execution worker thread.
@@ -812,7 +1061,9 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
     let (cmd_tx, cmd_rx) = unbounded::<ViTracerCommand>();
     let (ev_tx, ev_rx) = unbounded::<ViTracerEvent>();
     let emergency_stop = Arc::new(AtomicBool::new(false));
+    let scan_cancel = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&emergency_stop);
+    let scan_cancel_clone = Arc::clone(&scan_cancel);
 
     std::thread::Builder::new()
         .name("pandora-vi-tracer".to_string())
@@ -825,7 +1076,7 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                         stop_clone.store(false, Ordering::SeqCst);
                         let run_id = next_run_id;
                         next_run_id += 1;
-                        execute_sweep(run_id, cfg, &ev_tx, &stop_clone, &mut bus_seq);
+                        execute_sweep(run_id, *cfg, &ev_tx, &stop_clone, &mut bus_seq);
                     }
                     ViTracerCommand::StopSweep => {
                         stop_clone.store(true, Ordering::SeqCst);
@@ -966,6 +1217,199 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                             }
                         }
                     }
+                    ViTracerCommand::ManualBusOp {
+                        target_label,
+                        endpoint,
+                        op,
+                        command,
+                        timeout_ms,
+                    } => {
+                        let t0 = Instant::now();
+                        let timeout = Duration::from_millis(timeout_ms.clamp(200, 30_000));
+                        let op_name = format!("{op:?}");
+                        if matches!(endpoint, EndpointConfig::Simulated { .. }) {
+                            let reply = match op {
+                                ManualBusOpKind::Write => {
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &target_label,
+                                        &endpoint,
+                                        BusDirection::Tx,
+                                        &command,
+                                    );
+                                    Ok("(Simulated Write OK)".to_string())
+                                }
+                                ManualBusOpKind::Read => {
+                                    let rx = "PANDORA-SIM,OK,0.000000E+00".to_string();
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &target_label,
+                                        &endpoint,
+                                        BusDirection::Rx,
+                                        &rx,
+                                    );
+                                    Ok(rx)
+                                }
+                                ManualBusOpKind::Query => {
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &target_label,
+                                        &endpoint,
+                                        BusDirection::Tx,
+                                        &command,
+                                    );
+                                    let rx = if command.trim().eq_ignore_ascii_case("*IDN?") {
+                                        format!("PANDORA-SIM,{target_label},SN000001,FW1.00")
+                                    } else if command.trim().eq_ignore_ascii_case(":SYST:ERR?") {
+                                        "0,\"No error\"".to_string()
+                                    } else {
+                                        format!("SIM_OK({command})")
+                                    };
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &target_label,
+                                        &endpoint,
+                                        BusDirection::Rx,
+                                        &rx,
+                                    );
+                                    Ok(rx)
+                                }
+                                ManualBusOpKind::Clear => {
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &target_label,
+                                        &endpoint,
+                                        BusDirection::Clear,
+                                        "DCL / Clear",
+                                    );
+                                    Ok("(Simulated Device Clear OK)".to_string())
+                                }
+                            };
+                            let _ = ev_tx.send(ViTracerEvent::ManualBusResult {
+                                op: op_name,
+                                target: target_label,
+                                reply,
+                                elapsed_ms: t0.elapsed().as_millis() as u64,
+                            });
+                        } else {
+                            let hub = TransportHub::new();
+                            let gate = WriteGateMode::SmuCharacterization {
+                                allow_hv_above_100v: false,
+                            };
+                            let res = match hub.open_session(&target_label, endpoint.clone(), gate) {
+                                Ok(mut sess) => match op {
+                                    ManualBusOpKind::Write => {
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::Tx,
+                                            &command,
+                                        );
+                                        sess.write(&command, timeout)
+                                            .map(|_| "(Write OK)".to_string())
+                                            .map_err(|e| e.to_string())
+                                    }
+                                    ManualBusOpKind::Read => sess
+                                        .read_to_eoi(timeout)
+                                        .map(|r| {
+                                            emit_bus_raw(
+                                                &ev_tx,
+                                                &mut bus_seq,
+                                                &target_label,
+                                                &endpoint,
+                                                BusDirection::Rx,
+                                                r.trim(),
+                                            );
+                                            r.trim().to_string()
+                                        })
+                                        .map_err(|e| e.to_string()),
+                                    ManualBusOpKind::Query => {
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::Tx,
+                                            &command,
+                                        );
+                                        sess.query(&command, timeout)
+                                            .map(|r| {
+                                                emit_bus_raw(
+                                                    &ev_tx,
+                                                    &mut bus_seq,
+                                                    &target_label,
+                                                    &endpoint,
+                                                    BusDirection::Rx,
+                                                    r.trim(),
+                                                );
+                                                r.trim().to_string()
+                                            })
+                                            .map_err(|e| e.to_string())
+                                    }
+                                    ManualBusOpKind::Clear => {
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::Clear,
+                                            "DCL / Clear",
+                                        );
+                                        sess.clear()
+                                            .map(|_| "(Device Clear OK)".to_string())
+                                            .map_err(|e| e.to_string())
+                                    }
+                                },
+                                Err(e) => Err(e.to_string()),
+                            };
+                            let _ = ev_tx.send(ViTracerEvent::ManualBusResult {
+                                op: op_name,
+                                target: target_label,
+                                reply: res,
+                                elapsed_ms: t0.elapsed().as_millis() as u64,
+                            });
+                        }
+                    }
+                    ViTracerCommand::ScanGpibBus {
+                        base_endpoint,
+                        start_pad,
+                        end_pad,
+                        probe_scpi_idn,
+                    } => {
+                        scan_cancel_clone.store(false, Ordering::SeqCst);
+                        let hub = TransportHub::new();
+                        let hits = scan_gpib_bus(
+                            &hub,
+                            &base_endpoint,
+                            start_pad,
+                            end_pad,
+                            probe_scpi_idn,
+                            Duration::from_millis(600),
+                            &scan_cancel_clone,
+                            |pad, end, hit| {
+                                let _ = ev_tx.send(ViTracerEvent::GpibScanProgress {
+                                    pad,
+                                    end_pad: end,
+                                    hit: hit.cloned(),
+                                });
+                            },
+                        );
+                        let cancelled = scan_cancel_clone.load(Ordering::SeqCst);
+                        let _ = ev_tx.send(ViTracerEvent::GpibScanFinished {
+                            total_hits: hits.len(),
+                            cancelled,
+                        });
+                    }
+                    ViTracerCommand::CancelBusScan => {
+                        scan_cancel_clone.store(true, Ordering::SeqCst);
+                    }
                 }
             }
         })
@@ -975,7 +1419,31 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
         cmd_tx,
         ev_rx,
         emergency_stop,
+        scan_cancel,
     }
+}
+
+fn emit_bus_raw(
+    ev_tx: &Sender<ViTracerEvent>,
+    seq: &mut u64,
+    target_label: &str,
+    endpoint: &EndpointConfig,
+    direction: BusDirection,
+    payload: &str,
+) {
+    let ev = BusEvent {
+        seq: *seq,
+        timestamp: Utc::now(),
+        backend: endpoint.bus_summary(),
+        target: endpoint.format_bus_target(target_label, false),
+        direction,
+        payload: payload.to_string(),
+        eoi: true,
+        stb: None,
+        elapsed_us: 120,
+    };
+    *seq += 1;
+    let _ = ev_tx.send(ViTracerEvent::Bus(ev));
 }
 
 fn emit_bus(
@@ -1067,7 +1535,7 @@ fn execute_sweep(
     let started_at = Utc::now();
     let _ = ev_tx.send(ViTracerEvent::RunStarted {
         run_id,
-        config: cfg.clone(),
+        config: Box::new(cfg.clone()),
     });
 
     let sweep_vals = cfg.primary_sweep_values();
@@ -1205,7 +1673,122 @@ fn execute_sweep(
                     }
                 }
 
-                let reading: SmuPointReading = if simulated {
+                let reading: SmuPointReading = if cfg.delta_mode.enabled
+                    || cfg.topology.is_delta_mode()
+                {
+                    if simulated {
+                        let v1 = evaluate_sim_delta_voltage(
+                            cfg.sim_dut,
+                            level,
+                            sample_counter * 3,
+                            sample_counter * 3,
+                        );
+                        let v2 = evaluate_sim_delta_voltage(
+                            cfg.sim_dut,
+                            -level,
+                            sample_counter * 3 + 1,
+                            sample_counter * 3 + 1,
+                        );
+                        let v3 = evaluate_sim_delta_voltage(
+                            cfg.sim_dut,
+                            level,
+                            sample_counter * 3 + 2,
+                            sample_counter * 3 + 2,
+                        );
+                        let v_delta =
+                            compute_delta_voltage(v1, v2, v3, cfg.delta_mode.cancel_thermal_emf);
+                        SmuPointReading {
+                            timestamp: Utc::now(),
+                            channel_id: cfg.primary.channel_id,
+                            v_forced: v_delta,
+                            i_forced: level,
+                            v_measured: v_delta,
+                            i_measured: level,
+                            compliance_hit: v_delta.abs() >= cfg.primary.compliance_limit.abs(),
+                            power_w: v_delta * level,
+                        }
+                    } else {
+                        // Hardware Delta-Mode: alternate +I / -I / +I on the active source and
+                        // trigger the external nanovoltmeter/DMM detector at each polarity.
+                        let hub = TransportHub::new();
+                        let mut det_sess = match hub.open_session(
+                            cfg.delta_mode.detector.short_label(),
+                            cfg.delta_mode.detector_endpoint.clone(),
+                            WriteGateMode::ReadOnly,
+                        ) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                                    "Delta-Mode detector open failed: {e}"
+                                )));
+                                aborted = true;
+                                return;
+                            }
+                        };
+                        if p_idx == 0 {
+                            for c in cfg.delta_mode.detector.init_commands(
+                                cfg.delta_mode.detector_channel,
+                                cfg.delta_mode.detector_nplc,
+                            ) {
+                                let _ = det_sess.write(&c, Duration::from_secs(3));
+                            }
+                        }
+                        let mut det_v = [0.0_f64; 3];
+                        let polarities = [level, -level, level];
+                        for (k, &pol_i) in polarities.iter().enumerate() {
+                            let mut step_setup = ch_setup.clone();
+                            step_setup.source_level = pol_i;
+                            let cmds =
+                                SmuProtocol::configure_channel_commands(cfg.family, &step_setup);
+                            if let Some(last) = cmds.last() {
+                                if let Some(g) = guard.as_deref_mut() {
+                                    if let Err(e) =
+                                        g.session_mut().write(last, Duration::from_secs(3))
+                                    {
+                                        let _ = ev_tx.send(ViTracerEvent::Error(e.to_string()));
+                                        aborted = true;
+                                        return;
+                                    }
+                                }
+                            }
+                            if cfg.delta_mode.source_delay_ms > 0 {
+                                std::thread::sleep(Duration::from_millis(
+                                    cfg.delta_mode.source_delay_ms as u64,
+                                ));
+                            }
+                            let q = cfg.delta_mode.detector.measure_voltage_query();
+                            match det_sess.query(q, Duration::from_secs(5)) {
+                                Ok(r) => {
+                                    det_v[k] =
+                                        DeltaDetectorKind::parse_voltage_reply(&r).unwrap_or(0.0);
+                                }
+                                Err(e) => {
+                                    let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                                        "Delta-Mode detector read failed: {e}"
+                                    )));
+                                    aborted = true;
+                                    return;
+                                }
+                            }
+                        }
+                        let v_delta = compute_delta_voltage(
+                            det_v[0],
+                            det_v[1],
+                            det_v[2],
+                            cfg.delta_mode.cancel_thermal_emf,
+                        );
+                        SmuPointReading {
+                            timestamp: Utc::now(),
+                            channel_id: cfg.primary.channel_id,
+                            v_forced: v_delta,
+                            i_forced: level,
+                            v_measured: v_delta,
+                            i_measured: level,
+                            compliance_hit: v_delta.abs() >= cfg.primary.compliance_limit.abs(),
+                            power_w: v_delta * level,
+                        }
+                    }
+                } else if simulated {
                     let t0 = Instant::now();
                     let r = evaluate_sim_dut(
                         cfg.sim_dut,
@@ -1238,9 +1821,11 @@ fn execute_sweep(
                         }
                     };
                     let (vm, im, comp) = match cfg.family {
-                        SmuFamily::Keithley2400 => SmuProtocol::parse_keithley2400_read(&reply)
-                            .unwrap_or((level, 0.0, false)),
-                        SmuFamily::Keithley2602 | SmuFamily::Keithley2635A => {
+                        SmuFamily::Keithley2400 | SmuFamily::Keithley6430 => {
+                            SmuProtocol::parse_keithley2400_read(&reply)
+                                .unwrap_or((level, 0.0, false))
+                        }
+                        SmuFamily::Keithley2600Series => {
                             let (v, i) =
                                 SmuProtocol::parse_keithley26xx_iv(&reply).unwrap_or((level, 0.0));
                             (v, i, i.abs() >= cfg.primary.compliance_limit.abs() * 0.995)
@@ -1255,8 +1840,20 @@ fn execute_sweep(
                                 Err(_) => (level, 0.0, false),
                             }
                         }
-                        SmuFamily::KeysightU2722A | SmuFamily::Hp4142B => {
-                            let i = reply.trim().parse::<f64>().unwrap_or(0.0);
+                        SmuFamily::KeysightU2722A
+                        | SmuFamily::Hp4142B
+                        | SmuFamily::KeithleyElectrometer => {
+                            let i = reply
+                                .trim()
+                                .split(',')
+                                .next()
+                                .and_then(|s| {
+                                    s.trim()
+                                        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                                        .parse::<f64>()
+                                        .ok()
+                                })
+                                .unwrap_or(0.0);
                             (
                                 level,
                                 i,
@@ -1378,7 +1975,7 @@ mod tests {
     #[test]
     fn simulated_resistor_and_bjt_sweeps_extract_accurate_parameters() {
         let cfg = ViTracerConfig::preset_for(
-            SmuFamily::Keithley2602,
+            SmuFamily::Keithley2600Series,
             ViTestTopology::TwoTerminalResistor,
         );
         let pts: Vec<ViSamplePoint> = cfg

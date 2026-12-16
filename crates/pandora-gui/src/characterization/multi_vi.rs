@@ -125,6 +125,8 @@ impl ViAxisQuantity {
 pub struct ViDisplayPaneConfig {
     pub pane_index: usize,
     pub title: String,
+    #[serde(default)]
+    pub custom_title: bool,
     /// Bound hardware channel / slot ID (`0` = follow active primary sweep channel).
     pub bound_channel_id: u8,
     pub x_quantity: ViAxisQuantity,
@@ -172,6 +174,7 @@ impl ViDisplayPaneConfig {
         Self {
             pane_index: idx,
             title,
+            custom_title: false,
             bound_channel_id: if idx == 0 { 0 } else { (idx + 1) as u8 },
             x_quantity: x_q,
             y_quantity: y_q,
@@ -241,6 +244,41 @@ impl ViMultiDisplayConfig {
             let pane = &mut self.panes[idx];
             pane.bound_channel_id = ch.channel_id;
             pane.title = format!("VI-{} ({})", idx + 1, ch.module_label);
+            pane.custom_title = false;
+        }
+    }
+
+    /// Refreshes non-custom pane titles and channel bindings whenever the user reconfigures
+    /// the target instrument family, series model, or modular slots so stale labels never linger.
+    pub fn sync_with_instrument(&mut self, cfg: &ViTracerConfig) {
+        self.ensure_capacity();
+        let channels = cfg.active_channels();
+        let inst = cfg.active_instrument_summary();
+        for (idx, pane) in self.panes.iter_mut().enumerate() {
+            if let Some(ch) = channels.get(idx) {
+                if pane.bound_channel_id != 0 {
+                    pane.bound_channel_id = ch.channel_id;
+                }
+                if !pane.custom_title {
+                    pane.title = format!("VI-{} — {}", idx + 1, ch.module_label);
+                }
+            } else {
+                if pane.bound_channel_id != 0
+                    && !channels
+                        .iter()
+                        .any(|c| c.channel_id == pane.bound_channel_id)
+                {
+                    pane.bound_channel_id = 0;
+                }
+                if !pane.custom_title {
+                    pane.title = match idx {
+                        0 => format!("VI-1 ({inst} Primary I-V)"),
+                        1 => format!("VI-2 ({inst} Log |I| vs V)"),
+                        2 => format!("VI-3 ({inst} Power P vs V)"),
+                        _ => format!("VI-{} ({inst})", idx + 1),
+                    };
+                }
+            }
         }
     }
 }
@@ -307,44 +345,63 @@ pub fn draw_multi_vi_workspace(
     let (cols, rows) = multi.layout.grid_dimensions(visible);
     let avail = ui.available_size();
     let gap = 6.0_f32;
-    let cell_w = ((avail.x - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(260.0);
-    let total_h = avail.y.max(260.0);
-    let cell_h = ((total_h - gap * (rows.saturating_sub(1) as f32)) / rows as f32).max(210.0);
+    let total_w = (avail.x - 18.0).max(240.0);
+    let cell_w = ((total_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(140.0);
+    let total_h = avail.y.max(240.0);
+    let cell_h = ((total_h - gap * (rows.saturating_sub(1) as f32)) / rows as f32).max(185.0);
 
     let mut primary_plot_height = 0.0_f32;
+    let mut max_plot_right = 0.0_f32;
 
-    for row in 0..rows {
-        ui.horizontal(|ui| {
-            for col in 0..cols {
-                let idx = row * cols + col;
-                if idx >= visible {
-                    break;
-                }
-                let pane = &mut multi.panes[idx];
-                let h = draw_single_vi_pane(
-                    ui,
-                    pal,
-                    cfg,
-                    &channels,
-                    pane,
-                    live_traces,
-                    reference_traces,
-                    running,
-                    cell_w,
-                    cell_h,
-                );
-                if idx == 0 {
-                    primary_plot_height = h;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for row in 0..rows {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for col in 0..cols {
+                        let idx = row * cols + col;
+                        if idx >= visible {
+                            break;
+                        }
+                        let pane = &mut multi.panes[idx];
+                        let (h, right_x) = ui
+                            .allocate_ui_with_layout(
+                                egui::vec2(cell_w, cell_h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_max_width(cell_w);
+                                    ui.set_max_height(cell_h);
+                                    draw_single_vi_pane(
+                                        ui,
+                                        pal,
+                                        cfg,
+                                        &channels,
+                                        pane,
+                                        live_traces,
+                                        reference_traces,
+                                        running,
+                                        cell_w,
+                                        cell_h,
+                                    )
+                                },
+                            )
+                            .inner;
+                        if idx == 0 {
+                            primary_plot_height = h;
+                        }
+                        max_plot_right = max_plot_right.max(right_x);
+                    }
+                });
+                if row + 1 < rows {
+                    ui.add_space(gap);
                 }
             }
         });
-        if row + 1 < rows {
-            ui.add_space(gap);
-        }
-    }
 
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::new("vi_tracer_plot_height"), primary_plot_height);
+        d.insert_temp(egui::Id::new("vi_tracer_plot_max_right"), max_plot_right);
         d.insert_temp(egui::Id::new("vi_tracer_visible_panes"), visible);
     });
 }
@@ -361,7 +418,7 @@ fn draw_single_vi_pane(
     running: bool,
     cell_w: f32,
     cell_h: f32,
-) -> f32 {
+) -> (f32, f32) {
     let trace_colors = [
         Color32::from_rgb(56, 189, 248),
         Color32::from_rgb(52, 211, 153),
@@ -382,13 +439,18 @@ fn draw_single_vi_pane(
     } else {
         "V-LIMIT"
     };
-    let bound_label = if pane.bound_channel_id == 0 {
-        format!("Primary CH{}", cfg.primary.channel_id)
+    let active_ch_id = if pane.bound_channel_id == 0 {
+        cfg.primary.channel_id
     } else {
-        format!("CH{}", pane.bound_channel_id)
+        pane.bound_channel_id
     };
+    let inst_summary = cfg.active_instrument_summary();
+    let bound_label = format!("{inst_summary} · CH{active_ch_id}");
 
     let mut plot_h_measured = 0.0_f32;
+    let mut plot_right_measured = 0.0_f32;
+    let inner_w = (cell_w - 22.0).max(110.0);
+    let inner_h = (cell_h - 52.0).max(120.0);
 
     egui::Frame::group(ui.style())
         .fill(pal.card_bg)
@@ -402,21 +464,24 @@ fn draw_single_vi_pane(
         ))
         .corner_radius(CornerRadius::same(6))
         .show(ui, |ui| {
-            ui.set_width((cell_w - 14.0).max(240.0));
-            ui.set_min_height((cell_h - 14.0).max(196.0));
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.set_min_height((cell_h - 14.0).max(160.0));
 
             // Compact pane header: Title + Bound Channel + Compliance/State cue + Config menu
-            ui.horizontal(|ui| {
+            // Uses horizontal_wrapped + max_width so long instrument/model labels never push panes off-screen.
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(inner_w);
                 ui.label(
                     RichText::new(&pane.title)
                         .strong()
-                        .size(12.5)
+                        .size(12.0)
                         .color(pal.text_primary),
                 );
                 ui.label(
                     RichText::new(format!("[{bound_label}]"))
                         .monospace()
-                        .size(11.0)
+                        .size(10.5)
                         .color(pal.cyan),
                 );
                 if comp_hits > 0 {
@@ -424,106 +489,112 @@ fn draw_single_vi_pane(
                         RichText::new(format!("{comp_kind} ({comp_hits})"))
                             .monospace()
                             .strong()
-                            .size(11.0)
+                            .size(10.5)
                             .color(pal.hv_danger),
                     );
                 } else {
                     ui.label(
                         RichText::new(if running { "LIVE" } else { "READY" })
                             .monospace()
-                            .size(11.0)
+                            .size(10.5)
                             .color(if running { pal.source_digits } else { pal.good }),
                     );
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("⚙", |ui| {
-                        ui.set_min_width(230.0);
-                        ui.label(RichText::new("Pane Binding & Axes").strong());
-                        ui.horizontal(|ui| {
-                            ui.label("Title:");
-                            ui.text_edit_singleline(&mut pane.title);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Channel:");
-                            egui::ComboBox::from_id_salt(format!("vi_pane_ch_{}", pane.pane_index))
-                                .selected_text(if pane.bound_channel_id == 0 {
-                                    "Active Primary".to_string()
-                                } else {
-                                    format!("CH{}", pane.bound_channel_id)
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut pane.bound_channel_id,
-                                        0,
-                                        "Active Primary",
-                                    );
-                                    for ch in channels {
-                                        ui.selectable_value(
-                                            &mut pane.bound_channel_id,
-                                            ch.channel_id,
-                                            format!("CH{} — {}", ch.channel_id, ch.module_label),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("X Axis:");
-                            egui::ComboBox::from_id_salt(format!("vi_pane_x_{}", pane.pane_index))
-                                .selected_text(pane.x_quantity.short_label())
-                                .show_ui(ui, |ui| {
-                                    for q in ViAxisQuantity::ALL {
-                                        ui.selectable_value(
-                                            &mut pane.x_quantity,
-                                            q,
-                                            q.short_label(),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Y Axis:");
-                            egui::ComboBox::from_id_salt(format!("vi_pane_y_{}", pane.pane_index))
-                                .selected_text(pane.y_quantity.short_label())
-                                .show_ui(ui, |ui| {
-                                    for q in ViAxisQuantity::ALL {
-                                        ui.selectable_value(
-                                            &mut pane.y_quantity,
-                                            q,
-                                            q.short_label(),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut pane.log_x, "Log X");
-                            ui.checkbox(&mut pane.log_y, "Log Y");
-                        });
-                        ui.checkbox(&mut pane.show_reference_overlay, "Golden Ref Overlay");
-                        ui.checkbox(&mut pane.show_compliance_markers, "Compliance Markers");
-                        ui.checkbox(&mut pane.fixed_bounds, "Fixed Bounds");
-                        if pane.fixed_bounds {
-                            ui.horizontal(|ui| {
-                                ui.label("X:");
-                                ui.add(egui::DragValue::new(&mut pane.x_min).speed(0.1));
-                                ui.label("..");
-                                ui.add(egui::DragValue::new(&mut pane.x_max).speed(0.1));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Y:");
-                                ui.add(egui::DragValue::new(&mut pane.y_min).speed(1e-3));
-                                ui.label("..");
-                                ui.add(egui::DragValue::new(&mut pane.y_max).speed(1e-3));
-                            });
+                ui.menu_button("⚙", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.label(RichText::new("Pane Binding & Axes").strong());
+                    ui.horizontal(|ui| {
+                        ui.label("Title:");
+                        if ui.text_edit_singleline(&mut pane.title).changed() {
+                            pane.custom_title = true;
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Channel:");
+                        egui::ComboBox::from_id_salt(format!("vi_pane_ch_{}", pane.pane_index))
+                            .selected_text(if pane.bound_channel_id == 0 {
+                                "Active Primary".to_string()
+                            } else {
+                                format!("CH{}", pane.bound_channel_id)
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut pane.bound_channel_id,
+                                    0,
+                                    "Active Primary",
+                                );
+                                for ch in channels {
+                                    ui.selectable_value(
+                                        &mut pane.bound_channel_id,
+                                        ch.channel_id,
+                                        format!("CH{} — {}", ch.channel_id, ch.module_label),
+                                    );
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("X Axis:");
+                        egui::ComboBox::from_id_salt(format!("vi_pane_x_{}", pane.pane_index))
+                            .selected_text(pane.x_quantity.short_label())
+                            .show_ui(ui, |ui| {
+                                for q in ViAxisQuantity::ALL {
+                                    ui.selectable_value(&mut pane.x_quantity, q, q.short_label());
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Y Axis:");
+                        egui::ComboBox::from_id_salt(format!("vi_pane_y_{}", pane.pane_index))
+                            .selected_text(pane.y_quantity.short_label())
+                            .show_ui(ui, |ui| {
+                                for q in ViAxisQuantity::ALL {
+                                    ui.selectable_value(&mut pane.y_quantity, q, q.short_label());
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut pane.log_x, "Log X");
+                        ui.checkbox(&mut pane.log_y, "Log Y");
+                    });
+                    ui.checkbox(&mut pane.show_reference_overlay, "Golden Ref Overlay");
+                    ui.checkbox(&mut pane.show_compliance_markers, "Compliance Markers");
+                    ui.checkbox(&mut pane.fixed_bounds, "Fixed Bounds");
+                    if pane.fixed_bounds {
+                        ui.horizontal(|ui| {
+                            ui.label("X:");
+                            ui.add(egui::DragValue::new(&mut pane.x_min).speed(0.1));
+                            ui.label("..");
+                            ui.add(egui::DragValue::new(&mut pane.x_max).speed(0.1));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Y:");
+                            ui.add(egui::DragValue::new(&mut pane.y_min).speed(1e-3));
+                            ui.label("..");
+                            ui.add(egui::DragValue::new(&mut pane.y_max).speed(1e-3));
+                        });
+                    }
                 });
             });
 
-            let x_label = pane.x_quantity.axis_label(pane.log_x);
-            let y_label = pane.y_quantity.axis_label(pane.log_y);
-            let inner_h = (cell_h - 46.0).max(160.0);
+            let x_label = if pane.pane_index == 0
+                && pane.x_quantity == ViAxisQuantity::VoltageV
+                && !pane.log_x
+            {
+                format!("{} — {inst_summary}", cfg.topology.x_axis_label())
+            } else {
+                pane.x_quantity.axis_label(pane.log_x)
+            };
+            let y_label = if pane.pane_index == 0
+                && pane.y_quantity == ViAxisQuantity::CurrentA
+                && !pane.log_y
+            {
+                cfg.topology.y_axis_label().to_string()
+            } else {
+                pane.y_quantity.axis_label(pane.log_y)
+            };
 
             let mut plot = Plot::new(format!("vi_tracer_xy_plot_{}", pane.pane_index))
+                .width(inner_w)
                 .height(inner_h)
                 .x_axis_label(x_label)
                 .y_axis_label(y_label)
@@ -599,9 +670,10 @@ fn draw_single_vi_pane(
                 }
             });
             plot_h_measured = resp.response.rect.height();
+            plot_right_measured = resp.response.rect.right();
         });
 
-    plot_h_measured
+    (plot_h_measured, plot_right_measured)
 }
 
 #[cfg(test)]

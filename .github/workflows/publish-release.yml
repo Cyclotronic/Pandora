@@ -104,7 +104,7 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked -p pandora-gui --bins
-          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-Characterization"; do
+          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-PPA"; do
             src="target/release/${bin}${{ matrix.ext }}"
             if [ "${{ runner.os }}" = "macOS" ]; then
               file "$src" | grep -q "Mach-O 64-bit executable arm64"
@@ -130,7 +130,7 @@ jobs:
           ./target/release/Pandora-57xx${{ matrix.ext }} --smoke
           ./target/release/Pandora-3458A${{ matrix.ext }} --smoke
           ./target/release/Pandora-Datron${{ matrix.ext }} --smoke
-          ./target/release/Pandora-Characterization${{ matrix.ext }} --smoke
+          ./target/release/Pandora-PPA${{ matrix.ext }} --smoke
 
       - name: Stage release assets and SHA-256 checksums
         shell: bash
@@ -159,7 +159,7 @@ jobs:
               fi
             )
           }
-          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-Characterization"; do
+          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-PPA"; do
             src="target/release/${bin}${{ matrix.ext }}"
             stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
           done
@@ -224,6 +224,7 @@ jobs:
           - `Pandora-57xx` — **Pandora - 5700A / 5720A / 5730A Metrology**
           - `Pandora-Datron` — **Pandora - Datron 4708 / 4808 Metrology**
           - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
+          - `Pandora-PPA` — **Pandora Parametric Analyzer (PPA)**
 
           ```powershell
           # Windows (x86-64, statically linked MSVC CRT — no VC++ Redistributable required)

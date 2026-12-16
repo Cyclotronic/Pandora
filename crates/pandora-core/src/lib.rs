@@ -13,6 +13,7 @@ pub mod pps;
 pub mod protocol;
 pub mod report;
 pub mod vault;
+pub mod vi_export;
 pub mod vi_tracer;
 
 pub use cal72_analyzer::*;

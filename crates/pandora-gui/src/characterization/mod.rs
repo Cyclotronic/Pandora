@@ -1,12 +1,14 @@
-//! Standalone `Pandora - Characterization` application (first function: `VI-Tracer`).
+//! Standalone **Pandora Parametric Analyzer (PPA)** application (`VI-Tracer` & Delta-Mode).
 //!
 //! Follows the Pandora independent-application architecture (`DESIGN.md`):
-//! - Own executable (`Pandora-Characterization`), independent settings (`Pandora-Characterization.local.json`)
+//! - Own executable (`Pandora-PPA`), independent settings (`Pandora-PPA.local.json`)
 //! - Non-blocking background `ViTracerWorker` thread with `AtomicBool` emergency stop
 //! - Explicit `HardwareStateCertainty`, compliance envelopes, HV > 100 V interlock, safe output-off
-//! - Interactive XY Curve Tracer plot, test-specific visual wiring diagrams, uncapped I/O log,
-//!   CSV/JSON export, and embedded offline per-family reference documentation.
+//! - Interactive Multi-VI Curve Tracer plots, Virtual Channel Mapping & Rewiring, Delta-Mode
+//!   external nanovoltmeter support, GPIB Bus Scanner & Manual I/O console, CSV/JSON/PDF/Excel
+//!   export, and rich Markdown offline per-family reference documentation.
 
+pub mod markdown_view;
 pub mod multi_vi;
 pub mod wiring_diagram;
 
@@ -16,14 +18,18 @@ use crate::characterization::multi_vi::{
 use crate::theme::{self, Palette, ThemeMode};
 use crate::updater::APP_VERSION_TAG;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
+use pandora_core::vi_export::{export_family_pdf, export_family_xlsx};
 use pandora_core::vi_tracer::{
-    export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, SweepScale, ViCurveFamily,
-    ViCurveTrace, ViSamplePoint, ViTestTopology, ViTracerChannels, ViTracerCommand, ViTracerConfig,
-    ViTracerEvent,
+    export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, ManualBusOpKind, SweepScale,
+    ViCurveFamily, ViCurveTrace, ViSamplePoint, ViTestTopology, ViTracerChannels, ViTracerCommand,
+    ViTracerConfig, ViTracerEvent,
 };
+use pandora_instruments::scanner::GpibScanHit;
 use pandora_instruments::smu::sim_dut::{evaluate_sim_dut, SimDutProfile};
 use pandora_instruments::smu::{
-    Hp4142ModuleKind, SmuFamily, SmuInterlockState, SmuSenseMode, SmuSourceMode,
+    DeltaDetectorKind, Hp4142ModuleKind, Keithley2400Model, Keithley2400UnitConfig,
+    Keithley2600Model, Keithley2600NodeConfig, Keithley6430Option, KeithleyElectrometerModel,
+    SmuFamily, SmuInterlockState, SmuSenseMode, SmuSourceMode,
 };
 use pandora_instruments::HardwareStateCertainty;
 use pandora_transport::{resolve_app_path, BusEvent, EndpointConfig};
@@ -34,6 +40,7 @@ use std::sync::atomic::Ordering;
 pub enum CharWorkspace {
     ViTracer,
     InstrumentModules,
+    ChannelMapping,
     WiringConnections,
     DataTable,
     IoStreamLog,
@@ -41,9 +48,10 @@ pub enum CharWorkspace {
 }
 
 impl CharWorkspace {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ViTracer,
         Self::InstrumentModules,
+        Self::ChannelMapping,
         Self::WiringConnections,
         Self::DataTable,
         Self::IoStreamLog,
@@ -54,6 +62,7 @@ impl CharWorkspace {
         match self {
             Self::ViTracer => "VI-Tracer",
             Self::InstrumentModules => "Instrument & Modules",
+            Self::ChannelMapping => "Channel Mapping & Rewiring",
             Self::WiringConnections => "Wiring & Connections",
             Self::DataTable => "Data Table & Export",
             Self::IoStreamLog => "I/O Stream Log",
@@ -111,6 +120,25 @@ pub struct CharacterizationApp {
     lan_intf: String,
     usb_port: String,
     gpib_pad: u8,
+    // Delta-mode external detector endpoint buffers
+    det_endpoint_kind: EndpointKindUi,
+    det_visa_resource: String,
+    det_lan_host: String,
+    det_lan_port: u16,
+    det_usb_port: String,
+    det_gpib_pad: u8,
+    // I/O Stream Log subtab, GPIB Bus Scanner & Manual I/O Console
+    io_subtab: usize,
+    scan_start_pad: u8,
+    scan_end_pad: u8,
+    scan_probe_scpi: bool,
+    scan_running: bool,
+    scan_progress_pad: u8,
+    scan_hits: Vec<GpibScanHit>,
+    manual_target_idx: usize,
+    manual_cmd_input: String,
+    manual_timeout_ms: u64,
+    manual_last_reply: Option<(bool, String)>,
     channels: ViTracerChannels,
 }
 
@@ -119,7 +147,7 @@ impl CharacterizationApp {
         let mut config = Self::load_local_config().unwrap_or_default();
         if smoke {
             config = ViTracerConfig::preset_for(
-                SmuFamily::Keithley2602,
+                SmuFamily::Keithley2600Series,
                 ViTestTopology::ThreeTerminalBjtOutput,
             );
         }
@@ -133,6 +161,23 @@ impl CharacterizationApp {
             lan_intf: "gpib0".to_string(),
             usb_port: "COM4".to_string(),
             gpib_pad: config.family.default_gpib_pad(),
+            det_endpoint_kind: EndpointKindUi::Simulated,
+            det_visa_resource: "GPIB0::7::INSTR".to_string(),
+            det_lan_host: "192.0.2.26".to_string(),
+            det_lan_port: 1234,
+            det_usb_port: "COM4".to_string(),
+            det_gpib_pad: config.delta_mode.detector.default_gpib_pad(),
+            io_subtab: 0,
+            scan_start_pad: 1,
+            scan_end_pad: 30,
+            scan_probe_scpi: true,
+            scan_running: false,
+            scan_progress_pad: 0,
+            scan_hits: Vec::new(),
+            manual_target_idx: 0,
+            manual_cmd_input: "*IDN?".to_string(),
+            manual_timeout_ms: 3000,
+            manual_last_reply: None,
             config,
             workspace: CharWorkspace::ViTracer,
             show_panels: true,
@@ -142,7 +187,7 @@ impl CharacterizationApp {
             state_certainty: HardwareStateCertainty::Verified,
             last_idn: "Not queried yet (Simulated ready)".to_string(),
             status_banner:
-                "STANDBY — Select instrument, verify wiring & compliance, then Run Sweep."
+                "STANDBY — Select instrument, verify channel mapping & compliance, then Run Sweep."
                     .to_string(),
             last_error: None,
             active_family: None,
@@ -160,15 +205,24 @@ impl CharacterizationApp {
             channels,
         };
         app.sync_endpoint_buffers_from_config();
+        app.multi_vi.sync_with_instrument(&app.config);
         app
     }
 
     fn store_path() -> PathBuf {
-        resolve_app_path(std::path::Path::new("Pandora-Characterization.local.json"))
+        resolve_app_path(std::path::Path::new("Pandora-PPA.local.json"))
     }
 
     fn load_local_config() -> Option<ViTracerConfig> {
-        let text = std::fs::read_to_string(Self::store_path()).ok()?;
+        let primary = Self::store_path();
+        if let Ok(text) = std::fs::read_to_string(&primary) {
+            if let Ok(cfg) = serde_json::from_str(&text) {
+                return Some(cfg);
+            }
+        }
+        // Migrate legacy Pandora-Characterization.local.json if present
+        let legacy = resolve_app_path(std::path::Path::new("Pandora-Characterization.local.json"));
+        let text = std::fs::read_to_string(legacy).ok()?;
         serde_json::from_str(&text).ok()
     }
 
@@ -308,6 +362,45 @@ impl CharacterizationApp {
         });
     }
 
+    fn apply_detector_endpoint_buffers(&mut self) {
+        self.config.delta_mode.detector_endpoint = match self.det_endpoint_kind {
+            EndpointKindUi::Simulated => EndpointConfig::Simulated {
+                profile: self.config.delta_mode.detector.short_label().to_string(),
+                pad: self.det_gpib_pad,
+            },
+            EndpointKindUi::Visa => EndpointConfig::Visa {
+                resource: self.det_visa_resource.trim().to_string(),
+            },
+            EndpointKindUi::Vxi11 => EndpointConfig::Vxi11Lan {
+                host: self.det_lan_host.trim().to_string(),
+                interface: "gpib0".to_string(),
+                pad: self.det_gpib_pad,
+            },
+            EndpointKindUi::PrologixEth => EndpointConfig::PrologixEthernet {
+                host: self.det_lan_host.trim().to_string(),
+                port: self.det_lan_port,
+                pad: self.det_gpib_pad,
+                sad: None,
+            },
+            EndpointKindUi::PrologixUsb => EndpointConfig::PrologixUsb {
+                port_name: self.det_usb_port.trim().to_string(),
+                baud_rate: 115_200,
+                pad: self.det_gpib_pad,
+                sad: None,
+            },
+        };
+        self.save_local_config();
+    }
+
+    fn clear_all_measurement_data(&mut self) {
+        self.active_family = None;
+        self.live_traces.clear();
+        self.reference_traces.clear();
+        self.last_sample = None;
+        self.selected_trace_filter = None;
+        self.status_banner = "Cleared all captured sweep data and reference traces.".to_string();
+    }
+
     fn drain_events(&mut self) {
         while let Ok(ev) = self.channels.ev_rx.try_recv() {
             match ev {
@@ -355,11 +448,59 @@ impl CharacterizationApp {
                     self.active_family = Some(family);
                 }
                 ViTracerEvent::IdentityResult { idn, hp4142_slots } => {
+                    if self.config.family == SmuFamily::Keithley2400 {
+                        if let Some(m) = Keithley2400Model::detect_from_idn(&idn) {
+                            if let Some(u) = self.config.k2400_series.units.first_mut() {
+                                u.model = m;
+                            }
+                        }
+                    } else if self.config.family == SmuFamily::Keithley2600Series {
+                        if let Some(m) = Keithley2600Model::detect_from_idn(&idn) {
+                            if let Some(n) = self.config.k2600_series.nodes.first_mut() {
+                                n.model = m;
+                            }
+                        }
+                    }
                     self.last_idn = idn;
                     if let Some(slots) = hp4142_slots {
                         self.config.hp4142_slots = slots;
                     }
+                    self.multi_vi.sync_with_instrument(&self.config);
                     self.status_banner = "Instrument identity verified.".to_string();
+                }
+                ViTracerEvent::ManualBusResult {
+                    op,
+                    target,
+                    reply,
+                    elapsed_ms,
+                } => match reply {
+                    Ok(txt) => {
+                        self.manual_last_reply =
+                            Some((true, format!("[{op} -> {target} in {elapsed_ms} ms] {txt}")));
+                    }
+                    Err(e) => {
+                        self.manual_last_reply = Some((
+                            false,
+                            format!("[{op} -> {target} FAILED in {elapsed_ms} ms] {e}"),
+                        ));
+                    }
+                },
+                ViTracerEvent::GpibScanProgress { pad, hit, .. } => {
+                    self.scan_progress_pad = pad;
+                    if let Some(h) = hit {
+                        self.scan_hits.push(h);
+                    }
+                }
+                ViTracerEvent::GpibScanFinished {
+                    total_hits,
+                    cancelled,
+                } => {
+                    self.scan_running = false;
+                    self.status_banner = if cancelled {
+                        format!("GPIB bus scan cancelled ({total_hits} instrument(s) found).")
+                    } else {
+                        format!("GPIB bus scan complete — {total_hits} instrument(s) found.")
+                    };
                 }
                 ViTracerEvent::HardwareState(cert) => {
                     self.state_certainty = cert;
@@ -410,7 +551,7 @@ impl CharacterizationApp {
                     ui.separator();
                     ui.label(RichText::new("Pandora").strong().size(16.0).color(pal.cyan));
                     ui.label(
-                        RichText::new(format!("Characterization — VI-Tracer ({APP_VERSION_TAG})"))
+                        RichText::new(format!("Parametric Analyzer (PPA) ({APP_VERSION_TAG})"))
                             .size(13.5)
                             .color(pal.text_secondary),
                     );
@@ -441,7 +582,7 @@ impl CharacterizationApp {
                         let _ = self
                             .channels
                             .cmd_tx
-                            .send(ViTracerCommand::RunSweep(self.config.clone()));
+                            .send(ViTracerCommand::RunSweep(Box::new(self.config.clone())));
                     }
 
                     if ui
@@ -537,7 +678,7 @@ impl CharacterizationApp {
                                 RichText::new(format!(
                                     "PRIMARY CH{} ({})",
                                     self.config.primary.channel_id,
-                                    self.config.family.short_label()
+                                    self.config.active_instrument_summary()
                                 ))
                                 .strong()
                                 .size(11.5)
@@ -696,6 +837,7 @@ impl CharacterizationApp {
             .show(ctx, |ui| match self.workspace {
                 CharWorkspace::ViTracer => self.draw_vi_tracer_workspace(ui, ctx, &pal),
                 CharWorkspace::InstrumentModules => self.draw_instrument_workspace(ui, &pal),
+                CharWorkspace::ChannelMapping => self.draw_channel_mapping_workspace(ui, &pal),
                 CharWorkspace::WiringConnections => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         wiring_diagram::draw_wiring_workspace(ui, &self.config, &pal);
@@ -708,7 +850,7 @@ impl CharacterizationApp {
 
         if self.about_modal_open {
             let mut open = self.about_modal_open;
-            egui::Window::new("About Pandora - Characterization")
+            egui::Window::new("About Pandora Parametric Analyzer (PPA)")
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .open(&mut open)
@@ -758,7 +900,7 @@ impl CharacterizationApp {
                     });
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("Pandora - Characterization {APP_VERSION_TAG} (MIT License)")).color(pal.text_muted));
+                        ui.label(RichText::new(format!("Pandora Parametric Analyzer (PPA) {APP_VERSION_TAG} (MIT License)")).color(pal.text_muted));
                         if ui
                             .link(RichText::new("https://github.com/Cyclotronic/Pandora").monospace())
                             .clicked()
@@ -998,11 +1140,16 @@ impl CharacterizationApp {
                                 .clicked()
                             {
                                 let topo = self.config.topology;
+                                let delta_det = self.config.delta_mode.clone();
                                 self.config = ViTracerConfig::preset_for(fam, topo);
+                                self.config.delta_mode = delta_det;
+                                self.config.delta_mode.enabled =
+                                    self.config.delta_mode.enabled || topo.is_delta_mode();
                                 self.doc_family = fam;
                                 self.visa_resource = fam.default_visa_resource().to_string();
                                 self.gpib_pad = fam.default_gpib_pad();
                                 self.sync_endpoint_buffers_from_config();
+                                self.multi_vi.sync_with_instrument(&self.config);
                                 self.save_local_config();
                             }
                         }
@@ -1108,6 +1255,249 @@ impl CharacterizationApp {
                     });
                 });
 
+            // Keithley 2400 Series multi-model & multi-instrument stack configurator
+            if self.config.family == SmuFamily::Keithley2400 {
+                ui.add_space(10.0);
+                egui::Frame::group(ui.style())
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.cyan))
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    "Keithley 2400 Series — Multi-Instrument & Model Configuration",
+                                )
+                                .strong()
+                                .color(pal.cyan),
+                            );
+                            if self.config.k2400_series.units.len() < 4
+                                && ui.small_button("+ Add 2400-Series Unit").clicked()
+                            {
+                                let next_idx = (self.config.k2400_series.units.len() + 1) as u8;
+                                self.config.k2400_series.units.push(Keithley2400UnitConfig {
+                                    unit_index: next_idx,
+                                    model: Keithley2400Model::K2400,
+                                    gpib_pad: 23 + next_idx,
+                                });
+                                self.multi_vi.sync_with_instrument(&self.config);
+                                self.save_local_config();
+                            }
+                        });
+                        let mut remove_idx: Option<usize> = None;
+                        let mut changed = false;
+                        egui::Grid::new("k2400_units_grid")
+                            .num_columns(4)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Channel").strong());
+                                ui.label(RichText::new("Model").strong());
+                                ui.label(RichText::new("GPIB PAD").strong());
+                                ui.label("");
+                                ui.end_row();
+                                let can_remove = self.config.k2400_series.units.len() > 1;
+                                for (i, unit) in
+                                    self.config.k2400_series.units.iter_mut().enumerate()
+                                {
+                                    ui.label(format!("CH{} (Unit {})", i + 1, i + 1));
+                                    egui::ComboBox::from_id_salt(format!("k2400_model_{i}"))
+                                        .selected_text(unit.model.label())
+                                        .show_ui(ui, |ui| {
+                                            for m in Keithley2400Model::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut unit.model,
+                                                        m,
+                                                        m.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                    if ui
+                                        .add(egui::DragValue::new(&mut unit.gpib_pad).range(1..=30))
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    if can_remove && ui.small_button("Remove").clicked() {
+                                        remove_idx = Some(i);
+                                    } else {
+                                        ui.label("");
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        if let Some(idx) = remove_idx {
+                            self.config.k2400_series.units.remove(idx);
+                            changed = true;
+                        }
+                        if changed {
+                            self.multi_vi.sync_with_instrument(&self.config);
+                            self.save_local_config();
+                        }
+                    });
+            }
+
+            // Keithley 2600 Series multi-model (1-Ch & 2-Ch) & TSP-Link multi-node configurator
+            if self.config.family == SmuFamily::Keithley2600Series {
+                ui.add_space(10.0);
+                egui::Frame::group(ui.style())
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.cyan))
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    "Keithley 2600 Series — 1-Ch / 2-Ch Models & TSP-Link Multi-Instrument Nodes",
+                                )
+                                .strong()
+                                .color(pal.cyan),
+                            );
+                            if self.config.k2600_series.nodes.len() < 4
+                                && ui.small_button("+ Add 2600-Series Node").clicked()
+                            {
+                                let next_node = (self.config.k2600_series.nodes.len() + 1) as u8;
+                                self.config.k2600_series.nodes.push(Keithley2600NodeConfig {
+                                    node_id: next_node,
+                                    model: Keithley2600Model::K2602AB,
+                                    gpib_pad: 25 + next_node,
+                                });
+                                self.multi_vi.sync_with_instrument(&self.config);
+                                self.save_local_config();
+                            }
+                        });
+                        let mut remove_idx: Option<usize> = None;
+                        let mut changed = false;
+                        egui::Grid::new("k2600_nodes_grid")
+                            .num_columns(5)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("TSP Node").strong());
+                                ui.label(RichText::new("Model").strong());
+                                ui.label(RichText::new("Channels").strong());
+                                ui.label(RichText::new("GPIB PAD").strong());
+                                ui.label("");
+                                ui.end_row();
+                                let can_remove = self.config.k2600_series.nodes.len() > 1;
+                                for (i, node) in
+                                    self.config.k2600_series.nodes.iter_mut().enumerate()
+                                {
+                                    ui.label(format!("node[{}]", node.node_id));
+                                    egui::ComboBox::from_id_salt(format!("k2600_model_{i}"))
+                                        .selected_text(node.model.label())
+                                        .show_ui(ui, |ui| {
+                                            for m in Keithley2600Model::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut node.model,
+                                                        m,
+                                                        m.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                    ui.label(if node.model.channel_count() == 2 {
+                                        "2-Ch (smua + smub)"
+                                    } else {
+                                        "1-Ch (smua)"
+                                    });
+                                    if ui
+                                        .add(egui::DragValue::new(&mut node.gpib_pad).range(1..=30))
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    if can_remove && ui.small_button("Remove").clicked() {
+                                        remove_idx = Some(i);
+                                    } else {
+                                        ui.label("");
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        if let Some(idx) = remove_idx {
+                            self.config.k2600_series.nodes.remove(idx);
+                            changed = true;
+                        }
+                        if changed {
+                            self.multi_vi.sync_with_instrument(&self.config);
+                            self.save_local_config();
+                        }
+                    });
+            }
+
+            // Keithley 6430 Mainframe-Only vs Mainframe + Remote PreAmp selector
+            if self.config.family == SmuFamily::Keithley6430 {
+                ui.add_space(10.0);
+                egui::Frame::group(ui.style())
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.cyan))
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Keithley 6430 Sub-Femtoamp Configuration")
+                                .strong()
+                                .color(pal.cyan),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for opt in Keithley6430Option::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.k6430_option,
+                                        opt,
+                                        opt.label(),
+                                    )
+                                    .changed()
+                                {
+                                    self.multi_vi.sync_with_instrument(&self.config);
+                                    self.save_local_config();
+                                }
+                            }
+                        });
+                    });
+            }
+
+            // Keithley Electrometers (6517/A/B, 6485, 6487, 487) model selector
+            if self.config.family == SmuFamily::KeithleyElectrometer {
+                ui.add_space(10.0);
+                egui::Frame::group(ui.style())
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.cyan))
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "Keithley Electrometer / Picoammeter Model (6517 / 6485 / 6487 / 487)",
+                            )
+                            .strong()
+                            .color(pal.cyan),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for m in KeithleyElectrometerModel::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.electrometer_model,
+                                        m,
+                                        m.label(),
+                                    )
+                                    .changed()
+                                {
+                                    self.gpib_pad = m.default_gpib_pad();
+                                    self.multi_vi.sync_with_instrument(&self.config);
+                                    self.save_local_config();
+                                }
+                            }
+                        });
+                    });
+            }
+
             // HP 4142B 8-slot modular plug-in configurator
             if self.config.family == SmuFamily::Hp4142B {
                 ui.add_space(10.0);
@@ -1123,6 +1513,7 @@ impl CharacterizationApp {
                             .strong()
                             .color(pal.cyan),
                         );
+                        let mut slot_changed = false;
                         egui::Grid::new("hp4142_slot_grid")
                             .num_columns(3)
                             .striped(true)
@@ -1139,15 +1530,152 @@ impl CharacterizationApp {
                                         .selected_text(slot.label())
                                         .show_ui(ui, |ui| {
                                             for m in Hp4142ModuleKind::ALL_PLUGINS {
-                                                ui.selectable_value(slot, m, m.label());
+                                                if ui
+                                                    .selectable_value(slot, m, m.label())
+                                                    .changed()
+                                                {
+                                                    slot_changed = true;
+                                                }
                                             }
                                         });
                                     ui.label(format!("{} slot(s)", slot.slot_width()));
                                     ui.end_row();
                                 }
                             });
+                        if slot_changed {
+                            self.multi_vi.sync_with_instrument(&self.config);
+                            self.save_local_config();
+                        }
                     });
             }
+
+            // Delta-Mode External Detector Configuration (universal across all supported sources)
+            ui.add_space(10.0);
+            egui::Frame::group(ui.style())
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if self.config.delta_mode.enabled {
+                        pal.source_digits
+                    } else {
+                        pal.border
+                    },
+                ))
+                .corner_radius(CornerRadius::same(6))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut self.config.delta_mode.enabled,
+                            RichText::new("Delta-Mode Low-Resistance Configuration (Any Source + External Detector)")
+                                .strong()
+                                .color(pal.source_digits),
+                        );
+                    });
+                    if self.config.delta_mode.enabled {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("External Detector:");
+                            egui::ComboBox::from_id_salt("delta_det_kind")
+                                .selected_text(self.config.delta_mode.detector.label())
+                                .show_ui(ui, |ui| {
+                                    for d in DeltaDetectorKind::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.delta_mode.detector,
+                                                d,
+                                                d.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            self.det_gpib_pad = d.default_gpib_pad();
+                                            self.apply_detector_endpoint_buffers();
+                                        }
+                                    }
+                                });
+                            ui.label("Ch:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.delta_mode.detector_channel)
+                                    .range(1..=2),
+                            );
+                            ui.label("NPLC:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.delta_mode.detector_nplc)
+                                    .speed(0.1)
+                                    .range(0.01..=50.0),
+                            );
+                            ui.label("Delay (ms):");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.delta_mode.source_delay_ms)
+                                    .range(0..=5000),
+                            );
+                            ui.checkbox(
+                                &mut self.config.delta_mode.cancel_thermal_emf,
+                                "3-Pt Thermal EMF + Drift Cancel",
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Detector Link:");
+                            egui::ComboBox::from_id_salt("delta_det_ep_kind")
+                                .selected_text(format!("{:?}", self.det_endpoint_kind))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.det_endpoint_kind,
+                                        EndpointKindUi::Simulated,
+                                        "Simulated",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.det_endpoint_kind,
+                                        EndpointKindUi::Visa,
+                                        "Host VISA",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.det_endpoint_kind,
+                                        EndpointKindUi::Vxi11,
+                                        "VXI-11 LAN",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.det_endpoint_kind,
+                                        EndpointKindUi::PrologixEth,
+                                        "Prologix Ethernet",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.det_endpoint_kind,
+                                        EndpointKindUi::PrologixUsb,
+                                        "Prologix USB",
+                                    );
+                                });
+                            match self.det_endpoint_kind {
+                                EndpointKindUi::Simulated => {
+                                    ui.label("PAD:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.det_gpib_pad).range(1..=30),
+                                    );
+                                }
+                                EndpointKindUi::Visa => {
+                                    ui.text_edit_singleline(&mut self.det_visa_resource);
+                                }
+                                EndpointKindUi::Vxi11 | EndpointKindUi::PrologixEth => {
+                                    ui.label("Host:");
+                                    ui.text_edit_singleline(&mut self.det_lan_host);
+                                    ui.label("PAD:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.det_gpib_pad).range(1..=30),
+                                    );
+                                }
+                                EndpointKindUi::PrologixUsb => {
+                                    ui.label("Port:");
+                                    ui.text_edit_singleline(&mut self.det_usb_port);
+                                    ui.label("PAD:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.det_gpib_pad).range(1..=30),
+                                    );
+                                }
+                            }
+                            if ui.button("Apply Detector Link").clicked() {
+                                self.apply_detector_endpoint_buffers();
+                            }
+                        });
+                    }
+                });
 
             // Channel capabilities & SOA table
             ui.add_space(10.0);
@@ -1201,10 +1729,296 @@ impl CharacterizationApp {
         });
     }
 
+    fn draw_channel_mapping_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Virtual Channel Mapping & Slot Rewiring");
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{}  •  {}",
+                        self.config.active_instrument_summary(),
+                        self.config.topology.label()
+                    ))
+                    .color(pal.cyan)
+                    .strong(),
+                );
+            });
+            ui.label(
+                RichText::new(
+                    "Assign any physical instrument slot, SMU channel, or stacked unit to each functional test role so PPA matches your existing bench wiring.",
+                )
+                .color(pal.text_secondary),
+            );
+            ui.add_space(8.0);
+
+            let channels = self.config.active_channels();
+            let ch_label = |id: u8| -> String {
+                channels
+                    .iter()
+                    .find(|c| c.channel_id == id)
+                    .map(|c| format!("CH{} — {}", c.channel_id, c.label))
+                    .unwrap_or_else(|| format!("CH{id} (Uninstalled)"))
+            };
+
+            let mut changed = false;
+            egui::Frame::group(ui.style())
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(1.0_f32, pal.cyan))
+                .corner_radius(CornerRadius::same(6))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Functional Test Role Assignments")
+                            .strong()
+                            .color(pal.cyan),
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("virtual_role_map_grid")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([16.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Functional Role").strong());
+                            ui.label(RichText::new("Assigned Physical Slot / Channel").strong());
+                            ui.label(RichText::new("DUT Terminal").strong());
+                            ui.end_row();
+
+                            // 1. Primary Force/Sweep Channel
+                            ui.label(RichText::new("Primary Sweep / Force").strong());
+                            egui::ComboBox::from_id_salt("map_primary_ch")
+                                .selected_text(ch_label(self.config.primary.channel_id))
+                                .show_ui(ui, |ui| {
+                                    for ch in &channels {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.primary.channel_id,
+                                                ch.channel_id,
+                                                format!("CH{} — {}", ch.channel_id, ch.label),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label(match self.config.topology {
+                                ViTestTopology::ThreeTerminalBjtOutput => "Collector (C)",
+                                ViTestTopology::ThreeTerminalMosfetOutput
+                                | ViTestTopology::ThreeTerminalJfetOutput => "Drain (D)",
+                                ViTestTopology::DeltaModeLowResistance => "Current Force I+ / I−",
+                                _ => "DUT HI (+)",
+                            });
+                            ui.end_row();
+
+                            // 2. Secondary Step/Bias Channel
+                            ui.label(RichText::new("Secondary Step / Bias").strong());
+                            egui::ComboBox::from_id_salt("map_secondary_ch")
+                                .selected_text(ch_label(self.config.secondary.channel_id))
+                                .show_ui(ui, |ui| {
+                                    for ch in &channels {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.secondary.channel_id,
+                                                ch.channel_id,
+                                                format!("CH{} — {}", ch.channel_id, ch.label),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label(match self.config.topology {
+                                ViTestTopology::ThreeTerminalBjtOutput => "Base (B) — Stepped Ib",
+                                ViTestTopology::ThreeTerminalMosfetOutput
+                                | ViTestTopology::ThreeTerminalJfetOutput => {
+                                    "Gate (G) — Stepped Vgs"
+                                }
+                                _ => "Optional Aux Bias",
+                            });
+                            ui.end_row();
+
+                            // 3. Common / Return Channel
+                            ui.label(RichText::new("Common / Return (LO / GNDU)").strong());
+                            let ret_text = self
+                                .config
+                                .channel_map
+                                .common_return_channel
+                                .map(&ch_label)
+                                .unwrap_or_else(|| "Chassis LO / GNDU (Default)".to_string());
+                            egui::ComboBox::from_id_salt("map_common_ch")
+                                .selected_text(ret_text)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.config.channel_map.common_return_channel,
+                                            None,
+                                            "Chassis LO / GNDU (Default)",
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    for ch in &channels {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.channel_map.common_return_channel,
+                                                Some(ch.channel_id),
+                                                format!("CH{} — {}", ch.channel_id, ch.label),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label("Emitter / Source / Cathode (−)");
+                            ui.end_row();
+
+                            // 4. Sense / Voltage Monitor Channel
+                            ui.label(RichText::new("Voltage Sense / VMU Monitor").strong());
+                            let sens_text = self
+                                .config
+                                .channel_map
+                                .sense_monitor_channel
+                                .map(&ch_label)
+                                .unwrap_or_else(|| {
+                                    if self.config.delta_mode.enabled {
+                                        format!(
+                                            "External: {}",
+                                            self.config.delta_mode.detector.short_label()
+                                        )
+                                    } else {
+                                        "Internal Primary Sense (Default)".to_string()
+                                    }
+                                });
+                            egui::ComboBox::from_id_salt("map_sense_ch")
+                                .selected_text(sens_text)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.config.channel_map.sense_monitor_channel,
+                                            None,
+                                            "Internal Primary Sense / External Detector",
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    for ch in &channels {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.channel_map.sense_monitor_channel,
+                                                Some(ch.channel_id),
+                                                format!("CH{} — {}", ch.channel_id, ch.label),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label("Kelvin Sense HI/LO");
+                            ui.end_row();
+                        });
+
+                    ui.add_space(6.0);
+                    if ui.button("Reset Mapping to Instrument Defaults").clicked() {
+                        self.config.primary.channel_id =
+                            channels.first().map(|c| c.channel_id).unwrap_or(1);
+                        self.config.secondary.channel_id = channels
+                            .get(1)
+                            .map(|c| c.channel_id)
+                            .unwrap_or(self.config.primary.channel_id);
+                        self.config.channel_map = Default::default();
+                        changed = true;
+                    }
+                });
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Physical Slot / Channel Inventory & Custom Bench Labels")
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            egui::Grid::new("physical_slot_notes_grid")
+                .num_columns(4)
+                .striped(true)
+                .spacing([12.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Physical Ch").strong().color(pal.text_muted));
+                    ui.label(RichText::new("Module / Unit").strong().color(pal.text_muted));
+                    ui.label(RichText::new("Active Role").strong().color(pal.text_muted));
+                    ui.label(RichText::new("Custom Wire / Fixture Label").strong().color(pal.text_muted));
+                    ui.end_row();
+                    for ch in &channels {
+                        let role = if ch.channel_id == self.config.primary.channel_id {
+                            "Primary Sweep"
+                        } else if self.config.secondary.enabled
+                            && ch.channel_id == self.config.secondary.channel_id
+                        {
+                            "Secondary Step"
+                        } else if self.config.channel_map.common_return_channel
+                            == Some(ch.channel_id)
+                        {
+                            "Common / Return"
+                        } else if self.config.channel_map.sense_monitor_channel
+                            == Some(ch.channel_id)
+                        {
+                            "Sense / Monitor"
+                        } else {
+                            "Idle"
+                        };
+                        ui.label(format!("CH{}", ch.channel_id));
+                        ui.label(&ch.module_label);
+                        ui.label(RichText::new(role).strong().color(if role == "Idle" {
+                            pal.text_muted
+                        } else {
+                            pal.cyan
+                        }));
+                        let mut note = self
+                            .config
+                            .channel_map
+                            .custom_terminal_notes
+                            .get(&ch.channel_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut note)
+                                    .desired_width(220.0)
+                                    .hint_text("e.g. Probe Pin 3 / Triax Red"),
+                            )
+                            .changed()
+                        {
+                            if note.trim().is_empty() {
+                                self.config
+                                    .channel_map
+                                    .custom_terminal_notes
+                                    .remove(&ch.channel_id);
+                            } else {
+                                self.config
+                                    .channel_map
+                                    .custom_terminal_notes
+                                    .insert(ch.channel_id, note);
+                            }
+                            changed = true;
+                        }
+                        ui.end_row();
+                    }
+                });
+
+            if changed {
+                self.multi_vi.sync_with_instrument(&self.config);
+                self.save_local_config();
+            }
+        });
+    }
+
     fn draw_data_table_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.heading("Measurement Data Table & Export");
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             if let Some(fam) = &self.active_family {
                 if ui.button("📋 Copy CSV").clicked() {
                     ui.ctx().copy_text(export_family_csv(fam));
@@ -1212,7 +2026,7 @@ impl CharacterizationApp {
                 }
                 if ui.button("💾 Save CSV").clicked() {
                     let path = resolve_app_path(std::path::Path::new(&format!(
-                        "vi_tracer_run_{}.csv",
+                        "ppa_run_{}.csv",
                         fam.run_id
                     )));
                     if std::fs::write(&path, export_family_csv(fam)).is_ok() {
@@ -1221,7 +2035,7 @@ impl CharacterizationApp {
                 }
                 if ui.button("💾 Save JSON").clicked() {
                     let path = resolve_app_path(std::path::Path::new(&format!(
-                        "vi_tracer_run_{}.json",
+                        "ppa_run_{}.json",
                         fam.run_id
                     )));
                     if let Ok(j) = serde_json::to_string_pretty(fam) {
@@ -1230,6 +2044,45 @@ impl CharacterizationApp {
                         }
                     }
                 }
+                if ui.button("📄 Export PDF").clicked() {
+                    let path = resolve_app_path(std::path::Path::new(&format!(
+                        "ppa_report_run_{}.pdf",
+                        fam.run_id
+                    )));
+                    match export_family_pdf(fam, &self.config, &path) {
+                        Ok(()) => {
+                            self.status_banner =
+                                format!("Exported PDF report to {}", path.display());
+                        }
+                        Err(e) => {
+                            self.last_error = Some(format!("PDF export failed: {e}"));
+                        }
+                    }
+                }
+                if ui.button("📊 Export Excel (.xlsx)").clicked() {
+                    let path = resolve_app_path(std::path::Path::new(&format!(
+                        "ppa_data_run_{}.xlsx",
+                        fam.run_id
+                    )));
+                    match export_family_xlsx(fam, &self.config, &path) {
+                        Ok(()) => {
+                            self.status_banner =
+                                format!("Exported Excel workbook to {}", path.display());
+                        }
+                        Err(e) => {
+                            self.last_error = Some(format!("Excel export failed: {e}"));
+                        }
+                    }
+                }
+            }
+            if (!self.live_traces.is_empty()
+                || self.active_family.is_some()
+                || !self.reference_traces.is_empty())
+                && ui
+                    .button(RichText::new("🗑 Clear All Data").color(pal.hv_danger))
+                    .clicked()
+            {
+                self.clear_all_measurement_data();
             }
         });
         ui.add_space(6.0);
@@ -1327,43 +2180,314 @@ impl CharacterizationApp {
     }
 
     fn draw_io_log_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.horizontal(|ui| {
-            ui.heading("Uncapped Bus I/O Stream Log");
-            ui.add_space(12.0);
-            ui.label(format!("{} events", self.bus_events.len()));
-            ui.label("Filter:");
-            ui.text_edit_singleline(&mut self.bus_filter);
-            if ui.button("Clear View").clicked() {
-                self.bus_events.clear();
+        ui.heading("I/O Stream Log, GPIB Bus Scanner & Manual Console");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(
+                &mut self.io_subtab,
+                0,
+                format!("Live I/O Stream ({})", self.bus_events.len()),
+            );
+            ui.selectable_value(
+                &mut self.io_subtab,
+                1,
+                format!("GPIB Bus Scanner ({})", self.scan_hits.len()),
+            );
+            ui.separator();
+            if ui.button("Save Debug Log (.log)").clicked() {
+                let path = resolve_app_path(std::path::Path::new("ppa_io_debug.log"));
+                let mut text = format!(
+                    "Pandora Parametric Analyzer (PPA) {APP_VERSION_TAG} I/O Log\nInstrument: {}\nEndpoint: {}\n\n",
+                    self.config.active_instrument_summary(),
+                    self.config.endpoint.bus_summary()
+                );
+                for ev in &self.bus_events {
+                    text.push_str(&format!(
+                        "#{} {} [{}] {:?} {}\n",
+                        ev.seq,
+                        ev.timestamp.to_rfc3339(),
+                        ev.target,
+                        ev.direction,
+                        ev.payload
+                    ));
+                }
+                if std::fs::write(&path, text).is_ok() {
+                    self.status_banner = format!("Saved I/O debug log to {}", path.display());
+                }
+            }
+            if ui.button("Clear Interface (DCL)").clicked() {
+                let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
+                    target_label: self.config.active_instrument_summary(),
+                    endpoint: self.config.endpoint.clone(),
+                    op: ManualBusOpKind::Clear,
+                    command: String::new(),
+                    timeout_ms: self.manual_timeout_ms,
+                });
+            }
+            if self.io_subtab == 0 {
+                ui.label("Filter:");
+                ui.text_edit_singleline(&mut self.bus_filter);
+                if ui.button("Clear View").clicked() {
+                    self.bus_events.clear();
+                }
             }
         });
         ui.add_space(6.0);
-        let q = self.bus_filter.to_ascii_lowercase();
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                egui::Grid::new("char_io_log_grid")
-                    .num_columns(4)
-                    .striped(true)
+
+        let console_h = 128.0_f32;
+        let top_h = (ui.available_height() - console_h - 10.0).max(160.0);
+
+        ui.allocate_ui(egui::vec2(ui.available_width(), top_h), |ui| {
+            if self.io_subtab == 0 {
+                let q = self.bus_filter.to_ascii_lowercase();
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        for h in ["Seq", "UTC Time", "Dir", "Payload"] {
-                            ui.label(RichText::new(h).strong().color(pal.text_muted));
-                        }
-                        ui.end_row();
-                        for ev in &self.bus_events {
-                            if !q.is_empty() && !ev.payload.to_ascii_lowercase().contains(&q) {
-                                continue;
-                            }
-                            ui.label(RichText::new(format!("#{}", ev.seq)).monospace());
-                            ui.label(
-                                RichText::new(ev.timestamp.format("%H:%M:%S%.3f").to_string())
-                                    .monospace(),
-                            );
-                            ui.label(RichText::new(format!("{:?}", ev.direction)).monospace());
-                            ui.label(RichText::new(&ev.payload).monospace());
-                            ui.end_row();
-                        }
+                        egui::Grid::new("char_io_log_grid")
+                            .num_columns(5)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for h in ["Seq", "UTC Time", "Target", "Dir", "Payload"] {
+                                    ui.label(RichText::new(h).strong().color(pal.text_muted));
+                                }
+                                ui.end_row();
+                                for ev in &self.bus_events {
+                                    if !q.is_empty()
+                                        && !ev.payload.to_ascii_lowercase().contains(&q)
+                                        && !ev.target.to_ascii_lowercase().contains(&q)
+                                    {
+                                        continue;
+                                    }
+                                    ui.label(RichText::new(format!("#{}", ev.seq)).monospace());
+                                    ui.label(
+                                        RichText::new(
+                                            ev.timestamp.format("%H:%M:%S%.3f").to_string(),
+                                        )
+                                        .monospace(),
+                                    );
+                                    ui.label(RichText::new(&ev.target).monospace());
+                                    ui.label(
+                                        RichText::new(format!("{:?}", ev.direction)).monospace(),
+                                    );
+                                    ui.label(RichText::new(&ev.payload).monospace());
+                                    ui.end_row();
+                                }
+                            });
                     });
+            } else {
+                // GPIB Bus Scanner subtab
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Start PAD:");
+                    ui.add(egui::DragValue::new(&mut self.scan_start_pad).range(1..=30));
+                    ui.label("End PAD:");
+                    ui.add(egui::DragValue::new(&mut self.scan_end_pad).range(1..=30));
+                    ui.checkbox(&mut self.scan_probe_scpi, "Probe *IDN?");
+                    if !self.scan_running {
+                        if ui.button("🔍 Scan GPIB Bus").clicked() {
+                            self.apply_endpoint_buffers_to_config();
+                            self.scan_hits.clear();
+                            self.scan_running = true;
+                            self.scan_progress_pad = self.scan_start_pad;
+                            let _ = self.channels.cmd_tx.send(ViTracerCommand::ScanGpibBus {
+                                base_endpoint: self.config.endpoint.clone(),
+                                start_pad: self.scan_start_pad,
+                                end_pad: self.scan_end_pad,
+                                probe_scpi_idn: self.scan_probe_scpi,
+                            });
+                        }
+                    } else if ui.button("⏹ Cancel Scan").clicked() {
+                        self.channels.scan_cancel.store(true, Ordering::SeqCst);
+                        let _ = self.channels.cmd_tx.send(ViTracerCommand::CancelBusScan);
+                    }
+                    if self.scan_running {
+                        ui.label(
+                            RichText::new(format!(
+                                "Scanning PAD {} / {}...",
+                                self.scan_progress_pad, self.scan_end_pad
+                            ))
+                            .color(pal.source_digits),
+                        );
+                    }
+                });
+                ui.add_space(6.0);
+                let mut assign_primary: Option<EndpointConfig> = None;
+                let mut assign_detector: Option<EndpointConfig> = None;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("ppa_scan_hits_grid")
+                        .num_columns(5)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in ["PAD", "Kind", "Identity (*IDN? / ID?)", "RTT", "Assign"] {
+                                ui.label(RichText::new(h).strong().color(pal.text_muted));
+                            }
+                            ui.end_row();
+                            for hit in &self.scan_hits {
+                                ui.label(RichText::new(format!("PAD {}", hit.pad)).monospace());
+                                ui.label(format!("{:?}", hit.kind));
+                                ui.label(RichText::new(&hit.id_string).monospace());
+                                ui.label(format!("{} ms", hit.response_ms));
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Use as Primary").clicked() {
+                                        assign_primary = Some(hit.endpoint.clone());
+                                    }
+                                    if ui.small_button("Use as Detector").clicked() {
+                                        assign_detector = Some(hit.endpoint.clone());
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+                if let Some(ep) = assign_primary {
+                    self.config.endpoint = ep;
+                    self.sync_endpoint_buffers_from_config();
+                    self.save_local_config();
+                    self.status_banner =
+                        "Assigned scanned instrument as Primary Source.".to_string();
+                }
+                if let Some(ep) = assign_detector {
+                    self.config.delta_mode.detector_endpoint = ep;
+                    self.config.delta_mode.enabled = true;
+                    self.save_local_config();
+                    self.status_banner =
+                        "Assigned scanned instrument as Delta-Mode Detector.".to_string();
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+
+        // Persistent Manual Write / Read / Query Console (matching 57xx GpibMonitor)
+        egui::Frame::group(ui.style())
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border_strong))
+            .corner_radius(CornerRadius::same(6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Manual GPIB Console")
+                            .strong()
+                            .color(pal.cyan),
+                    );
+                    ui.label("Target:");
+                    let mut targets: Vec<(String, EndpointConfig)> = vec![(
+                        format!("Primary: {}", self.config.active_instrument_summary()),
+                        self.config.endpoint.clone(),
+                    )];
+                    if self.config.delta_mode.enabled {
+                        targets.push((
+                            format!(
+                                "Detector: {}",
+                                self.config.delta_mode.detector.short_label()
+                            ),
+                            self.config.delta_mode.detector_endpoint.clone(),
+                        ));
+                    }
+                    for hit in &self.scan_hits {
+                        targets.push((
+                            format!("Scanned PAD {} ({})", hit.pad, hit.id_string),
+                            hit.endpoint.clone(),
+                        ));
+                    }
+                    if self.manual_target_idx >= targets.len() {
+                        self.manual_target_idx = 0;
+                    }
+                    egui::ComboBox::from_id_salt("ppa_manual_target")
+                        .selected_text(&targets[self.manual_target_idx].0)
+                        .show_ui(ui, |ui| {
+                            for (idx, (lbl, _)) in targets.iter().enumerate() {
+                                ui.selectable_value(&mut self.manual_target_idx, idx, lbl);
+                            }
+                        });
+                    ui.label("Timeout (ms):");
+                    ui.add(egui::DragValue::new(&mut self.manual_timeout_ms).range(200..=30000));
+                    for preset in [
+                        "*IDN?",
+                        ":SYST:ERR?",
+                        "UNT?",
+                        "U0X",
+                        "print(localnode.model)",
+                    ] {
+                        if ui.small_button(preset).clicked() {
+                            self.manual_cmd_input = preset.to_string();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Cmd:");
+                    let te = ui.add(
+                        egui::TextEdit::singleline(&mut self.manual_cmd_input)
+                            .desired_width(340.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let (tgt_label, tgt_ep) = {
+                        let mut targets: Vec<(String, EndpointConfig)> = vec![(
+                            self.config.active_instrument_summary(),
+                            self.config.endpoint.clone(),
+                        )];
+                        if self.config.delta_mode.enabled {
+                            targets.push((
+                                self.config.delta_mode.detector.short_label().to_string(),
+                                self.config.delta_mode.detector_endpoint.clone(),
+                            ));
+                        }
+                        for hit in &self.scan_hits {
+                            targets.push((format!("PAD {}", hit.pad), hit.endpoint.clone()));
+                        }
+                        targets
+                            .get(self.manual_target_idx)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                (
+                                    self.config.active_instrument_summary(),
+                                    self.config.endpoint.clone(),
+                                )
+                            })
+                    };
+                    if ui.button("Query").clicked() || enter {
+                        let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
+                            target_label: tgt_label.clone(),
+                            endpoint: tgt_ep.clone(),
+                            op: ManualBusOpKind::Query,
+                            command: self.manual_cmd_input.clone(),
+                            timeout_ms: self.manual_timeout_ms,
+                        });
+                    }
+                    if ui.button("Write").clicked() {
+                        let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
+                            target_label: tgt_label.clone(),
+                            endpoint: tgt_ep.clone(),
+                            op: ManualBusOpKind::Write,
+                            command: self.manual_cmd_input.clone(),
+                            timeout_ms: self.manual_timeout_ms,
+                        });
+                    }
+                    if ui.button("Read").clicked() {
+                        let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
+                            target_label: tgt_label.clone(),
+                            endpoint: tgt_ep.clone(),
+                            op: ManualBusOpKind::Read,
+                            command: String::new(),
+                            timeout_ms: self.manual_timeout_ms,
+                        });
+                    }
+                    if ui.button("Clear").clicked() {
+                        let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
+                            target_label: tgt_label,
+                            endpoint: tgt_ep,
+                            op: ManualBusOpKind::Clear,
+                            command: String::new(),
+                            timeout_ms: self.manual_timeout_ms,
+                        });
+                    }
+                });
+                if let Some((ok, msg)) = &self.manual_last_reply {
+                    ui.label(RichText::new(msg).monospace().size(11.8).color(if *ok {
+                        pal.meter_digits
+                    } else {
+                        pal.fail
+                    }));
+                }
             });
     }
 
@@ -1401,7 +2525,7 @@ impl CharacterizationApp {
             DocTab::Service => docs.service_md,
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.label(RichText::new(body).monospace().size(12.5));
+            markdown_view::render_markdown(ui, body, pal);
         });
     }
 }
@@ -1480,15 +2604,23 @@ pub fn run_characterization_smoke() {
             .data(|d| d.get_temp::<usize>(egui::Id::new("vi_tracer_visible_panes")))
             .expect("Multi-VI visible pane count must be recorded");
         assert_eq!(vis, count, "Unexpected visible pane count for {layout:?}");
+        let max_right = ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::new("vi_tracer_plot_max_right")))
+            .expect("Multi-VI max right coordinate must be recorded");
+        assert!(
+            max_right <= screen.right() + 4.0,
+            "VI-Tracer plot overflowed right edge for {layout:?}: max_right={max_right}, screen_right={}",
+            screen.right()
+        );
     }
 }
 
-/// Canonical window title and CLI banner for `Pandora - Characterization`.
+/// Canonical window title and CLI banner for **Pandora Parametric Analyzer (PPA)**.
 pub fn characterization_window_title() -> String {
-    format!("Pandora - Characterization {APP_VERSION_TAG}")
+    format!("Pandora Parametric Analyzer (PPA) {APP_VERSION_TAG}")
 }
 
-/// Entrypoint for the standalone `Pandora-Characterization` binary.
+/// Entrypoint for the standalone `Pandora-PPA` binary.
 pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
@@ -1500,7 +2632,7 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         println!("{}", crate::CLI_CREDITS_LINE);
         println!();
         println!("USAGE:");
-        println!("  Pandora-Characterization [OPTIONS]");
+        println!("  Pandora-PPA [OPTIONS]");
         println!();
         println!("OPTIONS:");
         println!("  -h, --help      Print help information");
@@ -1510,7 +2642,7 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!(
-            "{} [Pandora-Characterization] (git {}, {})",
+            "{} [Pandora-PPA] (git {}, {})",
             characterization_window_title(),
             crate::updater::APP_GIT_HASH,
             crate::updater::platform_label()
@@ -1534,7 +2666,7 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Pandora-Characterization",
+        "Pandora-PPA",
         native_options,
         Box::new(|_cc| Ok(Box::new(CharacterizationApp::new(false)))),
     )

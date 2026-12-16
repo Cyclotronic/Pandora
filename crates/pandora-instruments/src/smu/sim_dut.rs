@@ -16,16 +16,18 @@ pub enum SimDutProfile {
     NpnBjt2N2222,
     NMosfet2N7000,
     NJfet2N5457,
+    LowOhmShunt10mOhm,
 }
 
 impl SimDutProfile {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Diode1N4148,
         Self::Zener5V1,
         Self::Resistor1k,
         Self::NpnBjt2N2222,
         Self::NMosfet2N7000,
         Self::NJfet2N5457,
+        Self::LowOhmShunt10mOhm,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -36,6 +38,7 @@ impl SimDutProfile {
             Self::NpnBjt2N2222 => "2N2222A NPN BJT (3-Term, hFE ≈ 160)",
             Self::NMosfet2N7000 => "2N7000 N-Ch MOSFET (3-Term, Vth ≈ 1.8 V)",
             Self::NJfet2N5457 => "2N5457 N-Ch JFET (3-Term, Idss ≈ 4.5 mA)",
+            Self::LowOhmShunt10mOhm => "10.00 mΩ Precision Current Shunt (Delta-Mode Low-R)",
         }
     }
 }
@@ -152,6 +155,7 @@ fn compute_dut_current(dut: SimDutProfile, v: f64, step_val: f64) -> f64 {
             }
         }
         SimDutProfile::Resistor1k => v / 1000.0,
+        SimDutProfile::LowOhmShunt10mOhm => v / 0.010,
         SimDutProfile::NpnBjt2N2222 => {
             // Ic(Vce, Ib): hFE = 160, Early voltage VA = 85 V, Vce_sat knee ~ 0.12 V
             let ib = step_val.max(0.0);
@@ -216,4 +220,24 @@ fn invert_dut_voltage(dut: SimDutProfile, target_i: f64, step_val: f64, v_hint: 
         }
     }
     0.5 * (lo + hi)
+}
+
+/// Evaluates a simulated external nanovoltmeter reading for Delta-Mode low-resistance sweeps,
+/// including a realistic thermoelectric EMF offset (+18 µV) and linear drift (+0.4 µV/step)
+/// so 3-point alternating `+I / -I / +I` delta cancellation can be verified offline.
+pub fn evaluate_sim_delta_voltage(
+    dut: SimDutProfile,
+    current_a: f64,
+    sub_step_idx: usize,
+    sample_seed: usize,
+) -> f64 {
+    let r_ohm = match dut {
+        SimDutProfile::LowOhmShunt10mOhm => 0.010,
+        SimDutProfile::Resistor1k => 1000.0,
+        _ => 0.100,
+    };
+    let thermal_emf_v = 18.0e-6 + 0.4e-6 * (sub_step_idx as f64);
+    let jitter = (((sample_seed.wrapping_mul(2654435761) >> 16) & 0xFF) as f64 / 255.0 - 0.5) * 2.0;
+    let noise_v = jitter * 5.0e-9; // ~5 nV peak-to-peak nanovoltmeter noise
+    current_a * r_ohm + thermal_emf_v + noise_v
 }

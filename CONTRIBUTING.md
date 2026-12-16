@@ -15,6 +15,7 @@ cargo test --workspace --locked
 cargo run -p pandora-gui --bin Pandora-57xx --locked -- --smoke
 cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
 cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
+cargo run -p pandora-gui --bin Pandora-PPA --locked -- --smoke
 cargo build --release --locked -p pandora-gui --bins
 ```
 
