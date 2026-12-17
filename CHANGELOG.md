@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.50] - 2026-12-17
+
+### Added
+- **Standalone Keithley Model 2002 SCPI & Options Library (`pandora-instruments::keithley2002`)**: Added a standalone, manual-verified IEEE-488.2 / SCPI-1991.0 driver, capabilities, and options library for the Keithley Model 2002 8½-digit multimeter (`crates/pandora-instruments/src/keithley2002/`):
+  - **Capabilities & Range Tables**: Full range tables for DCV (`200 mV..1000 V`), ACV (`200 mV..750 V`), DCI/ACI (`200 µA..2 A`), 2-wire ohms (`20 Ω..1 GΩ`), and 4-wire ohms (`20 Ω..2 MΩ`), with canonical range covering, metrology range labels, and input ceiling validation (`±1100 V` peak DCV, `750 V rms` ACV, `2 A` fused current).
+  - **Hardware Options Decoder (`*OPT?`)**: Typed parsing and enforcement for `STD` (8 kB volatile, 1 setup), `2002/MEM1` (32 kB NV, 5 setups), `2002/MEM2` (128 kB NV, 10 setups), and internal scanner cards (`2001-SCAN` 10-channel, `2001-TCSCAN` 9-channel) including `*SAV`/`*RCL` slot bounds and `:ROUT:CLOS` channel validation.
+  - **Protocol, Measurement & Service Operations**: `*IDN?` validation, idle-gated `:SYST:AZER` updates (`:INIT:CONT OFF; :ABOR`), `:SYST:FRSW?`, `:SYST:LFR?`, `:SYST:ERR?` FIFO draining, `+9.9E37` overload detection, offset-compensated ohms (`:OCOM`), digital filter (`MOV`/`REP`), VFD display control, trace buffer operations, `*TST?` self-test, calibration lock inspection (`:CAL:PROT:SWIT?`, `:CAL:PROT:LLEV:SWIT?`), non-destructive `:CAL:PROT:DATA?` backup, unprotected `:CAL:UNPR:ACC` AC self-calibration, and typed comprehensive calibration step builders.
+  - **Embedded Offline Reference Docs & Unit Tests**: Added `docs/operation.md`, `docs/communication.md`, and `docs/service.md` (included in `all_reference_docs()`) plus unit and mock-session integration tests.
+
 ## [0.6.49] - 2026-12-17
 
 ### Added
