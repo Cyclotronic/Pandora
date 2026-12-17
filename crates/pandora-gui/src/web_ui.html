@@ -349,6 +349,10 @@ let S = {
   staleTab: false,
   activityLogFull: [],
   activityLogSeq: null,
+  slotSamplesFull: [],
+  slotSamplesEpochs: [],
+  completedResultsFull: [],
+  completedResultsEpoch: null,
   deep: null,
   deepKey: '',
   epochOrigin: {}
@@ -790,9 +794,17 @@ function updateHostOfflineBanner() {
 async function pollState() {
   const seq = ++stateSeq;
   try {
-    const stateUrl = (S.activityLogSeq !== null)
-      ? ('/api/state?log_seq=' + S.activityLogSeq)
-      : '/api/state';
+    const qs = [];
+    if (S.activityLogSeq !== null) qs.push('log_seq=' + S.activityLogSeq);
+    if (S.slotSamplesEpochs.length > 0 && S.slotSamplesFull.length === S.slotSamplesEpochs.length) {
+      qs.push('slot_counts=' + S.slotSamplesFull.map(arr => arr.length).join(','));
+      qs.push('slot_epochs=' + S.slotSamplesEpochs.join(','));
+    }
+    if (S.completedResultsEpoch !== null) {
+      qs.push('results_len=' + S.completedResultsFull.length);
+      qs.push('results_epoch=' + S.completedResultsEpoch);
+    }
+    const stateUrl = qs.length > 0 ? ('/api/state?' + qs.join('&')) : '/api/state';
     const st = await api(stateUrl);
     if (seq < stateSeq) return;
     if (st && st.activity_log_delta) {
@@ -805,6 +817,33 @@ async function pollState() {
     if (st) {
       S.activityLogSeq = (typeof st.activity_log_seq === 'number') ? st.activity_log_seq : null;
       st.activity_log = S.activityLogFull;
+      if (st.completed_results_delta) {
+        if (Array.isArray(st.completed_results) && st.completed_results.length > 0) {
+          S.completedResultsFull = S.completedResultsFull.concat(st.completed_results);
+        }
+      } else {
+        S.completedResultsFull = Array.isArray(st.completed_results) ? st.completed_results.slice() : [];
+      }
+      S.completedResultsEpoch = (typeof st.completed_results_epoch === 'number') ? st.completed_results_epoch : null;
+      st.completed_results = S.completedResultsFull;
+      if (Array.isArray(st.cal72_slots)) {
+        const nextFull = [];
+        const nextEpochs = [];
+        st.cal72_slots.forEach((sl, idx) => {
+          const prev = Array.isArray(S.slotSamplesFull[idx]) ? S.slotSamplesFull[idx] : [];
+          let merged;
+          if (sl.samples_delta) {
+            merged = (Array.isArray(sl.samples) && sl.samples.length > 0) ? prev.concat(sl.samples) : prev;
+          } else {
+            merged = Array.isArray(sl.samples) ? sl.samples.slice() : [];
+          }
+          nextFull.push(merged);
+          nextEpochs.push(typeof sl.samples_epoch === 'number' ? sl.samples_epoch : 0);
+          sl.samples = merged;
+        });
+        S.slotSamplesFull = nextFull;
+        S.slotSamplesEpochs = nextEpochs;
+      }
     }
     S.state = st;
     if (st && typeof st.control_seq === 'number' && !S.staleTab) {
@@ -820,8 +859,13 @@ async function pollState() {
     } else {
       render();
     }
-  } catch (_) {
+  } catch (err) {
     if (seq < stateSeq) return;
+    if (err && err.message === 'PIN required') {
+      S.hostOffline = false;
+      updateHostOfflineBanner();
+      return;
+    }
     S.hostOffline = true;
     updateHostOfflineBanner();
   }
@@ -992,7 +1036,7 @@ function renderStackedMonitor(main, st) {
       <td class="mono">${a.mean_rms_noise_ppm != null ? a.mean_rms_noise_ppm.toFixed(3)+' ppm' : '—'}</td>
       <td>
         <button class="pill-btn btn-accent" onclick="openDeep(${i})">Analyze -&gt;</button>
-        <a href="/api/csv/${i}" style="text-decoration:none"><button class="pill-btn">CSV</button></a>
+        <button class="pill-btn" onclick="downloadSlotCsv(${i})">CSV</button>
       </td>
     </tr>`;
   }).join('');
@@ -1222,7 +1266,7 @@ function renderDeepAnalyzer(main, st, idx) {
         <span class="card-title" style="margin:0">Deep Stability Analyzer — ${esc(sl.label)}</span>
         <span class="chip ${verdictClass(dr.window_verdict)}">${verdictLabel(dr.window_verdict)}</span>
         <div class="spacer"></div>
-        <a href="/api/csv/${idx}" style="text-decoration:none"><button>Download CSV</button></a>
+        <button onclick="downloadSlotCsv(${idx})">Download CSV</button>
       </div>
       <div style="font-size:12px;color:var(--fg-muted)">
         ${esc(d.meter_id)} • Window: ${(d.window_start_hours/24).toFixed(2)}d .. ${(d.window_end_hours/24).toFixed(2)}d (${d.points.length}/${d.total_session_samples} pts) • Baseline: ${d.baseline_cal72.toFixed(8)} • Latest: ${d.latest_cal72.toFixed(8)}
@@ -1930,8 +1974,10 @@ function drawAllanLogLogPlot(idx) {
 
 // Actions & Modals
 function openPinModal() {
+  const modal = document.getElementById('pin-modal');
+  if (modal.classList.contains('open')) return;
   document.getElementById('pin-err').textContent = '';
-  document.getElementById('pin-modal').classList.add('open');
+  modal.classList.add('open');
   setTimeout(() => document.getElementById('pin-input').focus(), 40);
 }
 function openImportModal() {
@@ -2116,6 +2162,18 @@ async function resolveGate(decision, cable_harness) {
   const payload = cable_harness ? { gate_id, decision, cable_harness } : { gate_id, decision };
   await api('/api/gate/resolve', 'POST', payload);
   setTimeout(pollState, 200);
+}
+async function downloadSlotCsv(idx) {
+  const res = await fetch('/api/csv/' + idx, { headers: S.token ? {'X-Pandora-Token': S.token} : {} });
+  if (res.status === 401) { openPinModal(); return; }
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[idx];
+  const slotId = (sl && sl.slot_id) ? sl.slot_id : ('slot_' + idx);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = slotId + '_cal72.csv';
+  a.click();
 }
 async function exportConfigBundle() {
   const res = await fetch('/api/config/export', { headers: S.token ? {'X-Pandora-Token': S.token} : {} });

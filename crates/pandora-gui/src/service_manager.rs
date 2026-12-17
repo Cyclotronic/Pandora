@@ -344,6 +344,29 @@ pub fn validate_service_spec(spec: &ServiceInstallSpec) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs the same non-loopback Control PIN policy enforced by `spawn_web_server` before installing
+/// an OS service so `--install-service` never creates a LAN service that immediately refuses to start.
+pub fn validate_service_install_security(spec: &ServiceInstallSpec) -> Result<(), String> {
+    let bind = spec.web_bind.trim();
+    let addr = SocketAddr::from_str(bind)
+        .map_err(|e| format!("Invalid web bind socket address '{bind}': {e}"))?;
+    if !addr.ip().is_loopback() {
+        let store =
+            crate::presets::UserProfilesStore::load_for_flavor(&spec.config_path, spec.flavor);
+        let sec = store
+            .last_session
+            .map(|s| s.web_security)
+            .unwrap_or_default();
+        if let Err(reason) = crate::web_server::validate_lan_bind_security(&sec, bind) {
+            return Err(format!(
+                "{reason} (Configure a custom PIN via `--set-pin <PIN>` or Options -> Web UI before installing on `{bind}`, or bind to loopback `127.0.0.1:{}`.)",
+                addr.port()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn is_valid_linux_username(user: &str) -> bool {
     let bytes = user.as_bytes();
     if bytes.is_empty() || bytes.len() > 32 {
@@ -649,6 +672,7 @@ pub fn install_os_service(
     allow_elevate: bool,
 ) -> Result<String, String> {
     validate_service_spec(spec)?;
+    validate_service_install_security(spec)?;
     if cfg!(windows) {
         let svc = spec.windows_service_name();
         let disp = spec.windows_display_name();
@@ -1231,5 +1255,53 @@ mod tests {
 
         // Cross-platform command builder preserves requested executable name
         assert_eq!(hidden_command("sc.exe").get_program(), "sc.exe");
+    }
+
+    #[test]
+    fn service_install_refuses_lan_bind_without_custom_pin() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("pandora_svc_pin_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let cfg_path = tmp_dir.join("svc_test.local.json");
+        let _ = std::fs::remove_file(&cfg_path);
+
+        // 1. Default LAN bind (0.0.0.0:6380) with no config / factory default PIN is refused
+        let lan_spec =
+            ServiceInstallSpec::default_for(AppFlavor::Study3458a, Some(&cfg_path), "0.0.0.0:6380");
+        let err = validate_service_install_security(&lan_spec)
+            .expect_err("LAN service install without custom PIN must be refused");
+        assert!(
+            err.contains("custom PIN") && err.contains("0.0.0.0:6380"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            install_os_service(&lan_spec, false).is_err(),
+            "install_os_service must refuse LAN bind without custom PIN before invoking OS tools"
+        );
+
+        // 2. Loopback bind without custom PIN is allowed
+        let local_spec = ServiceInstallSpec::default_for(
+            AppFlavor::Study3458a,
+            Some(&cfg_path),
+            "127.0.0.1:6380",
+        );
+        assert!(validate_service_install_security(&local_spec).is_ok());
+
+        // 3. LAN bind with a custom PIN saved in config_path is allowed
+        let mut store =
+            crate::presets::UserProfilesStore::load_for_flavor(&cfg_path, AppFlavor::Study3458a);
+        let mut app = crate::app::Cal5700App::new_for_flavor(
+            AppFlavor::Study3458a,
+            pandora_core::EngineChannels::dummy().0,
+            true,
+        );
+        app.web_security.set_pin("7391");
+        store.last_session = Some(app.build_snapshot_for_store());
+        store.save_to(&cfg_path).expect("save custom PIN config");
+
+        assert!(validate_service_install_security(&lan_spec).is_ok());
+
+        let _ = std::fs::remove_file(&cfg_path);
+        let _ = std::fs::remove_dir(&tmp_dir);
     }
 }

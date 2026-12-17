@@ -418,19 +418,47 @@ impl ConfigModal {
                         .clicked()
                     {
                         let p = app.config_new_pin_input.trim().to_string();
-                        app.web_security.set_pin(&p);
-                        app.config_new_pin_input.clear();
-                        app.sync_shared_web_security();
-                        app.persist_local_state();
-                        app.config_status_banner =
-                            Some("Updated salted SHA-256 Web Control PIN.".into());
+                        let mut candidate = app.web_security.clone();
+                        candidate.set_pin(&p);
+                        let effective_bind = app
+                            .web_running_bind()
+                            .unwrap_or_else(|| app.web_security.bind_addr.clone());
+                        if let Err(err) =
+                            crate::web_server::validate_lan_bind_security(&candidate, &effective_bind)
+                        {
+                            app.web_last_error = Some(err.clone());
+                            app.config_status_banner = Some(err);
+                        } else {
+                            app.web_security = candidate;
+                            app.config_new_pin_input.clear();
+                            app.web_last_error = None;
+                            app.sync_shared_web_security();
+                            app.persist_local_state();
+                            app.config_status_banner =
+                                Some("Updated salted SHA-256 Web Control PIN.".into());
+                        }
                     }
                     if app.web_security.has_pin() && ui.button("Clear PIN").clicked() {
-                        app.web_security.clear_pin();
-                        app.sync_shared_web_security();
-                        app.persist_local_state();
-                        app.config_status_banner =
-                            Some("Cleared Web Control PIN (browser control unlocked).".into());
+                        let mut candidate = app.web_security.clone();
+                        candidate.clear_pin();
+                        let effective_bind = app
+                            .web_running_bind()
+                            .unwrap_or_else(|| app.web_security.bind_addr.clone());
+                        if let Err(err) =
+                            crate::web_server::validate_lan_bind_security(&candidate, &effective_bind)
+                        {
+                            app.web_last_error = Some(err);
+                            app.config_status_banner = Some(
+                                "Cannot clear Control PIN while bound to a non-loopback address; switch to Localhost (127.0.0.1) or stop the LAN server first.".into(),
+                            );
+                        } else {
+                            app.web_security.clear_pin();
+                            app.web_last_error = None;
+                            app.sync_shared_web_security();
+                            app.persist_local_state();
+                            app.config_status_banner =
+                                Some("Cleared Web Control PIN (browser control unlocked).".into());
+                        }
                     }
                 });
 

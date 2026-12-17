@@ -1695,7 +1695,7 @@ impl EngineWorker {
                     target_is_meter,
                     ManualBusOp::Query,
                     query,
-                    config.allow_hv_above_100v,
+                    WriteGateMode::ReadOnly,
                 );
             }
             EngineCommand::ManualEndpointQuery {
@@ -1704,14 +1704,13 @@ impl EngineWorker {
                 is_3458a,
                 query,
             } => {
-                let allow_hv = self.last_config.allow_hv_above_100v;
                 self.execute_manual_bus_command(
                     endpoint,
                     label,
                     is_3458a,
                     ManualBusOp::Query,
                     query,
-                    allow_hv,
+                    WriteGateMode::ReadOnly,
                 );
             }
             EngineCommand::ManualBusCommand {
@@ -1728,7 +1727,9 @@ impl EngineWorker {
                     is_3458a,
                     op,
                     payload,
-                    allow_hv_above_100v,
+                    WriteGateMode::InteractiveConsole {
+                        allow_hv_above_100v,
+                    },
                 );
             }
             EngineCommand::CaptureCalibratorBackup { config } => {
@@ -8131,7 +8132,7 @@ impl EngineWorker {
         is_3458a: bool,
         op: ManualBusOp,
         payload: String,
-        allow_hv_above_100v: bool,
+        gate_mode: WriteGateMode,
     ) {
         let bus_target = endpoint.format_bus_target(&label, is_3458a);
         let reply_label = format!("{} [{}]", label.trim(), endpoint.bus_summary());
@@ -8152,9 +8153,6 @@ impl EngineWorker {
         let bus_lock = self.hub.bus_lock_for(&endpoint);
         let _bus_guard = bus_lock.lock();
         let io_timeout = Duration::from_secs(8);
-        let gate_mode = WriteGateMode::InteractiveConsole {
-            allow_hv_above_100v,
-        };
         let display_cmd = match op {
             ManualBusOp::Write => format!("WRITE: {}", payload.trim()),
             ManualBusOp::Read => "READ (to EOI)".to_string(),

@@ -9,7 +9,7 @@ use crate::cal72_monitor::{
 };
 use crate::protocol::{
     CalibratorFamily, EngineChannels, EngineCommand, EngineEvent, GateDecision, LogLevel,
-    ManualBusOp, OperatorGate, RangePointResult, RunConfiguration,
+    OperatorGate, RangePointResult, RunConfiguration,
 };
 use crate::CalibrationPhase;
 use chrono::{DateTime, Utc};
@@ -809,13 +809,11 @@ impl McpEngineSession {
                 };
                 self.channels
                     .cmd_tx
-                    .send(EngineCommand::ManualBusCommand {
+                    .send(EngineCommand::ManualEndpointQuery {
                         endpoint: ep,
                         label,
                         is_3458a,
-                        op: ManualBusOp::Query,
-                        payload: query.clone(),
-                        allow_hv_above_100v: false,
+                        query: query.clone(),
                     })
                     .map_err(|e| format!("Engine channel closed: {e}"))?;
                 let _ = self.wait_until(tmo, |g| g.last_manual_reply.is_some());
@@ -1502,6 +1500,30 @@ mod tests {
         assert_eq!(replies[4]["result"]["isError"], json!(true));
         let gate_txt = replies[4]["result"]["content"][0]["text"].as_str().unwrap();
         assert!(gate_txt.to_ascii_lowercase().contains("gate") || gate_txt.contains("CAL_STORE"));
+
+        // 5b. WriteGate::ReadOnly blocks state-changing commands such as `OUT 10 V`, `OPER`, and 3458A `DCV 10`
+        for (target, cmd) in [
+            ("calibrator", "OUT 10 V"),
+            ("calibrator", "OPER"),
+            ("meter_3458a", "DCV 10"),
+        ] {
+            let r = sess
+                .handle_jsonrpc_value(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pandora_manual_readonly_query",
+                        "arguments": { "target": target, "query": cmd }
+                    }
+                }))
+                .expect("JSON-RPC reply");
+            assert_eq!(
+                r["result"]["isError"],
+                json!(true),
+                "pandora_manual_readonly_query must refuse `{cmd}` on `{target}` under ReadOnly gate: {r}"
+            );
+        }
 
         // 6. Release to local marks LocalControlUnknown
         assert_eq!(

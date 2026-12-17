@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.46] - 2026-12-16
+
+### Security
+- **Enforce `WriteGateMode::ReadOnly` on MCP Read-Only Query Tool**: Routed `pandora_manual_readonly_query` (and `ManualEndpointQuery` / `ManualReadOnlyQuery`) through `WriteGateMode::ReadOnly` instead of `InteractiveConsole`, refusing state-changing commands such as `OUT 10 V`, `OPER`, and `DCV 10` while permitting read-only queries (`TEMP?`, `ID?`, `*IDN?`, `OUT?`).
+- **Unified PIN Brute-Force Lockout Across Header and `/api/auth`**: Consolidated PIN verification and exponential lockout accounting into a single shared check (`verify_pin_with_lockout`) covering both `POST /api/auth` and the `X-Pandora-Pin` / `X-Cal5700-Pin` request headers, returning `429 Too Many Requests` on both paths once locked out.
+- **Enforce Custom PIN Requirement on Live Non-Loopback Web Binds**: Refused clearing the Control PIN or resetting it to the factory default (`901`) in Options while bound to a non-loopback address, and stopped any running non-loopback server immediately inside `sync_shared_web_security` if its PIN policy is violated.
+- **PIN-Protected Telemetry & Incremental Sample Delta Streaming on `/api/state`**: Required PIN authentication for `/api/state`, `/api/deep`, and `/api/csv/*` whenever a Control PIN is configured (updating the browser UI to authenticate CSV downloads and handle 401 prompts cleanly), and added per-slot incremental sample and completed-results delta streaming (`slot_counts`, `slot_epochs`, `results_len`, `results_epoch`) so idle 1.5 s polls transmit zero redundant history.
+- **Enforce `Origin` Check on Emergency Standby Endpoints**: Removed the `Origin` exemption on `POST /api/emergency-standby` and `POST /api/reset-all` so cross-origin web pages cannot trigger standby while keeping same-origin and direct native requests PIN-free.
+- **Validate Non-Loopback PIN Policy Before OS Service Install**: Checked the configured Control PIN policy inside `install_os_service` before registering a Windows Service or Linux systemd unit so `--install-service` with default LAN binding refuses early with remediation instructions instead of creating a service that fails on startup.
+
 ## [0.6.45] - 2026-12-16
 
 ### Fixed

@@ -1778,6 +1778,14 @@ impl Cal5700App {
     }
 
     pub fn sync_shared_web_security(&mut self) {
+        if let Some(bound) = self.web_running_bind() {
+            if let Err(err) =
+                crate::web_server::validate_lan_bind_security(&self.web_security, &bound)
+            {
+                self.stop_web_server();
+                self.web_last_error = Some(err);
+            }
+        }
         let snap = self.build_snapshot_for_store();
         self.profiles_store.last_session = Some(snap);
         let mut redacted_store = self.profiles_store.clone();
@@ -3926,6 +3934,7 @@ impl Cal5700App {
             g.phase_status = self.phase_status.clone();
             g.settling_countdown = self.settling_countdown.clone();
             g.completed_results = self.completed_results.clone();
+            g.completed_results_epoch = g.completed_results_epoch.wrapping_add(1).max(1);
             g.activity_log = self.activity_log.clone();
             g.cal72_active = self.cal72_active;
             g.cal72_next_due_utc = self.cal72_next_due_utc;
@@ -3938,6 +3947,7 @@ impl Cal5700App {
                     label: s.label.clone(),
                     enabled: s.enabled,
                     samples: s.samples.clone(),
+                    samples_epoch: 1,
                     analysis: s.analysis.clone(),
                 })
                 .collect();
@@ -9142,5 +9152,33 @@ mod tests {
             .contains("last_session"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_pin_on_running_lan_server_stops_server_and_records_error() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
+        app.web_security.bind_addr = "0.0.0.0:0".to_string();
+        app.web_security.set_pin("7391");
+        app.sync_shared_web_security();
+        app.start_or_restart_web_server();
+        assert!(
+            app.web_running_bind().is_some(),
+            "LAN server with custom PIN should start: {:?}",
+            app.web_last_error
+        );
+
+        // Clearing the PIN while bound to 0.0.0.0 must immediately stop the LAN server
+        app.web_security.clear_pin();
+        app.sync_shared_web_security();
+        assert!(
+            app.web_running_bind().is_none(),
+            "LAN server must stop when PIN is cleared"
+        );
+        assert!(app
+            .web_last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("custom PIN"));
     }
 }

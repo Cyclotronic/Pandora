@@ -3,11 +3,11 @@
 //! in `--headless --web` mode (`< 15 MB` RAM) as well as alongside the desktop GUI on Windows/Linux.
 //!
 //! Security model:
-//! - Read-only telemetry (`/api/state`), Deep Analyzer slicing (`/api/deep`), CSV downloads, and
-//!   physical `EMERGENCY STANDBY` (`/api/emergency-standby`) are always accessible.
-//! - Mutating operations (starting/stopping polls, importing files, bench connect/disconnect,
-//!   resolving gates, importing/exporting config) require `X-Pandora-Token` (legacy alias `X-Cal5700-Token`) whenever a Control PIN
-//!   is configured in `WebSecurityConfig`.
+//! - When a Control PIN is configured in `WebSecurityConfig`, telemetry (`/api/state`), Deep
+//!   Analyzer slicing (`/api/deep`), CSV downloads (`/api/csv/*`), and all mutating operations
+//!   require `X-Pandora-Token` (legacy alias `X-Cal5700-Token`) or `X-Pandora-Pin`.
+//! - Physical `EMERGENCY STANDBY` (`/api/emergency-standby`, `/api/reset-all`) remains PIN-free
+//!   while enforcing `Host` and `Origin` checks against cross-origin web pages.
 
 use crate::presets::UserProfilesStore;
 use crate::updater::{
@@ -60,7 +60,33 @@ pub struct WebSlotView {
     pub label: String,
     pub enabled: bool,
     pub samples: Vec<Cal72Sample>,
+    pub samples_epoch: u64,
     pub analysis: Cal72SlotAnalysis,
+}
+
+fn samples_prefix_unchanged(old: &[Cal72Sample], new: &[Cal72Sample]) -> bool {
+    if new.len() < old.len() {
+        return false;
+    }
+    old.iter().zip(new.iter()).all(|(a, b)| {
+        a.timestamp_utc == b.timestamp_utc
+            && a.cal72.to_bits() == b.cal72.to_bits()
+            && a.cal72_ppm.to_bits() == b.cal72_ppm.to_bits()
+            && a.temp_c.to_bits() == b.temp_c.to_bits()
+            && a.event_kind == b.event_kind
+            && a.annotation == b.annotation
+            && a.err_codes == b.err_codes
+    })
+}
+
+/// Ensures non-loopback binds always require a custom (non-empty, non-factory-default) Control PIN.
+pub fn validate_lan_bind_security(sec: &WebSecurityConfig, bind_addr: &str) -> Result<(), String> {
+    let mut check_sec = sec.clone();
+    check_sec.bind_addr = bind_addr.to_string();
+    if !check_sec.is_localhost() && (!check_sec.has_pin() || check_sec.is_using_default_pin()) {
+        return Err("Refusing non-loopback bind while Control PIN is unset or at factory default (901). Set a custom PIN first.".to_string());
+    }
+    Ok(())
 }
 
 /// Why a control request was refused by the command-sequence check.
@@ -169,6 +195,7 @@ pub struct SharedWebSnapshot {
     pub pending_gate: Option<(u64, OperatorGate)>,
     pub pending_gate_context: pandora_core::GateContext,
     pub completed_results: Vec<RangePointResult>,
+    pub completed_results_epoch: u64,
     pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
     pub activity_log_seq: u64,
     pub bus_events: VecDeque<BusEvent>,
@@ -201,6 +228,7 @@ impl SharedWebSnapshot {
                 label: s.label.clone(),
                 enabled: s.enabled,
                 samples: Vec::new(),
+                samples_epoch: 1,
                 analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
             })
             .collect();
@@ -239,6 +267,7 @@ impl SharedWebSnapshot {
             pending_gate: None,
             pending_gate_context: Default::default(),
             completed_results: Vec::new(),
+            completed_results_epoch: 1,
             activity_log: VecDeque::new(),
             activity_log_seq: 0,
             bus_events: VecDeque::new(),
@@ -363,21 +392,37 @@ impl SharedWebSnapshot {
             } => {
                 if let Some(cfg) = config {
                     let lim = cfg.drift_limit_ppm_per_day;
+                    let prev_epochs: Vec<(String, u64)> = self
+                        .cal72_slots
+                        .iter()
+                        .map(|x| (x.slot_id.clone(), x.samples_epoch))
+                        .collect();
                     self.cal72_config = cfg.clone();
                     self.cal72_slots = cfg
                         .slots
                         .iter()
-                        .map(|s| WebSlotView {
-                            slot_id: s.slot_id.clone(),
-                            label: s.label.clone(),
-                            enabled: s.enabled,
-                            samples: Vec::new(),
-                            analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
+                        .map(|s| {
+                            let next_epoch = prev_epochs
+                                .iter()
+                                .find(|(id, _)| id == &s.slot_id)
+                                .map(|(_, ep)| ep.wrapping_add(1).max(1))
+                                .unwrap_or(1);
+                            WebSlotView {
+                                slot_id: s.slot_id.clone(),
+                                label: s.label.clone(),
+                                enabled: s.enabled,
+                                samples: Vec::new(),
+                                samples_epoch: next_epoch,
+                                analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
+                            }
                         })
                         .collect();
                 }
                 for (sid, _, samples, analysis) in slot_data {
                     if let Some(slot) = self.cal72_slots.iter_mut().find(|x| &x.slot_id == sid) {
+                        if !samples_prefix_unchanged(&slot.samples, samples) {
+                            slot.samples_epoch = slot.samples_epoch.wrapping_add(1).max(1);
+                        }
                         slot.samples = samples.clone();
                         slot.analysis = analysis.clone();
                     }
@@ -392,6 +437,9 @@ impl SharedWebSnapshot {
                 ..
             } => {
                 if let Some(slot) = self.cal72_slots.iter_mut().find(|x| &x.slot_id == slot_id) {
+                    if !samples_prefix_unchanged(&slot.samples, samples) {
+                        slot.samples_epoch = slot.samples_epoch.wrapping_add(1).max(1);
+                    }
                     slot.samples = samples.clone();
                     slot.analysis = analysis.clone();
                 }
@@ -555,11 +603,7 @@ pub fn spawn_web_server(
 ) -> Result<WebServerHandle, String> {
     {
         let g = shared.read().unwrap_or_else(|e| e.into_inner());
-        let mut check_sec = g.security.clone();
-        check_sec.bind_addr = bind_addr.to_string();
-        if !check_sec.is_localhost() && (!check_sec.has_pin() || check_sec.is_using_default_pin()) {
-            return Err("Refusing non-loopback bind while Control PIN is unset or at factory default (901). Set a custom PIN first.".to_string());
-        }
+        validate_lan_bind_security(&g.security, bind_addr)?;
     }
 
     let listener = TcpListener::bind(bind_addr)
@@ -766,6 +810,18 @@ pub fn run_headless_web_daemon_until_stop(
 // ============================================================================
 
 #[derive(Serialize)]
+struct ApiSlotResponse<'a> {
+    slot_id: &'a str,
+    label: &'a str,
+    enabled: bool,
+    samples: &'a [Cal72Sample],
+    samples_delta: bool,
+    samples_epoch: u64,
+    samples_total: usize,
+    analysis: &'a Cal72SlotAnalysis,
+}
+
+#[derive(Serialize)]
 struct ApiStateResponse<'a> {
     app_flavor: AppFlavor,
     app_version: &'static str,
@@ -785,6 +841,9 @@ struct ApiStateResponse<'a> {
     pending_gate_context: pandora_core::GateContext,
     cable_harness: CableHarnessMode,
     completed_results: &'a [RangePointResult],
+    completed_results_delta: bool,
+    completed_results_epoch: u64,
+    completed_results_total: usize,
     activity_log: Vec<(String, String, String)>,
     activity_log_seq: u64,
     activity_log_delta: bool,
@@ -793,7 +852,53 @@ struct ApiStateResponse<'a> {
     cal72_status_text: &'a str,
     cal72_next_due_secs: Option<i64>,
     cal72_interval_minutes: u32,
-    cal72_slots: &'a [WebSlotView],
+    cal72_slots: Vec<ApiSlotResponse<'a>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinCheckOutcome {
+    Valid,
+    Invalid,
+    LockedOut,
+}
+
+/// Shared PIN verification and brute-force lockout accounting used by both `POST /api/auth`
+/// and the `X-Pandora-Pin` / `X-Cal5700-Pin` request header path.
+fn verify_pin_with_lockout(
+    security: &WebSecurityConfig,
+    candidate_pin: &str,
+    pin_lockout: &Arc<Mutex<(u32, Option<Instant>)>>,
+) -> PinCheckOutcome {
+    {
+        let lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(until) = lock.1 {
+            if Instant::now() < until {
+                return PinCheckOutcome::LockedOut;
+            }
+        }
+    }
+    if security.verify_pin(candidate_pin) {
+        let mut lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
+        *lock = (0, None);
+        PinCheckOutcome::Valid
+    } else {
+        {
+            let mut lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
+            lock.0 = lock.0.saturating_add(1);
+            if lock.0 >= 5 {
+                let secs = match lock.0 - 5 {
+                    0 => 2,
+                    1 => 5,
+                    2 => 15,
+                    _ => 60,
+                };
+                lock.1 = Some(Instant::now() + Duration::from_secs(secs));
+            }
+        }
+        // Brief constant back-off against PIN brute-force (outside any lock)
+        thread::sleep(Duration::from_millis(350));
+        PinCheckOutcome::Invalid
+    }
 }
 
 #[derive(Deserialize)]
@@ -932,7 +1037,7 @@ fn handle_http_connection(
         }
     }
 
-    // D4: Validate Host header (and Origin on POST except emergency standby) before reading body
+    // D4: Validate Host header (and Origin on all POST routes) before reading body
     if let Err(msg) = validate_host_and_origin(
         bound_socket_addr,
         &host_header,
@@ -952,34 +1057,47 @@ fn handle_http_connection(
     }
 
     // D2/D3/D5: Check authentication BEFORE reading any POST body for protected endpoints
-    let (pin_required, is_authed) = {
-        let g = shared.read().unwrap_or_else(|e| e.into_inner());
-        if !g.security.has_pin() {
-            (false, true)
-        } else {
-            let mut sess = sessions.lock().unwrap_or_else(|e| e.into_inner());
-            sess.retain(|(_, ts)| ts.elapsed() < SESSION_TTL);
+    let (pin_required, is_authed, pin_locked_out) = {
+        let security_opt = {
+            let g = shared.read().unwrap_or_else(|e| e.into_inner());
+            if g.security.has_pin() {
+                Some(g.security.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(sec) = security_opt {
             let mut matched = false;
             if !client_token.is_empty() {
+                let mut sess = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                sess.retain(|(_, ts)| ts.elapsed() < SESSION_TTL);
                 for (tok, _) in sess.iter() {
                     if constant_time_eq(tok.as_bytes(), client_token.as_bytes()) {
                         matched = true;
                     }
                 }
             }
+            let mut locked_out = false;
             if !matched && !client_pin.is_empty() {
-                let locked_out = pin_lockout
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .1
-                    .is_some_and(|until| Instant::now() < until);
-                if !locked_out && g.security.verify_pin(&client_pin) {
-                    matched = true;
+                match verify_pin_with_lockout(&sec, &client_pin, pin_lockout) {
+                    PinCheckOutcome::Valid => matched = true,
+                    PinCheckOutcome::LockedOut => locked_out = true,
+                    PinCheckOutcome::Invalid => {}
                 }
             }
-            (true, matched)
+            (true, matched, locked_out)
+        } else {
+            (false, true, false)
         }
     };
+
+    if pin_locked_out {
+        return write_json(
+            &mut stream,
+            429,
+            r#"{"ok":false,"error":"Too many failed PIN attempts. Try again later."}"#,
+        );
+    }
 
     let is_public_route = matches!(
         (method, path),
@@ -987,13 +1105,11 @@ fn handle_http_connection(
             | ("GET", "/index.html")
             | ("GET", "/help")
             | ("GET", "/help.html")
-            | ("GET", "/api/state")
             | ("GET", "/api/version")
-            | ("POST", "/api/deep")
             | ("POST", "/api/auth")
             | ("POST", "/api/check-updates")
             | ("POST", "/mcp")
-    ) || (method == "GET" && path.starts_with("/api/csv/"));
+    );
 
     if !is_public_route && !is_authed {
         return write_json(
@@ -1044,12 +1160,39 @@ fn handle_http_connection(
             WIRING_HELP_HTML.as_bytes(),
         ),
         ("GET", "/api/state") => {
-            let known_seq: Option<u64> = raw_path.split_once('?').and_then(|(_, qs)| {
-                qs.split('&').find_map(|kv| {
-                    let (k, v) = kv.split_once('=')?;
-                    (k == "log_seq").then(|| v.parse::<u64>().ok())?
-                })
-            });
+            let mut known_seq: Option<u64> = None;
+            let mut known_slot_counts: Option<Vec<usize>> = None;
+            let mut known_slot_epochs: Option<Vec<u64>> = None;
+            let mut known_results_len: Option<usize> = None;
+            let mut known_results_epoch: Option<u64> = None;
+            if let Some((_, qs)) = raw_path.split_once('?') {
+                for kv in qs.split('&') {
+                    if let Some((k, v)) = kv.split_once('=') {
+                        match k {
+                            "log_seq" => known_seq = v.parse::<u64>().ok(),
+                            "slot_counts" => {
+                                let parsed: Option<Vec<usize>> = if v.is_empty() {
+                                    Some(Vec::new())
+                                } else {
+                                    v.split(',').map(|s| s.parse::<usize>().ok()).collect()
+                                };
+                                known_slot_counts = parsed;
+                            }
+                            "slot_epochs" => {
+                                let parsed: Option<Vec<u64>> = if v.is_empty() {
+                                    Some(Vec::new())
+                                } else {
+                                    v.split(',').map(|s| s.parse::<u64>().ok()).collect()
+                                };
+                                known_slot_epochs = parsed;
+                            }
+                            "results_len" => known_results_len = v.parse::<usize>().ok(),
+                            "results_epoch" => known_results_epoch = v.parse::<u64>().ok(),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             let g = shared.read().unwrap_or_else(|e| e.into_inner());
             let next_secs = g
                 .cal72_next_due_utc
@@ -1075,6 +1218,42 @@ fn handle_http_connection(
                     )
                 })
                 .collect();
+            let (completed_results_slice, completed_results_delta) =
+                match (known_results_len, known_results_epoch) {
+                    (Some(len), Some(ep))
+                        if ep == g.completed_results_epoch && len <= g.completed_results.len() =>
+                    {
+                        (&g.completed_results[len..], true)
+                    }
+                    _ => (&g.completed_results[..], false),
+                };
+            let cal72_slots: Vec<ApiSlotResponse<'_>> = g
+                .cal72_slots
+                .iter()
+                .enumerate()
+                .map(|(idx, slot)| {
+                    let client_cnt = known_slot_counts.as_ref().and_then(|v| v.get(idx).copied());
+                    let client_ep = known_slot_epochs.as_ref().and_then(|v| v.get(idx).copied());
+                    let (samples_slice, samples_delta) = match (client_cnt, client_ep) {
+                        (Some(cnt), Some(ep))
+                            if ep == slot.samples_epoch && cnt <= slot.samples.len() =>
+                        {
+                            (&slot.samples[cnt..], true)
+                        }
+                        _ => (&slot.samples[..], false),
+                    };
+                    ApiSlotResponse {
+                        slot_id: &slot.slot_id,
+                        label: &slot.label,
+                        enabled: slot.enabled,
+                        samples: samples_slice,
+                        samples_delta,
+                        samples_epoch: slot.samples_epoch,
+                        samples_total: slot.samples.len(),
+                        analysis: &slot.analysis,
+                    }
+                })
+                .collect();
             let resp = ApiStateResponse {
                 app_flavor: g.app_flavor,
                 app_version: APP_VERSION,
@@ -1093,7 +1272,10 @@ fn handle_http_connection(
                 pending_gate: g.pending_gate.as_ref().map(|(_, gate)| gate),
                 pending_gate_context: g.pending_gate_context,
                 cable_harness: g.run_config.cable_harness,
-                completed_results: &g.completed_results,
+                completed_results: completed_results_slice,
+                completed_results_delta,
+                completed_results_epoch: g.completed_results_epoch,
+                completed_results_total: g.completed_results.len(),
                 activity_log: log_items,
                 activity_log_seq: g.activity_log_seq,
                 activity_log_delta,
@@ -1102,7 +1284,7 @@ fn handle_http_connection(
                 cal72_status_text: &g.cal72_status_text,
                 cal72_next_due_secs: next_secs,
                 cal72_interval_minutes: g.cal72_config.interval_minutes,
-                cal72_slots: &g.cal72_slots,
+                cal72_slots,
             };
             let js = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
             write_json(&mut stream, 200, &js)
@@ -1171,61 +1353,38 @@ fn handle_http_connection(
             )
         }
         ("POST", "/api/auth") => {
-            {
-                let lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(until) = lock.1 {
-                    if Instant::now() < until {
-                        return write_json(
-                            &mut stream,
-                            429,
-                            r#"{"ok":false,"error":"Too many failed PIN attempts. Try again later."}"#,
-                        );
-                    }
-                }
-            }
             let Ok(req) = serde_json::from_slice::<AuthPinReq>(body_bytes) else {
                 return write_json(&mut stream, 400, r#"{"ok":false,"error":"Invalid JSON"}"#);
             };
-            let pin_ok = {
+            let sec = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
-                g.security.verify_pin(&req.pin)
+                g.security.clone()
             };
-            if pin_ok {
-                {
-                    let mut lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
-                    *lock = (0, None);
-                }
-                let tok = generate_session_token();
-                {
-                    let mut sess = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                    sess.retain(|(_, ts)| ts.elapsed() < SESSION_TTL);
-                    if sess.len() >= MAX_SESSIONS {
-                        sess.remove(0);
-                    }
-                    sess.push((tok.clone(), Instant::now()));
-                }
-                write_json(
+            match verify_pin_with_lockout(&sec, &req.pin, pin_lockout) {
+                PinCheckOutcome::LockedOut => write_json(
                     &mut stream,
-                    200,
-                    &format!(r#"{{"ok":true,"token":"{tok}"}}"#),
-                )
-            } else {
-                {
-                    let mut lock = pin_lockout.lock().unwrap_or_else(|e| e.into_inner());
-                    lock.0 = lock.0.saturating_add(1);
-                    if lock.0 >= 5 {
-                        let secs = match lock.0 - 5 {
-                            0 => 2,
-                            1 => 5,
-                            2 => 15,
-                            _ => 60,
-                        };
-                        lock.1 = Some(Instant::now() + Duration::from_secs(secs));
+                    429,
+                    r#"{"ok":false,"error":"Too many failed PIN attempts. Try again later."}"#,
+                ),
+                PinCheckOutcome::Valid => {
+                    let tok = generate_session_token();
+                    {
+                        let mut sess = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                        sess.retain(|(_, ts)| ts.elapsed() < SESSION_TTL);
+                        if sess.len() >= MAX_SESSIONS {
+                            sess.remove(0);
+                        }
+                        sess.push((tok.clone(), Instant::now()));
                     }
+                    write_json(
+                        &mut stream,
+                        200,
+                        &format!(r#"{{"ok":true,"token":"{tok}"}}"#),
+                    )
                 }
-                // Brief constant back-off against PIN brute-force
-                thread::sleep(Duration::from_millis(350));
-                write_json(&mut stream, 401, r#"{"ok":false,"error":"Incorrect PIN"}"#)
+                PinCheckOutcome::Invalid => {
+                    write_json(&mut stream, 401, r#"{"ok":false,"error":"Incorrect PIN"}"#)
+                }
             }
         }
         // Public read-only version & on-demand GitHub release check (15s cache to protect rate limit)
@@ -1751,7 +1910,8 @@ fn validate_host_and_origin(
         }
     }
 
-    if method == "POST" && path != "/api/emergency-standby" && path != "/api/reset-all" {
+    let _ = path;
+    if method == "POST" {
         if let Some(orig) = origin_header {
             let stripped = orig
                 .strip_prefix("http://")
@@ -1993,16 +2153,20 @@ mod tests {
             .expect("spawn ephemeral web server");
         let addr = srv.bound_addr.clone();
 
-        // 1. Root HTML & read-only state work without a PIN
+        // 1. Root HTML, Help, and /api/version work without a PIN; telemetry (/api/state, /api/deep, /api/csv/*) requires PIN when configured
         let (c_html, html) = raw_http_call(&addr, "GET", "/", None, "");
         assert_eq!(c_html, 200);
         assert!(html.contains("data-theme=\"dark\""));
 
-        let (c_state, st_json) = raw_http_call(&addr, "GET", "/api/state", None, "");
-        assert_eq!(c_state, 200);
-        assert!(st_json.contains(r#""app_flavor":"study3458a""#));
-        assert!(st_json.contains(r#""pin_required":true"#));
-        assert!(st_json.contains(r#""authenticated":false"#));
+        let (c_state_locked, _) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(c_state_locked, 401);
+
+        let (c_deep_locked, _) =
+            raw_http_call(&addr, "POST", "/api/deep", None, r#"{"slot_idx":0}"#);
+        assert_eq!(c_deep_locked, 401);
+
+        let (c_csv_locked, _) = raw_http_call(&addr, "GET", "/api/csv/0", None, "");
+        assert_eq!(c_csv_locked, 401);
 
         // Illustrated HTML Wiring & Procedure Help and /api/version are readable without PIN unlock
         let (c_help, help_html) = raw_http_call(&addr, "GET", "/help", None, "");
@@ -2041,7 +2205,16 @@ mod tests {
             .to_string();
         assert!(!tok.is_empty());
 
-        // 5. Mutating command + config export succeed with valid X-Pandora-Token
+        // 5. Authenticated /api/state, /api/csv/0, mutating command + config export succeed with valid X-Pandora-Token
+        let (c_state, st_json) = raw_http_call(&addr, "GET", "/api/state", Some(&tok), "");
+        assert_eq!(c_state, 200);
+        assert!(st_json.contains(r#""app_flavor":"study3458a""#));
+        assert!(st_json.contains(r#""pin_required":true"#));
+        assert!(st_json.contains(r#""authenticated":true"#));
+
+        let (c_csv, _) = raw_http_call(&addr, "GET", "/api/csv/0", Some(&tok), "");
+        assert_eq!(c_csv, 200);
+
         let (c_start, _) = raw_http_call_seq(
             &addr,
             "/api/cal72/start",
@@ -2381,6 +2554,24 @@ mod tests {
         stream2.read_to_string(&mut resp2).unwrap();
         assert!(resp2.starts_with("HTTP/1.1 403 Forbidden"));
 
+        // Emergency standby / reset-all must also reject cross-origin POSTs while staying PIN-free for same-origin
+        for path in ["/api/emergency-standby", "/api/reset-all"] {
+            let mut stream3 = TcpStream::connect(&addr).unwrap();
+            stream3
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let bad_stby = format!(
+                "POST {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://evil.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream3.write_all(bad_stby.as_bytes()).unwrap();
+            let mut resp3 = String::new();
+            stream3.read_to_string(&mut resp3).unwrap();
+            assert!(
+                resp3.starts_with("HTTP/1.1 403 Forbidden"),
+                "expected 403 for cross-origin {path}, got: {resp3}"
+            );
+        }
+
         srv.stop();
     }
 
@@ -2549,6 +2740,7 @@ mod tests {
         )));
         {
             let mut g = shared.write().unwrap();
+            g.security.clear_pin();
             for i in 0..500 {
                 g.apply_engine_event(&EngineEvent::Log {
                     timestamp: Utc::now(),
@@ -2597,6 +2789,170 @@ mod tests {
         assert_eq!(delta_arr.len(), 2);
         assert_eq!(delta_arr[0][2], "Entry #501");
         assert_eq!(delta_arr[1][2], "Entry #500");
+
+        srv.stop();
+    }
+
+    #[test]
+    fn header_pin_failures_share_lockout_with_api_auth() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+        shared.write().unwrap().security.set_pin("7391");
+
+        let mut srv = spawn_web_server("127.0.0.1:0", shared, channels).expect("spawn web server");
+        let addr = srv.bound_addr.clone();
+
+        let call_with_pin_header = |pin: &str| -> u16 {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let req = format!(
+                "GET /api/state HTTP/1.1\r\nHost: {addr}\r\nX-Pandora-Pin: {pin}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp.lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0)
+        };
+
+        // 5 failed guesses via X-Pandora-Pin header must trigger lockout
+        for attempt in 0..5 {
+            assert_eq!(
+                call_with_pin_header("0000"),
+                401,
+                "header attempt {attempt} should fail with 401"
+            );
+        }
+
+        // 6th attempt — even with the CORRECT PIN — must be locked out with 429 on BOTH header and /api/auth
+        assert_eq!(call_with_pin_header("7391"), 429);
+        let (c_auth, _) = raw_http_call(&addr, "POST", "/api/auth", None, r#"{"pin":"7391"}"#);
+        assert_eq!(c_auth, 429);
+
+        srv.stop();
+    }
+
+    #[test]
+    fn api_state_incremental_slot_samples_avoids_resending_full_history() {
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+        let mk_sample = |i: usize| Cal72Sample {
+            timestamp_utc: Utc::now(),
+            elapsed_hours: i as f64,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "PASSIVE".into(),
+            temp_c: 35.0,
+            temp_imputed: false,
+            cal72: 0.9977 + (i as f64) * 1e-7,
+            cal72_ppm: (i as f64) * 0.1,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: None,
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: Default::default(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+        let mut initial_samples: Vec<Cal72Sample> = (0..10).map(mk_sample).collect();
+        {
+            let mut g = shared.write().unwrap();
+            g.security.clear_pin();
+            let slot_id = g.cal72_slots[0].slot_id.clone();
+            let analysis = analyze_slot_with_limit(&slot_id, &initial_samples, 0.5);
+            g.apply_engine_event(&EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                csv_path: PathBuf::from("slot_1.csv"),
+                samples: initial_samples.clone(),
+                analysis,
+            });
+        }
+
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut srv = spawn_web_server("127.0.0.1:0", Arc::clone(&shared), channels).unwrap();
+        let addr = srv.bound_addr.clone();
+
+        // 1. Initial poll without slot_counts returns all 10 samples (samples_delta=false)
+        let (c1, b1) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(c1, 200);
+        let v1: serde_json::Value = serde_json::from_str(&b1).unwrap();
+        let s0 = &v1["cal72_slots"][0];
+        assert_eq!(s0["samples_delta"], false);
+        assert_eq!(s0["samples"].as_array().unwrap().len(), 10);
+        assert_eq!(s0["samples_total"], 10);
+        let ep0 = s0["samples_epoch"].as_u64().unwrap();
+
+        // 2. Caught-up poll with matching slot_counts & slot_epochs returns 0 samples (samples_delta=true)
+        let q2 = format!("/api/state?slot_counts=10&slot_epochs={ep0}");
+        let (c2, b2) = raw_http_call(&addr, "GET", &q2, None, "");
+        assert_eq!(c2, 200);
+        let v2: serde_json::Value = serde_json::from_str(&b2).unwrap();
+        assert_eq!(v2["cal72_slots"][0]["samples_delta"], true);
+        assert_eq!(v2["cal72_slots"][0]["samples"].as_array().unwrap().len(), 0);
+        assert_eq!(v2["cal72_slots"][0]["samples_total"], 10);
+
+        // 3. Appending 2 new samples returns ONLY those 2 new samples (samples_delta=true)
+        initial_samples.push(mk_sample(10));
+        initial_samples.push(mk_sample(11));
+        {
+            let mut g = shared.write().unwrap();
+            let slot_id = g.cal72_slots[0].slot_id.clone();
+            let analysis = analyze_slot_with_limit(&slot_id, &initial_samples, 0.5);
+            g.apply_engine_event(&EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                csv_path: PathBuf::from("slot_1.csv"),
+                samples: initial_samples.clone(),
+                analysis,
+            });
+        }
+        let (c3, b3) = raw_http_call(&addr, "GET", &q2, None, "");
+        assert_eq!(c3, 200);
+        let v3: serde_json::Value = serde_json::from_str(&b3).unwrap();
+        assert_eq!(v3["cal72_slots"][0]["samples_delta"], true);
+        assert_eq!(v3["cal72_slots"][0]["samples"].as_array().unwrap().len(), 2);
+        assert_eq!(v3["cal72_slots"][0]["samples_total"], 12);
+        assert_eq!(v3["cal72_slots"][0]["samples_epoch"], ep0);
+
+        // 4. Editing an annotation in-place bumps samples_epoch -> next poll resends full history (samples_delta=false)
+        initial_samples[0].annotation = Some("Adjusted trim".into());
+        {
+            let mut g = shared.write().unwrap();
+            let slot_id = g.cal72_slots[0].slot_id.clone();
+            let analysis = analyze_slot_with_limit(&slot_id, &initial_samples, 0.5);
+            g.apply_engine_event(&EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                csv_path: PathBuf::from("slot_1.csv"),
+                samples: initial_samples.clone(),
+                analysis,
+            });
+        }
+        let (c4, b4) = raw_http_call(&addr, "GET", &q2, None, "");
+        assert_eq!(c4, 200);
+        let v4: serde_json::Value = serde_json::from_str(&b4).unwrap();
+        assert_eq!(v4["cal72_slots"][0]["samples_delta"], false);
+        assert_eq!(
+            v4["cal72_slots"][0]["samples"].as_array().unwrap().len(),
+            12
+        );
+        assert_ne!(v4["cal72_slots"][0]["samples_epoch"].as_u64().unwrap(), ep0);
 
         srv.stop();
     }
