@@ -1,0 +1,16 @@
+[package]
+name = "pandora-environmentals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared laboratory configuration, standardized T/RH/P environmental sensors, optional offline-safe location weather, freshness tracking, and environmental correlation helpers for Pandora."
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+pandora-transport.workspace = true

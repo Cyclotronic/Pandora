@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/pandora-transport",
+    "crates/pandora-environmentals",
     "crates/pandora-instruments",
     "crates/pandora-core",
     "crates/pandora-datavisualization",
@@ -9,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.6.47"
+version = "0.6.48"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
@@ -36,6 +37,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] 
 printpdf = "0.7"
 
 pandora-transport = { path = "crates/pandora-transport" }
+pandora-environmentals = { path = "crates/pandora-environmentals" }
 pandora-instruments = { path = "crates/pandora-instruments" }
 pandora-core = { path = "crates/pandora-core" }
 pandora-datavisualization = { path = "crates/pandora-datavisualization" }

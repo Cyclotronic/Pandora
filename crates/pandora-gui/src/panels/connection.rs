@@ -523,7 +523,6 @@ impl ConnectionPanel {
     }
 
     fn show_lan_thp_sensor_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) -> bool {
-        let mut changed = false;
         let latest_env = app
             .live_post_samples
             .last()
@@ -537,10 +536,10 @@ impl ConnectionPanel {
 
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = "LAN THP Environmental Sensor";
-            let subtitle =
-                "Network SCPI Temperature / Humidity / Barometric Pressure Probe (READ? -> °C, %RH, hPa)";
-            let (pill_txt, pill_fg, pill_bg) = if !app.config.env_sensor.enabled {
+            let sensor_badge = app.config.lab_config.sensors.summary_badge();
+            let (pill_txt, pill_fg, pill_bg) = if !app.config.lab_config.sensors.is_active()
+                && !app.config.env_sensor.enabled
+            {
                 ("Disabled".to_string(), pal.text_muted, pal.card_alt_bg)
             } else if let Some((t, rh, p)) = latest_env {
                 (
@@ -549,86 +548,31 @@ impl ConnectionPanel {
                     pal.good,
                 )
             } else {
-                (
-                    format!(
-                        "Enabled • {}:{}",
-                        app.config.env_sensor.host, app.config.env_sensor.port
-                    ),
-                    pal.accent_fg(),
-                    pal.accent_soft_bg,
-                )
+                (sensor_badge, pal.accent_fg(), pal.accent_soft_bg)
             };
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(title).size(15.5).strong());
-                draw_pill(ui, &pill_txt, pill_fg, pill_bg);
-            });
-            ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
-            ui.add_space(6.0);
-
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(
-                        &mut app.config.env_sensor.enabled,
-                        RichText::new("Enable LAN THP Sensor").strong(),
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.add_space(10.0);
-                ui.add_enabled_ui(app.config.env_sensor.enabled, |ui| {
-                    ui.label("Host / IP:");
-                    let h_resp = ui.add(
-                        egui::TextEdit::singleline(&mut app.config.env_sensor.host)
-                            .hint_text("e.g. 192.0.2.80 or thp-sensor.local")
-                            .desired_width(185.0),
-                    );
-                    if h_resp.lost_focus() || h_resp.changed() {
-                        changed = true;
-                    }
-                    ui.label("Port:");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut app.config.env_sensor.port)
-                                .range(1..=65535)
-                                .speed(1),
-                        )
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                });
-                ui.add_space(10.0);
-                ui.label(RichText::new("Lab Ambient Temp:").size(12.5).strong());
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut app.config.ambient_temp_c)
-                            .speed(0.1)
-                            .range(15.0..=35.0)
-                            .fixed_decimals(1)
-                            .suffix(" °C"),
-                    )
-                    .on_hover_text(
-                        "Manual laboratory ambient temperature used when the LAN THP sensor is disabled or offline (15.0 .. 35.0 °C)",
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.add_space(10.0);
-                ui.label(RichText::new("User tag:").size(12.5).strong());
-                let t_resp = ui.add(
-                    egui::TextEdit::singleline(&mut app.config.user_tags.thp_sensor)
-                        .hint_text("e.g. Bench North THP")
-                        .desired_width(180.0),
+                ui.label(
+                    RichText::new("Laboratory Environment & Sensors")
+                        .size(15.0)
+                        .strong(),
                 );
-                if t_resp.lost_focus() || t_resp.changed() {
-                    changed = true;
+                draw_pill(ui, &pill_txt, pill_fg, pill_bg);
+                if let Some(id_line) = app.config.lab_config.identity.format_report_line() {
+                    ui.label(RichText::new(id_line).size(12.0).color(pal.text_muted));
+                }
+                if ui
+                    .button("Configure in Lab Configuration...")
+                    .on_hover_text(
+                        "Edit Lab Identity, T/RH/P Sensors, Optional Weather, and Report/Graph Inclusion in the unified Lab Configuration panel",
+                    )
+                    .clicked()
+                {
+                    app.lab_config_ui.open = true;
                 }
             });
         });
-        changed
+        false
     }
 
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {

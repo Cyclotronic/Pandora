@@ -1085,6 +1085,10 @@ pub struct RunConfiguration {
     #[serde(default)]
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
+    pub lab_config: pandora_environmentals::LabConfiguration,
+    #[serde(default)]
+    pub latest_weather: Option<pandora_environmentals::WeatherReading>,
+    #[serde(default)]
     pub lab_env_summary: Option<LabEnvSummary>,
     /// Session-only diagnostics mode: always OFF by default on launch (`#[serde(skip)]`) and
     /// active globally across all operations (Verification, AC Flatness, Linearity, Diagnostics)
@@ -1188,6 +1192,8 @@ impl Default for RunConfiguration {
             pre_run_calibrator_cmds: String::new(),
             pre_run_meter_cmds: String::new(),
             env_sensor: EnvSensorConfig::default(),
+            lab_config: pandora_environmentals::LabConfiguration::default(),
+            latest_weather: None,
             lab_env_summary: None,
             dont_stop_on_faults: false,
             adjustments_unlocked: false,

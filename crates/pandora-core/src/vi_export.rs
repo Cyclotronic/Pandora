@@ -80,9 +80,15 @@ pub fn export_family_pdf(
     } else {
         "Hardware Measurement"
     };
+    let lab_suffix = cfg
+        .lab_config
+        .identity
+        .format_report_line()
+        .map(|s| format!("   •   {s}"))
+        .unwrap_or_default();
     layer.use_text(
         format!(
-            "Mode: {mode_tag}   •   Link: {}   •   Primary CH{}   •   Traces: {}   •   Total Points: {}",
+            "Mode: {mode_tag}   •   Link: {}   •   Primary CH{}   •   Traces: {}   •   Total Points: {}{lab_suffix}",
             cfg.endpoint.bus_summary(),
             cfg.primary.channel_id,
             family.traces.len(),

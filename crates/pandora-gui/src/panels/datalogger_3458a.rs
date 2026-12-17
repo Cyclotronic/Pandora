@@ -1111,7 +1111,8 @@ impl Datalogger3458aPanel {
                         || s.env_rh_pct.is_some()
                         || s.env_pressure_hpa.is_some()
                 });
-                if has_thp_data || app.cal72_thp_sensor.enabled {
+                let show_env_graphs = app.config.lab_config.inclusion.include_lab_sensors_in_graphs;
+                if show_env_graphs && (has_thp_data || app.cal72_thp_sensor.enabled) {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);

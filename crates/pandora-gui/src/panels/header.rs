@@ -399,10 +399,38 @@ impl HeaderPanel {
                 .on_hover_text(
                     "Open the self-contained Integrated Help & Reference Manual (built directly into this binary)",
                 );
-            let mut toast_left_x = help_resp.rect.right();
             if help_resp.clicked() {
                 let ctx = ui.ctx().clone();
                 app.open_wiring_help_guide(&ctx, "#overview");
+            }
+
+            // Unified Lab Configuration button (pandora-environmentals: Lab details, T/RH/P sensors, optional weather, inclusion)
+            let lab_open = app.lab_config_ui.open;
+            let lab_btn = egui::Button::new(
+                RichText::new(if lab_open { "Lab Config ✕" } else { "Lab Config" })
+                    .size(12.2)
+                    .strong()
+                    .color(if lab_open { Color32::WHITE } else { top_fg }),
+            )
+            .fill(if lab_open {
+                Color32::from_rgb(2, 132, 199)
+            } else {
+                inactive_tab_bg
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if lab_open {
+                    Color32::from_rgb(56, 189, 248)
+                } else {
+                    inactive_tab_border
+                },
+            ));
+            let lab_resp = ui.add(lab_btn).on_hover_text(
+                "Open Lab Configuration (Lab details, standardized T/RH/P sensors, optional location weather, and analysis/graph/report inclusion)",
+            );
+            let mut toast_left_x = lab_resp.rect.right();
+            if lab_resp.clicked() {
+                app.lab_config_ui.open = !app.lab_config_ui.open;
             }
 
             // Decide single-row vs two-row top bar BEFORE drawing any dynamic status pill so

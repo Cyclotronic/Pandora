@@ -836,25 +836,20 @@ impl Cal72MonitorPanel {
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("LAN THP Sensor (Fluke 1620A / DewK / BME280 TCP):").strong());
-                ui.checkbox(&mut app.cal72_thp_sensor.enabled, "Enable");
-                ui.label("Host:");
-                ui.add_enabled(
-                    app.cal72_thp_sensor.enabled,
-                    egui::TextEdit::singleline(&mut app.cal72_thp_sensor.host)
-                        .hint_text("192.0.2.11")
-                        .desired_width(120.0),
+                ui.label(RichText::new("Lab Environmental Sensors:").strong());
+                ui.label(
+                    RichText::new(app.config.lab_config.sensors.summary_badge())
+                        .color(pal.text_muted),
                 );
-                ui.label("Port:");
-                ui.add_enabled(
-                    app.cal72_thp_sensor.enabled,
-                    egui::DragValue::new(&mut app.cal72_thp_sensor.port).range(1..=65535),
-                );
-                Self::draw_help_badge(
-                    ui,
-                    pal,
-                    "Polls a LAN THP server or Fluke 1620A DewK (TCP port 10001) on each ACAL cycle to record ambient lab °C, %RH, and hPa alongside each 3458A sample.",
-                );
+                if ui
+                    .small_button("Configure in Lab Configuration...")
+                    .on_hover_text(
+                        "Configure Lab Details, T/RH/P Sensors, Optional Weather, and Graph/Report Inclusion in the unified Lab Configuration panel",
+                    )
+                    .clicked()
+                {
+                    app.lab_config_ui.open = true;
+                }
             });
 
             ui.add_space(8.0);

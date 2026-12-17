@@ -142,6 +142,8 @@ pub struct LastSessionSnapshot {
     #[serde(default)]
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
+    pub lab_config: Option<pandora_environmentals::LabConfiguration>,
+    #[serde(default)]
     pub user_tags: InstrumentUserTags,
     #[serde(default)]
     pub use_5790a_for_acv: bool,

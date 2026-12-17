@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 pandora-transport.workspace = true
+pandora-environmentals.workspace = true
 
 [dev-dependencies]
 parking_lot.workspace = true

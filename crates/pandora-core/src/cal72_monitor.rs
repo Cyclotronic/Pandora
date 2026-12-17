@@ -209,6 +209,9 @@ pub struct Cal72MonitorConfig {
     /// Optional LAN THP environmental sensor (Fluke 1620A / DewK / BME280 TCP) for lab ambient T/RH/P logging.
     #[serde(default)]
     pub thp_sensor: pandora_instruments::thp_sensor::ThpSensorConfig,
+    /// Unified Laboratory Configuration (`pandora-environmentals`) shared across Pandora apps.
+    #[serde(default)]
+    pub lab_config: pandora_environmentals::LabConfiguration,
 }
 
 impl Default for Cal72MonitorConfig {
@@ -244,6 +247,7 @@ impl Cal72MonitorConfig {
             drift_limit_ppm_per_day: default_drift_limit_ppm_per_day(),
             save_all_253_constants: true,
             thp_sensor: Default::default(),
+            lab_config: Default::default(),
         }
     }
 

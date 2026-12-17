@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.48] - 2026-12-17
+
+### Added
+- **Shared `pandora-environmentals` Crate**: Created the canonical `pandora-environmentals` workspace library unifying laboratory identity (`LabIdentity`), standardized environmental sensors (`LabSensorsConfig`), opt-in offline-safe location weather (`WeatherConfig`, `WeatherReading`), explicit sample freshness/staleness tracking (`FreshnessState`: `FRESH` / `STALE` / `UNKNOWN`, never synthetic `0.0`), tolerance checking, and OLS environmental correlation helpers (`compute_env_correlation`), while preserving full backward compatibility for existing `pandora_instruments::thp_sensor` APIs and saved `.local.json` configurations.
+- **Unified `Lab Configuration` Menu Across All Four Pandora Applications**: Added a dedicated `Lab Config` button and non-modal **Lab Configuration** panel to `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` as the single visible home for:
+  - **Static Laboratory Details**: Lab Name, Location (room/bench, city/region, or optional lat/lon), Operator / Metrologist Name, and Facility Notes (empty by default; unconfigured fields omitted cleanly from reports).
+  - **Standardized Lab Sensors (T / RH / P)**: Supports Combined THP probes (LAN TCP DewK / BME280, SCPI over TCP, HTTP JSON/CSV, Simulated), Separate per-channel sensors (independent Temperature, Relative Humidity, and Barometric Pressure probes), and Manual Ambient Fallback, with non-blocking live `"Test Lab Sensor"` verification and freshness badges.
+  - **Optional Location-Based General Weather**: Strictly opt-in (`enabled: false` by default) asynchronous background outdoor weather recording (outdoor T/RH/P, conditions, timestamp, and Open-Meteo source attribution) that degrades cleanly to `UNKNOWN` when offline with zero UI or measurement stalls.
+  - **Operator-Controlled Inclusion & Tolerance Flagging**: Independent checkboxes controlling inclusion of Lab Sensors and General Weather in **Analysis**, **Graphs**, and **Reports & Exports**, plus optional environmental tolerance limits.
+
+### Changed
+- **Single Visible Home for Environmental Controls**: Consolidated duplicated inline THP sensor editors out of `1. Bench Connection` and `3458A Meters & Schedule` into compact status summaries linking directly to **Lab Configuration**, and wired calibration/verification PDF reports, `Pandora-PPA` PDF reports, and `3458A` Datalogger environmental charts to respect `LabIdentity` and `EnvInclusionPolicy` settings.
+
 ## [0.6.47] - 2026-12-17
 
 ### Security

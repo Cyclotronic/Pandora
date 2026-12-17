@@ -642,6 +642,7 @@ pub struct Cal5700App {
     // Global Panel & Drawer Layout State
     pub left_panel_collapsed: bool,
     pub options_drawer_open: bool,
+    pub lab_config_ui: crate::panels::lab_config::LabConfigUiState,
     /// Simplified display mode hiding advanced workspace sections for beginners (functionality unchanged).
     pub novice_mode: bool,
 
@@ -1243,6 +1244,7 @@ impl Cal5700App {
             cal72_deep_cache: None,
             left_panel_collapsed: false,
             options_drawer_open: false,
+            lab_config_ui: crate::panels::lab_config::LabConfigUiState::default(),
             novice_mode: false,
             web_security,
             web_server_user_opt_in: false,
@@ -1644,6 +1646,34 @@ impl Cal5700App {
             drift_limit_ppm_per_day: self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0),
             save_all_253_constants: Cal72MonitorConfig::save_all_253_default(),
             thp_sensor: self.cal72_thp_sensor.clone(),
+            lab_config: self.config.lab_config.clone(),
+        }
+    }
+
+    /// Keeps legacy `env_sensor`, `cal72_thp_sensor`, `ambient_temp_c`, and `user_tags.thp_sensor`
+    /// synchronized with the unified `self.config.lab_config` (`pandora-environmentals`).
+    pub fn sync_legacy_env_from_lab_config(&mut self) {
+        let legacy_thp = self.config.lab_config.sensors.to_legacy_thp_config();
+        self.config.env_sensor.enabled = legacy_thp.enabled;
+        self.config.env_sensor.host = legacy_thp.host.clone();
+        self.config.env_sensor.port = legacy_thp.port;
+        self.cal72_thp_sensor = legacy_thp;
+        if let Some(t) = self.config.lab_config.sensors.manual_fallback.temp_c {
+            if (15.0..=35.0).contains(&t) {
+                self.config.ambient_temp_c = t;
+            }
+        }
+        if !self
+            .config
+            .lab_config
+            .sensors
+            .combined
+            .sensor_tag
+            .trim()
+            .is_empty()
+        {
+            self.config.user_tags.thp_sensor =
+                self.config.lab_config.sensors.combined.sensor_tag.clone();
         }
     }
 
@@ -1698,6 +1728,21 @@ impl Cal5700App {
 
     pub fn build_snapshot_for_store(&mut self) -> LastSessionSnapshot {
         self.sync_config_from_forms();
+        if self.config.lab_config.sensors.topology
+            == pandora_environmentals::SensorTopology::Disabled
+            && self.config.env_sensor.enabled
+        {
+            let legacy = pandora_environmentals::ThpSensorConfig {
+                enabled: true,
+                host: self.config.env_sensor.host.clone(),
+                port: self.config.env_sensor.port,
+                timeout_ms: 1500,
+            };
+            self.config
+                .lab_config
+                .sensors
+                .apply_legacy_thp_config(&legacy, Some(&self.config.user_tags.thp_sensor));
+        }
         LastSessionSnapshot {
             dark_theme: self.theme_mode == ThemeMode::Dark,
             display_theme: self.display_theme,
@@ -1713,6 +1758,7 @@ impl Cal5700App {
             meter_5790a: self.meter_5790a_form.clone(),
             meter_5790a_enabled: self.meter_5790a_enabled,
             env_sensor: self.config.env_sensor.clone(),
+            lab_config: Some(self.config.lab_config.clone()),
             user_tags: self.config.user_tags.clone(),
             use_5790a_for_acv: self.config.use_5790a_for_acv,
             use_5790a_for_aci: self.config.use_5790a_for_aci,
@@ -1828,6 +1874,53 @@ impl Cal5700App {
             self.meter_5790a_enabled = snap.meter_5790a_enabled;
             self.config.env_sensor = snap.env_sensor.clone();
             self.config.user_tags = snap.user_tags.clone();
+            if let Some(ref lc) = snap.lab_config {
+                self.config.lab_config = lc.clone();
+                if self.config.lab_config.sensors.topology
+                    == pandora_environmentals::SensorTopology::Disabled
+                    && snap.env_sensor.enabled
+                {
+                    let legacy = pandora_environmentals::ThpSensorConfig {
+                        enabled: true,
+                        host: snap.env_sensor.host.clone(),
+                        port: snap.env_sensor.port,
+                        timeout_ms: 1500,
+                    };
+                    self.config
+                        .lab_config
+                        .sensors
+                        .apply_legacy_thp_config(&legacy, Some(&snap.user_tags.thp_sensor));
+                }
+                self.lab_config_ui
+                    .sync_buffers_from_config(&self.config.lab_config);
+                self.sync_legacy_env_from_lab_config();
+            } else {
+                // Backward-compatible migration from legacy `.local.json` without `lab_config`
+                let legacy_thp = if snap.env_sensor.enabled {
+                    pandora_environmentals::ThpSensorConfig {
+                        enabled: true,
+                        host: snap.env_sensor.host.clone(),
+                        port: snap.env_sensor.port,
+                        timeout_ms: 1500,
+                    }
+                } else if let Some(ref c72) = snap.cal72_monitor {
+                    c72.thp_sensor.clone()
+                } else {
+                    pandora_environmentals::ThpSensorConfig {
+                        enabled: false,
+                        host: snap.env_sensor.host.clone(),
+                        port: snap.env_sensor.port,
+                        timeout_ms: 1500,
+                    }
+                };
+                self.config
+                    .lab_config
+                    .sensors
+                    .apply_legacy_thp_config(&legacy_thp, Some(&snap.user_tags.thp_sensor));
+                self.config.lab_config.sensors.manual_fallback.temp_c = Some(snap.ambient_temp_c);
+                self.lab_config_ui
+                    .sync_buffers_from_config(&self.config.lab_config);
+            }
             self.config.use_5790a_for_acv = snap.use_5790a_for_acv;
             self.config.use_5790a_for_aci = snap.use_5790a_for_aci;
             self.config.meter_5790a_input = snap.meter_5790a_input;
@@ -5434,6 +5527,20 @@ impl Cal5700App {
 
         // 3b. Slide-Out Global Options Drawer (docked right side when open)
         OptionsDrawerPanel::show(self, ctx, &pal);
+
+        // 3c. Unified Lab Configuration Window (pandora-environmentals) + opt-in background weather
+        self.lab_config_ui
+            .tick_background_weather(&self.config.lab_config);
+        self.config.latest_weather = self.lab_config_ui.fresh_weather(&self.config.lab_config);
+        if crate::panels::lab_config::show_lab_config_window(
+            ctx,
+            &mut self.config.lab_config,
+            &mut self.lab_config_ui,
+            &pal,
+        ) {
+            self.sync_legacy_env_from_lab_config();
+            self.persist_local_state();
+        }
 
         if self.show_pyvisa_drawer {
             egui::TopBottomPanel::bottom("scpi_pyvisa_drawer")

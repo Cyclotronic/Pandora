@@ -990,23 +990,43 @@ fn generate_stage_pdf_report_inner(
         Some(u) => format!("Custom Ref ±{u:.2} ppm"),
         None => config.effective_meter_ref_tier().cert_label().to_string(),
     };
-    let eff_lab_env = config
-        .lab_env_summary
-        .clone()
-        .or_else(|| LabEnvSummary::from_results(results));
-    let env_header_str = if let Some(ref env) = eff_lab_env.filter(|e| e.sample_count > 0) {
+    let eff_lab_env = if config.lab_config.inclusion.include_lab_sensors_in_reports {
+        config
+            .lab_env_summary
+            .clone()
+            .or_else(|| LabEnvSummary::from_results(results))
+    } else {
+        None
+    };
+    let mut env_parts: Vec<String> = Vec::new();
+    if let Some(id_line) = config.lab_config.identity.format_report_line() {
+        env_parts.push(id_line);
+    }
+    if let Some(ref env) = eff_lab_env.filter(|e| e.sample_count > 0) {
         let std_t = if env.std_temp_c > 0.0 {
             env.std_temp_c
         } else {
             0.5 * (env.max_temp_c - env.min_temp_c).abs()
         };
         let u_env_ppm = std_t * 0.25; // Conservative 0.25 ppm/C ambient tempco contribution (1-sigma)
-        let thp_tag = if config.user_tags.thp_sensor.trim().is_empty() {
+        let tag_src = if !config
+            .lab_config
+            .sensors
+            .combined
+            .sensor_tag
+            .trim()
+            .is_empty()
+        {
+            config.lab_config.sensors.combined.sensor_tag.trim()
+        } else {
+            config.user_tags.thp_sensor.trim()
+        };
+        let thp_tag = if tag_src.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", config.user_tags.thp_sensor.trim())
+            format!(" [{tag_src}]")
         };
-        format!(
+        env_parts.push(format!(
             "Lab Env{thp_tag}: {:+.2} ± {:.2} °C [{:.2}..{:.2}], RH: {:.1} ± {:.1} %, P: {:.1} ± {:.1} hPa (u_env ≈ {:.3} ppm)",
             env.mean_temp_c,
             std_t,
@@ -1017,9 +1037,23 @@ fn generate_stage_pdf_report_inner(
             env.mean_pressure_hpa,
             env.std_pressure_hpa,
             u_env_ppm,
-        )
+        ));
+    } else if config.lab_config.inclusion.include_lab_sensors_in_reports {
+        env_parts.push(format!(
+            "Ambient: {:.2} °C (operator)",
+            config.ambient_temp_c
+        ));
+    }
+    if let Some(wx_line) = config
+        .lab_config
+        .format_weather_report_line(config.latest_weather.as_ref())
+    {
+        env_parts.push(wx_line);
+    }
+    let env_header_str = if env_parts.is_empty() {
+        "Env: omitted by Lab Configuration".to_string()
     } else {
-        format!("Ambient: {:.2} °C (operator)", config.ambient_temp_c)
+        env_parts.join(" | ")
     };
     let cal_id_tagged = if config.user_tags.calibrator.trim().is_empty() {
         calibrator_id.to_string()

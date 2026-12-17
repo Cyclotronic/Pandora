@@ -8237,6 +8237,34 @@ impl EngineWorker {
     }
 
     fn refresh_env_reading(&mut self, env_cfg: &EnvSensorConfig, simulated: bool) {
+        let lab_sensors = &self.last_config.lab_config.sensors;
+        if lab_sensors.topology != pandora_environmentals::SensorTopology::Disabled {
+            match pandora_environmentals::poll_lab_sensors_monitored(
+                lab_sensors,
+                Some(&self.hub.monitor),
+                simulated,
+            ) {
+                Ok(r) => {
+                    if let (Some(t), Some(rh)) = (r.temp_c, r.rh_pct) {
+                        self.latest_env = Some((t, rh, r.pressure_hpa));
+                        self.latest_env_read_at = Some(Utc::now());
+                    } else if let Some(t) = r.temp_c {
+                        self.latest_env = Some((t, f64::NAN, r.pressure_hpa));
+                        self.latest_env_read_at = Some(Utc::now());
+                    }
+                    return;
+                }
+                Err(e) => {
+                    if self.latest_env.is_none() {
+                        self.log(
+                            LogLevel::Warn,
+                            format!("Lab environmental sensor read warning: {e}"),
+                        );
+                    }
+                    return;
+                }
+            }
+        }
         if !env_cfg.enabled {
             self.latest_env = None;
             self.latest_env_read_at = None;
@@ -14112,25 +14140,45 @@ impl Cal72MonitorWorker {
 
         let mut polled_count = 0usize;
 
-        // Poll optional LAN THP environmental sensor once per cycle for ambient T/RH/P correlation
-        let cycle_thp: (Option<f64>, Option<f64>, Option<f64>) = if self.config.thp_sensor.enabled {
-            match poll_thp_reading_monitored(
-                &self.config.thp_sensor,
-                Some(&self.hub.monitor),
-                all_sim,
-            ) {
-                Ok(r) => (Some(r.temp_c), Some(r.rh_pct), r.pressure_hpa),
-                Err(e) => {
-                    self.log(
-                        LogLevel::Warn,
-                        format!("LAN THP sensor poll warning (continuing cycle): {e}"),
-                    );
-                    (None, None, None)
+        // Poll optional lab environmental sensors (unified LabConfiguration or legacy LAN THP) once per cycle
+        let cycle_thp: (Option<f64>, Option<f64>, Option<f64>) =
+            if self.config.lab_config.sensors.topology
+                != pandora_environmentals::SensorTopology::Disabled
+            {
+                match pandora_environmentals::poll_lab_sensors_monitored(
+                    &self.config.lab_config.sensors,
+                    Some(&self.hub.monitor),
+                    all_sim,
+                ) {
+                    Ok(r) => (r.temp_c, r.rh_pct, r.pressure_hpa),
+                    Err(e) => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Lab environmental sensor poll warning (continuing cycle): {e}"
+                            ),
+                        );
+                        (None, None, None)
+                    }
                 }
-            }
-        } else {
-            (None, None, None)
-        };
+            } else if self.config.thp_sensor.enabled {
+                match poll_thp_reading_monitored(
+                    &self.config.thp_sensor,
+                    Some(&self.hub.monitor),
+                    all_sim,
+                ) {
+                    Ok(r) => (Some(r.temp_c), Some(r.rh_pct), r.pressure_hpa),
+                    Err(e) => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!("LAN THP sensor poll warning (continuing cycle): {e}"),
+                        );
+                        (None, None, None)
+                    }
+                }
+            } else {
+                (None, None, None)
+            };
 
         if !ready_slots.is_empty() {
             // Phase 1: Connect, verify `ID?`, and (when ACAL is requested) trigger non-blocking

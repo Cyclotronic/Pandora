@@ -253,6 +253,8 @@ pub struct ViTracerConfig {
     pub secondary: ViStepChannelConfig,
     pub allow_hv_above_100v: bool,
     pub interlock_state: SmuInterlockState,
+    #[serde(default)]
+    pub lab_config: pandora_environmentals::LabConfiguration,
 }
 
 fn default_ppa_settings_schema_version() -> u32 {
@@ -500,6 +502,7 @@ impl ViTracerConfig {
             secondary: sec,
             allow_hv_above_100v: false,
             interlock_state: SmuInterlockState::ClosedReady,
+            lab_config: pandora_environmentals::LabConfiguration::default(),
         }
     }
 

@@ -116,6 +116,7 @@ pub struct CharacterizationApp {
     pub doc_family: SmuFamily,
     pub doc_tab: DocTab,
     pub about_modal_open: bool,
+    pub lab_config_ui: crate::panels::lab_config::LabConfigUiState,
     /// Result of the operator-initiated "Check for Updates" query (never run automatically).
     pub update_check_state: Arc<Mutex<UpdateUiState>>,
     // Endpoint editing buffers
@@ -208,6 +209,7 @@ impl CharacterizationApp {
             bus_filter: String::new(),
             doc_tab: DocTab::Operation,
             about_modal_open: false,
+            lab_config_ui: crate::panels::lab_config::LabConfigUiState::default(),
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             channels,
         };
@@ -651,6 +653,19 @@ impl CharacterizationApp {
                         if ui.button("ℹ About").clicked() {
                             self.about_modal_open = !self.about_modal_open;
                         }
+                        if ui
+                            .button(if self.lab_config_ui.open {
+                                "Lab Config ✕"
+                            } else {
+                                "Lab Config"
+                            })
+                            .on_hover_text(
+                                "Open Lab Configuration (Lab details, standardized T/RH/P sensors, optional location weather, and analysis/graph/report inclusion)",
+                            )
+                            .clicked()
+                        {
+                            self.lab_config_ui.open = !self.lab_config_ui.open;
+                        }
                         let next_label = if self.theme_mode == ThemeMode::Dark {
                             "☀ Light"
                         } else {
@@ -867,6 +882,18 @@ impl CharacterizationApp {
                 CharWorkspace::IoStreamLog => self.draw_io_log_workspace(ui, &pal),
                 CharWorkspace::ReferenceDocs => self.draw_reference_docs_workspace(ui, &pal),
             });
+
+        // Unified Lab Configuration Window (pandora-environmentals) + opt-in background weather
+        self.lab_config_ui
+            .tick_background_weather(&self.config.lab_config);
+        if crate::panels::lab_config::show_lab_config_window(
+            ctx,
+            &mut self.config.lab_config,
+            &mut self.lab_config_ui,
+            &pal,
+        ) {
+            self.save_local_config();
+        }
 
         if self.about_modal_open {
             let mut open = self.about_modal_open;

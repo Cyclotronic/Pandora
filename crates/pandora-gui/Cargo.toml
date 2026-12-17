@@ -39,6 +39,7 @@ egui_extras.workspace = true
 ureq.workspace = true
 tracing-subscriber.workspace = true
 pandora-transport.workspace = true
+pandora-environmentals.workspace = true
 pandora-instruments.workspace = true
 pandora-core.workspace = true
 pandora-datavisualization.workspace = true

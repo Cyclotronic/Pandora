@@ -2192,13 +2192,14 @@ dependencies = [
 
 [[package]]
 name = "pandora-core"
-version = "0.6.47"
+version = "0.6.48"
 dependencies = [
  "chrono",
  "crossbeam-channel",
  "hex",
  "lopdf",
  "owned_ttf_parser 0.19.0",
+ "pandora-environmentals",
  "pandora-instruments",
  "pandora-transport",
  "parking_lot",
@@ -2211,14 +2212,25 @@ dependencies = [
 
 [[package]]
 name = "pandora-datavisualization"
-version = "0.6.47"
+version = "0.6.48"
 dependencies = [
  "serde",
 ]
 
 [[package]]
+name = "pandora-environmentals"
+version = "0.6.48"
+dependencies = [
+ "chrono",
+ "pandora-transport",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "pandora-gui"
-version = "0.6.47"
+version = "0.6.48"
 dependencies = [
  "chrono",
  "eframe",
@@ -2227,6 +2239,7 @@ dependencies = [
  "egui_plot",
  "pandora-core",
  "pandora-datavisualization",
+ "pandora-environmentals",
  "pandora-instruments",
  "pandora-transport",
  "serde",
@@ -2237,9 +2250,10 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments"
-version = "0.6.47"
+version = "0.6.48"
 dependencies = [
  "chrono",
+ "pandora-environmentals",
  "pandora-transport",
  "parking_lot",
  "serde",
@@ -2249,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-transport"
-version = "0.6.47"
+version = "0.6.48"
 dependencies = [
  "chrono",
  "crossbeam-channel",
