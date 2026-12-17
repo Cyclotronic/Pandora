@@ -90,6 +90,7 @@ pub struct Service3458aState {
     pub op_progress: f32,
     pub op_status: String,
     pub op_abort: Arc<AtomicBool>,
+    pub worker_handle: Option<std::thread::JoinHandle<()>>,
     pub rx: Receiver<Service3458aWorkerMsg>,
     pub tx: Sender<Service3458aWorkerMsg>,
     // CalRAM Write (strictly password-protected)
@@ -119,6 +120,7 @@ impl Default for Service3458aState {
             op_progress: 0.0,
             op_status: String::new(),
             op_abort: Arc::new(AtomicBool::new(false)),
+            worker_handle: None,
             rx,
             tx,
             calram_write_unlocked: false,
@@ -360,6 +362,19 @@ impl Service3458aPanel {
                     });
                 }
             }
+        }
+        if app.service_3458a.op_busy
+            && app
+                .service_3458a
+                .worker_handle
+                .as_ref()
+                .is_some_and(|h| h.is_finished())
+        {
+            app.service_3458a.worker_handle = None;
+            app.service_3458a.op_busy = false;
+            app.service_3458a.op_progress = 0.0;
+            app.service_3458a.op_status =
+                "Service worker exited unexpectedly (controls unlocked)".to_string();
         }
     }
 
@@ -1180,25 +1195,49 @@ impl Service3458aPanel {
                         ui.label(RichText::new(e).color(pal.bad).strong());
                     }
                 } else {
-                    // Quick-pick existing .bin backups from cal72_logs/calram_backups/
+                    // Quick-pick existing .bin backups from cal72_logs/calram_backups/ (cached to avoid per-frame read_dir)
+                    #[derive(Clone)]
+                    struct CachedCalramBins {
+                        dir: PathBuf,
+                        bins: Vec<PathBuf>,
+                    }
                     let backup_dir = pandora_transport::resolve_app_path(std::path::Path::new(
                         app.cal72_log_dir_text.trim(),
                     ))
                     .join("calram_backups");
-                    let mut existing_bins: Vec<PathBuf> = std::fs::read_dir(&backup_dir)
-                        .ok()
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
-                        })
-                        .collect();
-                    existing_bins.sort();
-                    existing_bins.reverse();
+                    let bins_cache_id = egui::Id::new("service_3458a_calram_bins_cache");
+                    let cached_bins = ui
+                        .ctx()
+                        .data_mut(|d| d.get_temp::<CachedCalramBins>(bins_cache_id))
+                        .filter(|c| c.dir == backup_dir);
+                    let existing_bins: Vec<PathBuf> = if let Some(hit) = cached_bins {
+                        hit.bins
+                    } else {
+                        let mut bins: Vec<PathBuf> = std::fs::read_dir(&backup_dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| {
+                                p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+                            })
+                            .collect();
+                        bins.sort();
+                        bins.reverse();
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                bins_cache_id,
+                                CachedCalramBins {
+                                    dir: backup_dir.clone(),
+                                    bins: bins.clone(),
+                                },
+                            );
+                        });
+                        bins
+                    };
 
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("1. CalRAM .bin Image Path:").strong());
@@ -1207,6 +1246,10 @@ impl Service3458aPanel {
                                 .hint_text("Path to 2048-byte HP 3458A CalRAM .bin file")
                                 .desired_width(310.0),
                         );
+                        if ui.small_button("Refresh").clicked() {
+                            ui.ctx()
+                                .data_mut(|d| d.remove::<CachedCalramBins>(bins_cache_id));
+                        }
                         if !existing_bins.is_empty() {
                             egui::ComboBox::from_id_salt("calram_backup_picker")
                                 .selected_text("Pick backup...")
@@ -1474,10 +1517,44 @@ impl Service3458aPanel {
         )
     }
 
+    fn spawn_guarded(
+        app: &mut Cal5700App,
+        sid: String,
+        action: &'static str,
+        f: impl FnOnce() + Send + 'static,
+    ) {
+        let tx_guard = app.service_3458a.tx.clone();
+        let h = std::thread::spawn(move || {
+            struct ServiceWorkerPanicGuard {
+                tx: Sender<Service3458aWorkerMsg>,
+                slot_id: String,
+                action: &'static str,
+            }
+            impl Drop for ServiceWorkerPanicGuard {
+                fn drop(&mut self) {
+                    if std::thread::panicking() {
+                        let _ = self.tx.send(Service3458aWorkerMsg::Error {
+                            slot_id: self.slot_id.clone(),
+                            action: self.action.to_string(),
+                            message: "Service worker panicked unexpectedly".to_string(),
+                        });
+                    }
+                }
+            }
+            let _guard = ServiceWorkerPanicGuard {
+                tx: tx_guard,
+                slot_id: sid,
+                action,
+            };
+            f();
+        });
+        app.service_3458a.worker_handle = Some(h);
+    }
+
     fn spawn_footprint(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Reading 3458A footprint & condition...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1517,7 +1594,7 @@ impl Service3458aPanel {
         let (tx, abort, tmo) =
             Self::start_worker_guard(app, "Starting HP 3458A Self-Test (TEST)...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1573,7 +1650,7 @@ impl Service3458aPanel {
     fn spawn_drain_faults(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Draining ERRSTR? & AUXERR?...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1625,7 +1702,7 @@ impl Service3458aPanel {
     ) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Programming CALSTR stamp...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1676,7 +1753,7 @@ impl Service3458aPanel {
     fn spawn_acv_sync(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Configuring SETACV SYNC...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1730,7 +1807,7 @@ impl Service3458aPanel {
     fn spawn_reset_preset(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Sending RESET + PRESET NORM...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1785,7 +1862,7 @@ impl Service3458aPanel {
         let label = format!("ACAL {kind:?}");
         let (tx, _, tmo) = Self::start_worker_guard(app, &format!("Running {label}..."));
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1842,7 +1919,7 @@ impl Service3458aPanel {
         let dir = pandora_transport::resolve_app_path(std::path::Path::new(
             app.cal72_log_dir_text.trim(),
         ));
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1903,7 +1980,7 @@ impl Service3458aPanel {
             app.cal72_log_dir_text.trim(),
         ))
         .join("calram_backups");
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -1969,7 +2046,7 @@ impl Service3458aPanel {
         let (tx, _, tmo) =
             Self::start_worker_guard(app, "Running safe non-destructive CalRAM Test Write...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -2026,7 +2103,7 @@ impl Service3458aPanel {
         .join("calram_backups");
         let stem = pandora_instruments::hp3458a::sanitize_slot_dsv_stem(&lbl);
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
@@ -2088,7 +2165,7 @@ impl Service3458aPanel {
         let (tx, abort, tmo) =
             Self::start_worker_guard(app, "Verifying 2048-byte U132 CalRAM readback...");
         let hub = app.transport_hub.clone();
-        std::thread::spawn(move || {
+        Self::spawn_guarded(app, sid.clone(), "Service", move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);

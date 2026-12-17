@@ -74,6 +74,8 @@ pub struct McpTrackedState {
     pub gpib_scan_hits: Vec<GpibScanHit>,
     pub precheck_summary: Option<(bool, Vec<String>)>,
     pub last_manual_reply: Option<Result<String, String>>,
+    pub next_manual_request_id: u64,
+    pub manual_replies: std::collections::HashMap<u64, Result<String, String>>,
     pub cal72_config: Cal72MonitorConfig,
     pub cal72_active: bool,
     pub cal72_status_text: String,
@@ -143,6 +145,8 @@ impl McpTrackedState {
             gpib_scan_hits: Vec::new(),
             precheck_summary: None,
             last_manual_reply: None,
+            next_manual_request_id: 1,
+            manual_replies: std::collections::HashMap::new(),
             cal72_config,
             cal72_active: false,
             cal72_status_text: "Idle".to_string(),
@@ -234,7 +238,15 @@ impl McpTrackedState {
                 self.pending_gate = None;
                 self.phase_status = (None, format!("ABORTED: {reason}"), 0.0, false);
             }
-            EngineEvent::ManualQueryReply { reply, .. } => {
+            EngineEvent::ManualQueryReply {
+                request_id, reply, ..
+            } => {
+                if request_id != 0 {
+                    if self.manual_replies.len() >= 128 {
+                        self.manual_replies.clear();
+                    }
+                    self.manual_replies.insert(request_id, reply.clone());
+                }
                 self.last_manual_reply = Some(reply);
             }
             EngineEvent::PrecheckCompleted { ok, summary_lines } => {
@@ -781,19 +793,24 @@ impl McpEngineSession {
                 if query.is_empty() {
                     return Err("`query` must not be empty".to_string());
                 }
-                let (ep, label, is_3458a, tmo) = {
+                let (req_id, ep, label, is_3458a, tmo) = {
                     let mut g = self.state.lock().map_err(|e| e.to_string())?;
+                    let req_id = g.next_manual_request_id.max(1);
+                    g.next_manual_request_id = req_id.wrapping_add(1).max(1);
+                    g.manual_replies.remove(&req_id);
                     g.last_manual_reply = None;
                     self.push_external_if_any(&g);
                     let tmo = g.run_config.io_timeout() + Duration::from_secs(3);
                     match target {
                         "calibrator" => (
+                            req_id,
                             g.run_config.calibrator_endpoint.clone(),
                             g.run_config.calibrator_family.short_label().to_string(),
                             false,
                             tmo,
                         ),
                         "meter_3458a" => (
+                            req_id,
                             g.run_config.meter_endpoint.clone(),
                             "HP 3458A".to_string(),
                             true,
@@ -804,7 +821,7 @@ impl McpEngineSession {
                                 g.run_config.meter_5790a_endpoint.clone().ok_or_else(|| {
                                     "Fluke 5790A endpoint is not enabled in run_config".to_string()
                                 })?;
-                            (ep, "Fluke 5790A".to_string(), false, tmo)
+                            (req_id, ep, "Fluke 5790A".to_string(), false, tmo)
                         }
                         other => {
                             return Err(format!(
@@ -816,19 +833,20 @@ impl McpEngineSession {
                 self.channels
                     .cmd_tx
                     .send(EngineCommand::ManualEndpointQuery {
+                        request_id: req_id,
                         endpoint: ep,
                         label,
                         is_3458a,
                         query: query.clone(),
                     })
                     .map_err(|e| format!("Engine channel closed: {e}"))?;
-                let _ = self.wait_until(tmo, |g| g.last_manual_reply.is_some());
+                let _ = self.wait_until(tmo, |g| g.manual_replies.contains_key(&req_id));
                 let reply = self
                     .state
                     .lock()
                     .map_err(|e| e.to_string())?
-                    .last_manual_reply
-                    .clone();
+                    .manual_replies
+                    .remove(&req_id);
                 match reply {
                     Some(Ok(ans)) => Ok(json!({
                         "target": target,
@@ -995,13 +1013,38 @@ impl McpEngineSession {
                         meter_id,
                     )
                 };
-                let out_dir = args
-                    .get("output_dir")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| cfg.output_dir.clone());
-                std::fs::create_dir_all(&out_dir)
-                    .map_err(|e| format!("Failed creating {}: {e}", out_dir.display()))?;
+                let base_dir = pandora_transport::resolve_app_path(&cfg.output_dir);
+                std::fs::create_dir_all(&base_dir)
+                    .map_err(|e| format!("Failed creating {}: {e}", base_dir.display()))?;
+                let canon_base =
+                    std::fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+                let out_dir = if let Some(req_dir) = args.get("output_dir").and_then(Value::as_str)
+                {
+                    let req_path = PathBuf::from(req_dir);
+                    if req_path.is_absolute()
+                        || req_path
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Err(format!(
+                            "Refused `output_dir` `{req_dir}`: must be a relative subfolder inside the configured output directory (`{}`)",
+                            base_dir.display()
+                        ));
+                    }
+                    let joined = base_dir.join(&req_path);
+                    std::fs::create_dir_all(&joined)
+                        .map_err(|e| format!("Failed creating {}: {e}", joined.display()))?;
+                    let canon_joined =
+                        std::fs::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
+                    if !canon_joined.starts_with(&canon_base) {
+                        return Err(format!(
+                            "Refused `output_dir` `{req_dir}`: resolved path escapes configured output directory"
+                        ));
+                    }
+                    joined
+                } else {
+                    base_dir
+                };
                 let stamp = Utc::now().format("%Y%m%d_%H%M%SZ");
                 let pdf_path = out_dir.join(format!("pandora_mcp_certificate_{stamp}.pdf"));
                 let csv_path = out_dir.join(format!("pandora_mcp_results_{stamp}.csv"));
@@ -1097,9 +1140,30 @@ fn parse_endpoint_arg(v: &Value) -> Result<EndpointConfig, String> {
                 .get("host")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Missing `host` for `prologix_tcp` backend".to_string())?;
-            let port = v.get("port").and_then(Value::as_u64).unwrap_or(1234) as u16;
-            let pad = v.get("pad").and_then(Value::as_u64).unwrap_or(22).clamp(0, 30) as u8;
-            let sad = v.get("sad").and_then(Value::as_u64).map(|s| s as u8);
+            let port_u64 = v.get("port").and_then(Value::as_u64).unwrap_or(1234);
+            let port = u16::try_from(port_u64)
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or_else(|| {
+                    format!("Invalid TCP `port` `{port_u64}` (expected 1..=65535)")
+                })?;
+            let pad_u64 = v.get("pad").and_then(Value::as_u64).unwrap_or(22);
+            let pad = u8::try_from(pad_u64)
+                .ok()
+                .filter(|&p| p <= 30)
+                .ok_or_else(|| format!("Invalid GPIB `pad` `{pad_u64}` (expected 0..=30)"))?;
+            let sad = match v.get("sad").and_then(Value::as_u64) {
+                Some(s) => {
+                    let s_u8 = u8::try_from(s)
+                        .ok()
+                        .filter(|&val| val <= 30 || (96..=126).contains(&val))
+                        .ok_or_else(|| {
+                            format!("Invalid GPIB `sad` `{s}` (expected 0..=30 or 96..=126)")
+                        })?;
+                    Some(s_u8)
+                }
+                None => None,
+            };
             Ok(EndpointConfig::PrologixEthernet {
                 host: host.trim().to_string(),
                 port,
@@ -1112,8 +1176,18 @@ fn parse_endpoint_arg(v: &Value) -> Result<EndpointConfig, String> {
                 .get("port_name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Missing `port_name` for `prologix_usb` backend".to_string())?;
-            let baud_rate = v.get("baud_rate").and_then(Value::as_u64).unwrap_or(115_200) as u32;
-            let pad = v.get("pad").and_then(Value::as_u64).unwrap_or(22).clamp(0, 30) as u8;
+            let baud_u64 = v.get("baud_rate").and_then(Value::as_u64).unwrap_or(115_200);
+            let baud_rate = u32::try_from(baud_u64)
+                .ok()
+                .filter(|&b| b > 0)
+                .ok_or_else(|| {
+                    format!("Invalid `baud_rate` `{baud_u64}` (expected 1..={})", u32::MAX)
+                })?;
+            let pad_u64 = v.get("pad").and_then(Value::as_u64).unwrap_or(22);
+            let pad = u8::try_from(pad_u64)
+                .ok()
+                .filter(|&p| p <= 30)
+                .ok_or_else(|| format!("Invalid GPIB `pad` `{pad_u64}` (expected 0..=30)"))?;
             Ok(EndpointConfig::PrologixUsb {
                 port_name: port_name.trim().to_string(),
                 baud_rate,
@@ -1618,6 +1692,56 @@ mod tests {
         assert_ne!(ok["result"]["isError"], json!(true), "{ok}");
         assert!(sess.state.lock().unwrap().pending_gate.is_none());
 
+        let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    #[test]
+    fn mcp_endpoint_bounds_and_export_path_confinement() {
+        assert!(parse_endpoint_arg(&json!({
+            "backend": "prologix_tcp",
+            "host": "192.0.2.10",
+            "port": 65536,
+            "pad": 22
+        }))
+        .is_err());
+        assert!(parse_endpoint_arg(&json!({
+            "backend": "prologix_tcp",
+            "host": "192.0.2.10",
+            "port": 0,
+            "pad": 22
+        }))
+        .is_err());
+        assert!(parse_endpoint_arg(&json!({
+            "backend": "prologix_tcp",
+            "host": "192.0.2.10",
+            "port": 1234,
+            "pad": 31
+        }))
+        .is_err());
+        assert!(parse_endpoint_arg(&json!({
+            "backend": "prologix_tcp",
+            "host": "192.0.2.10",
+            "port": 1234,
+            "pad": 22
+        }))
+        .is_ok());
+
+        let sess = McpEngineSession::spawn_standalone(
+            "Pandora-57xx",
+            "0.6.52",
+            CalibratorFamily::Fluke5720A,
+            true,
+        );
+        let escape = sess.handle_jsonrpc_value(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "pandora_export_reports",
+                "arguments": { "output_dir": "../escape" }
+            }
+        }));
+        assert_eq!(escape.unwrap()["result"]["isError"], json!(true));
         let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
     }
 }

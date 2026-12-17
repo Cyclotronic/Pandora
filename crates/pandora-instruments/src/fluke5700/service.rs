@@ -220,7 +220,7 @@ pub fn append_calcheck_csv(dir: &Path, exec: &CalCheckExecution) -> std::io::Res
     if exec.shifts.is_empty() {
         writeln!(
             w,
-            "{},{},{},{},{},{},{},{:.2},SUMMARY,0.000000,{}",
+            "{},{},{},{},{},{},{},{:.2},SUMMARY,NO_SHIFTS,{}",
             csv_escape_field(&exec.captured_at_utc),
             csv_escape_field(&exec.model),
             csv_escape_field(&exec.serial),
@@ -387,8 +387,7 @@ impl Fluke5700Driver {
         let mut faults = faults;
         let rpt_check = self
             .sess_mut()?
-            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))
-            .unwrap_or_default();
+            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))?;
         if let Ok(extra_faults) = self.drain_faults() {
             faults.extend(extra_faults);
         }
@@ -810,93 +809,100 @@ impl Fluke5700Driver {
             .unwrap_or_else(|| "ABORT".to_string());
 
         self.sess_mut()?.write("DIAGFLT CONT", t)?;
-        self.sess_mut()?.write("*CLS", t)?;
-        self.sess_mut()?.write("*ESE 1", t)?;
-        self.sess_mut()?.write(&format!("{diag_cmd}; *OPC"), t)?;
+        let run_res: Result<(i32, Vec<(u16, String)>), FlukeError> = (|| {
+            self.sess_mut()?.write("*CLS", t)?;
+            self.sess_mut()?.write("*ESE 1", t)?;
+            self.sess_mut()?.write(&format!("{diag_cmd}; *OPC"), t)?;
 
-        loop {
-            if should_abort() {
-                let _ = self.sess_mut()?.clear();
-                return Err(FlukeError::Cancelled);
-            }
-
-            let elapsed = start.elapsed().as_secs();
-            if elapsed > max_secs {
-                let _ = self.sess_mut()?.clear();
-                return Err(FlukeError::Transport(
-                    pandora_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
-                ));
-            }
-
-            on_progress(elapsed, est_total_secs, running_desc);
-
-            let stb = match self.sess_mut()?.read_stb() {
-                Ok(v) => v,
-                Err(e) => {
+            loop {
+                if should_abort() {
                     let _ = self.sess_mut()?.clear();
-                    return Err(FlukeError::Transport(e));
+                    return Err(FlukeError::Cancelled);
                 }
-            };
-            if (stb & 0x20) != 0 {
-                let _ = self.sess_mut()?.query("*ESR?", t);
-                break;
-            }
-            if (stb & 0x08) != 0 {
-                let step_faults = match self.drain_faults() {
-                    Ok(f) => f,
-                    Err(FlukeError::Transport(e)) => {
+
+                let elapsed = start.elapsed().as_secs();
+                if elapsed > max_secs {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(
+                        pandora_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                    ));
+                }
+
+                on_progress(elapsed, est_total_secs, running_desc);
+
+                let stb = match self.sess_mut()?.read_stb() {
+                    Ok(v) => v,
+                    Err(e) => {
                         let _ = self.sess_mut()?.clear();
                         return Err(FlukeError::Transport(e));
                     }
-                    Err(e) => return Err(e),
                 };
-                if !step_faults.is_empty() {
-                    all_faults.extend(step_faults.iter().cloned());
+                if (stb & 0x20) != 0 {
+                    let _ = self.sess_mut()?.query("*ESR?", t);
+                    break;
                 }
-                // Check STATE? only if the instrument somehow halted despite DIAGFLT CONT.
-                if let Ok(state_raw) = self.sess_mut()?.query("STATE?", t_sw) {
-                    let (gross, substate) = parse_state_reply(&state_raw);
-                    if gross == 2 {
-                        let step_desc = if substate.is_empty() {
-                            "Self-diagnostics paused on fault"
-                        } else {
-                            substate.as_str()
-                        };
-                        on_progress(elapsed, est_total_secs, step_desc);
-                        if on_fault_halt(&step_faults, step_desc) {
-                            self.sess_mut()?.write("*CLS", t)?;
-                            self.sess_mut()?.write("*ESE 1", t)?;
-                            self.sess_mut()?.write("DIAG CONT; *OPC", t)?;
-                        } else {
+                if (stb & 0x08) != 0 {
+                    let step_faults = match self.drain_faults() {
+                        Ok(f) => f,
+                        Err(FlukeError::Transport(e)) => {
                             let _ = self.sess_mut()?.clear();
-                            return Ok((1, all_faults));
+                            return Err(FlukeError::Transport(e));
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if !step_faults.is_empty() {
+                        all_faults.extend(step_faults.iter().cloned());
+                    }
+                    // Check STATE? only if the instrument somehow halted despite DIAGFLT CONT.
+                    if let Ok(state_raw) = self.sess_mut()?.query("STATE?", t_sw) {
+                        let (gross, substate) = parse_state_reply(&state_raw);
+                        if gross == 2 {
+                            let step_desc = if substate.is_empty() {
+                                "Self-diagnostics paused on fault"
+                            } else {
+                                substate.as_str()
+                            };
+                            on_progress(elapsed, est_total_secs, step_desc);
+                            if on_fault_halt(&step_faults, step_desc) {
+                                self.sess_mut()?.write("*CLS", t)?;
+                                self.sess_mut()?.write("*ESE 1", t)?;
+                                self.sess_mut()?.write("DIAG CONT; *OPC", t)?;
+                            } else {
+                                let _ = self.sess_mut()?.clear();
+                                return Ok((1, all_faults.clone()));
+                            }
                         }
                     }
                 }
+
+                std::thread::sleep(poll_interval);
             }
 
-            std::thread::sleep(poll_interval);
-        }
+            if let Ok(trailing) = self.drain_faults() {
+                all_faults.extend(trailing);
+            }
+            let final_code = if tst_code == 0 && all_faults.is_empty() {
+                0
+            } else {
+                1
+            };
+            Ok((final_code, all_faults.clone()))
+        })();
 
-        if let Ok(trailing) = self.drain_faults() {
-            all_faults.extend(trailing);
+        // Always restore the prior DIAGFLT posture and return to STBY on every exit path
+        // (normal completion, fault-halt stop, operator abort, timeout, or transport error).
+        if let Ok(s) = self.sess_mut() {
+            let _ = s.write(&format!("DIAGFLT {saved_diagflt}"), t);
         }
-        let _ = self
-            .sess_mut()?
-            .write(&format!("DIAGFLT {saved_diagflt}"), t);
         let _ = self.standby();
-        on_progress(
-            start.elapsed().as_secs(),
-            est_total_secs,
-            "Diagnostics Complete",
-        );
-
-        let final_code = if tst_code == 0 && all_faults.is_empty() {
-            0
-        } else {
-            1
-        };
-        Ok((final_code, all_faults))
+        if run_res.is_ok() {
+            on_progress(
+                start.elapsed().as_secs(),
+                est_total_secs,
+                "Diagnostics Complete",
+            );
+        }
+        run_res
     }
 
     pub fn unlock_5730a_if_needed(&mut self) -> Result<(), FlukeError> {
@@ -1092,8 +1098,7 @@ impl Fluke5700Driver {
 
         let rpt_check = self
             .sess_mut()?
-            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))
-            .unwrap_or_default();
+            .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))?;
         if let Ok(extra_faults) = self.drain_faults() {
             faults.extend(extra_faults);
         }
@@ -1180,13 +1185,35 @@ impl Fluke5700Driver {
     ) -> Result<f64, FlukeError> {
         let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
-        let eff_unit = if unit.is_empty() { "OHM" } else { unit };
+        let eff_unit = if unit.trim().is_empty() {
+            "OHM"
+        } else {
+            unit.trim()
+        };
+        let (base_unit, si_value) = match eff_unit.to_ascii_uppercase().as_str() {
+            "V" => ("V", cal_value),
+            "MV" => ("V", cal_value * 1e-3),
+            "UV" => ("V", cal_value * 1e-6),
+            "KV" => ("V", cal_value * 1e3),
+            "A" => ("A", cal_value),
+            "MA" => ("A", cal_value * 1e-3),
+            "UA" => ("A", cal_value * 1e-6),
+            "OHM" | "OHMS" => ("OHM", cal_value),
+            "KOHM" => ("OHM", cal_value * 1e3),
+            "MOHM" => ("OHM", cal_value * 1e6),
+            "GOHM" => ("OHM", cal_value * 1e9),
+            other => {
+                return Err(FlukeError::Safety(format!(
+                    "Unsupported CAL_RNG unit `{other}` for range `{range_token}`"
+                )));
+            }
+        };
         let expected_freq = if range_token.trim().to_ascii_uppercase().starts_with("AC") {
             1000.0
         } else {
             0.0
         };
-        self.validate_output_for_mode(eff_unit, cal_value, expected_freq)?;
+        self.validate_output_for_mode(base_unit, si_value, expected_freq)?;
         self.standby()?;
         self.unlock_5730a_if_needed()?;
 
@@ -1200,8 +1227,8 @@ impl Fluke5700Driver {
         let read_range = self.sess_mut()?.query("RANGE?", t_sw)?.trim().to_string();
         let r_upper = read_range.to_ascii_uppercase();
 
-        if matches!(eff_unit, "A" | "MA" | "UA") {
-            let auto_aux = cur_post_aux || cal_value.abs() <= 2.2;
+        if base_unit == "A" {
+            let auto_aux = cur_post_aux || si_value.abs() <= 2.2;
             let cp = if auto_aux {
                 "CUR_POST AUX; *WAI"
             } else {
@@ -1214,7 +1241,7 @@ impl Fluke5700Driver {
             || r_upper.starts_with("AC2_2MV")
             || r_upper.starts_with("AC22MV")
             || r_upper.starts_with("WB")
-            || (r_upper.starts_with("OHM") && cal_value >= 50e6);
+            || (r_upper.starts_with("OHM") && si_value.abs() >= 50e6);
         let effective_ext_sense = if is_unsupported_es { false } else { ext_sense };
 
         if effective_ext_sense {
@@ -1235,9 +1262,9 @@ impl Fluke5700Driver {
             parse_out(&out_reply).map_err(|e| FlukeError::Parse(e.to_string()))?;
         self.validate_output_for_mode(&out_unit, stored_val, freq)?;
 
-        if matches!(eff_unit, "A" | "MA" | "UA") {
+        if base_unit == "A" {
             let cp_rb = self.sess_mut()?.query("CUR_POST?", t)?;
-            let expected_cp = if cur_post_aux || cal_value.abs() <= 2.2 {
+            let expected_cp = if cur_post_aux || si_value.abs() <= 2.2 {
                 "AUX"
             } else {
                 "NORMAL"
@@ -1260,7 +1287,7 @@ impl Fluke5700Driver {
             st.output_value = stored_val;
             st.output_unit = out_unit.clone();
             st.frequency_hz = freq;
-            st.ext_sense = ext_sense;
+            st.ext_sense = effective_ext_sense;
             st.high_voltage_active = out_unit.eq_ignore_ascii_case("V") && stored_val.abs() > 100.0;
             st.updated_at = Utc::now();
         }
@@ -1394,12 +1421,14 @@ impl<'a> WizardSession<'a> {
     pub fn enter(driver: &'a mut Fluke5700Driver) -> Result<Self, FlukeError> {
         let t = driver.cmd_timeout();
         driver.sess_mut()?.write("WIZARD ELBERETH", t)?;
-        let faults = driver.drain_faults()?;
+        // Arm the RAII guard immediately after `WIZARD ELBERETH` succeeds so any error in
+        // `drain_faults()` or non-empty fault list automatically sends `WIZARD X` on drop.
+        let session = Self { driver };
+        let faults = session.driver.drain_faults()?;
         if !faults.is_empty() {
-            let _ = driver.sess_mut()?.write("WIZARD X", t);
             return Err(FlukeError::Faults(faults));
         }
-        Ok(Self { driver })
+        Ok(session)
     }
 
     /// Queries `GETCCO <name_or_id>`, parsing the 5 V1.4 sets:

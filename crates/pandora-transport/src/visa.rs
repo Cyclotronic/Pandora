@@ -581,7 +581,8 @@ impl GpibSession for VisaSession {
             payload.push('\n');
         }
 
-        let tmo_ms = (timeout.as_millis().min(u32::MAX as u128)) as u32;
+        // Clamp to u32::MAX - 1 because 0xFFFF_FFFF (VI_TMO_INFINITE) means wait forever in IVI-VISA.
+        let tmo_ms = (timeout.as_millis().min((u32::MAX - 1) as u128)) as u32;
         unsafe {
             self.backend
                 .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
@@ -644,7 +645,8 @@ impl GpibSession for VisaSession {
         }
 
         let start = Instant::now();
-        let tmo_ms = (timeout.as_millis().min(u32::MAX as u128)) as u32;
+        // Clamp to u32::MAX - 1 because 0xFFFF_FFFF (VI_TMO_INFINITE) means wait forever in IVI-VISA.
+        let tmo_ms = (timeout.as_millis().min((u32::MAX - 1) as u128)) as u32;
         unsafe {
             self.backend
                 .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
@@ -960,10 +962,11 @@ mod tests {
         assert!(matches!(err, TransportError::Timeout(_)));
         assert_eq!(*backend.clear_count.lock(), 1);
         assert!(!session.is_desync_suspected());
+        // u32::MAX is VI_TMO_INFINITE in IVI-VISA, so timeouts must clamp to u32::MAX - 1.
         assert!(backend
             .attrs_set
             .lock()
-            .contains(&(VI_ATTR_TMO_VALUE, u32::MAX as usize)));
+            .contains(&(VI_ATTR_TMO_VALUE, (u32::MAX - 1) as usize)));
 
         // 4. explicit clear() also succeeds
         session.clear().unwrap();

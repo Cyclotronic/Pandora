@@ -1,19 +1,99 @@
+use crate::gate::{check_datron_r2d2_stateful, DatronSessionGateState};
 use crate::journal::BusMonitor;
 use crate::prologix::{PrologixSession, SharedPrologixPool};
 use crate::sim::{SimBench, SimSession};
 use crate::visa::{scan_visa_resources, VisaSession};
 use crate::vxi11::Vxi11Session;
 use crate::{DiscoveredResource, EndpointConfig, GpibSession, TransportError, WriteGateMode};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, ReentrantMutex};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Thin session wrapper that enforces two transport-wide invariants across every backend:
+/// 1. Per-physical-bus serialization via `ReentrantMutex` at atomic GPIB call boundaries, so
+///    out-of-band emergency standby and background monitors cannot race mid-transaction with
+///    campaign workers (while allowing threads already holding `bus_lock_for` to re-enter safely).
+/// 2. Stateful Datron R2D2 safety-gate tracking across separate writes (`F<n>` / `R<n>` / `M<v>` /
+///    `A<n>` / `H<f>` / `O1`).
+struct BusSerializedSession {
+    inner: Box<dyn GpibSession>,
+    bus_lock: Arc<ReentrantMutex<()>>,
+    datron_state: DatronSessionGateState,
+}
+
+impl GpibSession for BusSerializedSession {
+    fn target_name(&self) -> &str {
+        self.inner.target_name()
+    }
+
+    fn endpoint(&self) -> &EndpointConfig {
+        self.inner.endpoint()
+    }
+
+    fn gate_mode(&self) -> WriteGateMode {
+        self.inner.gate_mode()
+    }
+
+    fn set_gate_mode(&mut self, mode: WriteGateMode) {
+        self.inner.set_gate_mode(mode);
+    }
+
+    fn is_desync_suspected(&self) -> bool {
+        self.inner.is_desync_suspected()
+    }
+
+    fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError> {
+        let _guard = self.bus_lock.lock();
+        let mode = self.inner.gate_mode();
+        check_datron_r2d2_stateful(cmd, mode, &mut self.datron_state)?;
+        self.inner.write(cmd, timeout)
+    }
+
+    fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError> {
+        let _guard = self.bus_lock.lock();
+        self.inner.read_to_eoi(timeout)
+    }
+
+    fn read_bytes_to_eoi(&mut self, timeout: Duration) -> Result<Vec<u8>, TransportError> {
+        let _guard = self.bus_lock.lock();
+        self.inner.read_bytes_to_eoi(timeout)
+    }
+
+    fn query(&mut self, cmd: &str, timeout: Duration) -> Result<String, TransportError> {
+        let _guard = self.bus_lock.lock();
+        let mode = self.inner.gate_mode();
+        check_datron_r2d2_stateful(cmd, mode, &mut self.datron_state)?;
+        let reply = self.inner.query(cmd, timeout)?;
+        if cmd.trim().eq_ignore_ascii_case("V2=") {
+            self.datron_state.observe_v2_reply(&reply);
+        }
+        Ok(reply)
+    }
+
+    fn read_stb(&mut self) -> Result<u8, TransportError> {
+        let _guard = self.bus_lock.lock();
+        self.inner.read_stb()
+    }
+
+    fn clear(&mut self) -> Result<(), TransportError> {
+        let _guard = self.bus_lock.lock();
+        self.datron_state.reset();
+        self.inner.clear()
+    }
+
+    fn go_local(&mut self) -> Result<(), TransportError> {
+        let _guard = self.bus_lock.lock();
+        self.inner.go_local()
+    }
+}
 
 #[derive(Clone)]
 pub struct TransportHub {
     pub monitor: BusMonitor,
     pub prologix_pool: SharedPrologixPool,
     pub sim_bench: Arc<Mutex<SimBench>>,
-    bus_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    bus_locks: Arc<Mutex<HashMap<String, Arc<ReentrantMutex<()>>>>>,
 }
 
 impl Default for TransportHub {
@@ -35,7 +115,7 @@ impl TransportHub {
     /// Returns a per-physical-bus mutex so concurrent background workers (such as continuous
     /// `CAL? 72` monitoring running alongside foreground bench polls or calibration campaigns)
     /// serialize cleanly when two instruments share the same GPIB interface or gateway.
-    pub fn bus_lock_for(&self, endpoint: &EndpointConfig) -> Arc<Mutex<()>> {
+    pub fn bus_lock_for(&self, endpoint: &EndpointConfig) -> Arc<ReentrantMutex<()>> {
         let key = match endpoint {
             EndpointConfig::Visa { resource } => {
                 let r = resource.trim().to_ascii_lowercase();
@@ -65,7 +145,7 @@ impl TransportHub {
         };
         let mut map = self.bus_locks.lock();
         map.entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .or_insert_with(|| Arc::new(ReentrantMutex::new(())))
             .clone()
     }
 
@@ -104,12 +184,13 @@ impl TransportHub {
         initial_gate: WriteGateMode,
         connect_timeout: std::time::Duration,
     ) -> Result<Box<dyn GpibSession>, TransportError> {
-        match endpoint {
+        let bus_lock = self.bus_lock_for(&endpoint);
+        let inner: Box<dyn GpibSession> = match endpoint {
             EndpointConfig::Visa { ref resource } => {
                 let mut sess =
                     VisaSession::new_for_target(target_name, resource, Some(self.monitor.clone()))?;
                 sess.set_gate_mode(initial_gate);
-                Ok(Box::new(sess))
+                Box::new(sess)
             }
             EndpointConfig::PrologixEthernet { .. } | EndpointConfig::PrologixUsb { .. } => {
                 let link = self.prologix_pool.get_or_connect(&endpoint)?;
@@ -120,7 +201,7 @@ impl TransportHub {
                     link,
                     self.monitor.clone(),
                 )?;
-                Ok(Box::new(sess))
+                Box::new(sess)
             }
             EndpointConfig::Vxi11Lan {
                 ref host,
@@ -136,16 +217,21 @@ impl TransportHub {
                     self.monitor.clone(),
                 )?;
                 sess.set_gate_mode(initial_gate);
-                Ok(Box::new(sess))
+                Box::new(sess)
             }
-            EndpointConfig::Simulated { pad, .. } => Ok(Box::new(SimSession::with_monitor(
+            EndpointConfig::Simulated { pad, .. } => Box::new(SimSession::with_monitor(
                 target_name,
                 endpoint,
                 initial_gate,
                 self.sim_bench.clone(),
                 pad,
                 self.monitor.clone(),
-            ))),
-        }
+            )),
+        };
+        Ok(Box::new(BusSerializedSession {
+            inner,
+            bus_lock,
+            datron_state: DatronSessionGateState::default(),
+        }))
     }
 }

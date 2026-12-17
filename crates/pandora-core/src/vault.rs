@@ -45,6 +45,9 @@ pub fn classify_constant_name(name: &str) -> ConstantCategory {
     }
 }
 
+/// Computes an unkeyed SHA-256 digest of the manifest payload for accidental corruption/truncation
+/// detection (not cryptographic tamper-resistance against an adversary with write access to the
+/// backup file).
 pub fn compute_manifest_sha256(manifest: &CalibratorBackupManifest) -> String {
     let norm_f64 = |v: f64| -> String {
         let clean = if v == 0.0 || !v.is_finite() { 0.0 } else { v };
@@ -373,22 +376,45 @@ where
 
         let total_to_inspect = to_inspect.len();
         for (name, &target_val) in &to_inspect {
-            if pandora_instruments::rom_tables::lookup_object_by_name(name).is_none() {
+            let Some(desc) = pandora_instruments::rom_tables::lookup_object_by_name(name) else {
                 return Err(VaultError::RestoreRefused(format!(
                     "Constant name `{name}` is invalid or unknown"
                 )));
-            }
+            };
             if !target_val.is_finite() {
                 return Err(VaultError::RestoreRefused(format!(
                     "Constant `{name}` has non-finite value `{target_val}`"
                 )));
             }
-            if pandora_instruments::rom_tables::is_range_tweak_constant(name)
-                && !(0.95..=1.05).contains(&target_val)
-            {
-                return Err(VaultError::RestoreRefused(format!(
-                    "Range tweak constant `{name}` = {target_val} is outside safe multiplier bounds [0.95, 1.05]"
-                )));
+            if pandora_instruments::rom_tables::is_range_tweak_constant(name) {
+                if !(0.95..=1.05).contains(&target_val) {
+                    return Err(VaultError::RestoreRefused(format!(
+                        "Range tweak constant `{name}` = {target_val} is outside safe multiplier bounds [0.95, 1.05]"
+                    )));
+                }
+            } else {
+                // Guard non-range-tweak constants against extreme corruption or wrong-sign writes
+                // during a full EEPROM restore.
+                if target_val.abs() > 1e12 {
+                    return Err(VaultError::RestoreRefused(format!(
+                        "Constant `{name}` = {target_val} exceeds safe absolute magnitude ceiling (1e12)"
+                    )));
+                }
+                if let Ok(rom_def) = desc.rom_default.trim().parse::<f64>() {
+                    if rom_def.is_finite() && rom_def.abs() > 1e-12 {
+                        if rom_def > 0.0 && target_val <= 0.0 {
+                            return Err(VaultError::RestoreRefused(format!(
+                                "Constant `{name}` = {target_val} has non-positive value opposite to positive ROM default {rom_def}"
+                            )));
+                        }
+                        let ratio = (target_val / rom_def).abs();
+                        if !(0.01..=100.0).contains(&ratio) {
+                            return Err(VaultError::RestoreRefused(format!(
+                                "Constant `{name}` = {target_val} deviates outside [0.01x, 100x] of ROM default {rom_def}"
+                            )));
+                        }
+                    }
+                }
             }
         }
 

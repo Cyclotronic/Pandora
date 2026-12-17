@@ -4,6 +4,35 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.52] - 2026-12-17
+
+### Fixed
+- **Transport & Safety Gate Hardening (`pandora-transport`, `pandora-core`)**:
+  - Added stateful per-session Datron 4708/4808 R2D2 gate tracking (`DatronSessionGateState`, seeded from `V2=` status replies) so splitting function, range, magnitude, cardinal, or frequency tokens across separate GPIB writes cannot bypass `> 100 V` HV interlocks or HP 3458A input limits.
+  - Serialized all `TransportHub` sessions per physical bus using a reentrant bus lock (`BusSerializedSession`) so out-of-band emergency standby and background monitors cannot interleave mid-transaction with active campaign workers on VISA/VXI-11 links.
+  - Re-issued hardware `LIMIT` on Fluke 57xx calibrators immediately after mid-run operator `> 100 V` HV approval and aligned current `LIMIT` with `CurrentPostChoice::Boost5725A` + shunt (`11 A`).
+  - Scoped `CalibrationPhase::Meter3458AArtifactCal` in mixed-phase campaigns to confirm calibrator `STBY`, temporarily switch the 3458A session to `Meter3458AArtifactCalUnlocked`, and unconditionally restore the prior gate mode afterward.
+  - Filtered Datron 4708/4808 AutoCal execution by the selected calibration phase(s) and enabled functions instead of running the entire AutoCal table on any unlock-class phase.
+  - Preserved a partial-adjustment record and best-effort post-partial-adjustment 3458A backup when an artifact adjustment stops mid-sequence; handled `AbortToStandby` and `SkipStep` at the closing `ACAL ALL` gate and avoided stamping `CALSTR` when required closing `ACAL ALL` was skipped.
+  - Aligned 5-wire/6-wire harness operator prompts with the DCV unified-harness policy and removed dead DCV peak calculation code.
+  - Clamped VISA `VI_ATTR_TMO_VALUE` to `u32::MAX - 1` (preventing accidental `VI_TMO_INFINITE`), bounded VXI-11 total RPC reply size/fragment counts and `device_read` total bytes/empty chunks/deadline, and guarded `wait_with_countdown_and_abort` against huge finite settle times.
+- **Instrument Drivers & Metrology Math (`pandora-instruments`, `pandora-core`)**:
+  - Aligned `human_datron_range_label` and `default_source_digits` resistance labels with `DatronResistanceRangeBase::R2ToR9` (`R2 = 10 Ω` .. `R9 = 100 MΩ`).
+  - Scaled `%`/`PCT` values by `10,000` in the fallback `CAL_RPT? CHECK` parser, propagated `CAL_RPT? CHECK` transport errors instead of storing empty/zero shifts, and avoided writing `0.000000` for empty shift summaries.
+  - Rejected unknown `UNCERT?` unit strings in `parse_and_normalize_uncert` instead of silently scaling by `1.0`, and rejected AC/Wideband sourcing at `0 Hz` (or DC/Resistance at non-zero frequency).
+  - Scaled SI units (`MV`/`UV`/`KV`/`MA`/`UA`/`MOHM`) before safety, `CUR_POST`, and `EXTSENSE` checks in `begin_range_cal_with_post`, stored `effective_ext_sense`, and made `query_limits` fail closed on parse errors.
+  - Hardened `WizardSession::enter` to arm its `WIZARD X` RAII drop guard before `drain_faults()`, restored `DIAGFLT` on every exit path of `execute_diagnostics_monitored`, and restored `INBUF OFF` after HP 3458A `ACAL` completes.
+  - Removed the duplicate VXI-11 `InteractiveConsole` pre-probe loop in `ScanGpibBus` and added passive `read_stb()` listener detection in `scan_gpib_bus` so non-listening addresses receive no `clear()` or writes.
+  - Added sanity bounds for non-range-tweak constants during full calibrator vault restores and documented `payload_sha256` as accidental-corruption detection.
+- **Data Integrity, GUI Responsiveness & Web/MCP Hardening (`pandora-core`, `pandora-gui`)**:
+  - Cleared `artifact_3458a.security_code` before persisting local settings snapshots and surfaced settings save failures via storage faults instead of silently repointing `profiles_path` to `%APPDATA%`.
+  - Logged and emitted `EngineEvent::StorageFault` when service report or CSV/DSV writes fail instead of silently ignoring errors.
+  - Reconciled all slot-index UI state in `Cal5700App::remove_cal72_slot` and clamped `cal72_import_slot_idx` so removing a 3458A slot cannot misdirect imports; aligned `cal72_monitor`'s All 253 Constants viewer with `effective_epoch_idx()`.
+  - Eliminated per-frame full-history sorts in collapsed Recent Readings, shared `Arc<Vec<u64>>` row IDs in `Grid::new_shared`, cached directory listings in the 3458A file browser and CalRAM backup picker, moved native dataset file dialogs off the UI thread, and added RAII panic recovery on 3458A Service workers.
+  - Bounded `Pandora-PPA` in-memory `bus_events` (`VecDeque`, 5,000 cap), virtualized the PPA I/O log with `show_rows`, and made `Pandora-PPA.local.json` saves atomic with error logging.
+  - Raised web server connection limits with per-IP capping and loopback emergency headroom so idle connections cannot starve emergency standby, and enforced Host header validation on unspecified (`0.0.0.0`/`::`) binds.
+  - Confined MCP `pandora_export_reports` `output_dir` to the configured output directory, correlated `ManualEndpointQuery` / `ManualQueryReply` by monotonic `request_id`, and validated MCP endpoint numeric arguments with `try_from`.
+
 ## [0.6.51] - 2026-12-17
 
 ### Added

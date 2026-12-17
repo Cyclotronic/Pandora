@@ -280,10 +280,23 @@ impl Fluke5700Driver {
         // Format: +1.1000000E+03,-1.1000000E+03,+2.2000000E+00,-2.2000000E+00
         let parts: Vec<&str> = limit_str.split(',').collect();
         if parts.len() >= 4 {
-            let v_max = parts[0].trim().parse::<f64>().unwrap_or(1100.0);
-            let v_min = parts[1].trim().parse::<f64>().unwrap_or(-1100.0);
-            let a_max = parts[2].trim().parse::<f64>().unwrap_or(2.2);
-            let a_min = parts[3].trim().parse::<f64>().unwrap_or(-2.2);
+            let parse_lim = |raw: &str, name: &str| -> Result<f64, FlukeError> {
+                let v = raw.trim().parse::<f64>().map_err(|e| {
+                    FlukeError::Parse(format!(
+                        "LIMIT? {name} parse error (`{raw}` in `{limit_str}`): {e}"
+                    ))
+                })?;
+                if !v.is_finite() {
+                    return Err(FlukeError::Parse(format!(
+                        "LIMIT? {name} non-finite value (`{raw}` in `{limit_str}`)"
+                    )));
+                }
+                Ok(v)
+            };
+            let v_max = parse_lim(parts[0], "v_max")?;
+            let v_min = parse_lim(parts[1], "v_min")?;
+            let a_max = parse_lim(parts[2], "a_max")?;
+            let a_min = parse_lim(parts[3], "a_min")?;
             Ok((v_max, v_min, a_max, a_min))
         } else {
             Err(FlukeError::Parse(format!(
@@ -644,16 +657,20 @@ pub fn parse_calcheck_shifts(raw_report: &str) -> Vec<CalCheckShiftEntry> {
         {
             continue;
         }
-        let val_tok = rhs
-            .split(',')
-            .next()
-            .unwrap_or("")
-            .trim()
+        let raw_tok = rhs.split(',').next().unwrap_or("").trim();
+        let raw_up = raw_tok.to_ascii_uppercase();
+        let is_pct = raw_up.ends_with('%') || raw_up.ends_with("PCT");
+        let val_tok = raw_tok
             .trim_end_matches("ppm")
             .trim_end_matches("PPM")
+            .trim_end_matches("pct")
+            .trim_end_matches("PCT")
             .trim_end_matches('%')
             .trim();
-        if let Ok(val) = val_tok.parse::<f64>() {
+        if let Ok(mut val) = val_tok.parse::<f64>() {
+            if is_pct {
+                val *= 10_000.0;
+            }
             if val.is_finite() {
                 entries.push(CalCheckShiftEntry {
                     constant_or_range: label.to_string(),

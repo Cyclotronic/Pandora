@@ -982,12 +982,7 @@ impl Cal72MonitorPanel {
                     });
             }
             if let Some(rem) = remove_idx {
-                if rem < app.cal72_slots.len() && app.cal72_slots.len() > 1 {
-                    app.cal72_slots.remove(rem);
-                    if app.cal72_selected_slot_idx >= app.cal72_slots.len() {
-                        app.cal72_selected_slot_idx = 0;
-                    }
-                }
+                app.remove_cal72_slot(rem);
             }
 
             ui.add_space(8.0);
@@ -2853,7 +2848,10 @@ impl Cal72MonitorPanel {
         let const_lbl = constant_short_title(&const_key);
         let unit_suffix = constant_unit_suffix(&const_key);
 
-        // Gather matching recent samples across visible/selected 3458A meters (newest first)
+        // Compute total matching sample count in O(#slots); only collect and sort rows when the
+        // Recent Readings drawer is actually expanded, inspecting at most the trailing `n_limit`
+        // samples per chronologically ordered slot.
+        let mut total_available = 0usize;
         let mut collected: Vec<RecentReadingRow> = Vec::new();
         let mut active_slot_indices = Vec::new();
         for (slot_idx, slot) in app.cal72_slots.iter().enumerate() {
@@ -2867,13 +2865,19 @@ impl Cal72MonitorPanel {
             } else if !slot.visible_on_plot && slot.samples.is_empty() {
                 continue;
             }
+            total_available += slot.samples.len();
+            if !app.cal72_recent_table_open || slot.samples.is_empty() {
+                continue;
+            }
             let origin_idx = slot.effective_epoch_idx();
             let origin_t0 = slot.samples.get(origin_idx).map(|p| p.timestamp_utc);
             let c0 = slot.samples[origin_idx..]
                 .iter()
                 .find_map(|p| p.constant_value(&const_key))
                 .filter(|v| v.abs() > 1e-15);
-            for (samp_idx, samp) in slot.samples.iter().enumerate() {
+            let start_idx = slot.samples.len().saturating_sub(n_limit);
+            for (offset, samp) in slot.samples[start_idx..].iter().enumerate() {
+                let samp_idx = start_idx + offset;
                 let rel_h = if origin_idx > 0 {
                     origin_t0.map_or(samp.elapsed_hours, |t0| {
                         (samp.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0
@@ -2898,14 +2902,19 @@ impl Cal72MonitorPanel {
                 });
             }
         }
-        collected.sort_by(|a, b| {
-            b.timestamp_utc
-                .cmp(&a.timestamp_utc)
-                .then_with(|| a.slot_idx.cmp(&b.slot_idx))
-        });
-        let total_available = collected.len();
-        collected.truncate(n_limit);
-        let shown_count = collected.len();
+        if app.cal72_recent_table_open {
+            collected.sort_by(|a, b| {
+                b.timestamp_utc
+                    .cmp(&a.timestamp_utc)
+                    .then_with(|| a.slot_idx.cmp(&b.slot_idx))
+            });
+            collected.truncate(n_limit);
+        }
+        let shown_count = if app.cal72_recent_table_open {
+            collected.len()
+        } else {
+            total_available.min(n_limit)
+        };
 
         Frame::NONE
             .fill(pal.card_alt_bg)
@@ -4411,7 +4420,8 @@ impl Cal72MonitorPanel {
             let mut cnt = 0usize;
             let mut base = None;
             let mut latest = None;
-            for s in &slot.samples {
+            let epoch_start = slot.effective_epoch_idx();
+            for s in &slot.samples[epoch_start..] {
                 if let Some(v) = s.constant_value(&canon_key) {
                     cnt += 1;
                     if base.is_none() {

@@ -65,18 +65,21 @@ pub fn parse_and_normalize_uncert(uncert: &str, nominal: f64) -> Result<Normaliz
     if unit == "PPM" {
         ppm = val.abs();
         abs_value = abs_nom * ppm * 1e-6;
-    } else if unit == "PCT" {
+    } else if unit == "PCT" || unit == "%" {
         ppm = val.abs() * 10_000.0;
         abs_value = abs_nom * ppm * 1e-6;
     } else {
         let scale = match unit.as_str() {
+            "V" | "A" | "OHM" | "OHMS" => 1.0,
+            "KV" => 1e3,
             "MV" | "MA" | "MOHM_MILLI" => 1e-3,
             "UV" | "UA" | "UOHM" => 1e-6,
             "NV" | "NA" => 1e-9,
             "PA" => 1e-12,
             "KOHM" => 1e3,
             "MOHM" => 1e6,
-            _ => 1.0, // V, A, OHM, etc.
+            "GOHM" => 1e9,
+            _ => return Err(format!("Unknown UNCERT? unit: `{unit}`")),
         };
         abs_value = val.abs() * scale;
         if abs_nom > 0.0 {
@@ -229,14 +232,16 @@ pub fn human_datron_range_label(func: CalFunction, r_code: &str) -> String {
             _ => None,
         },
         CalFunction::Resistance2W | CalFunction::Resistance4W => match r_code {
-            "R1" => Some("10 Ω"),
-            "R2" => Some("100 Ω"),
-            "R3" => Some("1 kΩ"),
-            "R4" => Some("10 kΩ"),
-            "R5" => Some("100 kΩ"),
-            "R6" => Some("1 MΩ"),
-            "R7" => Some("10 MΩ"),
-            "R8" | "R9" => Some("100 MΩ"),
+            // Standard Datron 4708 / 4808 R2..R9 resistance range table (matches F4R2..F4R9
+            // and DatronResistanceRangeBase::R2ToR9).
+            "R2" => Some("10 Ω"),
+            "R3" => Some("100 Ω"),
+            "R4" => Some("1 kΩ"),
+            "R5" => Some("10 kΩ"),
+            "R6" => Some("100 kΩ"),
+            "R7" => Some("1 MΩ"),
+            "R8" => Some("10 MΩ"),
+            "R9" => Some("100 MΩ"),
             _ => None,
         },
         _ => None,
@@ -375,9 +380,9 @@ pub fn default_source_digits(is_datron: bool, func: CalFunction, range_token: &s
             _ => 6.5,
         },
         CalFunction::Resistance2W | CalFunction::Resistance4W => match range_token {
-            "R1" => 4.5,
-            "R2" => 5.5,
-            "R3" => 6.5,
+            "R2" => 4.5,
+            "R3" => 5.5,
+            "R4" => 6.5,
             _ => 7.5,
         },
         _ => 6.5,
@@ -457,5 +462,31 @@ mod truncate_tests {
             human_calibrator_range_label("DCV 220 mV (+FS)"),
             "DCV 220 mV (+FS)"
         );
+    }
+
+    #[test]
+    fn datron_resistance_labels_and_uncert_unknown_unit_rejection() {
+        assert_eq!(
+            human_datron_range_label(CalFunction::Resistance4W, "R2"),
+            "10 Ω"
+        );
+        assert_eq!(
+            human_datron_range_label(CalFunction::Resistance4W, "R5"),
+            "10 kΩ"
+        );
+        assert_eq!(
+            human_datron_range_label(CalFunction::Resistance4W, "R8"),
+            "10 MΩ"
+        );
+        assert_eq!(
+            human_datron_range_label(CalFunction::Resistance4W, "R9"),
+            "100 MΩ"
+        );
+
+        let pct = parse_and_normalize_uncert("0.01, %, 90", 10.0).unwrap();
+        assert!((pct.ppm - 100.0).abs() < 1e-9);
+        let base_v = parse_and_normalize_uncert("0.001, V, 90", 10.0).unwrap();
+        assert!((base_v.abs_value - 0.001).abs() < 1e-12);
+        assert!(parse_and_normalize_uncert("1.0, BOGUSUNIT, 90", 10.0).is_err());
     }
 }

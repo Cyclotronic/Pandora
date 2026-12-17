@@ -25,7 +25,7 @@ where
     pub id: Id,
     pub focus_id: Id,
     pub headers: Vec<String>,
-    pub ids: Vec<u64>,
+    pub ids: std::sync::Arc<Vec<u64>>,
     pub cell_fn: F,
     pub state: GridState,
     pub newly_activated: Option<usize>,
@@ -62,6 +62,18 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         ids: Vec<u64>,
         cell_fn: F,
     ) -> Self {
+        Self::new_shared(ui, name, headers, std::sync::Arc::new(ids), cell_fn)
+    }
+
+    /// Initializes a new grid instance using a shared `Arc<Vec<u64>>` row-ID list, avoiding
+    /// per-frame `Vec<u64>` clones and enabling O(1) `Arc::ptr_eq` change detection.
+    pub fn new_shared<H: AsRef<str>>(
+        ui: &Ui,
+        name: impl std::hash::Hash,
+        headers: &[H],
+        ids: std::sync::Arc<Vec<u64>>,
+        cell_fn: F,
+    ) -> Self {
         let id = ui.make_persistent_id(name);
         let focus_id = id.with("focus_lock");
         let headers: Vec<String> = headers.iter().map(|h| h.as_ref().to_string()).collect();
@@ -72,9 +84,10 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 
         let mut clean_state = state;
         ui.ctx().data_mut(|d| {
-            let previous = d.get_temp_mut_or_default::<Vec<u64>>(id.with("records"));
-            if *previous != ids {
-                remap_selection(&mut clean_state, previous.as_slice(), &ids);
+            let previous =
+                d.get_temp_mut_or_default::<std::sync::Arc<Vec<u64>>>(id.with("records_arc"));
+            if !std::sync::Arc::ptr_eq(previous, &ids) && **previous != *ids {
+                remap_selection(&mut clean_state, previous.as_slice(), ids.as_slice());
                 if let Some((er, ec)) = clean_state.editing_cell {
                     if er < ids.len() && ec < headers.len() {
                         clean_state.edit_buffer = cell_fn(er, ec).display;
@@ -83,7 +96,9 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
                         clean_state.edit_buffer.clear();
                     }
                 }
-                *previous = ids.clone();
+                *previous = std::sync::Arc::clone(&ids);
+            } else if !std::sync::Arc::ptr_eq(previous, &ids) {
+                *previous = std::sync::Arc::clone(&ids);
             }
         });
         Self {
@@ -686,7 +701,7 @@ mod tests {
             id: Id::new("test_grid"),
             focus_id: Id::new("test_focus"),
             headers,
-            ids,
+            ids: std::sync::Arc::new(ids),
             cell_fn,
             state: GridState {
                 mode: Some(SelectionMode::Range),
@@ -805,7 +820,7 @@ mod tests {
             id: Id::new("test_grid_rows"),
             focus_id: Id::new("test_grid_rows_focus"),
             headers,
-            ids,
+            ids: std::sync::Arc::new(ids),
             cell_fn,
             state: GridState {
                 mode: Some(SelectionMode::Row),
@@ -951,7 +966,7 @@ mod tests {
             id: Id::new("border_test"),
             focus_id: Id::new("border_test_focus"),
             headers,
-            ids,
+            ids: std::sync::Arc::new(ids),
             cell_fn: |_, _| Cell::text("x"),
             state: GridState {
                 mode: Some(SelectionMode::Row),

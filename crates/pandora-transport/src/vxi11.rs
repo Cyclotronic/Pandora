@@ -99,8 +99,17 @@ fn send_rpc(
         .write_all(&frame)
         .map_err(|e| map_socket_err(e, eff_timeout))?;
 
+    const MAX_RPC_REPLY_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_RPC_FRAGMENTS: usize = 4096;
     let mut reply = Vec::new();
+    let mut frag_count = 0usize;
     loop {
+        frag_count += 1;
+        if frag_count > MAX_RPC_FRAGMENTS {
+            return Err(TransportError::Io(format!(
+                "VXI-11 RPC reply exceeded maximum fragment count ({MAX_RPC_FRAGMENTS})"
+            )));
+        }
         let mut len_buf = [0u8; 4];
         stream
             .read_exact(&mut len_buf)
@@ -108,9 +117,12 @@ fn send_rpc(
         let len_word = u32::from_be_bytes(len_buf);
         let last_frag = (len_word & 0x8000_0000) != 0;
         let frag_len = (len_word & 0x7FFF_FFFF) as usize;
-        if frag_len > 16 * 1024 * 1024 {
+        if frag_len > MAX_RPC_REPLY_BYTES
+            || reply.len().saturating_add(frag_len) > MAX_RPC_REPLY_BYTES
+        {
             return Err(TransportError::Io(format!(
-                "VXI-11 RPC fragment too large ({frag_len} bytes)"
+                "VXI-11 RPC reply too large ({} + {frag_len} bytes > {MAX_RPC_REPLY_BYTES})",
+                reply.len()
             )));
         }
 
@@ -693,7 +705,24 @@ impl GpibSession for Vxi11Session {
             self.last_tx.clone()
         };
 
+        const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
+        const MAX_CONSECUTIVE_EMPTY_CHUNKS: usize = 8;
+        let mut consecutive_empty = 0usize;
+        let overall_deadline = start + timeout + Duration::from_secs(2);
+
         loop {
+            if Instant::now() > overall_deadline {
+                self.desync_suspected = true;
+                self.emit(
+                    BusDirection::Error,
+                    &format!(
+                        "read_to_eoi overall deadline exceeded waiting for reply to `{ctx_cmd}`"
+                    ),
+                    start.elapsed(),
+                );
+                let _ = self.clear();
+                return Err(TransportError::Timeout(timeout));
+            }
             let mut args = Vec::new();
             args.extend_from_slice(&self.lid.to_be_bytes());
             args.extend_from_slice(&self.max_recv_size.to_be_bytes()); // request_size
@@ -750,10 +779,28 @@ impl GpibSession for Vxi11Session {
 
             let reason = i32::from_be_bytes(reply[4..8].try_into().unwrap());
             let (chunk, _) = read_xdr_string(&reply, 8)?;
+            if data_out.len().saturating_add(chunk.len()) > MAX_READ_BYTES {
+                return Err(TransportError::Io(format!(
+                    "VXI-11 device_read exceeded maximum response size ({MAX_READ_BYTES} bytes) on {}",
+                    self.endpoint.bus_summary()
+                )));
+            }
             data_out.extend_from_slice(chunk);
 
             if (reason & 0x04) != 0 || (reason & 0x02) != 0 {
                 break;
+            }
+            if chunk.is_empty() {
+                consecutive_empty += 1;
+                if consecutive_empty >= MAX_CONSECUTIVE_EMPTY_CHUNKS {
+                    self.desync_suspected = true;
+                    return Err(TransportError::Io(format!(
+                        "VXI-11 device_read returned {consecutive_empty} consecutive empty chunks without EOI on {}",
+                        self.endpoint.bus_summary()
+                    )));
+                }
+            } else {
+                consecutive_empty = 0;
             }
         }
 

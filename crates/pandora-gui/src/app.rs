@@ -396,6 +396,13 @@ pub struct HeaderToast {
     pub dismissed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatasetDialogKind {
+    Save,
+    Load,
+    Upgrade,
+}
+
 pub struct Cal5700App {
     pub flavor: AppFlavor,
     pub channels: EngineChannels,
@@ -485,6 +492,13 @@ pub struct Cal5700App {
     pub dataset_file_modal_open: bool,
     pub dataset_file_modal_is_save: bool,
     pub dataset_file_path_text: String,
+    pub pending_dataset_dialog: Option<
+        std::sync::mpsc::Receiver<(
+            DatasetDialogKind,
+            PathBuf,
+            crate::file_dialog::DialogOutcome,
+        )>,
+    >,
     /// Position of the pinned record in `completed_results`, `None` while following live.
     /// Derived from `result_link`; change it only through `pin_result` / `follow_live`.
     pub selected_result_idx: Option<usize>,
@@ -1106,6 +1120,7 @@ impl Cal5700App {
             dataset_file_modal_open: false,
             dataset_file_modal_is_save: false,
             dataset_file_path_text: String::new(),
+            pending_dataset_dialog: None,
             selected_result_idx: None,
             result_link: LinkedSelection::Follow,
             result_keys: Vec::new(),
@@ -1774,7 +1789,12 @@ impl Cal5700App {
             io_timeout_secs: self.config.io_timeout_secs.clamp(1, 4_294_967),
             io_timeout_ms: self.config.io_timeout_ms,
             extended_standards: self.config.extended_standards.clone(),
-            artifact_3458a: self.config.artifact_3458a.clone(),
+            artifact_3458a: {
+                let mut a = self.config.artifact_3458a.clone();
+                // Never persist the HP 3458A calibration security code in plain text on disk.
+                a.security_code.clear();
+                a
+            },
             meter_has_opt002: self.config.meter_has_opt002,
             meter_ref_tier: self.config.meter_ref_tier,
             meter_ocomp_mode: self.config.meter_ocomp_mode,
@@ -2248,16 +2268,62 @@ impl Cal5700App {
         self.profiles_store.last_session = Some(snap);
         self.sync_shared_web_security();
 
-        if self.profiles_store.save_to(&path).is_err() {
-            if let Some(appdata) = std::env::var_os("APPDATA") {
-                let fallback = PathBuf::from(appdata)
-                    .join("Pandora")
-                    .join(self.flavor.default_store_filename());
-                if self.profiles_store.save_to(&fallback).is_ok() {
-                    self.profiles_path = Some(fallback);
+        match self.profiles_store.save_to(&path) {
+            Ok(()) => {
+                self.engine_storage_faults.remove("Settings save");
+            }
+            Err(err) => {
+                let msg = format!("Failed to save local settings to {}: {err}", path.display());
+                self.engine_storage_faults
+                    .insert("Settings save".to_string(), msg.clone());
+                self.activity_log
+                    .push_back((Utc::now(), LogLevel::Error, msg));
+                while self.activity_log.len() > 2_000 {
+                    self.activity_log.pop_front();
                 }
             }
         }
+    }
+
+    /// Removes a 3458A monitor slot by index and reconciles all index-bearing UI state so stale
+    /// slot indices can never point to a different meter after removal.
+    pub fn remove_cal72_slot(&mut self, rem: usize) {
+        if rem >= self.cal72_slots.len() || self.cal72_slots.len() <= 1 {
+            return;
+        }
+        self.cal72_slots.remove(rem);
+        let new_len = self.cal72_slots.len();
+        if self.cal72_selected_slot_idx == rem {
+            self.cal72_selected_slot_idx = 0;
+        } else if self.cal72_selected_slot_idx > rem {
+            self.cal72_selected_slot_idx -= 1;
+        }
+        if self.cal72_selected_slot_idx >= new_len {
+            self.cal72_selected_slot_idx = 0;
+        }
+        if self.cal72_import_slot_idx == rem {
+            self.cal72_import_slot_idx = 0;
+        } else if self.cal72_import_slot_idx > rem {
+            self.cal72_import_slot_idx -= 1;
+        }
+        if self.cal72_import_slot_idx >= new_len {
+            self.cal72_import_slot_idx = 0;
+        }
+        if let Some(filter_idx) = self.cal72_recent_unit_filter {
+            if filter_idx == rem {
+                self.cal72_recent_unit_filter = None;
+            } else if filter_idx > rem {
+                self.cal72_recent_unit_filter = Some(filter_idx - 1);
+            }
+        }
+        if let Some((hl_slot, hl_sample)) = self.cal72_highlight_row {
+            if hl_slot == rem {
+                self.cal72_highlight_row = None;
+            } else if hl_slot > rem {
+                self.cal72_highlight_row = Some((hl_slot - 1, hl_sample));
+            }
+        }
+        self.cal72_deep_cache = None;
     }
 
     pub fn save_current_bench_preset(&mut self) {

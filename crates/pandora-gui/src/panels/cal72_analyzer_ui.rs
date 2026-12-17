@@ -3509,6 +3509,11 @@ impl Cal72AnalyzerPanel {
                     }
                 });
                 ui.add_space(4.0);
+                if !app.cal72_slots.is_empty()
+                    && app.cal72_import_slot_idx >= app.cal72_slots.len()
+                {
+                    app.cal72_import_slot_idx = 0;
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Up Dir").clicked() {
                         if let Some(parent) = app.cal72_browser_dir.parent() {
@@ -3537,27 +3542,62 @@ impl Cal72AnalyzerPanel {
                 ui.add_space(4.0);
                 ui.separator();
 
-                let mut dirs = Vec::new();
-                let mut files = Vec::new();
-                if let Ok(rd) = std::fs::read_dir(&app.cal72_browser_dir) {
-                    for entry in rd.flatten() {
-                        let p = entry.path();
-                        if p.is_dir() {
-                            dirs.push(p);
-                        } else if p.is_file() {
-                            let ext = p
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .map(|s| s.to_ascii_lowercase())
-                                .unwrap_or_default();
-                            if matches!(ext.as_str(), "csv" | "dsv" | "tsv" | "txt" | "log") {
-                                files.push(p);
+                #[derive(Clone)]
+                struct CachedBrowserDir {
+                    dir: PathBuf,
+                    dirs: Vec<PathBuf>,
+                    files: Vec<PathBuf>,
+                }
+                let dir_cache_id = egui::Id::new("cal72_file_browser_dir_cache");
+                let mut force_refresh = false;
+                ui.horizontal(|ui| {
+                    if ui.small_button("Refresh Folder").clicked() {
+                        force_refresh = true;
+                    }
+                });
+                let cached = if !force_refresh {
+                    ui.ctx()
+                        .data_mut(|d| d.get_temp::<CachedBrowserDir>(dir_cache_id))
+                        .filter(|c| c.dir == app.cal72_browser_dir)
+                } else {
+                    None
+                };
+                let (dirs, files) = if let Some(hit) = cached {
+                    (hit.dirs, hit.files)
+                } else {
+                    let mut dirs = Vec::new();
+                    let mut files = Vec::new();
+                    if let Ok(rd) = std::fs::read_dir(&app.cal72_browser_dir) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                dirs.push(p);
+                            } else if p.is_file() {
+                                let ext = p
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|s| s.to_ascii_lowercase())
+                                    .unwrap_or_default();
+                                if matches!(ext.as_str(), "csv" | "dsv" | "tsv" | "txt" | "log") {
+                                    files.push(p);
+                                }
                             }
                         }
                     }
-                }
-                dirs.sort();
-                files.sort();
+                    dirs.sort();
+                    files.sort();
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            dir_cache_id,
+                            CachedBrowserDir {
+                                dir: app.cal72_browser_dir.clone(),
+                                dirs: dirs.clone(),
+                                files: files.clone(),
+                            },
+                        );
+                    });
+                    (dirs, files)
+                };
 
                 egui::ScrollArea::vertical()
                     .max_height(240.0)
@@ -3591,6 +3631,11 @@ impl Cal72AnalyzerPanel {
                 });
 
                 ui.add_space(4.0);
+                if !app.cal72_slots.is_empty()
+                    && app.cal72_import_slot_idx >= app.cal72_slots.len()
+                {
+                    app.cal72_import_slot_idx = 0;
+                }
                 ui.horizontal(|ui| {
                     let slot_lbl = app
                         .cal72_slots

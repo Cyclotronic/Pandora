@@ -1683,6 +1683,194 @@ fn parse_datron_float(body: &str, idx: &mut usize, label: char) -> Result<f64, S
     Ok(val)
 }
 
+/// Per-session shadow state for stateful Datron 4708 / 4808 R2D2 safety enforcement.
+///
+/// Because R2D2 tokens (`F<n>`, `R<n>`, `M<val>`, `A<n>`, `H<freq>`, `O1`) can be
+/// transmitted across separate GPIB writes, evaluating each write in isolation would allow
+/// splitting `F0=` and `R8=` / `M1000=` (or `F1R8=` and `A1=`) across writes to bypass the
+/// `> 100 V` HV interlock and HP 3458A input limits.
+#[derive(Debug, Clone, Default)]
+pub struct DatronSessionGateState {
+    pub function: Option<u8>,
+    pub range: Option<u8>,
+    pub amplitude: Option<f64>,
+    pub cardinal: Option<u8>,
+    pub freq_hz: Option<f64>,
+}
+
+impl DatronSessionGateState {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Seeds tracked `(function, range)` from a Datron 4708/4808 `V2=` status reply
+    /// (packed letter+digit pairs such as `"N0R6F0O0G0S0W0Q2D0L0K0"`), so drivers that
+    /// legitimately skip a redundant `FxRx=` when the instrument is already on the target
+    /// function/range still have accurate stateful HV/3458A enforcement on subsequent writes.
+    pub fn observe_v2_reply(&mut self, reply: &str) {
+        let bytes = reply.trim().as_bytes();
+        let mut i = 0usize;
+        while i + 1 < bytes.len() {
+            let c = (bytes[i] as char).to_ascii_uppercase();
+            let d_ch = bytes[i + 1];
+            if d_ch.is_ascii_digit() {
+                let d = d_ch - b'0';
+                match c {
+                    'F' if d <= 4 => self.function = Some(d),
+                    'R' if d <= 9 => self.range = Some(d),
+                    _ => {}
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Validates a potentially multi-write Datron 4708 / 4808 R2D2 command string against the active
+/// `WriteGateMode` AND the accumulated per-session R2D2 shadow state.
+///
+/// Non-Datron subcommands are skipped here (they are still validated by stateless `check_gate`).
+/// If any subcommand is refused, `state` is left unchanged.
+pub fn check_datron_r2d2_stateful(
+    cmd: &str,
+    mode: WriteGateMode,
+    state: &mut DatronSessionGateState,
+) -> Result<(), TransportError> {
+    let mut next = state.clone();
+    let mut saw_datron = false;
+
+    for raw_sub in cmd.split(';') {
+        let sub = raw_sub.trim();
+        if sub.is_empty() || !is_datron_r2d2_candidate(sub) {
+            continue;
+        }
+        saw_datron = true;
+        // First run the standard single-command gate check (mode allowlist, syntax, immediate limits).
+        check_datron_r2d2_command(sub, cmd, mode)?;
+
+        let make_err = |reason: String| -> TransportError {
+            TransportError::GateRefused {
+                cmd: cmd.to_string(),
+                mode,
+                reason,
+            }
+        };
+        let refuse = |reason: String| -> Result<(), TransportError> { Err(make_err(reason)) };
+
+        let tokens = parse_datron_r2d2_tokens(sub).map_err(make_err)?;
+        if matches!(tokens.as_slice(), [DatronR2d2Token::O(0)]) {
+            next.amplitude = None;
+            next.cardinal = None;
+            continue;
+        }
+
+        let allow_hv_above_100v = match mode {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v,
+            }
+            | WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v,
+            }
+            | WriteGateMode::InteractiveConsole {
+                allow_hv_above_100v,
+            }
+            | WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v,
+                ..
+            } => allow_hv_above_100v,
+            _ => continue,
+        };
+
+        let mut has_output_or_range_change = false;
+        for tok in &tokens {
+            match *tok {
+                DatronR2d2Token::F(f) => {
+                    if next.function != Some(f) {
+                        next.function = Some(f);
+                        next.range = None;
+                        next.amplitude = None;
+                        next.cardinal = None;
+                        next.freq_hz = None;
+                    }
+                    has_output_or_range_change = true;
+                }
+                DatronR2d2Token::R(r) => {
+                    next.range = Some(r);
+                    has_output_or_range_change = true;
+                }
+                DatronR2d2Token::M(v) => {
+                    next.amplitude = Some(v);
+                    next.cardinal = None;
+                    has_output_or_range_change = true;
+                }
+                DatronR2d2Token::A(a) => {
+                    next.cardinal = Some(a);
+                    next.amplitude = None;
+                    has_output_or_range_change = true;
+                }
+                DatronR2d2Token::H(h) => {
+                    next.freq_hz = Some(h);
+                    has_output_or_range_change = true;
+                }
+                DatronR2d2Token::O(0) => {
+                    next.amplitude = None;
+                    next.cardinal = None;
+                }
+                DatronR2d2Token::O(1) => {
+                    has_output_or_range_change = true;
+                }
+                _ => {}
+            }
+        }
+
+        if has_output_or_range_change {
+            let Some(f) = next.function else {
+                // Without a known active function `F<n>`, we cannot distinguish Volts (`F0`/`F1`)
+                // from Amps (`F2`/`F3`) or Ohms (`F4`); refuse output/magnitude/high-range writes.
+                let risky = tokens.iter().any(|t| {
+                    matches!(
+                        t,
+                        DatronR2d2Token::M(_)
+                            | DatronR2d2Token::A(_)
+                            | DatronR2d2Token::H(_)
+                            | DatronR2d2Token::O(1)
+                            | DatronR2d2Token::R(8)
+                    )
+                });
+                if risky {
+                    return refuse(
+                        "Datron output/range command requires an active function (`F0`..`F4`) in session state so HV/3458A safety limits can be verified".into(),
+                    );
+                }
+                continue;
+            };
+
+            let mut effective = Vec::with_capacity(5);
+            effective.push(DatronR2d2Token::F(f));
+            if let Some(r) = next.range {
+                effective.push(DatronR2d2Token::R(r));
+            }
+            if let Some(v) = next.amplitude {
+                effective.push(DatronR2d2Token::M(v));
+            }
+            if let Some(a) = next.cardinal {
+                effective.push(DatronR2d2Token::A(a));
+            }
+            if let Some(h) = next.freq_hz {
+                effective.push(DatronR2d2Token::H(h));
+            }
+            enforce_datron_hv_and_3458a_limits(&effective, allow_hv_above_100v, mode, &refuse)?;
+        }
+    }
+
+    if saw_datron {
+        *state = next;
+    }
+    Ok(())
+}
+
 /// Validates a Datron 4708 / 4808 R2D2 command string against the active `WriteGateMode`,
 /// high-voltage interlock (`allow_hv_above_100v`), and HP 3458A input limits.
 pub fn check_datron_r2d2_command(
@@ -2381,5 +2569,41 @@ mod tests {
                 assert!(is_emergency_safe_command(safe_cmd));
             }
         }
+    }
+
+    #[test]
+    fn datron_stateful_split_write_blocks_hv_and_3458a_limits() {
+        let verif_no_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let mut st = DatronSessionGateState::default();
+        // Split F0= then R8= must be refused without HV unlock
+        assert!(check_datron_r2d2_stateful("F0=", verif_no_hv, &mut st).is_ok());
+        assert!(check_datron_r2d2_stateful("R8=", verif_no_hv, &mut st).is_err());
+        assert!(check_datron_r2d2_stateful("M1000=", verif_no_hv, &mut st).is_err());
+        // Low voltage on F0 remains allowed
+        assert!(check_datron_r2d2_stateful("R6=", verif_no_hv, &mut st).is_ok());
+        assert!(check_datron_r2d2_stateful("M10.0=", verif_no_hv, &mut st).is_ok());
+
+        // Split F1R8= then A1= exceeds HP 3458A 750 V RMS ACV limit even with HV unlocked
+        let verif_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: true,
+        };
+        let mut st_ac = DatronSessionGateState::default();
+        assert!(check_datron_r2d2_stateful("F1R8=", verif_hv, &mut st_ac).is_ok());
+        assert!(check_datron_r2d2_stateful("A1=", verif_hv, &mut st_ac).is_err());
+
+        // Split F2= then M10= exceeds HP 3458A 1.05 A direct current limit
+        let mut st_i = DatronSessionGateState::default();
+        assert!(check_datron_r2d2_stateful("F2=", verif_hv, &mut st_i).is_ok());
+        assert!(check_datron_r2d2_stateful("M10=", verif_hv, &mut st_i).is_err());
+
+        // V2= reply seeding allows subsequent M1.0= without re-sending F0R6=
+        let mut st_v2 = DatronSessionGateState::default();
+        st_v2.observe_v2_reply("N0R6F0O0G0S0W0Q2D0L0K0");
+        assert_eq!(st_v2.function, Some(0));
+        assert_eq!(st_v2.range, Some(6));
+        assert!(check_datron_r2d2_stateful("M1.0=", verif_no_hv, &mut st_v2).is_ok());
+        assert!(check_datron_r2d2_stateful("M250.0=", verif_no_hv, &mut st_v2).is_err());
     }
 }

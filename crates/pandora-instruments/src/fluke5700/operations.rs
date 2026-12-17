@@ -103,6 +103,16 @@ impl Fluke5700Driver {
             func,
             CalFunction::AcVolts | CalFunction::AcCurrent | CalFunction::WidebandAc
         );
+        if is_ac && (!freq_hz.is_finite() || freq_hz <= 0.0) {
+            return Err(FlukeError::Safety(format!(
+                "AC/Wideband function {func:?} requires frequency > 0 Hz (got {freq_hz} Hz)"
+            )));
+        }
+        if !is_ac && freq_hz != 0.0 {
+            return Err(FlukeError::Safety(format!(
+                "DC/Resistance function {func:?} requires frequency == 0 Hz (got {freq_hz} Hz)"
+            )));
+        }
         self.validate_output_for_mode(unit, value, freq_hz)?;
         self.standby()?;
 

@@ -67,6 +67,7 @@ impl Hp3458ADriver {
                 return Err(MeterError::Cancelled);
             }
             if self.is_ready_for_instructions()? {
+                let _ = self.session.write("INBUF OFF", self.io_timeout);
                 let errs = self.drain_errors()?;
                 if !errs.is_empty() {
                     return Err(MeterError::Errors(errs));

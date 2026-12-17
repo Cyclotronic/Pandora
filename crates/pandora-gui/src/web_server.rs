@@ -45,8 +45,10 @@ pub const WIRING_HELP_HTML: &str = include_str!("wiring_help.html");
 const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MB max authenticated upload
 const MAX_AUTH_BODY_BYTES: usize = 1024; // 1 KB max /api/auth body
 const MAX_HEADER_BYTES: usize = 8 * 1024; // 8 KB max HTTP headers
-const MAX_ACTIVE_CONNECTIONS: usize = 16;
-const HEADER_DEADLINE: Duration = Duration::from_secs(5);
+const MAX_ACTIVE_CONNECTIONS: usize = 64;
+const MAX_CONNS_PER_IP: usize = 8;
+const LOOPBACK_EMERGENCY_RESERVE: usize = 8;
+const HEADER_DEADLINE: Duration = Duration::from_secs(3);
 const TOTAL_DEADLINE: Duration = Duration::from_secs(10);
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
 const MAX_SESSIONS: usize = 32;
@@ -631,17 +633,48 @@ pub fn spawn_web_server(
     let sessions: Arc<Mutex<Vec<(String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
     let pin_lockout: Arc<Mutex<(u32, Option<Instant>)>> = Arc::new(Mutex::new((0, None)));
     let active_conns = Arc::new(AtomicUsize::new(0));
+    let conns_per_ip: Arc<Mutex<std::collections::HashMap<std::net::IpAddr, usize>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     let jh = thread::Builder::new()
         .name("cal5700-web-srv".into())
         .spawn(move || {
             while !stop_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((mut stream, _peer)) => {
+                    Ok((mut stream, peer)) => {
                         if stop_clone.load(Ordering::SeqCst) {
                             break;
                         }
-                        if active_conns.load(Ordering::SeqCst) >= MAX_ACTIVE_CONNECTIONS {
+                        let peer_ip = peer.ip();
+                        let is_loopback = peer_ip.is_loopback();
+                        let cap = if is_loopback {
+                            MAX_ACTIVE_CONNECTIONS + LOOPBACK_EMERGENCY_RESERVE
+                        } else {
+                            MAX_ACTIVE_CONNECTIONS
+                        };
+                        let per_ip_exceeded = if is_loopback {
+                            false
+                        } else {
+                            let mut map = conns_per_ip.lock().unwrap_or_else(|e| e.into_inner());
+                            let cnt = map.entry(peer_ip).or_insert(0);
+                            if *cnt >= MAX_CONNS_PER_IP {
+                                true
+                            } else {
+                                *cnt += 1;
+                                false
+                            }
+                        };
+                        if per_ip_exceeded || active_conns.load(Ordering::SeqCst) >= cap {
+                            if !is_loopback && !per_ip_exceeded {
+                                let mut map =
+                                    conns_per_ip.lock().unwrap_or_else(|e| e.into_inner());
+                                if let Some(c) = map.get_mut(&peer_ip) {
+                                    *c = c.saturating_sub(1);
+                                    if *c == 0 {
+                                        map.remove(&peer_ip);
+                                    }
+                                }
+                            }
                             let _ = stream.set_nonblocking(false);
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                             let _ = write_json(&mut stream, 503, r#"{"error":"Server busy"}"#);
@@ -649,19 +682,39 @@ pub fn spawn_web_server(
                         }
                         active_conns.fetch_add(1, Ordering::SeqCst);
                         let conns_ctr = active_conns.clone();
+                        let ip_map = conns_per_ip.clone();
                         let st = shared.clone();
                         let ch = channels.clone();
                         let sess = sessions.clone();
                         let lock = pin_lockout.clone();
                         // Handle each short HTTP request on a bounded worker
                         thread::spawn(move || {
-                            struct ActiveConnGuard(Arc<AtomicUsize>);
+                            struct ActiveConnGuard {
+                                total: Arc<AtomicUsize>,
+                                ip_map:
+                                    Arc<Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>,
+                                peer_ip: Option<std::net::IpAddr>,
+                            }
                             impl Drop for ActiveConnGuard {
                                 fn drop(&mut self) {
-                                    self.0.fetch_sub(1, Ordering::SeqCst);
+                                    self.total.fetch_sub(1, Ordering::SeqCst);
+                                    if let Some(ip) = self.peer_ip {
+                                        let mut map =
+                                            self.ip_map.lock().unwrap_or_else(|e| e.into_inner());
+                                        if let Some(c) = map.get_mut(&ip) {
+                                            *c = c.saturating_sub(1);
+                                            if *c == 0 {
+                                                map.remove(&ip);
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            let _guard = ActiveConnGuard(conns_ctr);
+                            let _guard = ActiveConnGuard {
+                                total: conns_ctr,
+                                ip_map,
+                                peer_ip: if is_loopback { None } else { Some(peer_ip) },
+                            };
                             let _ = handle_http_connection(
                                 stream,
                                 &st,
@@ -1048,8 +1101,12 @@ fn handle_http_connection(
     }
 
     // D4: Validate Host header (and Origin on all POST routes) before reading body
+    let effective_bound = match bound_socket_addr {
+        Some(b) if b.ip().is_unspecified() => stream.local_addr().ok().or(Some(b)),
+        other => other,
+    };
     if let Err(msg) = validate_host_and_origin(
-        bound_socket_addr,
+        effective_bound,
         &host_header,
         method,
         path,
@@ -1915,7 +1972,15 @@ fn validate_host_and_origin(
             if !is_local {
                 return Err("Forbidden: Host rejected by DNS rebinding guard");
             }
-        } else if !b.ip().is_unspecified() && req_host != b.ip().to_string() {
+        } else if b.ip().is_unspecified() {
+            // Unspecified bind without a resolved local socket address: require an explicit IP literal
+            // or localhost rather than accepting arbitrary attacker hostnames (DNS rebinding guard).
+            let is_ip_or_local = req_host.parse::<std::net::IpAddr>().is_ok()
+                || req_host.eq_ignore_ascii_case("localhost");
+            if !is_ip_or_local {
+                return Err("Forbidden: Host rejected by DNS rebinding guard");
+            }
+        } else if req_host != b.ip().to_string() {
             return Err("Forbidden: Host does not match bound address");
         }
     }
@@ -2965,5 +3030,15 @@ mod tests {
         assert_ne!(v4["cal72_slots"][0]["samples_epoch"].as_u64().unwrap(), ep0);
 
         srv.stop();
+    }
+
+    #[test]
+    fn unspecified_bind_rejects_arbitrary_hostname_dns_rebinding() {
+        let bound: SocketAddr = "0.0.0.0:8570".parse().unwrap();
+        assert!(
+            validate_host_and_origin(Some(bound), "evil.example:8570", "GET", "/", None).is_err()
+        );
+        assert!(validate_host_and_origin(Some(bound), "192.0.2.10:8570", "GET", "/", None).is_ok());
+        assert!(validate_host_and_origin(Some(bound), "localhost:8570", "GET", "/", None).is_ok());
     }
 }

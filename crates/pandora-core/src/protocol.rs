@@ -3337,6 +3337,7 @@ pub enum EngineCommand {
     /// Issue a safe `WriteGateMode::ReadOnly` query directly to an explicit endpoint (e.g. a configured
     /// `3458aStudy` slot or ad-hoc gateway/PAD from the GPIB Bus Monitor console).
     ManualEndpointQuery {
+        request_id: u64,
         endpoint: EndpointConfig,
         label: String,
         is_3458a: bool,
@@ -3599,6 +3600,7 @@ pub enum EngineEvent {
     RunPlanResolved(crate::resolved_plan::ResolvedTestPlan),
     PointCompleted(RangePointResult),
     ManualQueryReply {
+        request_id: u64,
         target: String,
         query: String,
         reply: Result<String, String>,

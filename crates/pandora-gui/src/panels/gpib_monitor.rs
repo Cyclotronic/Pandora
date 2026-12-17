@@ -923,8 +923,6 @@ impl GpibMonitor {
             });
             (f_arc, i_arc)
         };
-        let ids: Vec<u64> = (*ids_arc).clone();
-
         const HEADERS: &[&str] = &[
             "Seq #",
             "Timestamp",
@@ -937,17 +935,23 @@ impl GpibMonitor {
             "ASCII / SCPI / HPL Payload",
         ];
 
-        let mut grid = crate::grid::Grid::new(ui, "gpib_bus_trace", HEADERS, ids, |r, c| {
-            if let Some(&idx) = filtered.get(r) {
-                if let Some(ev) = app.bus_events.get(idx) {
-                    Self::format_bus_event_cell(ev, c)
+        let mut grid = crate::grid::Grid::new_shared(
+            ui,
+            "gpib_bus_trace",
+            HEADERS,
+            std::sync::Arc::clone(&ids_arc),
+            |r, c| {
+                if let Some(&idx) = filtered.get(r) {
+                    if let Some(ev) = app.bus_events.get(idx) {
+                        Self::format_bus_event_cell(ev, c)
+                    } else {
+                        crate::grid::Cell::empty("")
+                    }
                 } else {
                     crate::grid::Cell::empty("")
                 }
-            } else {
-                crate::grid::Cell::empty("")
-            }
-        });
+            },
+        );
 
         grid.toolbar(ui);
 
@@ -1613,12 +1617,12 @@ impl GpibMonitor {
         ))
         .value();
         let act_cache_id = egui::Id::new("gpib_activity_log_ids_cache");
-        let ids: Vec<u64> = if let Some(hit) = ui
+        let ids_arc: std::sync::Arc<Vec<u64>> = if let Some(hit) = ui
             .ctx()
             .data_mut(|d| d.get_temp::<CachedActivityIds>(act_cache_id))
             .filter(|c| c.key == act_key)
         {
-            (*hit.ids).clone()
+            std::sync::Arc::clone(&hit.ids)
         } else {
             let built: Vec<u64> = app
                 .activity_log
@@ -1628,26 +1632,27 @@ impl GpibMonitor {
                     Self::activity_log_entry_id(app.activity_log.len() - 1 - i, ts, *lvl, msg)
                 })
                 .collect();
-            let arc = std::sync::Arc::new(built.clone());
+            let arc = std::sync::Arc::new(built);
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
                     act_cache_id,
                     CachedActivityIds {
                         key: act_key,
-                        ids: arc,
+                        ids: std::sync::Arc::clone(&arc),
                     },
                 );
             });
-            built
+            arc
         };
 
-        let mut grid = crate::grid::Grid::new(ui, "gpib_activity_log", HEADERS, ids, |r, c| {
-            if let Some(entry) = app.activity_log.get(r) {
-                Self::format_activity_log_cell(entry, c)
-            } else {
-                crate::grid::Cell::empty("")
-            }
-        });
+        let mut grid =
+            crate::grid::Grid::new_shared(ui, "gpib_activity_log", HEADERS, ids_arc, |r, c| {
+                if let Some(entry) = app.activity_log.get(r) {
+                    Self::format_activity_log_cell(entry, c)
+                } else {
+                    crate::grid::Cell::empty("")
+                }
+            });
 
         grid.toolbar(ui);
 

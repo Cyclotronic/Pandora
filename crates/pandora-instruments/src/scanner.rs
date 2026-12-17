@@ -92,65 +92,102 @@ where
         let ep = endpoint_with_pad(base_endpoint, pad);
         let mut found: Option<GpibScanHit> = None;
 
-        // Step 1: Probe with `"3458"` in `target_name` so VISA enables `\n` termination even on a
-        // cold power-on 3458A (`END OFF`), and skip up to 3 queued autonomous `TARM AUTO` readings
-        // so a free-running 3458A is always identified cleanly without falling through to `*IDN?`
-        // (which would push HPL syntax error `101` onto a physical 3458A).
-        if let Ok(mut sess) = hub.open_session_with_timeout(
-            &format!("scan_3458a_pad_{pad}"),
-            ep.clone(),
-            WriteGateMode::ReadOnly,
-            t,
-        ) {
-            let _ = sess.clear();
-            let t0 = Instant::now();
-            if sess.write("END ALWAYS; ID?", t).is_ok() {
-                for _ in 0..4 {
-                    let Ok(id_raw) = sess.read_to_eoi(t) else {
-                        break;
-                    };
-                    let id_clean = id_raw.trim();
-                    if id_clean.to_ascii_uppercase().contains("3458A") {
-                        let elapsed_ms = t0.elapsed().as_millis() as u64;
-                        let rev = sess
-                            .query("REV?", t)
-                            .ok()
-                            .map(|s| {
-                                s.trim()
-                                    .strip_prefix("REV ")
-                                    .unwrap_or(s.trim())
-                                    .trim()
-                                    .to_string()
-                            })
-                            .unwrap_or_default();
-                        let temp_c = sess.query("TEMP?", t).ok().and_then(|s| {
-                            s.trim()
-                                .strip_prefix("TEMP ")
-                                .unwrap_or(s.trim())
-                                .trim()
-                                .parse::<f64>()
-                                .ok()
-                        });
-                        let _ = sess.go_local();
-                        found = Some(GpibScanHit {
-                            pad,
-                            endpoint: ep.clone(),
-                            kind: GpibScannedKind::Hp3458A,
-                            id_string: id_clean.to_string(),
-                            firmware_or_rev: rev,
-                            temp_c,
-                            response_ms: elapsed_ms,
-                        });
+        // Step 0: Passive listener check via IEEE-488.1 Serial Poll (`read_stb`) so non-listening
+        // addresses bail out immediately without issuing a GPIB device clear (`SDC`) or writes.
+        let listener_present = hub
+            .open_session_with_timeout(
+                &format!("scan_spoll_pad_{pad}"),
+                ep.clone(),
+                WriteGateMode::ReadOnly,
+                t,
+            )
+            .and_then(|mut s| s.read_stb())
+            .is_ok();
+        if !listener_present {
+            on_progress(pad, hi, None);
+            continue;
+        }
+
+        // Step 1: Probe with `"3458"` in `target_name` so VISA enables `\n` termination on a cold
+        // power-on 3458A (`END OFF`), skipping up to 3 queued autonomous `TARM AUTO` readings.
+        // Running this before `*IDN?` on confirmed listeners avoids pushing HPL syntax error `103`
+        // onto physical 3458As, while Step 0 (`read_stb`) ensures empty PADs receive zero writes
+        // and no unconditional `clear()` is ever blasted across the bus.
+        if !cancel.load(Ordering::Relaxed) {
+            if let Ok(mut sess) = hub.open_session_with_timeout(
+                &format!("scan_3458a_pad_{pad}"),
+                ep.clone(),
+                WriteGateMode::ReadOnly,
+                t,
+            ) {
+                let t0 = Instant::now();
+                for attempt in 0..2 {
+                    if attempt == 1 {
+                        // Only issue a device clear on a confirmed listener if the first read
+                        // timed out (e.g. cold power-on 3458A with `END OFF` queued readings).
+                        let _ = sess.clear();
+                    }
+                    if sess.write("END ALWAYS; ID?", t).is_ok() {
+                        let mut timed_out = false;
+                        for _ in 0..4 {
+                            let id_raw = match sess.read_to_eoi(t) {
+                                Ok(r) => r,
+                                Err(pandora_transport::TransportError::Timeout(_)) => {
+                                    timed_out = true;
+                                    break;
+                                }
+                                Err(_) => break,
+                            };
+                            let id_clean = id_raw.trim();
+                            if id_clean.to_ascii_uppercase().contains("3458A") {
+                                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                                let rev = sess
+                                    .query("REV?", t)
+                                    .ok()
+                                    .map(|s| {
+                                        s.trim()
+                                            .strip_prefix("REV ")
+                                            .unwrap_or(s.trim())
+                                            .trim()
+                                            .to_string()
+                                    })
+                                    .unwrap_or_default();
+                                let temp_c = sess.query("TEMP?", t).ok().and_then(|s| {
+                                    s.trim()
+                                        .strip_prefix("TEMP ")
+                                        .unwrap_or(s.trim())
+                                        .trim()
+                                        .parse::<f64>()
+                                        .ok()
+                                });
+                                let _ = sess.go_local();
+                                found = Some(GpibScanHit {
+                                    pad,
+                                    endpoint: ep.clone(),
+                                    kind: GpibScannedKind::Hp3458A,
+                                    id_string: id_clean.to_string(),
+                                    firmware_or_rev: rev,
+                                    temp_c,
+                                    response_ms: elapsed_ms,
+                                });
+                                break;
+                            }
+                            if id_clean.parse::<f64>().is_ok() {
+                                continue;
+                            }
+                            break;
+                        }
+                        if found.is_some() || !timed_out {
+                            break;
+                        }
+                    } else {
                         break;
                     }
-                    if id_clean.parse::<f64>().is_ok() {
-                        continue;
-                    }
-                    break;
                 }
             }
         }
 
+        // Step 2: If not identified as a 3458A and SCPI probing is enabled, query standard `*IDN?`.
         if found.is_none() && probe_scpi_idn && !cancel.load(Ordering::Relaxed) {
             if let Ok(mut sess) = hub.open_session_with_timeout(
                 &format!("scan_scpi_pad_{pad}"),
@@ -158,7 +195,6 @@ where
                 WriteGateMode::ReadOnly,
                 t,
             ) {
-                let _ = sess.clear();
                 let t1 = Instant::now();
                 if let Ok(idn_raw) = sess.query("*IDN?", t) {
                     let idn = idn_raw.trim();

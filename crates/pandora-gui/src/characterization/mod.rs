@@ -111,7 +111,7 @@ pub struct CharacterizationApp {
     pub log_y_axis: bool,
     pub show_compliance_markers: bool,
     pub selected_trace_filter: Option<usize>,
-    pub bus_events: Vec<BusEvent>,
+    pub bus_events: std::collections::VecDeque<BusEvent>,
     pub bus_filter: String,
     pub doc_family: SmuFamily,
     pub doc_tab: DocTab,
@@ -205,7 +205,7 @@ impl CharacterizationApp {
             log_y_axis: false,
             show_compliance_markers: true,
             selected_trace_filter: None,
-            bus_events: Vec::new(),
+            bus_events: std::collections::VecDeque::new(),
             bus_filter: String::new(),
             doc_tab: DocTab::Operation,
             about_modal_open: false,
@@ -249,8 +249,26 @@ impl CharacterizationApp {
     }
 
     fn save_local_config(&self) {
-        if let Ok(json) = serde_json::to_string_pretty(&self.config) {
-            let _ = std::fs::write(Self::store_path(), json);
+        let path = Self::store_path();
+        match serde_json::to_string_pretty(&self.config) {
+            Ok(json) => {
+                let tmp = path.with_extension("json.tmp");
+                let res = std::fs::write(&tmp, &json)
+                    .and_then(|()| std::fs::rename(&tmp, &path))
+                    .or_else(|_| {
+                        let _ = std::fs::remove_file(&tmp);
+                        std::fs::write(&path, &json)
+                    });
+                if let Err(e) = res {
+                    eprintln!(
+                        "Pandora-PPA.local.json: failed to save {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!("Pandora-PPA.local.json: serialization failed: {e}");
+            }
         }
     }
 
@@ -528,7 +546,11 @@ impl CharacterizationApp {
                     self.state_certainty = cert;
                 }
                 ViTracerEvent::Bus(ev) => {
-                    self.bus_events.push(ev);
+                    const MAX_PPA_BUS_EVENTS: usize = 5_000;
+                    self.bus_events.push_back(ev);
+                    while self.bus_events.len() > MAX_PPA_BUS_EVENTS {
+                        self.bus_events.pop_front();
+                    }
                 }
                 ViTracerEvent::StatusMessage(msg) => {
                     self.status_banner = msg;
@@ -2349,26 +2371,38 @@ impl CharacterizationApp {
 
         ui.allocate_ui(egui::vec2(ui.available_width(), top_h), |ui| {
             if self.io_subtab == 0 {
-                let q = self.bus_filter.to_ascii_lowercase();
+                let q = self.bus_filter.trim().to_ascii_lowercase();
+                let matching: Vec<&BusEvent> = if q.is_empty() {
+                    self.bus_events.iter().collect()
+                } else {
+                    self.bus_events
+                        .iter()
+                        .filter(|ev| {
+                            ev.payload.to_ascii_lowercase().contains(&q)
+                                || ev.target.to_ascii_lowercase().contains(&q)
+                        })
+                        .collect()
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Seq").strong().color(pal.text_muted));
+                    ui.add_space(28.0);
+                    ui.label(RichText::new("UTC Time").strong().color(pal.text_muted));
+                    ui.add_space(42.0);
+                    ui.label(RichText::new("Target").strong().color(pal.text_muted));
+                    ui.add_space(90.0);
+                    ui.label(RichText::new("Dir").strong().color(pal.text_muted));
+                    ui.add_space(28.0);
+                    ui.label(RichText::new("Payload").strong().color(pal.text_muted));
+                });
+                ui.separator();
+                let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        egui::Grid::new("char_io_log_grid")
-                            .num_columns(5)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for h in ["Seq", "UTC Time", "Target", "Dir", "Payload"] {
-                                    ui.label(RichText::new(h).strong().color(pal.text_muted));
-                                }
-                                ui.end_row();
-                                for ev in &self.bus_events {
-                                    if !q.is_empty()
-                                        && !ev.payload.to_ascii_lowercase().contains(&q)
-                                        && !ev.target.to_ascii_lowercase().contains(&q)
-                                    {
-                                        continue;
-                                    }
-                                    ui.label(RichText::new(format!("#{}", ev.seq)).monospace());
+                    .show_rows(ui, row_h, matching.len(), |ui, row_range| {
+                        for idx in row_range {
+                            if let Some(ev) = matching.get(idx) {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("#{:<5}", ev.seq)).monospace());
                                     ui.label(
                                         RichText::new(
                                             ev.timestamp.format("%H:%M:%S%.3f").to_string(),
@@ -2380,9 +2414,9 @@ impl CharacterizationApp {
                                         RichText::new(format!("{:?}", ev.direction)).monospace(),
                                     );
                                     ui.label(RichText::new(&ev.payload).monospace());
-                                    ui.end_row();
-                                }
-                            });
+                                });
+                            }
+                        }
                     });
             } else {
                 // GPIB Bus Scanner subtab

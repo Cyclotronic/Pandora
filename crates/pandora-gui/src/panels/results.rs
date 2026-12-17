@@ -483,10 +483,74 @@ impl ResultsPanel {
 
                 ui.separator();
 
+                // Poll any in-flight native file dialog running on a background thread so the UI
+                // thread never freezes while the OS file dialog is open.
+                let mut completed_dialog = None;
+                if let Some(ref rx) = app.pending_dataset_dialog {
+                    match rx.try_recv() {
+                        Ok(res) => completed_dialog = Some(res),
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            app.pending_dataset_dialog = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                if let Some((kind, fallback_path, outcome)) = completed_dialog {
+                    app.pending_dataset_dialog = None;
+                    match (kind, outcome) {
+                        (crate::app::DatasetDialogKind::Save, DialogOutcome::Selected(chosen)) => {
+                            if let Err(err) = app.save_results_dataset_to_path(&chosen) {
+                                app.last_export_banner = Some((false, err, Vec::new()));
+                            }
+                        }
+                        (
+                            crate::app::DatasetDialogKind::Save,
+                            DialogOutcome::FallbackModalNeeded,
+                        ) => {
+                            app.dataset_file_modal_is_save = true;
+                            app.dataset_file_path_text = fallback_path.display().to_string();
+                            app.dataset_file_modal_open = true;
+                        }
+                        (crate::app::DatasetDialogKind::Load, DialogOutcome::Selected(chosen)) => {
+                            let append = app.append_loaded_results;
+                            if let Err(err) = app.load_results_dataset_from_path(&chosen, append) {
+                                app.last_export_banner = Some((false, err, Vec::new()));
+                            }
+                        }
+                        (
+                            crate::app::DatasetDialogKind::Load,
+                            DialogOutcome::FallbackModalNeeded,
+                        ) => {
+                            app.dataset_file_modal_is_save = false;
+                            if app.dataset_file_path_text.trim().is_empty() {
+                                app.dataset_file_path_text = fallback_path.display().to_string();
+                            }
+                            app.dataset_file_modal_open = true;
+                        }
+                        (
+                            crate::app::DatasetDialogKind::Upgrade,
+                            DialogOutcome::Selected(chosen),
+                        ) => {
+                            let outcome = pandora_core::record_upgrade::upgrade_file(&chosen);
+                            let text = outcome.describe();
+                            let copies = match &outcome {
+                                pandora_core::record_upgrade::UpgradeOutcome::Upgraded {
+                                    copy,
+                                    ..
+                                } => vec![copy.clone()],
+                                _ => Vec::new(),
+                            };
+                            app.last_export_banner = Some((!outcome.is_failure(), text, copies));
+                        }
+                        _ => {}
+                    }
+                }
+                let dialog_busy = app.pending_dataset_dialog.is_some();
+
                 // Save Data...
                 if ui
                     .add_enabled(
-                        !app.completed_results.is_empty(),
+                        !app.completed_results.is_empty() && !dialog_busy,
                         egui::Button::new(RichText::new("Save Data...").strong()),
                     )
                     .on_hover_text(
@@ -498,25 +562,21 @@ impl ResultsPanel {
                     let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
                     let def_name = format!("{}_data_{ts}.json", app.flavor.bin_name());
-                    match pick_save_dataset_json(Some(&out_dir), &def_name) {
-                        DialogOutcome::Selected(chosen) => {
-                            if let Err(err) = app.save_results_dataset_to_path(&chosen) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        DialogOutcome::FallbackModalNeeded => {
-                            app.dataset_file_modal_is_save = true;
-                            app.dataset_file_path_text = out_dir.join(def_name).display().to_string();
-                            app.dataset_file_modal_open = true;
-                        }
-                        DialogOutcome::Cancelled => {}
-                    }
+                    let fallback = out_dir.join(&def_name);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    app.pending_dataset_dialog = Some(rx);
+                    std::thread::spawn(move || {
+                        let out = pick_save_dataset_json(Some(&out_dir), &def_name);
+                        let _ = tx.send((crate::app::DatasetDialogKind::Save, fallback, out));
+                        ctx.request_repaint();
+                    });
                 }
 
                 // Load Data... + Append data?
                 if ui
                     .add_enabled(
-                        !is_running,
+                        !is_running && !dialog_busy,
                         egui::Button::new(RichText::new("Load Data...").strong()),
                     )
                     .on_hover_text(
@@ -526,25 +586,15 @@ impl ResultsPanel {
                 {
                     app.sync_config_from_forms();
                     let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
-                    match pick_open_dataset_json(Some(&out_dir)) {
-                        DialogOutcome::Selected(chosen) => {
-                            let append = app.append_loaded_results;
-                            if let Err(err) = app.load_results_dataset_from_path(&chosen, append) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        DialogOutcome::FallbackModalNeeded => {
-                            app.dataset_file_modal_is_save = false;
-                            if app.dataset_file_path_text.trim().is_empty() {
-                                app.dataset_file_path_text = out_dir
-                                    .join("pandora_results.json")
-                                    .display()
-                                    .to_string();
-                            }
-                            app.dataset_file_modal_open = true;
-                        }
-                        DialogOutcome::Cancelled => {}
-                    }
+                    let fallback = out_dir.join("pandora_results.json");
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    app.pending_dataset_dialog = Some(rx);
+                    std::thread::spawn(move || {
+                        let out = pick_open_dataset_json(Some(&out_dir));
+                        let _ = tx.send((crate::app::DatasetDialogKind::Load, fallback, out));
+                        ctx.request_repaint();
+                    });
                 }
                 ui.checkbox(&mut app.append_loaded_results, "Append")
                     .on_hover_text(
@@ -553,7 +603,7 @@ impl ResultsPanel {
 
                 // Upgrade file...: writes an upgraded copy of an older results file next to it.
                 if ui
-                    .add_enabled(!is_running, egui::Button::new("Upgrade file..."))
+                    .add_enabled(!is_running && !dialog_busy, egui::Button::new("Upgrade file..."))
                     .on_hover_text(
                         "Write a copy of an older saved results file in the current file format, next to the original (named <name>.v<N>.json). The original is not changed. Older files also open directly with 'Load Data...'.",
                     )
@@ -561,17 +611,15 @@ impl ResultsPanel {
                 {
                     app.sync_config_from_forms();
                     let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
-                    if let DialogOutcome::Selected(chosen) = pick_open_dataset_json(Some(&out_dir)) {
-                        let outcome = pandora_core::record_upgrade::upgrade_file(&chosen);
-                        let text = outcome.describe();
-                        let copies = match &outcome {
-                            pandora_core::record_upgrade::UpgradeOutcome::Upgraded {
-                                copy, ..
-                            } => vec![copy.clone()],
-                            _ => Vec::new(),
-                        };
-                        app.last_export_banner = Some((!outcome.is_failure(), text, copies));
-                    }
+                    let fallback = out_dir.join("pandora_results.json");
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    app.pending_dataset_dialog = Some(rx);
+                    std::thread::spawn(move || {
+                        let out = pick_open_dataset_json(Some(&out_dir));
+                        let _ = tx.send((crate::app::DatasetDialogKind::Upgrade, fallback, out));
+                        ctx.request_repaint();
+                    });
                 }
 
                 ui.separator();

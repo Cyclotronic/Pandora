@@ -300,6 +300,22 @@ fn poll_env_sample_throttled(
     *latest_env
 }
 
+fn compute_fluke_limits(config: &RunConfiguration, hv_allowed: bool) -> (f64, f64) {
+    let v_lim = if hv_allowed { 1005.0 } else { 105.0 };
+    let has_shunt = config.external_shunt_ohms.is_some()
+        || (config.operation_mode == crate::OperationMode::ExtendedCalibration
+            && config.extended_standards.use_fixed_current_shunts);
+    let a_lim =
+        if has_shunt && config.current_post == crate::protocol::CurrentPostChoice::Boost5725A {
+            11.0
+        } else if has_shunt {
+            2.2
+        } else {
+            1.1
+        };
+    (v_lim, a_lim)
+}
+
 fn required_dmm_wiring_group(
     harness: CableHarnessMode,
     func_code: &str,
@@ -311,12 +327,12 @@ fn required_dmm_wiring_group(
             external_shunt_ohms: active_shunt_ohms,
         };
     }
-    let v_peak = match func_code {
-        "DCV" => max_mag.abs(),
-        "ACV" => max_mag.abs() * std::f64::consts::SQRT_2,
-        _ => 0.0,
-    };
-    if func_code == "ACV" && v_peak > HP3458A_SENSE_MAX_PEAK_VOLTS + 1e-6 {
+    // High-voltage AC (> 200 V pk) breaks out to the HV 2-wire wiring group so SENSE HI/LO
+    // are disconnected; DCV stays on the selected unified harness per the v0.5.2 harness policy
+    // (relying on calibrator `EXTSENSE OFF` internal relays for > 200 V DC).
+    if func_code == "ACV"
+        && max_mag.abs() * std::f64::consts::SQRT_2 > HP3458A_SENSE_MAX_PEAK_VOLTS + 1e-6
+    {
         return WiringGroup::DmmHighVoltage2WireLeads;
     }
     match harness {
@@ -1078,11 +1094,11 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
             ),
         ),
         WiringGroup::DmmVoltageLeads => (
-            "Connect 57xx Shielded 2-Wire Voltage + V-GUARD -> HP 3458A (<= 200 V pk)".to_string(),
+            "Connect 57xx Shielded 2-Wire Voltage + V-GUARD -> HP 3458A (DCV / <= 200 V pk ACV)".to_string(),
             "1. Connect low-thermal shielded pair from 5700/5720A OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.\n2. Connect 5700/5720A V-GUARD (shield drain) -> HP 3458A GUARD and set the 3458A GUARD switch to OPEN (unlatched).\n3. Keep 3458A HI/LO SENSE and AMPS (I) open (or switch Harness Mode to 5-Wire / 6-Wire Harness). Confirm 3458A Front/Rear is FRONT.".to_string(),
         ),
         WiringGroup::DmmHighVoltage2WireLeads => (
-            "High Voltage (> 200 V pk): Unplug 3458A SENSE HI/LO -> 2-Wire INPUT HI/LO Only".to_string(),
+            "High Voltage AC (> 200 V pk): Unplug 3458A SENSE HI/LO -> 2-Wire INPUT HI/LO Only".to_string(),
             "1. UNPLUG HI SENSE and LO SENSE at the HP 3458A! When 5700/5720A EXTSENSE is OFF, SENSE HI carries full OUTPUT HI voltage while 3458A HI/LO SENSE is rated <= 200 V pk (350 V pk non-destructive).\n2. Leave ONLY HV-rated leads from 57xx OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO (rated 1000 V DC / 700 V RMS AC). Do NOT exceed 200 V pk between LO and GUARD.\n3. Remove any V-GUARD -> 3458A GUARD lead, set the 3458A GUARD switch to TO LO, and confirm Front/Rear is FRONT.".to_string(),
         ),
         WiringGroup::DmmResistance4WLeads => (
@@ -1109,11 +1125,11 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
         ),
         WiringGroup::DmmPentahose5Wire => (
             "Connect 5-Wire Combined Harness (OUTPUT HI/LO + SENSE HI/LO + AUX -> 3458A I)".to_string(),
-            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Leave the 3458A GUARD terminal unconnected with the GUARD switch TO LO.\n5. Covers DCV (<= 200 V), ACV (<= 140 V RMS), 2W/4W OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) without lead swaps. Automatically pauses in STBY before any > 200 V pk step so you can unclip 3458A SENSE HI/LO.".to_string(),
+            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Leave the 3458A GUARD terminal unconnected with the GUARD switch TO LO.\n5. Covers DCV (up to 1000 V with calibrator EXTSENSE OFF above 200 V), ACV (<= 140 V RMS), 2W/4W OHM (1 Ohm..100 MOhm), and DCI/ACI (<= 1.05 A) without lead swaps. Automatically pauses in STBY before any > 200 V pk ACV step so you can unclip 3458A SENSE HI/LO.".to_string(),
         ),
         WiringGroup::DmmHexahose6Wire => (
             "Connect 6-Wire Guarded Harness (5-Wire Harness + V-GUARD -> 3458A GUARD)".to_string(),
-            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Wire 6 (Guard / Shield): 57xx V-GUARD (and cable shield drain at one end) -> 3458A GUARD, with the 3458A GUARD switch OPEN.\n5. Covers <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI; pauses in STBY before any > 200 V pk step.".to_string(),
+            "1. Wire 1 & 2: 57xx OUTPUT HI -> 3458A INPUT HI;  57xx OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: 57xx SENSE HI -> 3458A SENSE HI;  57xx SENSE LO -> 3458A SENSE LO.\n3. Wire 5: 57xx AUX (current post) -> 3458A AMPS (I, 1 A fused post).\n4. Wire 6 (Guard / Shield): 57xx V-GUARD (and cable shield drain at one end) -> 3458A GUARD, with the 3458A GUARD switch OPEN.\n5. Covers DCV (with calibrator EXTSENSE OFF above 200 V), <= 200 V pk ACV, OHM, and <= 1.05 A DCI/ACI; pauses in STBY before any > 200 V pk ACV step.".to_string(),
         ),
         WiringGroup::Extended752ADivider { ratio_100_to_1 } => {
             let ratio_lbl = if ratio_100_to_1 { "100:1 (1000 V -> 10 V)" } else { "10:1 (100 V -> 10 V)" };
@@ -1706,6 +1722,7 @@ impl EngineWorker {
                     config.calibrator_endpoint.clone()
                 };
                 self.execute_manual_bus_command(
+                    0,
                     ep,
                     label.to_string(),
                     target_is_meter,
@@ -1715,12 +1732,14 @@ impl EngineWorker {
                 );
             }
             EngineCommand::ManualEndpointQuery {
+                request_id,
                 endpoint,
                 label,
                 is_3458a,
                 query,
             } => {
                 self.execute_manual_bus_command(
+                    request_id,
                     endpoint,
                     label,
                     is_3458a,
@@ -1738,6 +1757,7 @@ impl EngineWorker {
                 allow_hv_above_100v,
             } => {
                 self.execute_manual_bus_command(
+                    0,
                     endpoint,
                     label,
                     is_3458a,
@@ -2354,7 +2374,19 @@ impl EngineWorker {
                                     estimated_total_secs: 0,
                                     active: false,
                                 });
-                                let csv_opt = append_calcheck_csv(&config.output_dir, &exec).ok();
+                                let csv_opt = match append_calcheck_csv(&config.output_dir, &exec) {
+                                    Ok(p) => Some(p),
+                                    Err(e) => {
+                                        let msg =
+                                            format!("Failed to save CAL_CHK history CSV: {e}");
+                                        self.log(LogLevel::Error, msg.clone());
+                                        let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                            source: "CalCheck CSV".to_string(),
+                                            message: Some(msg),
+                                        });
+                                        None
+                                    }
+                                };
                                 let mut summary = CalCheckSummary::from(exec);
                                 summary.history_csv_path = csv_opt.clone();
                                 self.log(
@@ -2407,13 +2439,36 @@ impl EngineWorker {
                         match fluke.read_stored_cal_report(check_set) {
                             Ok(exec) => {
                                 let kind_tag = if check_set { "check" } else { "cal" };
-                                let txt_opt = crate::protocol::save_cal_report_text(
+                                let txt_opt = match crate::protocol::save_cal_report_text(
                                     &config.output_dir,
                                     kind_tag,
                                     &exec,
-                                )
-                                .ok();
-                                let csv_opt = append_calcheck_csv(&config.output_dir, &exec).ok();
+                                ) {
+                                    Ok(p) => Some(p),
+                                    Err(e) => {
+                                        let msg =
+                                            format!("Failed to save {title} text report: {e}");
+                                        self.log(LogLevel::Error, msg.clone());
+                                        let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                            source: "Cal Report".to_string(),
+                                            message: Some(msg),
+                                        });
+                                        None
+                                    }
+                                };
+                                let csv_opt = match append_calcheck_csv(&config.output_dir, &exec) {
+                                    Ok(p) => Some(p),
+                                    Err(e) => {
+                                        let msg =
+                                            format!("Failed to append {title} history CSV: {e}");
+                                        self.log(LogLevel::Error, msg.clone());
+                                        let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                            source: "Cal Report CSV".to_string(),
+                                            message: Some(msg),
+                                        });
+                                        None
+                                    }
+                                };
                                 let mut summary = CalCheckSummary::from(exec);
                                 summary.report_title = title.to_string();
                                 summary.report_txt_path = txt_opt.clone();
@@ -2487,13 +2542,36 @@ impl EngineWorker {
                                     let _ =
                                         self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
                                 }
-                                let txt_opt = crate::protocol::save_cal_report_text(
+                                let txt_opt = match crate::protocol::save_cal_report_text(
                                     &config.output_dir,
                                     "zero",
                                     &exec,
-                                )
-                                .ok();
-                                let csv_opt = append_calcheck_csv(&config.output_dir, &exec).ok();
+                                ) {
+                                    Ok(p) => Some(p),
+                                    Err(e) => {
+                                        let msg =
+                                            format!("Failed to save CAL_ZERO text report: {e}");
+                                        self.log(LogLevel::Error, msg.clone());
+                                        let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                            source: "CAL_ZERO Report".to_string(),
+                                            message: Some(msg),
+                                        });
+                                        None
+                                    }
+                                };
+                                let csv_opt = match append_calcheck_csv(&config.output_dir, &exec) {
+                                    Ok(p) => Some(p),
+                                    Err(e) => {
+                                        let msg =
+                                            format!("Failed to append CAL_ZERO history CSV: {e}");
+                                        self.log(LogLevel::Error, msg.clone());
+                                        let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                            source: "CAL_ZERO CSV".to_string(),
+                                            message: Some(msg),
+                                        });
+                                        None
+                                    }
+                                };
                                 let mut summary = CalCheckSummary::from(exec);
                                 summary.report_title =
                                     "Zero Adjustment Summary (CAL_ZERO)".to_string();
@@ -2674,7 +2752,6 @@ impl EngineWorker {
                 match &res {
                     Ok(r) => {
                         let out_dir = pandora_transport::resolve_app_path(&config.output_dir);
-                        let _ = std::fs::create_dir_all(&out_dir);
                         let ts = Utc::now().format("%Y%m%d_%H%M%S");
                         let fname = format!(
                             "Fluke{}_{}_cal_report_{ts}.txt",
@@ -2686,17 +2763,36 @@ impl EngineWorker {
                             }
                         );
                         let path = out_dir.join(fname);
-                        let _ = std::fs::write(&path, &r.report_text);
-                        self.log(
-                            LogLevel::Info,
-                            format!(
-                                "{} Calibration Report read (cal date {}, {:.1}s) -> {}",
-                                r.model,
-                                r.cal_date,
-                                r.elapsed_secs,
-                                path.display()
-                            ),
-                        );
+                        match std::fs::create_dir_all(&out_dir)
+                            .and_then(|()| std::fs::write(&path, &r.report_text))
+                        {
+                            Ok(()) => {
+                                self.log(
+                                    LogLevel::Info,
+                                    format!(
+                                        "{} Calibration Report read (cal date {}, {:.1}s) -> {}",
+                                        r.model,
+                                        r.cal_date,
+                                        r.elapsed_secs,
+                                        path.display()
+                                    ),
+                                );
+                            }
+                            Err(e) => {
+                                let msg = format!(
+                                    "{} Calibration Report read (cal date {}, {:.1}s), but failed saving to {}: {e}",
+                                    r.model,
+                                    r.cal_date,
+                                    r.elapsed_secs,
+                                    path.display()
+                                );
+                                self.log(LogLevel::Error, msg.clone());
+                                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                    source: "5790A Cal Report".to_string(),
+                                    message: Some(msg),
+                                });
+                            }
+                        }
                     }
                     Err(e) => self.log(
                         LogLevel::Warn,
@@ -2777,126 +2873,28 @@ impl EngineWorker {
                 let lo_pad = start_pad.min(end_pad).min(30);
                 let hi_pad = start_pad.max(end_pad).min(30);
                 let capped_ms = timeout_ms.clamp(150, 2_000);
-                let connect_timeout = Duration::from_millis(capped_ms.min(1_200));
                 let probe_timeout = Duration::from_millis(capped_ms.min(900));
 
-                let hits = if let EndpointConfig::Vxi11Lan {
-                    ref host,
-                    ref interface,
-                    ..
-                } = template_endpoint
-                {
-                    let mut collected = Vec::new();
-                    for pad in lo_pad..=hi_pad {
-                        if cancel.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let pad_start = Instant::now();
-                        let pad_ep = EndpointConfig::Vxi11Lan {
-                            host: host.clone(),
-                            interface: interface.clone(),
-                            pad,
-                        };
-                        let tgt = format!("GPIB Scan PAD {pad}");
-                        let bus_lock = self.hub.bus_lock_for(&pad_ep);
-                        let _guard = bus_lock.try_lock_for(Duration::from_secs(2));
-
-                        let sess_res = self.hub.open_session_with_timeout(
-                            &tgt,
-                            pad_ep.clone(),
-                            WriteGateMode::InteractiveConsole {
-                                allow_hv_above_100v: false,
-                            },
-                            connect_timeout,
-                        );
-                        let mut sess = match sess_res {
-                            Ok(s) => s,
-                            Err(_) => {
-                                let _ = ev_tx.send(EngineEvent::GpibScanProgress {
-                                    current_pad: pad,
-                                    end_pad: hi_pad,
-                                    latest_hit: None,
-                                });
-                                continue;
-                            }
-                        };
-
-                        // Fast empty-PAD bail-out: if `clear()` or the first HP 3458A-safe write fails
-                        // (e.g. VXI-11 error 11 No Listeners or write timeout), skip the second probe!
-                        if sess.clear().is_err() {
-                            let _ = ev_tx.send(EngineEvent::GpibScanProgress {
-                                current_pad: pad,
-                                end_pad: hi_pad,
-                                latest_hit: None,
-                            });
-                            continue;
-                        }
-                        if probe_idn {
-                            if sess
-                                .write("END ALWAYS; TARM HOLD; ID?", probe_timeout)
-                                .is_err()
-                            {
-                                let _ = ev_tx.send(EngineEvent::GpibScanProgress {
-                                    current_pad: pad,
-                                    end_pad: hi_pad,
-                                    latest_hit: None,
-                                });
-                                continue;
-                            }
-                            if let Ok(rep) = sess.read_to_eoi(probe_timeout) {
-                                if rep.to_ascii_uppercase().contains("3458") {
-                                    let _ = sess.write("TARM AUTO", Duration::from_millis(400));
-                                }
-                            } else {
-                                let _ = sess.clear();
-                            }
-                        }
-                        drop(sess);
-                        drop(_guard);
-
-                        let rem_budget = Duration::from_secs(2)
-                            .saturating_sub(pad_start.elapsed())
-                            .clamp(Duration::from_millis(150), probe_timeout);
-                        let ev_prog = ev_tx.clone();
-                        let pad_hits = pandora_instruments::scan_gpib_bus(
-                            &self.hub,
-                            &pad_ep,
-                            pad,
-                            pad,
-                            probe_idn,
-                            rem_budget,
-                            &cancel,
-                            move |cur, _end, hit| {
-                                let _ = ev_prog.send(EngineEvent::GpibScanProgress {
-                                    current_pad: cur,
-                                    end_pad: hi_pad,
-                                    latest_hit: hit.cloned(),
-                                });
-                            },
-                        );
-                        collected.extend(pad_hits);
-                    }
-                    collected
-                } else {
-                    let on_prog =
-                        move |cur, end, hit: Option<&pandora_instruments::GpibScanHit>| {
-                            let _ = ev_tx.send(EngineEvent::GpibScanProgress {
-                                current_pad: cur,
-                                end_pad: end,
-                                latest_hit: hit.cloned(),
-                            });
-                        };
-                    pandora_instruments::scan_gpib_bus(
-                        &self.hub,
-                        &template_endpoint,
-                        lo_pad,
-                        hi_pad,
-                        probe_idn,
-                        probe_timeout,
-                        &cancel,
-                        on_prog,
-                    )
+                // Delegate all backends (including VXI-11) to `scan_gpib_bus` under strict
+                // `WriteGateMode::ReadOnly` with passive `read_stb()` listener detection so we
+                // never issue duplicate `clear()` or `TARM HOLD` writes to every GPIB address.
+                let on_prog = move |cur, end, hit: Option<&pandora_instruments::GpibScanHit>| {
+                    let _ = ev_tx.send(EngineEvent::GpibScanProgress {
+                        current_pad: cur,
+                        end_pad: end,
+                        latest_hit: hit.cloned(),
+                    });
                 };
+                let hits = pandora_instruments::scan_gpib_bus(
+                    &self.hub,
+                    &template_endpoint,
+                    lo_pad,
+                    hi_pad,
+                    probe_idn,
+                    probe_timeout,
+                    &cancel,
+                    on_prog,
+                );
                 self.log(
                     LogLevel::Info,
                     format!(
@@ -3714,43 +3712,52 @@ impl EngineWorker {
                         }
                         // Persist per-calibrator self-diagnostics history CSV
                         let diag_dir = config.output_dir.clone();
-                        if std::fs::create_dir_all(&diag_dir).is_ok() {
-                            let safe_model: String = cal_model_tag
-                                .chars()
-                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                                .collect();
-                            let safe_ser: String = cal_serial_tag
-                                .chars()
-                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                                .collect();
-                            let csv_path =
-                                diag_dir.join(format!("{safe_model}_{safe_ser}_diag_history.csv"));
+                        let safe_model: String = cal_model_tag
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                            .collect();
+                        let safe_ser: String = cal_serial_tag
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                            .collect();
+                        let csv_path =
+                            diag_dir.join(format!("{safe_model}_{safe_ser}_diag_history.csv"));
+                        let write_res: std::io::Result<()> = (|| {
+                            std::fs::create_dir_all(&diag_dir)?;
                             let need_hdr = !csv_path.exists();
-                            if let Ok(mut f) = std::fs::OpenOptions::new()
+                            let mut f = std::fs::OpenOptions::new()
                                 .create(true)
                                 .append(true)
-                                .open(&csv_path)
-                            {
-                                use std::io::Write;
-                                if need_hdr {
-                                    let _ = writeln!(
-                                        f,
-                                        "timestamp_utc,scope,status_code,fault_code,fault_message"
-                                    );
-                                }
-                                let ts = Utc::now().to_rfc3339();
-                                let sc = scope.diag_scpi_cmd();
-                                if faults.is_empty() {
-                                    let _ =
-                                        writeln!(f, "{ts},{sc},{status_code},0,PASS (No faults)");
-                                } else {
-                                    for (fc, fm) in &faults {
-                                        let esc = fm.replace('"', "\"\"");
-                                        let _ =
-                                            writeln!(f, "{ts},{sc},{status_code},{fc},\"{esc}\"");
-                                    }
+                                .open(&csv_path)?;
+                            use std::io::Write;
+                            if need_hdr {
+                                writeln!(
+                                    f,
+                                    "timestamp_utc,scope,status_code,fault_code,fault_message"
+                                )?;
+                            }
+                            let ts = Utc::now().to_rfc3339();
+                            let sc = scope.diag_scpi_cmd();
+                            if faults.is_empty() {
+                                writeln!(f, "{ts},{sc},{status_code},0,PASS (No faults)")?;
+                            } else {
+                                for (fc, fm) in &faults {
+                                    let esc = fm.replace('"', "\"\"");
+                                    writeln!(f, "{ts},{sc},{status_code},{fc},\"{esc}\"")?;
                                 }
                             }
+                            Ok(())
+                        })();
+                        if let Err(e) = write_res {
+                            let msg = format!(
+                                "Failed to append self-diagnostics CSV ({}): {e}",
+                                csv_path.display()
+                            );
+                            self.log(LogLevel::Error, msg.clone());
+                            let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                source: "Self-Diagnostics CSV".to_string(),
+                                message: Some(msg),
+                            });
                         }
                         self.log(
                             if status_code == 0 && faults.is_empty() {
@@ -4135,20 +4142,8 @@ impl EngineWorker {
                 .send(EngineEvent::MeterState(m.live_state().clone()));
         }
 
-        // Enforce hardware-level calibrator output limits (`LIMIT`) matching active HV posture.
-        let v_lim = if config.allow_hv_above_100v {
-            1005.0
-        } else {
-            105.0
-        };
-        let a_lim = if config.external_shunt_ohms.is_some()
-            || (config.operation_mode == crate::OperationMode::ExtendedCalibration
-                && config.extended_standards.use_fixed_current_shunts)
-        {
-            2.2
-        } else {
-            1.1
-        };
+        // Enforce hardware-level calibrator output limits (`LIMIT`) matching active HV & boost posture.
+        let (v_lim, a_lim) = compute_fluke_limits(config, config.allow_hv_above_100v);
         if let Err(e) = fluke.set_voltage_current_limits(v_lim, -v_lim, a_lim, -a_lim) {
             self.log(
                 LogLevel::Warn,
@@ -4512,14 +4507,23 @@ impl EngineWorker {
                     )?;
                 }
                 CalibrationPhase::Meter3458AArtifactCal => {
-                    let _ = fluke.standby();
+                    fluke.standby().map_err(|e| {
+                        CampaignAbort::Error(format!(
+                            "Refused 3458A Artifact Adjustment: failed to confirm calibrator STBY ({e})"
+                        ))
+                    })?;
                     let m = meter.as_mut().ok_or_else(|| {
                         CampaignAbort::Error(
                             "HP 3458A reference meter is required for 3458A Artifact Adjustment"
                                 .into(),
                         )
                     })?;
-                    let _ = self.run_3458a_artifact_adjustment(m, config, is_both_sim)?;
+                    let prev_gate = m.session_mut().gate_mode();
+                    m.session_mut()
+                        .set_gate_mode(WriteGateMode::Meter3458AArtifactCalUnlocked);
+                    let adj_res = self.run_3458a_artifact_adjustment(m, config, is_both_sim);
+                    m.session_mut().set_gate_mode(prev_gate);
+                    let _ = adj_res?;
                 }
             }
         }
@@ -5719,10 +5723,20 @@ impl EngineWorker {
                                     upgrade_gate_mode_allow_hv(dmm_s.session_mut().gate_mode());
                                 dmm_s.session_mut().set_gate_mode(dgm);
                             }
+                            // Re-issue hardware `LIMIT` on the calibrator so it is no longer clamped at ±105 V.
+                            let (v_lim, a_lim) = compute_fluke_limits(config, true);
+                            if let Err(e) =
+                                fluke.set_voltage_current_limits(v_lim, -v_lim, a_lim, -a_lim)
+                            {
+                                let _ = fluke.standby();
+                                return Err(CampaignAbort::Error(format!(
+                                    "Failed to raise calibrator hardware LIMIT to ±{v_lim} V after HV approval: {e}"
+                                )));
+                            }
                             self.log(
                                 LogLevel::Info,
                                 format!(
-                                    "Operator authorized High-Voltage (>100 V) interlock for {func_code} campaign points."
+                                    "Operator authorized High-Voltage (>100 V) interlock for {func_code} campaign points (hardware LIMIT raised to ±{v_lim} V)."
                                 ),
                             );
                         }
@@ -7125,8 +7139,11 @@ impl EngineWorker {
         if !secs.is_finite() || secs <= 0.0 {
             return Ok(());
         }
+        let clamped_secs = secs.min(86_400.0);
+        let Ok(dur) = Duration::try_from_secs_f64(clamped_secs) else {
+            return Ok(());
+        };
         let start = Instant::now();
-        let dur = Duration::from_secs_f64(secs);
         let slice = Duration::from_millis(50);
         let mut last_emit = Instant::now() - Duration::from_millis(250);
 
@@ -7341,190 +7358,192 @@ impl EngineWorker {
             skipped_steps.push("Rear CAL 0 (unchecked)");
         }
 
-        if a3458.cal_zero_front {
-            self.check_abort_no_stby()?;
-            let grp = WiringGroup::Meter3458AZeroShort {
-                rear_terminals: false,
-            };
-            let (title, instructions) = describe_wiring_group(grp);
-            match self.await_meter_only_gate(
-                OperatorGate::WiringChange {
-                    group: grp,
-                    title,
-                    instructions,
-                },
-                auto_gate,
-                self.gate_context(GateCalibrator::NotUsed, false),
-            )? {
-                GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                GateDecision::SkipStep => skipped_steps.push("Front CAL 0 (skipped at gate)"),
-                _ => {
-                    if is_sim && auto_gate {
-                        self.hub.sim_bench.lock().meter.front_terminals = true;
-                    }
-                    let is_front = meter
-                        .query_terminals_front()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if !is_front {
-                        return Err(CampaignAbort::Error(
+        let mut acal_completed = false;
+        let step_res: Result<(), CampaignAbort> = (|| {
+            if a3458.cal_zero_front {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::Meter3458AZeroShort {
+                    rear_terminals: false,
+                };
+                let (title, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => skipped_steps.push("Front CAL 0 (skipped at gate)"),
+                    _ => {
+                        if is_sim && auto_gate {
+                            self.hub.sim_bench.lock().meter.front_terminals = true;
+                        }
+                        let is_front = meter
+                            .query_terminals_front()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        if !is_front {
+                            return Err(CampaignAbort::Error(
                             "Refused Front `CAL 0`: HP 3458A Front/Rear switch is set to REAR (TERM? = 2)"
                                 .to_string(),
                         ));
+                        }
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            "Running HP 3458A Front Zero Offset Adjustment (CAL 0)...",
+                            0.25,
+                            true,
+                        );
+                        meter
+                            .run_artifact_cal_zero(sec_opt)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        steps_done += 1;
+                        completed_steps.push("Front CAL 0");
+                        self.log(
+                            LogLevel::Success,
+                            "Completed 3458A Front Zero Adjustment (CAL 0)".into(),
+                        );
                     }
-                    self.emit_phase(
-                        Some(CalibrationPhase::Meter3458AArtifactCal),
-                        "Running HP 3458A Front Zero Offset Adjustment (CAL 0)...",
-                        0.25,
-                        true,
-                    );
-                    meter
-                        .run_artifact_cal_zero(sec_opt)
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    steps_done += 1;
-                    completed_steps.push("Front CAL 0");
-                    self.log(
-                        LogLevel::Success,
-                        "Completed 3458A Front Zero Adjustment (CAL 0)".into(),
-                    );
                 }
+            } else {
+                skipped_steps.push("Front CAL 0 (unchecked)");
             }
-        } else {
-            skipped_steps.push("Front CAL 0 (unchecked)");
-        }
 
-        if a3458.cal_zero_rear {
-            self.check_abort_no_stby()?;
-            let grp = WiringGroup::Meter3458AZeroShort {
-                rear_terminals: true,
-            };
-            let (title, instructions) = describe_wiring_group(grp);
-            match self.await_meter_only_gate(
-                OperatorGate::WiringChange {
-                    group: grp,
-                    title,
-                    instructions,
-                },
-                auto_gate,
-                self.gate_context(GateCalibrator::NotUsed, false),
-            )? {
-                GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                GateDecision::SkipStep => skipped_steps.push("Rear CAL 0 (skipped at gate)"),
-                _ => {
-                    if is_sim && auto_gate {
-                        self.hub.sim_bench.lock().meter.front_terminals = false;
-                    }
-                    let is_front = meter
-                        .query_terminals_front()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if is_front {
-                        return Err(CampaignAbort::Error(
+            if a3458.cal_zero_rear {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::Meter3458AZeroShort {
+                    rear_terminals: true,
+                };
+                let (title, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => skipped_steps.push("Rear CAL 0 (skipped at gate)"),
+                    _ => {
+                        if is_sim && auto_gate {
+                            self.hub.sim_bench.lock().meter.front_terminals = false;
+                        }
+                        let is_front = meter
+                            .query_terminals_front()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        if is_front {
+                            return Err(CampaignAbort::Error(
                             "Refused Rear `CAL 0`: HP 3458A Front/Rear switch is still set to FRONT (TERM? = 1)"
                                 .to_string(),
                         ));
+                        }
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            "Running HP 3458A Rear Zero Offset Adjustment (CAL 0)...",
+                            0.40,
+                            true,
+                        );
+                        meter
+                            .run_artifact_cal_zero(sec_opt)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        steps_done += 1;
+                        completed_steps.push("Rear CAL 0");
+                        self.log(
+                            LogLevel::Success,
+                            "Completed 3458A Rear Zero Adjustment (CAL 0)".into(),
+                        );
                     }
-                    self.emit_phase(
-                        Some(CalibrationPhase::Meter3458AArtifactCal),
-                        "Running HP 3458A Rear Zero Offset Adjustment (CAL 0)...",
-                        0.40,
-                        true,
-                    );
-                    meter
-                        .run_artifact_cal_zero(sec_opt)
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    steps_done += 1;
-                    completed_steps.push("Rear CAL 0");
-                    self.log(
-                        LogLevel::Success,
-                        "Completed 3458A Rear Zero Adjustment (CAL 0)".into(),
-                    );
                 }
             }
-        }
 
-        if a3458.cal_10v_enabled {
-            self.check_abort_no_stby()?;
-            let grp = WiringGroup::Meter3458AArtifact10V;
-            let (title, instructions) = describe_wiring_group(grp);
-            match self.await_meter_only_gate(
-                OperatorGate::WiringChange {
-                    group: grp,
-                    title,
-                    instructions,
-                },
-                auto_gate,
-                self.gate_context(GateCalibrator::NotUsed, false),
-            )? {
-                GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                GateDecision::SkipStep => skipped_steps.push("10 V Gain (skipped at gate)"),
-                _ => {
-                    if is_sim && auto_gate {
-                        self.hub.sim_bench.lock().meter.front_terminals = true;
-                    }
-                    let is_front = meter
-                        .query_terminals_front()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if !is_front {
-                        return Err(CampaignAbort::Error(
+            if a3458.cal_10v_enabled {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::Meter3458AArtifact10V;
+                let (title, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => skipped_steps.push("10 V Gain (skipped at gate)"),
+                    _ => {
+                        if is_sim && auto_gate {
+                            self.hub.sim_bench.lock().meter.front_terminals = true;
+                        }
+                        let is_front = meter
+                            .query_terminals_front()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        if !is_front {
+                            return Err(CampaignAbort::Error(
                             "Refused `CAL 10`: HP 3458A Front/Rear switch is set to REAR (TERM? = 2)"
                                 .to_string(),
                         ));
+                        }
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            &format!(
+                                "Running HP 3458A 10 V DC Gain Adjustment (CAL {:.8})...",
+                                a3458.exact_10v
+                            ),
+                            0.60,
+                            true,
+                        );
+                        meter
+                            .run_artifact_cal_10v(a3458.exact_10v, sec_opt)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        steps_done += 1;
+                        completed_steps.push("10 V Gain");
+                        self.log(
+                            LogLevel::Success,
+                            format!(
+                                "Completed 3458A 10 V DC Adjustment (CAL {:.8})",
+                                a3458.exact_10v
+                            ),
+                        );
                     }
-                    self.emit_phase(
-                        Some(CalibrationPhase::Meter3458AArtifactCal),
-                        &format!(
-                            "Running HP 3458A 10 V DC Gain Adjustment (CAL {:.8})...",
-                            a3458.exact_10v
-                        ),
-                        0.60,
-                        true,
-                    );
-                    meter
-                        .run_artifact_cal_10v(a3458.exact_10v, sec_opt)
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    steps_done += 1;
-                    completed_steps.push("10 V Gain");
-                    self.log(
-                        LogLevel::Success,
-                        format!(
-                            "Completed 3458A 10 V DC Adjustment (CAL {:.8})",
-                            a3458.exact_10v
-                        ),
-                    );
                 }
+            } else {
+                skipped_steps.push("10 V Gain (unchecked)");
             }
-        } else {
-            skipped_steps.push("10 V Gain (unchecked)");
-        }
 
-        if a3458.cal_10k_enabled {
-            self.check_abort_no_stby()?;
-            let grp = WiringGroup::Meter3458AArtifact10k;
-            let (title, instructions) = describe_wiring_group(grp);
-            match self.await_meter_only_gate(
-                OperatorGate::WiringChange {
-                    group: grp,
-                    title,
-                    instructions,
-                },
-                auto_gate,
-                self.gate_context(GateCalibrator::NotUsed, false),
-            )? {
-                GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                GateDecision::SkipStep => skipped_steps.push("10 kOhm Gain (skipped at gate)"),
-                _ => {
-                    if is_sim && auto_gate {
-                        self.hub.sim_bench.lock().meter.front_terminals = true;
-                    }
-                    let is_front = meter
-                        .query_terminals_front()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if !is_front {
-                        return Err(CampaignAbort::Error(
+            if a3458.cal_10k_enabled {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::Meter3458AArtifact10k;
+                let (title, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => skipped_steps.push("10 kOhm Gain (skipped at gate)"),
+                    _ => {
+                        if is_sim && auto_gate {
+                            self.hub.sim_bench.lock().meter.front_terminals = true;
+                        }
+                        let is_front = meter
+                            .query_terminals_front()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        if !is_front {
+                            return Err(CampaignAbort::Error(
                             "Refused `CAL 10E3`: HP 3458A Front/Rear switch is set to REAR (TERM? = 2)"
                                 .to_string(),
                         ));
-                    }
-                    self.emit_phase(
+                        }
+                        self.emit_phase(
                         Some(CalibrationPhase::Meter3458AArtifactCal),
                         &format!(
                             "Running HP 3458A 10000 Ohm Adjustment (OCOMP {}, DELAY {:.4}, CAL {:.5})...",
@@ -7535,17 +7554,17 @@ impl EngineWorker {
                         0.68,
                         true,
                     );
-                    meter
-                        .run_artifact_cal_10k_with_options(
-                            a3458.exact_10k_ohm,
-                            a3458.cal_10k_ocomp_on,
-                            a3458.cal_10k_delay_secs,
-                            sec_opt,
-                        )
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    steps_done += 1;
-                    completed_steps.push("10000 Ohm External Reference");
-                    self.log(
+                        meter
+                            .run_artifact_cal_10k_with_options(
+                                a3458.exact_10k_ohm,
+                                a3458.cal_10k_ocomp_on,
+                                a3458.cal_10k_delay_secs,
+                                sec_opt,
+                            )
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        steps_done += 1;
+                        completed_steps.push("10000 Ohm External Reference");
+                        self.log(
                         LogLevel::Success,
                         format!(
                             "Completed 3458A 10000 Ohm Adjustment (OCOMP {}, DELAY {:.4}, CAL {:.5})",
@@ -7554,186 +7573,229 @@ impl EngineWorker {
                             a3458.exact_10k_ohm
                         ),
                     );
+                    }
                 }
+            } else {
+                skipped_steps.push("10000 Ohm External Reference (unchecked)");
             }
-        } else {
-            skipped_steps.push("10000 Ohm External Reference (unchecked)");
-        }
 
-        // High-Frequency AC Service Calibration (`SCAL` — 03458-90017 Page 32, Lines A through H),
-        // placed between 10 kOhm 4W External Reference and post-adjustment ACAL ALL.
-        let mut scal_queue: Vec<(
-            &'static str,
-            &'static str,
-            &'static str,
-            &'static str,
-            &'static str,
-        )> = Vec::new();
-        if a3458.scal_freq_1e5_enabled {
-            scal_queue.push((
-                "Line A",
-                "3 V rms (3–10 V rms)",
-                "100 kHz",
-                "1E5",
-                "Frequency Adjustment (internal crystal timebase)",
-            ));
-        }
-        if a3458.scal_10v_enabled {
-            scal_queue.push((
-                "Line B",
-                "3 V rms (3–10 V rms)",
-                "100 kHz",
-                "10",
-                "10 V AC Range Low-Freq. Voltage Reference",
-            ));
-            scal_queue.push((
-                "Line C",
-                "3 V rms (characterized flatness setting)",
-                "2 MHz",
-                "10",
-                "10 V AC Range Time Interpolator & Flatness",
-            ));
-            scal_queue.push((
-                "Line D",
-                "3 V rms (characterized flatness setting)",
-                "8 MHz",
-                "10",
-                "10 V AC Range High-Freq. Flatness Adjustment",
-            ));
-        }
-        if a3458.scal_1v_enabled {
-            scal_queue.push((
-                "Line E",
-                "1 V rms (300 mV–1 V rms)",
-                "100 kHz",
-                "1",
-                "1 V AC Range Low-Freq. Voltage Reference",
-            ));
-            scal_queue.push((
-                "Line F",
-                "1 V rms (characterized flatness setting)",
-                "8 MHz",
-                "1",
-                "1 V AC Range High-Freq. Flatness Adjustment",
-            ));
-        }
-        if a3458.scal_100mv_enabled {
-            scal_queue.push((
-                "Line G",
-                "100 mV rms (30–100 mV rms)",
-                "100 kHz",
-                ".1",
-                "100 mV AC Range Low-Freq. Voltage Reference",
-            ));
-            scal_queue.push((
-                "Line H",
-                "100 mV rms (characterized flatness setting)",
-                "8 MHz",
-                ".1",
-                "100 mV AC Range High-Freq. Flatness Adjustment",
-            ));
-        }
-        let scal_total = scal_queue.len();
-        for (s_idx, (line, amp, freq, scal_val, desc)) in scal_queue.into_iter().enumerate() {
-            self.check_abort_no_stby()?;
-            let grp = WiringGroup::Meter3458AAcScal;
-            let title = format!(
+            // High-Frequency AC Service Calibration (`SCAL` — 03458-90017 Page 32, Lines A through H),
+            // placed between 10 kOhm 4W External Reference and post-adjustment ACAL ALL.
+            let mut scal_queue: Vec<(
+                &'static str,
+                &'static str,
+                &'static str,
+                &'static str,
+                &'static str,
+            )> = Vec::new();
+            if a3458.scal_freq_1e5_enabled {
+                scal_queue.push((
+                    "Line A",
+                    "3 V rms (3–10 V rms)",
+                    "100 kHz",
+                    "1E5",
+                    "Frequency Adjustment (internal crystal timebase)",
+                ));
+            }
+            if a3458.scal_10v_enabled {
+                scal_queue.push((
+                    "Line B",
+                    "3 V rms (3–10 V rms)",
+                    "100 kHz",
+                    "10",
+                    "10 V AC Range Low-Freq. Voltage Reference",
+                ));
+                scal_queue.push((
+                    "Line C",
+                    "3 V rms (characterized flatness setting)",
+                    "2 MHz",
+                    "10",
+                    "10 V AC Range Time Interpolator & Flatness",
+                ));
+                scal_queue.push((
+                    "Line D",
+                    "3 V rms (characterized flatness setting)",
+                    "8 MHz",
+                    "10",
+                    "10 V AC Range High-Freq. Flatness Adjustment",
+                ));
+            }
+            if a3458.scal_1v_enabled {
+                scal_queue.push((
+                    "Line E",
+                    "1 V rms (300 mV–1 V rms)",
+                    "100 kHz",
+                    "1",
+                    "1 V AC Range Low-Freq. Voltage Reference",
+                ));
+                scal_queue.push((
+                    "Line F",
+                    "1 V rms (characterized flatness setting)",
+                    "8 MHz",
+                    "1",
+                    "1 V AC Range High-Freq. Flatness Adjustment",
+                ));
+            }
+            if a3458.scal_100mv_enabled {
+                scal_queue.push((
+                    "Line G",
+                    "100 mV rms (30–100 mV rms)",
+                    "100 kHz",
+                    ".1",
+                    "100 mV AC Range Low-Freq. Voltage Reference",
+                ));
+                scal_queue.push((
+                    "Line H",
+                    "100 mV rms (characterized flatness setting)",
+                    "8 MHz",
+                    ".1",
+                    "100 mV AC Range High-Freq. Flatness Adjustment",
+                ));
+            }
+            let scal_total = scal_queue.len();
+            for (s_idx, (line, amp, freq, scal_val, desc)) in scal_queue.into_iter().enumerate() {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::Meter3458AAcScal;
+                let title = format!(
                 "3458A AC Service Cal {line} ({}/{scal_total}): {desc} — Apply {amp} @ {freq} -> SCAL {scal_val}",
                 s_idx + 1
             );
-            let instructions = format!(
+                let instructions = format!(
                 "Reference: HP 3458A Calibration Manual 03458-90017, Chapter 3, Page 32 ({line}).\n\
                  1. Verify HP 3458A Front/Rear switch is set to FRONT and GUARD switch is set to TO LO.\n\
                  2. Connect your RF Synthesizer through a short 50 Ohm BNC cable + 50 Ohm resistive load + BNC-to-banana adapter to HP 3458A Front INPUT HI and INPUT LO.\n\
                  3. Set Synthesizer output to: {amp} sinewave at {freq} (using the flatness-characterized voltage recorded with thermal converters per 03458-90017 pp. 28-30).\n\
                  4. Click Proceed to execute `SCAL {scal_val}` (timeout: 15 s)."
             );
-            match self.await_meter_only_gate(
-                OperatorGate::WiringChange {
-                    group: grp,
-                    title,
-                    instructions,
-                },
-                auto_gate,
-                self.gate_context(GateCalibrator::NotUsed, false),
-            )? {
-                GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                GateDecision::SkipStep => {
-                    skipped_steps.push(line);
-                }
-                _ => {
-                    if is_sim && auto_gate {
-                        self.hub.sim_bench.lock().meter.front_terminals = true;
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => {
+                        skipped_steps.push(line);
                     }
-                    let is_front = meter
-                        .query_terminals_front()
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    if !is_front {
-                        return Err(CampaignAbort::Error(format!(
+                    _ => {
+                        if is_sim && auto_gate {
+                            self.hub.sim_bench.lock().meter.front_terminals = true;
+                        }
+                        let is_front = meter
+                            .query_terminals_front()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        if !is_front {
+                            return Err(CampaignAbort::Error(format!(
                             "Refused `SCAL {scal_val}` ({line}): HP 3458A Front/Rear switch is set to REAR (TERM? = 2)"
                         )));
-                    }
-                    let frac = 0.72 + 0.14 * ((s_idx + 1) as f32 / scal_total.max(1) as f32);
-                    self.emit_phase(
+                        }
+                        let frac = 0.72 + 0.14 * ((s_idx + 1) as f32 / scal_total.max(1) as f32);
+                        self.emit_phase(
                         Some(CalibrationPhase::Meter3458AArtifactCal),
                         &format!("Running HP 3458A AC Service Cal {line} (SCAL {scal_val}: {amp} @ {freq})..."),
                         frac,
                         true,
                     );
-                    meter
-                        .run_artifact_scal(scal_val, sec_opt)
-                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                    steps_done += 1;
-                    completed_steps.push(line);
-                    self.log(
+                        meter
+                            .run_artifact_scal(scal_val, sec_opt)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        steps_done += 1;
+                        completed_steps.push(line);
+                        self.log(
                         LogLevel::Success,
                         format!(
                             "Completed 3458A AC Service Cal {line}: SCAL {scal_val} ({amp} @ {freq} — {desc})"
                         ),
                     );
+                    }
                 }
             }
-        }
 
-        if a3458.run_acal_all_after && steps_done > 0 {
-            self.check_abort_no_stby()?;
-            let grp = WiringGroup::OpenTerminals;
-            // The shared open-terminals text names calibrator posts; no calibrator is in this run.
-            let (title, _) = describe_wiring_group(grp);
-            let instructions = "1. Disconnect all test leads and standards from the HP 3458A input terminals.\n2. Allow thermal EMF stabilization before proceeding with `ACAL ALL`.".to_string();
-            if self.await_meter_only_gate(
-                OperatorGate::WiringChange {
-                    group: grp,
-                    title,
-                    instructions,
-                },
-                auto_gate,
-                self.gate_context(GateCalibrator::NotUsed, false),
-            )? == GateDecision::Proceed
-            {
-                self.emit_phase(
-                    Some(CalibrationPhase::Meter3458AArtifactCal),
-                    "Running post-adjustment HP 3458A ACAL ALL...",
-                    0.90,
-                    true,
-                );
-                let stop_ref = &self.emergency_stop;
-                meter
-                    .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
-                    .map_err(|e| match e {
-                        pandora_instruments::hp3458a::MeterError::Cancelled => {
-                            CampaignAbort::EmergencyStop
-                        }
-                        other => CampaignAbort::Error(other.to_string()),
-                    })?;
-                completed_steps.push("Post-Adj ACAL ALL");
+            if a3458.run_acal_all_after && steps_done > 0 {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::OpenTerminals;
+                // The shared open-terminals text names calibrator posts; no calibrator is in this run.
+                let (title, _) = describe_wiring_group(grp);
+                let instructions = "1. Disconnect all test leads and standards from the HP 3458A input terminals.\n2. Allow thermal EMF stabilization before proceeding with `ACAL ALL`.".to_string();
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => {
+                        return Err(CampaignAbort::GateAborted);
+                    }
+                    GateDecision::SkipStep => {
+                        skipped_steps.push("Post-Adj ACAL ALL (skipped at gate)");
+                    }
+                    GateDecision::Proceed
+                    | GateDecision::ProceedWithHarness(_)
+                    | GateDecision::RunAcalThenProceed => {
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            "Running post-adjustment HP 3458A ACAL ALL...",
+                            0.90,
+                            true,
+                        );
+                        let stop_ref = &self.emergency_stop;
+                        meter
+                            .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
+                            .map_err(|e| match e {
+                                pandora_instruments::hp3458a::MeterError::Cancelled => {
+                                    CampaignAbort::EmergencyStop
+                                }
+                                other => CampaignAbort::Error(other.to_string()),
+                            })?;
+                        completed_steps.push("Post-Adj ACAL ALL");
+                        acal_completed = true;
+                    }
+                }
             }
-        }
 
-        if !a3458.calstr_stamp.trim().is_empty() && steps_done > 0 {
-            meter
-                .write_calstr(a3458.calstr_stamp.trim(), sec_opt)
-                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            if !a3458.calstr_stamp.trim().is_empty()
+                && steps_done > 0
+                && (!a3458.run_acal_all_after || acal_completed)
+            {
+                meter
+                    .write_calstr(a3458.calstr_stamp.trim(), sec_opt)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            }
+            Ok(())
+        })();
+
+        if let Err(abort) = step_res {
+            if !completed_steps.is_empty() {
+                let partial_list = completed_steps.join(", ");
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "3458A Artifact Adjustment stopped mid-sequence after writing [{partial_list}]; capturing best-effort post-partial-adjustment backup."
+                    ),
+                );
+                if let Ok((post_json_path, post_nvram_path, post_backup)) =
+                    vault::capture_meter_3458a_backup(meter, &config.output_dir, false, |_, _| {})
+                {
+                    let _ = self.ev_tx.send(EngineEvent::MeterBackupSaved {
+                        json_path: post_json_path,
+                        nvram_bin_path: post_nvram_path,
+                        backup: post_backup,
+                    });
+                }
+                return Err(match abort {
+                    CampaignAbort::Error(msg) => CampaignAbort::Error(format!(
+                        "{msg} (already written to 3458A NVRAM: [{partial_list}])"
+                    )),
+                    other => other,
+                });
+            }
+            return Err(abort);
         }
 
         let post_7v = meter.query_cal_constant(2, Some(1)).ok();
@@ -8181,8 +8243,10 @@ impl EngineWorker {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_manual_bus_command(
         &mut self,
+        request_id: u64,
         endpoint: EndpointConfig,
         label: String,
         is_3458a: bool,
@@ -8199,6 +8263,7 @@ impl EngineWorker {
             let msg = "Refused `*IDN?` to HP 3458A (HPL instrument; use `ID?` instead)".to_string();
             self.log(LogLevel::Warn, msg.clone());
             let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
+                request_id,
                 target: reply_label,
                 query: payload,
                 reply: Err(msg),
@@ -8266,6 +8331,7 @@ impl EngineWorker {
                 Err(e) => Err(e.to_string()),
             };
         let _ = self.ev_tx.send(EngineEvent::ManualQueryReply {
+            request_id,
             target: reply_label,
             query: display_cmd,
             reply,
@@ -9483,15 +9549,28 @@ impl EngineWorker {
             "linearity_{}_{stamp}.dsv",
             func_up.to_ascii_lowercase()
         ));
-        if export_linearity_records(&records, &out_path, true).is_ok() {
-            self.log(
-                LogLevel::Success,
-                format!(
-                    "Saved Linearity / Flatness sweep ({} points) -> {}",
-                    records.len(),
+        match export_linearity_records(&records, &out_path, true) {
+            Ok(()) => {
+                self.log(
+                    LogLevel::Success,
+                    format!(
+                        "Saved Linearity / Flatness sweep ({} points) -> {}",
+                        records.len(),
+                        out_path.display()
+                    ),
+                );
+            }
+            Err(e) => {
+                let msg = format!(
+                    "Failed to save Linearity / Flatness sweep to {}: {e}",
                     out_path.display()
-                ),
-            );
+                );
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                    source: "Linearity Sweep DSV".to_string(),
+                    message: Some(msg),
+                });
+            }
         }
         Ok(records)
     }
@@ -10489,15 +10568,28 @@ impl EngineWorker {
             "ac_flatness_{}_{stamp}.dsv",
             func_up.to_ascii_lowercase()
         ));
-        if export_ac_flatness_records(&records, &out_path, true).is_ok() {
-            self.log(
-                LogLevel::Success,
-                format!(
-                    "Saved 2D AC Flatness sweep ({} points) -> {}",
-                    records.len(),
+        match export_ac_flatness_records(&records, &out_path, true) {
+            Ok(()) => {
+                self.log(
+                    LogLevel::Success,
+                    format!(
+                        "Saved 2D AC Flatness sweep ({} points) -> {}",
+                        records.len(),
+                        out_path.display()
+                    ),
+                );
+            }
+            Err(e) => {
+                let msg = format!(
+                    "Failed to save 2D AC Flatness sweep to {}: {e}",
                     out_path.display()
-                ),
-            );
+                );
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                    source: "AC Flatness Sweep DSV".to_string(),
+                    message: Some(msg),
+                });
+            }
         }
         Ok(records)
     }
@@ -10840,13 +10932,88 @@ impl EngineWorker {
 
         if needs_unlock {
             let stamp_16 = format!("CAL {:<12}", Utc::now().format("%Y-%m-%d"));
-            let autocal_rows = generate_datron_autocal_table(
+            let all_autocal_rows = generate_datron_autocal_table(
                 target_model,
                 &options,
                 res_base,
                 config.allow_hv_above_100v,
                 &stamp_16,
             );
+            let want_zero = phases.contains(&CalibrationPhase::ZeroCalibration);
+            let want_master = phases.contains(&CalibrationPhase::ExternalArtifactCal);
+            let want_gain =
+                phases.contains(&CalibrationPhase::RangeAdjustment) && config.perform_adjustment;
+            let fn_enabled = |f: pandora_instruments::datron4708::DatronFunction| -> bool {
+                if config.enabled_functions.is_empty() {
+                    return true;
+                }
+                let code = match f {
+                    pandora_instruments::datron4708::DatronFunction::DcVolts => "DCV",
+                    pandora_instruments::datron4708::DatronFunction::AcVolts => "ACV",
+                    pandora_instruments::datron4708::DatronFunction::DcCurrent => "DCI",
+                    pandora_instruments::datron4708::DatronFunction::AcCurrent => "ACI",
+                    pandora_instruments::datron4708::DatronFunction::Resistance => "OHM",
+                };
+                config
+                    .enabled_functions
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(code))
+            };
+            let op_rows: Vec<_> = all_autocal_rows
+                .iter()
+                .filter(|row| match &row.request {
+                    pandora_instruments::datron4708::DatronAutocalStepRequest::ZeroPrecal {
+                        function,
+                        ..
+                    } => want_zero && fn_enabled(*function),
+                    pandora_instruments::datron4708::DatronAutocalStepRequest::MasterStandardTransfer { .. } => {
+                        want_master
+                    }
+                    pandora_instruments::datron4708::DatronAutocalStepRequest::GainCalibrate {
+                        function,
+                        ..
+                    } => want_gain && fn_enabled(*function),
+                    pandora_instruments::datron4708::DatronAutocalStepRequest::DcLinearity {
+                        ..
+                    } => {
+                        want_gain
+                            && fn_enabled(pandora_instruments::datron4708::DatronFunction::DcVolts)
+                    }
+                    _ => false,
+                })
+                .cloned()
+                .collect();
+            let autocal_rows: Vec<_> = if op_rows.is_empty() {
+                Vec::new()
+            } else {
+                let mut filtered = Vec::with_capacity(op_rows.len() + 3);
+                if let Some(en) = all_autocal_rows.iter().find(|r| {
+                    matches!(
+                        r.request,
+                        pandora_instruments::datron4708::DatronAutocalStepRequest::EnableCalMode
+                    )
+                }) {
+                    filtered.push(en.clone());
+                }
+                filtered.extend(op_rows);
+                if let Some(st) = all_autocal_rows.iter().find(|r| {
+                    matches!(
+                        r.request,
+                        pandora_instruments::datron4708::DatronAutocalStepRequest::StampAideMemoire { .. }
+                    )
+                }) {
+                    filtered.push(st.clone());
+                }
+                if let Some(dis) = all_autocal_rows.iter().find(|r| {
+                    matches!(
+                        r.request,
+                        pandora_instruments::datron4708::DatronAutocalStepRequest::DisableCalMode
+                    )
+                }) {
+                    filtered.push(dis.clone());
+                }
+                filtered
+            };
             let mut active_lead: Option<DatronLeadSetup> = None;
             for row in &autocal_rows {
                 if self.check_abort_no_stby().is_err() {
@@ -14444,7 +14611,10 @@ impl Cal72MonitorWorker {
                             return;
                         }
                         match dmm.is_ready_for_instructions() {
-                            Ok(true) => break,
+                            Ok(true) => {
+                                let _ = dmm.session_mut().write("INBUF OFF", io_timeout);
+                                break;
+                            }
                             Ok(false) => {
                                 if stb_start.elapsed() >= grace {
                                     stb_failed = Some((
@@ -15872,6 +16042,7 @@ mod tests {
         // Verify ManualEndpointQuery populates structured BusEvent address columns:
         ch.cmd_tx
             .send(EngineCommand::ManualEndpointQuery {
+                request_id: 42,
                 endpoint: EndpointConfig::Simulated {
                     profile: "hp3458a_ref".into(),
                     pad: 22,
@@ -15883,7 +16054,14 @@ mod tests {
             .unwrap();
         let mut got_manual = false;
         while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(10)) {
-            if let EngineEvent::ManualQueryReply { target, reply, .. } = ev {
+            if let EngineEvent::ManualQueryReply {
+                request_id,
+                target,
+                reply,
+                ..
+            } = ev
+            {
+                assert_eq!(request_id, 42);
                 assert!(target.contains("3458A Golden") && target.contains("PAD 22"));
                 assert!(reply.unwrap().parse::<f64>().is_ok());
                 got_manual = true;
