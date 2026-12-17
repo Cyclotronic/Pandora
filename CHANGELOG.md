@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.51] - 2026-12-17
+
+### Added
+- **Immutable Resolved Test Plan Persistence (`pandora-core::resolved_plan`, `DESIGN.md` Section 5.2)**: Every calibration and verification campaign now resolves and freezes its complete test plan (`ResolvedTestPlan`) at run start before the first instrument command is sent, sealed with a canonical SHA-256 digest (`plan_sha256`):
+  - **Complete Plan Capture**: Records every resolved test point and explicit operator `GATE` row in execution order (`ResolvedTestPoint`: `point_id`, function, range token, nominal, unit, frequency, detector route, effective clamped NPLC/samples/reject/soak/retries, specification limit, HV interlock requirement, parallel triggers), deduplicated range summaries (`ResolvedRangeSummary`), effective metrology & procedure settings (`ResolvedRunSettings`), and active hardware/safety limits (`ResolvedRunLimits`).
+  - **Privacy-Safe by Construction**: Stores model/family labels, points, ranges, settings, and limits only — never serial numbers, VISA/IP addresses, host/user names, or calibration passcodes/security codes.
+  - **Persisted Across Run Records**: Written into the `run_start` line of every per-run record journal (`pandora_records_<run_id>.jsonl`), emitted via `EngineEvent::RunPlanResolved`, and persisted in `resolved_plans` on saved calibration dataset files (`Save Data` / `CalibrationDatasetFile`) and `ExportCsvJson` bundles (`JsonBundle`), including MCP exports.
+
+### Changed
+- **Record Schema v3 & Non-Destructive Upgrade Chain**: Bumped `JOURNAL_SCHEMA_VERSION` and `DATASET_SCHEMA_VERSION` from `2` to `3` in `pandora-core::record_upgrade` with lossless `v2 -> v3` upgrade steps (leaving `resolved_plan` / `resolved_plans` absent on legacy v1/v2 records rather than inventing data), golden v2 fixtures (`dataset.v2.json`, `journal.v2.jsonl.txt`), and updated `docs/RECORD-FORMATS.md` and `docs/RECORD-JOURNAL.md`.
+
 ## [0.6.50] - 2026-12-17
 
 ### Added

@@ -84,7 +84,10 @@ fn dataset_v1_is_upgraded_with_derived_fields_and_the_original_is_untouched() {
         panic!("expected an upgraded copy, got {outcome:?}");
     };
     assert_eq!((from_version, to_version), (1, DATASET_SCHEMA_VERSION));
-    assert_eq!(copy, dir.join("results.v2.json"));
+    assert_eq!(
+        copy,
+        dir.join(format!("results.v{DATASET_SCHEMA_VERSION}.json"))
+    );
     assert_eq!(std::fs::read(&src).unwrap(), before);
 
     let copy_value: Value = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
@@ -159,11 +162,41 @@ fn journal_v1_is_upgraded_on_read_and_a_new_copy_is_written() {
     let UpgradeOutcome::Upgraded { copy, .. } = upgrade_file(&src) else {
         panic!("expected a copy");
     };
-    assert_eq!(copy, dir.join("pandora_records_run.v2.jsonl"));
+    assert_eq!(
+        copy,
+        dir.join(format!(
+            "pandora_records_run.v{JOURNAL_SCHEMA_VERSION}.jsonl"
+        ))
+    );
     assert_eq!(std::fs::read(&src).unwrap(), before);
     let copy_text = std::fs::read_to_string(&copy).unwrap();
     assert_eq!(copy_text.lines().count(), 4);
-    assert_eq!(upgrade_journal_text(&copy_text).unwrap().found_version, 2);
+    assert_eq!(
+        upgrade_journal_text(&copy_text).unwrap().found_version,
+        JOURNAL_SCHEMA_VERSION
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dataset_v2_and_journal_v2_upgrade_to_v3_without_inventing_resolved_plan() {
+    let dir = scratch_dir("upgrade_v2_to_v3");
+    let ds_src = copy_fixture(&dir, "dataset.v2.json", "results_v2.json");
+    let (ds, found) = load_calibration_results_file_upgraded(&ds_src).unwrap();
+    assert_eq!(found, 2);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
+    assert!(ds.resolved_plans.is_empty());
+    assert_eq!(ds.results.len(), 2);
+
+    let j_src = copy_fixture(&dir, "journal.v2.jsonl.txt", "pandora_records_v2.jsonl");
+    let j_text = std::fs::read_to_string(&j_src).unwrap();
+    let j = upgrade_journal_text(&j_text).unwrap();
+    assert_eq!(j.found_version, 2);
+    assert_eq!(j.lines[0]["schema_version"], JOURNAL_SCHEMA_VERSION);
+    assert!(j.lines[0].get("resolved_plan").is_none());
+    for line in &j.lines {
+        assert_eq!(line["schema"], JOURNAL_SCHEMA_VERSION);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

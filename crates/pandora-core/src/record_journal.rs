@@ -12,6 +12,7 @@
 //! the journal after the first error (see `engine.rs`).
 
 use crate::protocol::{CaptureStageMode, InstrumentRoles, RangePointResult};
+use crate::resolved_plan::ResolvedTestPlan;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
@@ -43,6 +44,8 @@ struct RunStartLine<'a> {
     app_version: &'static str,
     capture_stage: CaptureStageMode,
     instrument_roles: &'a InstrumentRoles,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_plan: Option<&'a ResolvedTestPlan>,
 }
 
 #[derive(Serialize)]
@@ -96,11 +99,12 @@ impl RecordJournal {
         self.points_written
     }
 
-    /// Writes the `run_start` line.
+    /// Writes the `run_start` line, including the immutable resolved test plan when available.
     pub fn write_run_start(
         &mut self,
         capture_stage: CaptureStageMode,
         roles: &InstrumentRoles,
+        resolved_plan: Option<&ResolvedTestPlan>,
     ) -> std::io::Result<()> {
         let run_id = self.run_id.clone();
         self.write_line(&RunStartLine {
@@ -112,6 +116,7 @@ impl RecordJournal {
             app_version: env!("CARGO_PKG_VERSION"),
             capture_stage,
             instrument_roles: roles,
+            resolved_plan,
         })
     }
 

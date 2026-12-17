@@ -828,6 +828,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         current_run_id: None,
         current_capture_stage: None,
         current_instrument_roles: None,
+        resolved_plans: Vec::new(),
         journal: std::sync::Mutex::new(None),
         journal_want: std::sync::Mutex::new(None),
         journal_backlog: std::sync::Mutex::new(Vec::new()),
@@ -894,6 +895,7 @@ struct JournalWant {
     run_id: String,
     capture_stage: CaptureStageMode,
     roles: InstrumentRoles,
+    resolved_plan: crate::resolved_plan::ResolvedTestPlan,
 }
 
 /// Names the record journal in storage-fault reports.
@@ -936,6 +938,8 @@ struct EngineWorker {
     current_capture_stage: Option<CaptureStageMode>,
     /// Instrument roles of the campaign run in progress, stamped on its point records.
     current_instrument_roles: Option<InstrumentRoles>,
+    /// Immutable resolved test plans captured at the start of each campaign run in this session.
+    resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
     /// Record journal of the campaign run in progress; `None` when there is none or it was dropped
     /// after an error (see `journal_point`).
     journal: std::sync::Mutex<Option<RecordJournal>>,
@@ -2143,8 +2147,12 @@ impl EngineWorker {
                     self.emit_error("CSV export", e.to_string());
                     return;
                 }
-                if let Err(e) = report::export_results_json(&results, &self.last_config, &json_path)
-                {
+                if let Err(e) = report::export_results_json_with_plans(
+                    &results,
+                    &self.last_config,
+                    &self.resolved_plans,
+                    &json_path,
+                ) {
                     self.emit_error("JSON export", e.to_string());
                     return;
                 }
@@ -3784,12 +3792,17 @@ impl EngineWorker {
         config: RunConfiguration,
         phases: Vec<CalibrationPhase>,
     ) -> Result<String, CampaignAbort> {
-        self.current_run_id = Some(new_run_id());
+        let run_id = new_run_id();
+        self.current_run_id = Some(run_id.clone());
         self.current_capture_stage = Some(config.capture_stage);
         self.current_instrument_roles = Some(config.instrument_roles());
-        if let Some(run_id) = self.current_run_id.clone() {
-            self.journal_begin(&config, &run_id);
-        }
+        let resolved_plan = crate::resolved_plan::resolve_test_plan(&config, &phases, &run_id);
+        self.resolved_plans.retain(|p| p.run_id != run_id);
+        self.resolved_plans.push(resolved_plan.clone());
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::RunPlanResolved(resolved_plan.clone()));
+        self.journal_begin(&config, &run_id, resolved_plan);
         let meter_sim_ok = if config.meter_3458a_enabled {
             matches!(config.meter_endpoint, EndpointConfig::Simulated { .. })
         } else {
@@ -12242,7 +12255,7 @@ impl EngineWorker {
             let mut journal =
                 RecordJournal::open(&want.dir, &want.run_id).map_err(|e| (path, e))?;
             journal
-                .write_run_start(want.capture_stage, &want.roles)
+                .write_run_start(want.capture_stage, &want.roles, Some(&want.resolved_plan))
                 .map_err(|e| (journal.path().to_path_buf(), e))?;
             self.log(
                 LogLevel::Info,
@@ -12267,7 +12280,12 @@ impl EngineWorker {
     /// Prepares the record journal of the run that just started and writes its `run_start` line.
     /// No journal is kept when the run has no output folder. A folder or file that cannot be
     /// written pauses the campaign before its first point is recorded.
-    fn journal_begin(&self, config: &RunConfiguration, run_id: &str) {
+    fn journal_begin(
+        &self,
+        config: &RunConfiguration,
+        run_id: &str,
+        resolved_plan: crate::resolved_plan::ResolvedTestPlan,
+    ) {
         *self.journal_slot() = None;
         if let Ok(mut b) = self.journal_backlog.lock() {
             b.clear();
@@ -12290,6 +12308,7 @@ impl EngineWorker {
                 run_id: run_id.to_string(),
                 capture_stage: config.capture_stage,
                 roles: config.instrument_roles(),
+                resolved_plan,
             });
         }
         match self.journal_flush() {
@@ -17105,6 +17124,19 @@ mod tests {
         assert_eq!(lines[0]["capture_stage"], "as_found");
         assert_eq!(lines[0]["instrument_roles"]["source"], "Fluke 5720A");
         assert_eq!(lines[0]["app_version"], env!("CARGO_PKG_VERSION"));
+        let persisted_plan: crate::resolved_plan::ResolvedTestPlan =
+            serde_json::from_value(lines[0]["resolved_plan"].clone())
+                .expect("run_start must persist immutable resolved_plan");
+        assert_eq!(persisted_plan.run_id, run_id);
+        assert!(persisted_plan.verify_sha256());
+        assert_eq!(persisted_plan.points.len(), 3);
+        assert_eq!(persisted_plan.ranges.len(), 1);
+        assert_eq!(persisted_plan.ranges[0].range_token, "DC11V");
+        assert_eq!(persisted_plan.settings.readings_per_point, 2);
+        assert_eq!(
+            persisted_plan.limits.hv_interlock_threshold_v,
+            crate::resolved_plan::PLAN_HV_INTERLOCK_THRESHOLD_V
+        );
         for (line, emitted) in lines[1..=points.len()].iter().zip(&points) {
             assert_eq!(line["kind"], "point");
             let record: RangePointResult =

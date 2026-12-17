@@ -28,14 +28,14 @@ There is no limit on the number of lines, and the readings stored with each poin
 
 ## What is in it
 
-The file has one JSON object per line (JSON Lines). Each line is written and flushed as soon as it is complete, so the file is always readable up to the last full line, even after a crash. Every line has `"schema": 2` and a `"kind"`; the `run_start` line also has `"schema_version": 2`, the version of the journal format. Journals written by earlier releases say `"schema": 1` and have no `schema_version`; their point records have no `point_id`. See [RECORD-FORMATS.md](RECORD-FORMATS.md) for how older journals are upgraded. There are three kinds.
+The file has one JSON object per line (JSON Lines). Each line is written and flushed as soon as it is complete, so the file is always readable up to the last full line, even after a crash. Every line has `"schema": 3` and a `"kind"`; the `run_start` line also has `"schema_version": 3`, the version of the journal format, and `resolved_plan`, the complete immutable resolved test plan (points, ranges, settings, limits, and `plan_sha256` digest per `DESIGN.md` Section 5.2). Journals written by earlier releases say `"schema": 1` (no `schema_version`, no `point_id`, no `resolved_plan`) or `"schema": 2` (no `resolved_plan`). See [RECORD-FORMATS.md](RECORD-FORMATS.md) for how older journals are upgraded. There are three kinds.
 
 ### `run_start`
 
-The first line. It names the run and the instrument roles, as model and family labels only. It holds no serial numbers, no addresses, and no host or user names.
+The first line. It names the run, the instrument roles (as model and family labels only), and the complete immutable `resolved_plan` (resolved points, range summaries, effective metrology settings, active safety/parameter limits, and canonical `plan_sha256` digest). It holds no serial numbers, no addresses, no passcodes, and no host or user names.
 
 ```json
-{"schema":2,"schema_version":2,"kind":"run_start","run_id":"20261216T153000.123Z-9f3a0007","started_at":"2026-12-16T15:30:00.123Z","app_version":"0.0.0","capture_stage":"as_found","instrument_roles":{"source":"Fluke 5720A","reference_meter":"HP 3458A","ac_transfer_standard":null,"environment_sensor":null}}
+{"schema":3,"schema_version":3,"kind":"run_start","run_id":"20261216T153000.123Z-9f3a0007","started_at":"2026-12-16T15:30:00.123Z","app_version":"0.0.0","capture_stage":"as_found","instrument_roles":{"source":"Fluke 5720A","reference_meter":"HP 3458A","ac_transfer_standard":null,"environment_sensor":null},"resolved_plan":{"run_id":"20261216T153000.123Z-9f3a0007","points":["..."],"ranges":["..."],"settings":{"...":"..."},"limits":{"...":"..."},"plan_sha256":"..."}}
 ```
 
 ### `point`
@@ -56,4 +56,4 @@ The last line, written when the run ends for any reason. `aborted` is `true` whe
 
 ## Reading it
 
-Any JSON Lines reader works. Read the version from the `run_start` line (`schema_version`, or `schema` in a version 1 file); a script that handles version 2 should refuse a file with a higher version rather than guess at it. To list the points of a run, read the file line by line and keep the lines whose `kind` is `point`. Reruns of the same point in one session each have their own journal file, and the `run_id` tells them apart.
+Any JSON Lines reader works. Read the version from the `run_start` line (`schema_version`, or `schema` in a version 1 file); a script that handles version 3 should refuse a file with a higher version rather than guess at it. To list the points of a run, read the file line by line and keep the lines whose `kind` is `point`. Reruns of the same point in one session each have their own journal file, and the `run_id` tells them apart.

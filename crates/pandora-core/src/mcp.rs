@@ -67,6 +67,7 @@ pub struct McpTrackedState {
     pub phase_status: (Option<CalibrationPhase>, String, f32, bool),
     pub pending_gate: Option<(u64, OperatorGate)>,
     pub completed_results: Vec<RangePointResult>,
+    pub resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
     pub activity_log: VecDeque<(DateTime<Utc>, LogLevel, String)>,
     pub bus_events: VecDeque<BusEvent>,
     pub discovered_visa: Vec<DiscoveredResource>,
@@ -135,6 +136,7 @@ impl McpTrackedState {
             phase_status: (None, "Idle".to_string(), 0.0, false),
             pending_gate: None,
             completed_results: Vec::new(),
+            resolved_plans: Vec::new(),
             activity_log: VecDeque::new(),
             bus_events: VecDeque::new(),
             discovered_visa: Vec::new(),
@@ -215,6 +217,10 @@ impl McpTrackedState {
             }
             EngineEvent::GatePending { gate_id, gate, .. } => {
                 self.pending_gate = Some((gate_id, gate));
+            }
+            EngineEvent::RunPlanResolved(plan) => {
+                self.resolved_plans.retain(|p| p.run_id != plan.run_id);
+                self.resolved_plans.push(plan);
             }
             EngineEvent::PointCompleted(mut pt) => {
                 pt.index = self.completed_results.len();
@@ -958,7 +964,7 @@ impl McpEngineSession {
             }
             "pandora_export_reports" => {
                 self.drain_events();
-                let (results, cfg, cal_id, meter_id) = {
+                let (results, resolved_plans, cfg, cal_id, meter_id) = {
                     let g = self.state.lock().map_err(|e| e.to_string())?;
                     if g.completed_results.is_empty() {
                         return Err(
@@ -983,6 +989,7 @@ impl McpEngineSession {
                         .unwrap_or_else(|| "HP 3458A".to_string());
                     (
                         g.completed_results.clone(),
+                        g.resolved_plans.clone(),
                         g.run_config.clone(),
                         cal_id,
                         meter_id,
@@ -1001,8 +1008,13 @@ impl McpEngineSession {
                 let json_path = out_dir.join(format!("pandora_mcp_results_{stamp}.json"));
                 crate::report::export_results_csv(&results, &csv_path)
                     .map_err(|e| e.to_string())?;
-                crate::report::export_results_json(&results, &cfg, &json_path)
-                    .map_err(|e| e.to_string())?;
+                crate::report::export_results_json_with_plans(
+                    &results,
+                    &cfg,
+                    &resolved_plans,
+                    &json_path,
+                )
+                .map_err(|e| e.to_string())?;
                 let written_pdfs = crate::report::generate_pdf_reports_for_session(
                     &results, &cfg, &cal_id, &meter_id, &pdf_path,
                 )

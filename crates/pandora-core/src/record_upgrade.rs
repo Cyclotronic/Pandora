@@ -27,9 +27,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Current version of the results / session dataset JSON (also the `ExportCsvJson` bundle).
-pub const DATASET_SCHEMA_VERSION: u32 = 2;
+pub const DATASET_SCHEMA_VERSION: u32 = 3;
 /// Current version of the record journal (`pandora_records_<run id>.jsonl`).
-pub const JOURNAL_SCHEMA_VERSION: u32 = 2;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 3;
 /// Current version of the stability-monitor slot CSV.
 pub const SLOT_CSV_SCHEMA_VERSION: u32 = 2;
 /// Current version of the calibrator backup manifest (`.cal5700.json`).
@@ -70,9 +70,9 @@ pub type JsonStep = fn(Value) -> Result<Value, UpgradeError>;
 pub type TextStep = fn(&str) -> Result<String, UpgradeError>;
 
 /// Steps of the dataset JSON; entry `i` upgrades version `i + 1` to `i + 2`.
-pub const DATASET_STEPS: &[JsonStep] = &[dataset_v1_to_v2];
+pub const DATASET_STEPS: &[JsonStep] = &[dataset_v1_to_v2, dataset_v2_to_v3];
 /// Steps of one record journal line.
-pub const JOURNAL_STEPS: &[JsonStep] = &[journal_line_v1_to_v2];
+pub const JOURNAL_STEPS: &[JsonStep] = &[journal_line_v1_to_v2, journal_line_v2_to_v3];
 /// Steps of the slot CSV text.
 pub const SLOT_CSV_STEPS: &[TextStep] = &[slot_csv_v1_to_v2];
 /// Steps of the calibrator backup manifest (none yet).
@@ -312,6 +312,16 @@ fn dataset_v1_to_v2(mut v: Value) -> Result<Value, UpgradeError> {
     Ok(v)
 }
 
+/// Dataset v2 -> v3: datasets gain `resolved_plans` (immutable resolved test plans captured at
+/// campaign start, `DESIGN.md` Section 5.2). Older files do not contain a resolved plan, so the
+/// field stays absent and reads as empty rather than inventing one.
+fn dataset_v2_to_v3(mut v: Value) -> Result<Value, UpgradeError> {
+    if let Some(o) = v.as_object_mut() {
+        o.insert("schema_version".into(), 3.into());
+    }
+    Ok(v)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Record journal
 // ---------------------------------------------------------------------------------------------
@@ -344,6 +354,24 @@ fn journal_line_v1_to_v2(mut line: Value) -> Result<Value, UpgradeError> {
     if kind == "point" {
         if let Some(rec) = line.get_mut("record") {
             fill_point_id(rec);
+        }
+    }
+    Ok(line)
+}
+
+/// Journal v2 -> v3: every line says `"schema": 3`; `run_start` gains `resolved_plan` (immutable
+/// resolved test plan, `DESIGN.md` Section 5.2). Not derivable from an older journal, so it stays
+/// absent rather than inventing one.
+fn journal_line_v2_to_v3(mut line: Value) -> Result<Value, UpgradeError> {
+    let kind = line
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(o) = line.as_object_mut() {
+        o.insert("schema".into(), 3.into());
+        if kind == "run_start" {
+            o.insert("schema_version".into(), 3.into());
         }
     }
     Ok(line)

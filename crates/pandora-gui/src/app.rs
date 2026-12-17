@@ -478,6 +478,7 @@ pub struct Cal5700App {
     pub live_pre_samples: Vec<LiveSampleEvent>,
     pub live_post_samples: Vec<LiveSampleEvent>,
     pub completed_results: Vec<RangePointResult>,
+    pub resolved_plans: Vec<pandora_core::ResolvedTestPlan>,
     pub run_index_base: usize,
     pub append_loaded_results: bool,
     pub confirm_clear_results_armed: bool,
@@ -1098,6 +1099,7 @@ impl Cal5700App {
             live_pre_samples: Vec::new(),
             live_post_samples: Vec::new(),
             completed_results: Vec::new(),
+            resolved_plans: Vec::new(),
             run_index_base: 0,
             append_loaded_results: false,
             confirm_clear_results_armed: false,
@@ -2974,6 +2976,7 @@ impl Cal5700App {
     /// Explicitly clears all captured calibration results, Suncal reports, and live sample buffers (#28).
     pub fn clear_all_data_results(&mut self) {
         self.completed_results.clear();
+        self.resolved_plans.clear();
         self.suncal_reports.clear();
         self.suncal_running_point = None;
         self.result_link.follow_live();
@@ -2998,11 +3001,12 @@ impl Cal5700App {
         self.sync_config_from_forms();
         let cal_id = self.formatted_calibrator_id();
         let meter_id = self.formatted_meter_id(false);
-        let written = pandora_core::save_calibration_results_file(
+        let written = pandora_core::save_calibration_results_file_with_plans(
             &self.completed_results,
             &cal_id,
             &meter_id,
             &self.config.user_tags,
+            &self.resolved_plans,
             path,
         )?;
         let msg = format!(
@@ -3034,6 +3038,7 @@ impl Cal5700App {
         let loaded_count = dataset.results.len();
         if !append {
             self.completed_results = dataset.results;
+            self.resolved_plans = dataset.resolved_plans;
             self.suncal_reports.clear();
             self.suncal_running_point = None;
             self.result_link.follow_live();
@@ -3043,6 +3048,11 @@ impl Cal5700App {
             self.result_selection_anchor = None;
         } else {
             self.completed_results.extend(dataset.results);
+            for plan in dataset.resolved_plans {
+                if !self.resolved_plans.iter().any(|p| p.run_id == plan.run_id) {
+                    self.resolved_plans.push(plan);
+                }
+            }
         }
         for (idx, r) in self.completed_results.iter_mut().enumerate() {
             r.index = idx;
@@ -6031,6 +6041,10 @@ impl Cal5700App {
                         self.live_post_samples.push(sample);
                     }
                 }
+            }
+            EngineEvent::RunPlanResolved(plan) => {
+                self.resolved_plans.retain(|p| p.run_id != plan.run_id);
+                self.resolved_plans.push(plan);
             }
             EngineEvent::PointCompleted(res) => {
                 pandora_core::protocol::merge_point_result_for_stage(

@@ -701,6 +701,7 @@ const JOURNAL_RUN_START_KEYS: &[&str] = &[
     "capture_stage",
     "instrument_roles",
     "kind",
+    "resolved_plan",
     "run_id",
     "schema",
     "schema_version",
@@ -735,8 +736,13 @@ fn record_journal_line_kinds_keep_their_shape() {
         ac_transfer_standard: None,
         environment_sensor: None,
     };
+    let plan = pandora_core::resolve_test_plan(
+        &RunConfiguration::default(),
+        &[pandora_core::CalibrationPhase::PerformanceVerification],
+        "run-example",
+    );
     journal
-        .write_run_start(CaptureStageMode::AsFound, &roles)
+        .write_run_start(CaptureStageMode::AsFound, &roles, Some(&plan))
         .unwrap();
     let record = sample_result();
     journal.write_point(&record).unwrap();

@@ -14,6 +14,7 @@ pub mod protocol;
 pub mod record_journal;
 pub mod record_upgrade;
 pub mod report;
+pub mod resolved_plan;
 pub mod vault;
 pub mod vi_export;
 pub mod vi_tracer;
@@ -28,6 +29,7 @@ pub use protocol::*;
 pub use report::{
     write_ac_flatness_pdf_report, write_calcheck_pdf_report, write_linearity_pdf_report,
 };
+pub use resolved_plan::*;
 
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.
 pub fn spawn_engine() -> EngineChannels {

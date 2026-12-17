@@ -3212,6 +3212,9 @@ pub struct CalibrationDatasetFile {
     pub user_tags: InstrumentUserTags,
     #[serde(default)]
     pub lab_env_summary: Option<LabEnvSummary>,
+    /// Immutable resolved test plan(s) captured at campaign start (`DESIGN.md` Section 5.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
     pub results: Vec<RangePointResult>,
 }
 
@@ -3225,6 +3228,19 @@ pub fn save_calibration_results_file(
     calibrator_id: &str,
     meter_id: &str,
     user_tags: &InstrumentUserTags,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    save_calibration_results_file_with_plans(results, calibrator_id, meter_id, user_tags, &[], path)
+}
+
+/// Saves captured `RangePointResult` records along with the immutable resolved test plan(s)
+/// captured for the run(s) in the dataset (`DESIGN.md` Section 5.2).
+pub fn save_calibration_results_file_with_plans(
+    results: &[RangePointResult],
+    calibrator_id: &str,
+    meter_id: &str,
+    user_tags: &InstrumentUserTags,
+    resolved_plans: &[crate::resolved_plan::ResolvedTestPlan],
     path: &Path,
 ) -> Result<PathBuf, String> {
     let actual_path = pandora_transport::resolve_app_path(path);
@@ -3241,6 +3257,7 @@ pub fn save_calibration_results_file(
         meter_id: meter_id.to_string(),
         user_tags: user_tags.clone(),
         lab_env_summary: LabEnvSummary::from_results(results),
+        resolved_plans: resolved_plans.to_vec(),
         results: results.to_vec(),
     };
     let file =
@@ -3577,6 +3594,9 @@ pub enum EngineEvent {
         context: GateContext,
     },
     LiveSample(LiveSampleEvent),
+    /// Emitted once at campaign start with the immutable, SHA-256 sealed resolved test plan
+    /// (`DESIGN.md` Section 5.2).
+    RunPlanResolved(crate::resolved_plan::ResolvedTestPlan),
     PointCompleted(RangePointResult),
     ManualQueryReply {
         target: String,

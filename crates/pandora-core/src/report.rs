@@ -83,6 +83,8 @@ struct JsonBundle {
     config: RunConfiguration,
     #[serde(default)]
     lab_env_summary: Option<LabEnvSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
     total_points: usize,
     results: Vec<RangePointResult>,
 }
@@ -96,6 +98,15 @@ pub fn export_results_json(
     config: &RunConfiguration,
     json_path: &Path,
 ) -> Result<(), ReportError> {
+    export_results_json_with_plans(results, config, &[], json_path)
+}
+
+pub fn export_results_json_with_plans(
+    results: &[RangePointResult],
+    config: &RunConfiguration,
+    resolved_plans: &[crate::resolved_plan::ResolvedTestPlan],
+    json_path: &Path,
+) -> Result<(), ReportError> {
     let actual_json_path = pandora_transport::resolve_app_path(json_path);
     if let Some(p) = actual_json_path.parent() {
         if !p.as_os_str().is_empty() && !p.exists() {
@@ -105,6 +116,9 @@ pub fn export_results_json(
     let mut safe_config = config.clone();
     if !safe_config.artifact_3458a.security_code.is_empty() {
         safe_config.artifact_3458a.security_code = "<redacted>".to_string();
+    }
+    if !safe_config.cal_secure_5730a_passcode.is_empty() {
+        safe_config.cal_secure_5730a_passcode = "<redacted>".to_string();
     }
     let lab_env_summary = safe_config
         .lab_env_summary
@@ -116,6 +130,7 @@ pub fn export_results_json(
         generated_at_utc: Utc::now(),
         config: safe_config,
         lab_env_summary,
+        resolved_plans: resolved_plans.to_vec(),
         total_points: results.len(),
         results: results.to_vec(),
     };
