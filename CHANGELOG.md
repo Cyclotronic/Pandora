@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.43] - 2026-12-16
+
+### Fixed
+- **3458A Stacked Monitor Vertical Scrollbar**: Removed the tall-viewport bypass that omitted the vertical `ScrollArea` on `Pandora-3458A` Stacked Monitor and made the plot-safe vertical scrollbar always visible so operators can scroll through all charts and recent readings during analysis.
+- **Scroll-Invariant Stacked Chart Layout**: Switched `StackedMonitor` chart height allocation to use scroll-invariant remaining viewport height so charts maintain steady heights without stretching or jumping while scrolling.
+
 ## [0.6.42] - 2026-12-16
 
 ### Added

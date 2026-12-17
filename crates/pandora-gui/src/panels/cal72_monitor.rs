@@ -308,17 +308,9 @@ impl Cal72MonitorPanel {
             return;
         }
 
-        let win_h = ui.ctx().screen_rect().height();
-        let fit_stacked_no_scroll = matches!(app.drift_subview, DriftLabSubView::StackedMonitor)
-            && win_h >= 1000.0
-            && !app.cal72_stack_per_unit_cards
-            && (!app.cal72_recent_table_open || app.cal72_recent_readings_count <= 6);
-
-        if fit_stacked_no_scroll {
-            mark_scroll_content_origin(ui);
-            Self::show_stacked_graphs_card(app, ui, pal);
-        } else {
-            begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+        let scroll_out = begin_plot_safe_scroll_area(ui)
+            .id_salt("cal72_monitor_main_scroll")
+            .show(ui, |ui| {
                 mark_scroll_content_origin(ui);
                 match app.drift_subview {
                     DriftLabSubView::StackedMonitor => {
@@ -350,7 +342,12 @@ impl Cal72MonitorPanel {
                     }
                 }
             });
-        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("cal72_monitor_scroll_active"),
+                (scroll_out.content_size.y, scroll_out.inner_rect.height()),
+            );
+        });
 
         Cal72AnalyzerPanel::show_file_browser_modal(app, ui.ctx(), pal);
     }
@@ -1959,10 +1956,8 @@ impl Cal72MonitorPanel {
                 draw_external_legend(ui, pal, &ext_refs);
             }
 
-            // Dynamic full-viewport proportional split across StackedMonitor charts (58% / 42% on standard 2-stack view)
-            let avail_h = (ui.clip_rect().bottom() - ui.cursor().top())
-                .max(remaining_viewport_height(ui))
-                .max(240.0);
+            // Dynamic scroll-invariant proportional split across StackedMonitor charts
+            let avail_h = remaining_viewport_height(ui).max(240.0);
             let vis_pts_total: usize = app
                 .cal72_slots
                 .iter()
@@ -3243,7 +3238,7 @@ impl Cal72MonitorPanel {
             .filter(|s| s.visible_on_plot && (s.enabled || !s.samples.is_empty()))
             .count()
             .max(1);
-        let avail_h = remaining_viewport_height(ui).max(ui.available_height());
+        let avail_h = remaining_viewport_height(ui).max(240.0);
         let per_card_plot_h = ((avail_h - (n_vis as f32) * 54.0) / (n_vis as f32)).max(170.0);
 
         for i in 0..app.cal72_slots.len() {

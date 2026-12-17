@@ -817,13 +817,15 @@ pub fn draw_external_legend(ui: &mut egui::Ui, pal: &Palette, entries: &[(Legend
         });
 }
 
-/// Vertical `ScrollArea` that automatically yields mouse-wheel events whenever the pointer hovers any scientific plot.
+/// Vertical `ScrollArea` that yields mouse-wheel events when hovering a scientific plot
+/// while keeping the vertical scrollbar always visible.
 pub fn begin_plot_safe_scroll_area(ui: &egui::Ui) -> egui::ScrollArea {
     let id = egui::Id::new("cal72_hovering_any_plot");
     let hovering = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
     ui.ctx().data_mut(|d| d.insert_temp(id, false));
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .enable_scrolling(!hovering)
 }
 

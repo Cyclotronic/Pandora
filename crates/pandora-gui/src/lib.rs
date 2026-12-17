@@ -1274,4 +1274,38 @@ mod entrypoint_tests {
         assert!(html.contains("Offline, missing connection to the host app"));
         assert!(html.contains("updateHostOfflineBanner"));
     }
+
+    #[test]
+    fn stacked_monitor_always_wraps_in_vertical_scroll_area_on_tall_viewports() {
+        let (channels, _cmd_rx, _ev_tx) = pandora_core::EngineChannels::dummy();
+        let mut app =
+            crate::app::Cal5700App::new_for_flavor(crate::AppFlavor::Study3458a, channels, true);
+        app.seed_demo_data();
+        app.drift_subview = crate::app::DriftLabSubView::StackedMonitor;
+        app.cal72_stack_per_unit_cards = false;
+        app.cal72_show_tempco_scatter = true;
+
+        let ctx = eframe::egui::Context::default();
+        let tall_screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1920.0, 1200.0),
+        );
+        let _ = ctx.run(
+            eframe::egui::RawInput {
+                screen_rect: Some(tall_screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
+
+        let (content_h, viewport_h) = ctx
+            .data(|d| d.get_temp::<(f32, f32)>(eframe::egui::Id::new("cal72_monitor_scroll_active")))
+            .expect("StackedMonitor must always render inside a vertical ScrollArea even on tall viewports");
+        assert!(
+            content_h > 200.0 && viewport_h > 200.0,
+            "Unexpected StackedMonitor ScrollArea dimensions: content_h={content_h}, viewport_h={viewport_h}"
+        );
+    }
 }
