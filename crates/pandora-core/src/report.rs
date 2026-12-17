@@ -718,7 +718,8 @@ pub fn generate_pdf_reports_for_session(
     meter_id: &str,
     primary_output_path: &Path,
 ) -> Result<Vec<PathBuf>, ReportError> {
-    let actual_primary_output_path = pandora_transport::resolve_app_path(primary_output_path);
+    let actual_primary_output_path =
+        full_pdf_path_for(&pandora_transport::resolve_app_path(primary_output_path));
     generate_stage_pdf_report(
         results,
         config,
@@ -730,14 +731,18 @@ pub fn generate_pdf_reports_for_session(
     let mut written = vec![actual_primary_output_path.clone()];
 
     if results.iter().any(|r| r.post_stats.is_some()) {
-        let stem = actual_primary_output_path
+        let raw_stem = actual_primary_output_path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("pandora_certificate");
-        let as_ret_name = if stem.contains("as_found") {
-            format!("{}.pdf", stem.replace("as_found", "as_returned"))
+        let base_stem = raw_stem
+            .strip_suffix("_full")
+            .or_else(|| raw_stem.strip_suffix("_summary"))
+            .unwrap_or(raw_stem);
+        let as_ret_name = if base_stem.contains("as_found") {
+            format!("{}_full.pdf", base_stem.replace("as_found", "as_returned"))
         } else {
-            format!("{stem}_as_returned.pdf")
+            format!("{base_stem}_as_returned_full.pdf")
         };
         let as_ret_path = actual_primary_output_path
             .parent()
@@ -801,20 +806,32 @@ fn stage_row_view(
     }
 }
 
-/// Derives the paired Summary PDF path (`<stem>_summary.pdf`) in the same directory as `full_path`.
-pub fn summary_pdf_path_for(full_path: &Path) -> PathBuf {
-    let stem = full_path
+fn base_pdf_stem_and_ext(path: &Path) -> (&str, &str) {
+    let raw_stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("certificate");
-    let ext = full_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("pdf");
-    full_path.with_file_name(format!("{stem}_summary.{ext}"))
+    let base_stem = raw_stem
+        .strip_suffix("_full")
+        .or_else(|| raw_stem.strip_suffix("_summary"))
+        .unwrap_or(raw_stem);
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("pdf");
+    (base_stem, ext)
 }
 
-/// Generates both the Full PDF (`<base>.pdf`, including per-point sample/uncertainty pages)
+/// Derives the paired Summary PDF path (`<base>_summary.pdf`) in the same directory as `base_path`.
+pub fn summary_pdf_path_for(base_path: &Path) -> PathBuf {
+    let (base_stem, ext) = base_pdf_stem_and_ext(base_path);
+    base_path.with_file_name(format!("{base_stem}_summary.{ext}"))
+}
+
+/// Derives the paired Full PDF path (`<base>_full.pdf`) in the same directory as `base_path`.
+pub fn full_pdf_path_for(base_path: &Path) -> PathBuf {
+    let (base_stem, ext) = base_pdf_stem_and_ext(base_path);
+    base_path.with_file_name(format!("{base_stem}_full.{ext}"))
+}
+
+/// Generates both the Full PDF (`<base>_full.pdf`, including per-point sample/uncertainty pages)
 /// and the Simplified Summary PDF (`<base>_summary.pdf`, certificate table + performance overview)
 /// in the same output directory.
 pub fn generate_dual_stage_pdf_reports(
@@ -823,9 +840,10 @@ pub fn generate_dual_stage_pdf_reports(
     calibrator_id: &str,
     meter_id: &str,
     stage: CertificateStage,
-    full_output_path: &Path,
+    base_output_path: &Path,
 ) -> Result<(PathBuf, PathBuf), ReportError> {
-    let summary_path = summary_pdf_path_for(full_output_path);
+    let summary_path = summary_pdf_path_for(base_output_path);
+    let full_path = full_pdf_path_for(base_output_path);
     generate_stage_pdf_report_inner(
         results,
         config,
@@ -841,10 +859,10 @@ pub fn generate_dual_stage_pdf_reports(
         calibrator_id,
         meter_id,
         stage,
-        full_output_path,
+        &full_path,
         true,
     )?;
-    Ok((summary_path, full_output_path.to_path_buf()))
+    Ok((summary_path, full_path))
 }
 
 pub fn generate_stage_pdf_report_summary(
@@ -3407,6 +3425,16 @@ mod tests {
             2,
             "Should write separate As-Found and As-Returned PDFs"
         );
+        assert!(written[0]
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .ends_with("_full.pdf"));
+        assert!(written[1]
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .ends_with("_full.pdf"));
         for p in &written {
             let contents = std::fs::read(p).unwrap();
             assert!(contents.starts_with(b"%PDF-"));
@@ -3417,6 +3445,24 @@ mod tests {
                 text.matches("/Type/Page").count() + text.matches("/Type /Page").count();
             assert!(page_count >= 13);
         }
+        let (summary_p, full_p) = generate_dual_stage_pdf_reports(
+            &results,
+            &config,
+            "FLUKE 5720A SN 0000100",
+            "HP3458A",
+            CertificateStage::AsFound,
+            &pdf_path,
+        )
+        .unwrap();
+        assert_eq!(
+            summary_p.file_name().and_then(|s| s.to_str()),
+            Some("cal5700_as_found_test_summary.pdf")
+        );
+        assert_eq!(
+            full_p.file_name().and_then(|s| s.to_str()),
+            Some("cal5700_as_found_test_full.pdf")
+        );
+        assert!(summary_p.exists() && full_p.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -152,7 +152,7 @@ All Pandora applications follow an Instrument-Centric State and Telemetry UX mod
    - Minimum `12.0 pt` font size at `100%` zoom, tabular monospace numerals on all readouts and tables, user-resizable rails/decks, and solid `14 px` non-autohiding scrollbars.
    - Unified chart interaction: plain mouse-wheel rescales the vertical (Y) axis only, elapsed-time X axes hard-clamp at `>= 0.0`, cursor hover snaps to actual datapoints, and interactive `A/B` delta cursors report `ΔY`, `Δt`, `dY/dt`, `σ`, and peak-to-peak span.
 4. **Built-in bench diagnostics, session recording, and automation export**:
-   - Always-on per-session `.jsonl` flight recording, top-bar `REC` session recording, automatic `.diag.json` + `.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible SCPI / Python (`PyVISA`) snippet drawer.
+   - Always-on per-session `.jsonl` flight recording (with optional `.jsonl` streaming toggle in `Options`), automatic `.diag.json` + `.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible SCPI / Python (`PyVISA`) snippet drawer.
 
 Design each screen around the decision the operator came to make:
 

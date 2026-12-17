@@ -141,12 +141,17 @@ fn non_overload_range_clamping_input_ceilings_and_extguard_hv_transition_refresh
     let mut drv = Fluke5790ADriver::new(Box::new(sess_5790));
     let _ = drv.identify().unwrap();
 
-    // 1. Input ceiling rejection: > 1000 V on INPUT1/2 (1000 V RMS/DC max), > 7.0 V on WBND, > 0.70 V on SHUNT
+    // 1. Input ceiling rejection: > 1200 V on INPUT1/2 (1000 V range / 1050 V upper / 1200 V rms max non-destructive,
+    //    aligned with gate.rs ExtendedStandardOutput), > 7.0 V on WBND, > 0.70 V on SHUNT
     assert!(drv
         .configure_ac_measurement(Fluke5790AInput::Input2, 1000.0, 1000.0, false, false)
         .is_ok());
+    let locked_1200 = drv
+        .configure_ac_measurement(Fluke5790AInput::Input2, 1200.0, 1000.0, false, false)
+        .expect("1200.0 V rms must be accepted on INPUT2 to match gate.rs");
+    assert!((locked_1200 - 1000.0).abs() < 1e-9);
     assert!(drv
-        .configure_ac_measurement(Fluke5790AInput::Input2, 1001.0, 1000.0, false, false)
+        .configure_ac_measurement(Fluke5790AInput::Input2, 1201.0, 1000.0, false, false)
         .is_err());
     assert!(drv
         .configure_ac_measurement(Fluke5790AInput::Wbnd, 7.01, 1000.0, false, false)

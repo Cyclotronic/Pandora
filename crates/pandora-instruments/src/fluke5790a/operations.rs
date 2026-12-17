@@ -2,7 +2,7 @@
 
 use super::{
     covering_5790a_range, format_5790a_range_label, Fluke5790ADriver, Fluke5790AError,
-    Fluke5790AInput, FLUKE_5790A_MIN_MEASURABLE_V,
+    Fluke5790AInput, FLUKE_5790A_MAX_INPUT_RMS_V, FLUKE_5790A_MIN_MEASURABLE_V,
 };
 use crate::HardwareStateCertainty;
 use chrono::Utc;
@@ -49,7 +49,10 @@ impl Fluke5790ADriver {
         let (max_allowed, max_input_ceiling) = match input {
             Fluke5790AInput::Shunt => (0.70, 0.70 * (1.0 + 1e-9)),
             Fluke5790AInput::Wbnd => (7.0, 7.0 * (1.0 + 1e-9)),
-            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (1000.0, 1000.0 * (1.0 + 1e-9)),
+            Fluke5790AInput::Input1 | Fluke5790AInput::Input2 => (
+                FLUKE_5790A_MAX_INPUT_RMS_V,
+                FLUKE_5790A_MAX_INPUT_RMS_V * (1.0 + 1e-9),
+            ),
         };
         if nominal_volts.abs() > max_input_ceiling {
             return Err(Fluke5790AError::Parse(format!(

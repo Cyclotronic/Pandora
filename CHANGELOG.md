@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.49] - 2026-12-17
+
+### Added
+- **Pre-Populated Explicit `GATE` Rows in Default Protocols**: Default editable verification protocols across `Pandora-57xx` (`ServiceManual`, `Dmm3458AAligned`, `Fluke5790AAcv`), `Pandora-Datron`, and Fluke 5790A AC tables now pre-populate explicit, editable `GATE` rows (`insert_required_protocol_gates`) at every required physical lead change and high-voltage (`> 200 V`) / high-current (`> 1.05 A`) safety boundary, while automatically pruning orphaned `GATE` rows when a subset of functions is selected.
+- **Plain Left-Click Graph-to-Table Jump on `Pandora-3458A` Plots**: Stationary primary left-clicking on any snapped datapoint across `Pandora-3458A` `Stacked Monitor` and `Unit Deep Analyzers` plots now immediately jumps to, highlights, and scrolls to that exact sample's row in the Raw Log / CSV table without interfering with left-drag pan, double-click zoom reset, or right-click point context menus.
+
+### Changed
+- **Fluke 5790A/5790B `1200.0 V rms` Input Ceiling Alignment & OEM Spec Documentation**: Aligned the `fluke5790a` driver `INPUT1`/`INPUT2` software ceiling (`FLUKE_5790A_MAX_INPUT_RMS_V`) to `1200.0 V rms` to match `WriteGateMode::ExtendedStandardOutput` in `gate.rs`, and documented the Fluke 5790A/5790B OEM manual ratings (`1000 V` top nominal range, `1050 V rms` upper range limit, `1200 V rms` Maximum Non-destructive Input, `1 × 10⁸ V·Hz` product) in `docs/SETTINGS-AND-LIMITS.md` and `crates/pandora-instruments/src/fluke5790a/docs/`.
+- **Dual PDF Certificate Naming (`<base>_summary.pdf` + `<base>_full.pdf`)**: Standardized full PDF certificate exports to `<base>_full.pdf` alongside `<base>_summary.pdf` (`full_pdf_path_for` / `summary_pdf_path_for`) and updated export tooltips.
+- **Architecture Documentation Cleanup**: Removed the stale top-bar `REC` session recording reference from `DESIGN.md` to match the `.jsonl` streaming toggle inside `Options`.
+
 ## [0.6.48] - 2026-12-17
 
 ### Added

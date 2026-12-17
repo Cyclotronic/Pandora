@@ -6,6 +6,14 @@ use super::Fluke5790AInput;
 /// Inputs `< 600 µV` (such as `0 V` zero checks) return `status == 5` (`LLLLLLLL` Value Underrange).
 pub const FLUKE_5790A_MIN_MEASURABLE_V: f64 = 600e-6;
 
+/// Software input ceiling (`1200.0 V rms`) for Fluke 5790A/5790B `INPUT1` and `INPUT2`,
+/// matching the transport gate (`WriteGateMode::ExtendedStandardOutput`).
+///
+/// Per the Fluke 5790A/5790B OEM manuals, the top nominal range is `1000 V` (`1050 V rms`
+/// upper range limit) and the **Maximum Non-destructive Input** rating on `INPUT 1` / `INPUT 2`
+/// is `1200 V rms` (`1 × 10⁸ V·Hz` volt-hertz product).
+pub const FLUKE_5790A_MAX_INPUT_RMS_V: f64 = 1200.0;
+
 pub const FLUKE_5790A_RANGES_V: [f64; 13] = [
     0.0022, 0.007, 0.022, 0.07, 0.22, 0.7, 2.2, 7.0, 22.0, 70.0, 220.0, 700.0, 1000.0,
 ];

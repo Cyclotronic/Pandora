@@ -402,7 +402,7 @@ impl ResultsPanel {
                 if ui
                     .add_enabled(stage_has_data, pdf_btn)
                     .on_hover_text(
-                        "Writes two PDF files into your Reports directory: a Simplified Summary PDF (*_summary.pdf: Certificate Table + Performance Overview) and a Full PDF (*.pdf: includes Per-Point Sample & Uncertainty pages)",
+                        "Writes two PDF files into your Reports directory: a Simplified Summary PDF (*_summary.pdf: Certificate Table + Performance Overview) and a Full PDF (*_full.pdf: includes Per-Point Sample & Uncertainty pages)",
                     )
                     .on_disabled_hover_text("No readings for the stage shown here")
                     .clicked()

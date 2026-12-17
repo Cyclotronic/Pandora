@@ -5311,6 +5311,7 @@ impl EngineWorker {
                 }
             }
             VerificationPointProfile::CustomTable => {
+                let mut dropped_by_fn_filter = false;
                 for cp in &config.custom_points {
                     if !cp.enabled {
                         continue;
@@ -5322,6 +5323,7 @@ impl EngineWorker {
                             .iter()
                             .any(|ef| ef.eq_ignore_ascii_case(&fc))
                     {
+                        dropped_by_fn_filter = true;
                         continue;
                     }
                     let fallback = if cp.value.abs() <= 1e-15 {
@@ -5362,6 +5364,27 @@ impl EngineWorker {
                         note: None,
                         errata_note: None,
                     });
+                }
+                // Prune GATE rows orphaned when enabled_functions filters out all points under a GATE.
+                if dropped_by_fn_filter {
+                    let mut pruned = Vec::with_capacity(dyn_rows.len());
+                    for row in dyn_rows {
+                        if row.func_code == "GATE"
+                            && pruned
+                                .last()
+                                .is_some_and(|prev: &DynVerifyRow| prev.func_code == "GATE")
+                        {
+                            pruned.pop();
+                        }
+                        pruned.push(row);
+                    }
+                    while pruned
+                        .last()
+                        .is_some_and(|r: &DynVerifyRow| r.func_code == "GATE")
+                    {
+                        pruned.pop();
+                    }
+                    dyn_rows = pruned;
                 }
             }
         }

@@ -1332,8 +1332,10 @@ struct OpenGraphPointMenu {
     target: GraphPointContextTarget,
 }
 
-/// Handles a stationary right-click on a snapped plot datapoint without interfering with
-/// `egui_plot`'s right-click-drag box zoom (#591).
+/// Handles plain stationary left-click on a snapped plot datapoint (immediately jumping to and
+/// highlighting that sample's table row) and stationary right-click (opening the full point
+/// context menu), without interfering with `egui_plot`'s left-drag pan, double-click zoom reset,
+/// or right-click-drag box zoom.
 pub fn handle_graph_point_context_menu(
     response: &egui::Response,
     pal: &Palette,
@@ -1344,36 +1346,53 @@ pub fn handle_graph_point_context_menu(
     const STATIONARY_DRAG_LIMIT_PX: f32 = 5.0;
     let menu_state_id = egui::Id::new("pandora_graph_point_ctx_menu_state");
     let ctx = response.ctx.clone();
-
-    if response.secondary_clicked() {
-        let is_stationary = ctx.input(|i| {
+    let is_stationary_click = || {
+        ctx.input(|i| {
             i.pointer
                 .press_origin()
                 .zip(i.pointer.interact_pos())
                 .map_or(true, |(a, b)| a.distance(b) <= STATIONARY_DRAG_LIMIT_PX)
-        });
-        if is_stationary {
-            if let Some(snap) = snapped.filter(|s| s.dist_px <= SNAP_THRESHOLD_PX) {
-                if let Some(target) = resolve_target(snap) {
-                    let pos = ctx
-                        .input(|i| i.pointer.interact_pos())
-                        .unwrap_or(response.rect.center());
-                    ctx.data_mut(|d| {
-                        d.insert_temp(
-                            menu_state_id,
-                            OpenGraphPointMenu {
-                                plot_id: response.id,
-                                pos,
-                                target,
-                            },
-                        );
-                    });
-                } else {
-                    ctx.data_mut(|d| d.remove::<OpenGraphPointMenu>(menu_state_id));
-                }
+        })
+    };
+
+    let menu_currently_open = ctx
+        .data(|d| d.get_temp::<OpenGraphPointMenu>(menu_state_id))
+        .is_some();
+
+    if response.clicked()
+        && !response.double_clicked()
+        && !menu_currently_open
+        && is_stationary_click()
+    {
+        if let Some(snap) = snapped.filter(|s| s.dist_px <= SNAP_THRESHOLD_PX) {
+            if let Some(target) = resolve_target(snap) {
+                return Some(GraphPointContextAction::ShowInTable {
+                    slot_idx: target.slot_idx,
+                    sample_idx: target.sample_idx,
+                });
+            }
+        }
+    } else if response.secondary_clicked() && is_stationary_click() {
+        if let Some(snap) = snapped.filter(|s| s.dist_px <= SNAP_THRESHOLD_PX) {
+            if let Some(target) = resolve_target(snap) {
+                let pos = ctx
+                    .input(|i| i.pointer.interact_pos())
+                    .unwrap_or(response.rect.center());
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        menu_state_id,
+                        OpenGraphPointMenu {
+                            plot_id: response.id,
+                            pos,
+                            target,
+                        },
+                    );
+                });
             } else {
                 ctx.data_mut(|d| d.remove::<OpenGraphPointMenu>(menu_state_id));
             }
+        } else {
+            ctx.data_mut(|d| d.remove::<OpenGraphPointMenu>(menu_state_id));
         }
     }
 
@@ -1624,5 +1643,123 @@ pub fn show_snapped_hover_tooltip(
                     .color(pal.text_secondary),
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_left_click_on_snapped_point_returns_show_in_table() {
+        let ctx = egui::Context::default();
+        let pal = Palette::for_mode(ThemeMode::Dark);
+        let screen = Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(400.0, 300.0),
+        ));
+
+        // Frame 0: lay out the widget so egui records its hit-test rect
+        let mut click_pos = egui::pos2(100.0, 100.0);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = ui
+                        .allocate_response(egui::vec2(200.0, 200.0), egui::Sense::click_and_drag());
+                    click_pos = r.rect.center();
+                });
+            },
+        );
+
+        // Frame 1: press primary mouse button on the plot rect
+        let press_input = egui::RawInput {
+            screen_rect: screen,
+            events: vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(press_input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ =
+                    ui.allocate_response(egui::vec2(200.0, 200.0), egui::Sense::click_and_drag());
+            });
+        });
+
+        // Frame 2: release at the same position -> stationary primary click
+        let release_input = egui::RawInput {
+            screen_rect: screen,
+            events: vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut got_action = None;
+        let mut far_action = None;
+        let _ = ctx.run(release_input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp =
+                    ui.allocate_response(egui::vec2(200.0, 200.0), egui::Sense::click_and_drag());
+                let near_snap = SnappedDatapoint {
+                    series_name: "3458A #1".into(),
+                    x: 1.5,
+                    y: 0.12,
+                    color: pal.cyan,
+                    dist_px: 4.0,
+                };
+                got_action = handle_graph_point_context_menu(&resp, &pal, Some(&near_snap), |_| {
+                    Some(GraphPointContextTarget {
+                        series_name: "3458A #1".into(),
+                        color: pal.cyan,
+                        timestamp_utc: "2026-12-17 01:00:00Z".into(),
+                        elapsed_label: "Day 1.500".into(),
+                        slot_idx: 2,
+                        sample_idx: 17,
+                        has_custom_epoch: false,
+                    })
+                });
+
+                let far_snap = SnappedDatapoint {
+                    dist_px: 40.0,
+                    ..near_snap
+                };
+                far_action = handle_graph_point_context_menu(&resp, &pal, Some(&far_snap), |_| {
+                    Some(GraphPointContextTarget {
+                        series_name: "3458A #1".into(),
+                        color: pal.cyan,
+                        timestamp_utc: "2026-12-17 01:00:00Z".into(),
+                        elapsed_label: "Day 1.500".into(),
+                        slot_idx: 2,
+                        sample_idx: 17,
+                        has_custom_epoch: false,
+                    })
+                });
+            });
+        });
+
+        assert!(matches!(
+            got_action,
+            Some(GraphPointContextAction::ShowInTable {
+                slot_idx: 2,
+                sample_idx: 17
+            })
+        ));
+        assert!(far_action.is_none());
     }
 }

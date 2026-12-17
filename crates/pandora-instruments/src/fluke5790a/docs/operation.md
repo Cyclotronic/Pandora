@@ -11,7 +11,7 @@ How the application uses the 5790A as an alternate AC measuring standard (Extend
 
 ## Measuring
 
-- Requested values above the input's limit are refused: `1000 V` for `INPUT1` and `INPUT2`, `0.70 V` for `SHUNT`, and `7 V` for `WBND`. `WBND` is AC only, so a DC request on it is refused.
+- Requested values above the input's software ceiling are refused: `1200 V rms` for `INPUT1` and `INPUT2`, `0.70 V` for `SHUNT`, and `7 V` for `WBND`. Per the Fluke 5790A/5790B OEM manuals, the top nominal range is `1000 V` (`1050 V rms` upper range limit) and the **Maximum Non-destructive Input** rating is `1200 V rms` (`1 × 10⁸ V·Hz` volt-hertz product), which is why Pandora sets the software ceiling at `1200 V rms` (matching `WriteGateMode::ExtendedStandardOutput`) while locking the hardware `1000 V` range. `WBND` is AC only, so a DC request on it is refused.
 - A range override smaller than 0.99 times the nominal value is raised to the covering range, so the sensor cannot be overloaded.
 - When `EXTGUARD ON` is in use and the range moves from `220 V` or lower up to `700 V` or `1000 V`, the guard is refreshed with `EXTGUARD OFF; EXTGUARD ON`.
 - A reading is accepted when its status is `0` (valid and settled). Status `3` (filter not full) is also accepted once more than 4 seconds have passed. Status codes are in the Communication tab.

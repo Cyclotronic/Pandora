@@ -112,11 +112,11 @@ Common runtime error codes:
 | `FIRSTIN?` | None | `INPUT1` or `INPUT2` (`CRD`) | Queries power-up/reset input. |
 
 Input characteristics:
-- `INPUT1`: 50 ohm Type-N coaxial connector. DC and AC 10 Hz to 1 MHz, up to 1000 V rms/dc (1200 V rms max non-destructive). Recommended above 300 kHz.
-- `INPUT2`: Five-way binding posts. DC and AC 10 Hz to 1 MHz, up to 1000 V rms/dc (1200 V rms max non-destructive).
+- `INPUT1`: 50 ohm Type-N coaxial connector. DC and AC 10 Hz to 1 MHz; top nominal range `1000 V` (`1050 V rms` upper range limit), **Maximum Non-destructive Input** `1200 V rms` (`1 × 10⁸ V·Hz` volt-hertz product). Pandora sets the `INPUT1`/`INPUT2` software input ceiling to `1200 V rms` to align with `WriteGateMode::ExtendedStandardOutput`. Recommended above 300 kHz.
+- `INPUT2`: Five-way binding posts. DC and AC 10 Hz to 1 MHz; top nominal range `1000 V` (`1050 V rms` upper range limit), **Maximum Non-destructive Input** `1200 V rms` (`1 × 10⁸ V·Hz` volt-hertz product).
 - `SHUNT`: `SHUNT` to `INPUT 2 LO` binding posts (internal 90 ohm +-1% termination) for Fluke A40 / A40A / A40B current shunts via the `5790A-7001` adapter/cable (250 mV to 500 mV operating, up to 700 mV displayed, 50 V rms max non-destructive).
 - `WBND`: `WIDEBAND` 50 ohm Type-N connector (10 Hz to 30 MHz, 700 uV to 7 V rms; 200 V rms / 140 mW max; requires Option 5790A-03).
-- No `HV` keyword exists for `INPUT`: both `INPUT1` and `INPUT2` accept up to 1000 V rms directly.
+- No `HV` keyword exists for `INPUT`: both `INPUT1` and `INPUT2` cover up to the `1000 V` nominal range (`1050 V rms` upper range limit, `1200 V rms` max non-destructive) directly.
 
 ### Range Commands
 

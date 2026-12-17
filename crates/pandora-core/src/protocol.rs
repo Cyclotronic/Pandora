@@ -544,9 +544,131 @@ pub fn default_soak_delay_secs_for_point(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProtocolWiringStage {
+    Voltage2WLow,
+    Voltage2WHv,
+    Acv5790Low,
+    Acv5790Hv,
+    Ohm4W,
+    Ohm2W,
+    CurrentDirect,
+    CurrentShunt3458,
+    CurrentShunt5790,
+}
+
+impl ProtocolWiringStage {
+    fn for_point(pt: &EditableTestPoint) -> Option<Self> {
+        if pt.is_gate_row() {
+            return None;
+        }
+        let fc = pt.function.trim().to_ascii_uppercase();
+        let mag = pt
+            .value
+            .abs()
+            .max(pt.range_lock_from.map(f64::abs).unwrap_or(0.0));
+        let is_5790 = pt.detector_override == PointDetectorChoice::Fluke5790A;
+        match fc.as_str() {
+            "DCV" => Some(if mag > 200.0 {
+                Self::Voltage2WHv
+            } else {
+                Self::Voltage2WLow
+            }),
+            "ACV" | "WB" => {
+                if is_5790 {
+                    Some(if mag > 200.0 {
+                        Self::Acv5790Hv
+                    } else {
+                        Self::Acv5790Low
+                    })
+                } else {
+                    Some(if mag > 200.0 {
+                        Self::Voltage2WHv
+                    } else {
+                        Self::Voltage2WLow
+                    })
+                }
+            }
+            "OHM2W" | "RES2W" => Some(Self::Ohm2W),
+            "OHM" | "OHMF" | "RES4W" => Some(if mag >= 10.0e6 {
+                Self::Ohm2W
+            } else {
+                Self::Ohm4W
+            }),
+            "DCI" => Some(if mag > 1.05 {
+                Self::CurrentShunt3458
+            } else {
+                Self::CurrentDirect
+            }),
+            "ACI" => {
+                if is_5790 {
+                    Some(Self::CurrentShunt5790)
+                } else if mag > 1.05 {
+                    Some(Self::CurrentShunt3458)
+                } else {
+                    Some(Self::CurrentDirect)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn gate_prompt(self) -> &'static str {
+        match self {
+            Self::Voltage2WLow => {
+                "Connect 2-Wire Voltage leads (Calibrator OUTPUT HI/LO -> 3458A INPUT HI/LO; <= 200 V)."
+            }
+            Self::Voltage2WHv => {
+                "HIGH VOLTAGE (>200 V): Disconnect 4W SENSE HI/LO leads (2-Wire HI/LO only to 3458A) and verify HV-rated leads & safety clearance."
+            }
+            Self::Acv5790Low => {
+                "Connect AC Voltage leads (Calibrator OUTPUT HI/LO -> Fluke 5790A INPUT 1/2; <= 200 V)."
+            }
+            Self::Acv5790Hv => {
+                "HIGH VOLTAGE (>200 V AC): Verify HV-rated leads to Fluke 5790A INPUT 1/2 and safety clearance."
+            }
+            Self::Ohm4W => {
+                "Connect 4-Wire Kelvin Resistance leads (Calibrator OUTPUT & SENSE HI/LO -> 3458A INPUT & OHMS SENSE HI/LO)."
+            }
+            Self::Ohm2W => {
+                "Connect 2-Wire High-Resistance leads (Calibrator OUTPUT HI/LO -> 3458A INPUT HI/LO; disconnect SENSE leads)."
+            }
+            Self::CurrentDirect => {
+                "Move HI lead to 3458A Current terminal (I / LO) for direct current (<= 1.05 A)."
+            }
+            Self::CurrentShunt3458 => {
+                "HIGH CURRENT (>1.05 A): Insert external precision current shunt across 3458A Voltage HI/LO (do NOT exceed 1.05 A on 3458A direct I terminal)."
+            }
+            Self::CurrentShunt5790 => {
+                "Connect Fluke A40B precision current shunt to Fluke 5790A SHUNT / INPUT 2 LO terminals."
+            }
+        }
+    }
+}
+
+/// Inserts explicit, editable operator `GATE` rows before each required wiring or HV/high-current
+/// transition so every physical lead change and safety boundary is visible in `3. Test Point Protocol`.
+pub fn insert_required_protocol_gates(points: Vec<EditableTestPoint>) -> Vec<EditableTestPoint> {
+    let mut out = Vec::with_capacity(points.len() + 10);
+    let mut active_stage: Option<ProtocolWiringStage> = None;
+    for pt in points {
+        if let Some(stage) = ProtocolWiringStage::for_point(&pt) {
+            if active_stage != Some(stage) {
+                if !out.last().is_some_and(EditableTestPoint::is_gate_row) {
+                    out.push(EditableTestPoint::new_gate(stage.gate_prompt()));
+                }
+                active_stage = Some(stage);
+            }
+        }
+        out.push(pt);
+    }
+    out
+}
+
 /// Builds a full default list of [`EditableTestPoint`] rows from either the Fluke Service Manual
 /// verification tables or the `10% / 50% / 100% / 110%` 3458A-aligned tables, including
-/// same-range grouped `RANGELCK` Zero test points, 2-Wire Resistance (`OHM2W`), and `1 kV` rows.
+/// same-range grouped `RANGELCK` Zero test points, 2-Wire Resistance (`OHM2W`), `1 kV` rows,
+/// and explicit pre-populated operator `GATE` rows at every required wiring/safety transition.
 pub fn default_editable_points_for_profile(
     profile: VerificationPointProfile,
 ) -> Vec<EditableTestPoint> {
@@ -574,7 +696,7 @@ pub fn default_editable_points_for_profile(
             let mut out =
                 fluke_5790a_alternate_acv_points(CalibratorFamily::Fluke5720A, false, true);
             out.extend(fluke_5790a_granular_aci_points(false));
-            out
+            insert_required_protocol_gates(out)
         }
         VerificationPointProfile::Dmm3458AAligned | VerificationPointProfile::CustomTable => {
             let mut out = Vec::new();
@@ -585,7 +707,7 @@ pub fn default_editable_points_for_profile(
                         .map(map_aligned),
                 );
             }
-            out
+            insert_required_protocol_gates(out)
         }
         VerificationPointProfile::ServiceManual => {
             let mut out = Vec::new();
@@ -741,7 +863,7 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                 });
             }
-            out
+            insert_required_protocol_gates(out)
         }
     }
 }
@@ -3688,7 +3810,7 @@ pub fn default_editable_points_for_datron_profile(
         };
         let mut out = fluke_5790a_alternate_acv_points(fam, false, true);
         out.extend(fluke_5790a_granular_aci_points(true));
-        return out;
+        return insert_required_protocol_gates(out);
     }
     let opts = model.default_options();
     let table = crate::datron_specs::generate_datron_verification_table_for_profile(
@@ -3699,28 +3821,30 @@ pub fn default_editable_points_for_datron_profile(
         pandora_instruments::datron4708::DatronResistanceRangeBase::R2ToR9,
         allow_extended_5790a,
     );
-    table
-        .into_iter()
-        .map(|p| EditableTestPoint {
-            enabled: true,
-            function: p.suite_code,
-            range_token: format!("R{}", p.range_code),
-            value: p.nominal_value,
-            unit: p.unit.to_string(),
-            freq_hz: p.frequency_hz.unwrap_or(0.0),
-            range_lock_from: None,
-            custom_ref_uncert_ppm: None,
-            dmm_range_override: p.dmm_range_override,
-            samples_override: None,
-            reject_override: None,
-            nplc_override: None,
-            soak_delay_secs: None,
-            detector_override: PointDetectorChoice::Auto,
-            max_retries: default_point_retries(),
-            gate_before: None,
-            parallel_triggers: Vec::new(),
-        })
-        .collect()
+    insert_required_protocol_gates(
+        table
+            .into_iter()
+            .map(|p| EditableTestPoint {
+                enabled: true,
+                function: p.suite_code,
+                range_token: format!("R{}", p.range_code),
+                value: p.nominal_value,
+                unit: p.unit.to_string(),
+                freq_hz: p.frequency_hz.unwrap_or(0.0),
+                range_lock_from: None,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: p.dmm_range_override,
+                samples_override: None,
+                reject_override: None,
+                nplc_override: None,
+                soak_delay_secs: None,
+                detector_override: PointDetectorChoice::Auto,
+                max_retries: default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
+            })
+            .collect(),
+    )
 }
 
 pub fn default_editable_points_for_datron(
@@ -4175,12 +4299,14 @@ pub fn default_editable_points_for_5790a_ac(
     let mut out: Vec<EditableTestPoint> = base
         .into_iter()
         .filter(|p| {
-            !p.function.eq_ignore_ascii_case("ACV") && !p.function.eq_ignore_ascii_case("ACI")
+            !p.is_gate_row()
+                && !p.function.eq_ignore_ascii_case("ACV")
+                && !p.function.eq_ignore_ascii_case("ACI")
         })
         .collect();
     out.extend(fluke_5790a_granular_acv_points(is_datron, family));
     out.extend(fluke_5790a_granular_aci_points(is_datron));
-    out
+    insert_required_protocol_gates(out)
 }
 
 /// Merges a newly completed [`RangePointResult`] into `existing` according to `stage`:
@@ -5317,7 +5443,7 @@ mod tests {
             partial.iter().filter(|p| p.function == "DCV").count() == 1,
             "Small custom subset must preserve user's exact DCV row count"
         );
-        // Full factory tables INCLUDE 1 kV DCV & ACV out of the box
+        // Full factory tables INCLUDE 1 kV DCV & ACV and explicit editable GATE rows out of the box
         let full_sm = default_editable_points_for_profile(VerificationPointProfile::ServiceManual);
         assert!(full_sm
             .iter()
@@ -5325,8 +5451,20 @@ mod tests {
         assert!(full_sm
             .iter()
             .any(|p| p.function == "ACV" && p.value.abs() >= 1000.0));
+        assert!(
+            full_sm.first().is_some_and(EditableTestPoint::is_gate_row),
+            "Default ServiceManual protocol must begin with an explicit GATE row"
+        );
+        assert!(
+            full_sm
+                .iter()
+                .filter(|p| p.is_gate_row())
+                .all(|p| p.gate_before.as_deref().is_some_and(|m| !m.trim().is_empty()))
+                && full_sm.iter().filter(|p| p.is_gate_row()).count() >= 5,
+            "Default ServiceManual protocol must pre-populate explicit GATE rows at required wiring/safety transitions"
+        );
 
-        // Datron profiles must expose distinct point counts & OHM2W + 1 kV
+        // Datron profiles must expose distinct point counts, OHM2W + 1 kV, and explicit GATE rows
         let datron_sm = default_editable_points_for_datron_profile(
             pandora_instruments::DatronModel::Datron4808,
             crate::datron_specs::DatronSpecInterval::Days90,
@@ -5344,9 +5482,16 @@ mod tests {
         assert!(datron_sm
             .iter()
             .any(|p| p.function == "DCV" && p.value == 1000.0));
+        assert!(datron_sm
+            .first()
+            .is_some_and(EditableTestPoint::is_gate_row));
+        assert!(datron_al
+            .first()
+            .is_some_and(EditableTestPoint::is_gate_row));
 
-        // Granular 5790A table covers all 13 5790A voltage ranges (2.2 mV .. 1000 V)
+        // Granular 5790A table covers all 13 5790A voltage ranges (2.2 mV .. 1000 V) with explicit GATE rows
         let gran = default_editable_points_for_5790a_ac(false, CalibratorFamily::Fluke5720A);
+        assert!(gran.first().is_some_and(EditableTestPoint::is_gate_row));
         for r_v in [
             0.0022, 0.007, 0.022, 0.070, 0.220, 0.700, 2.2, 7.0, 22.0, 70.0, 220.0, 700.0, 1000.0,
         ] {
