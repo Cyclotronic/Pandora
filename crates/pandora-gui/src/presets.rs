@@ -196,6 +196,11 @@ pub struct LastSessionSnapshot {
     pub cal72_monitor: Option<Cal72MonitorConfig>,
     #[serde(default)]
     pub web_security: WebSecurityConfig,
+    /// Explicitly records that the operator opted into web server auto-start in Options,
+    /// so legacy pre-v0.6.12 local configs (which persisted `enabled: true` by default)
+    /// do not auto-launch the web server on startup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_server_user_opt_in: bool,
     #[serde(default)]
     pub cable_harness: CableHarnessMode,
     #[serde(default)]

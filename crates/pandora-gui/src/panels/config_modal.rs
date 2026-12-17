@@ -316,10 +316,15 @@ impl ConfigModal {
                     let (_, mut cur_port) = app.web_security.host_and_port();
                     let is_local = app.web_security.is_localhost();
                     let is_all = app.web_security.is_all_interfaces();
-                    ui.checkbox(
-                        &mut app.web_security.enabled,
-                        "Auto-Start Web Server on Launch",
-                    );
+                    if ui
+                        .checkbox(
+                            &mut app.web_security.enabled,
+                            "Auto-Start Web Server on Launch",
+                        )
+                        .changed()
+                    {
+                        app.web_server_user_opt_in = app.web_security.enabled;
+                    }
                     ui.separator();
                     if ui
                         .selectable_label(is_local, "Localhost (127.0.0.1)")

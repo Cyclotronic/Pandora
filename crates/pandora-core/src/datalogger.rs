@@ -358,14 +358,21 @@ pub fn datalog_line_segments(samples: &[DatalogSample]) -> Vec<std::ops::Range<u
 pub struct DatalogMeterStats {
     pub count: usize,
     pub mean: f64,
+    pub baseline_median_first4: f64,
+    pub mean_dev_ppm: Option<f64>,
     pub std_dev: f64,
+    pub std_dev_ppm: Option<f64>,
     pub std_uncert_type_a: f64,
+    pub std_uncert_type_a_ppm: Option<f64>,
     pub expanded_u_k2: f64,
+    pub expanded_u_k2_ppm: Option<f64>,
     pub expanded_u_95: f64,
+    pub expanded_u_95_ppm: Option<f64>,
     pub coverage_k_95: f64,
     pub min: f64,
     pub max: f64,
     pub pk_pk: f64,
+    pub pk_pk_ppm: Option<f64>,
     pub spread_ppm: Option<f64>,
     pub interval_68: (f64, f64),
     pub interval_95: (f64, f64),
@@ -377,6 +384,209 @@ pub struct DatalogMeterStats {
     pub env_temp_mean: Option<f64>,
     pub env_rh_mean: Option<f64>,
     pub env_pressure_mean: Option<f64>,
+}
+
+/// Ordinary least-squares temperature coefficient (tempco) analysis for one Datalogger meter.
+#[derive(Debug, Clone)]
+pub struct DatalogTempcoAnalysis {
+    pub n_pairs: usize,
+    pub slope_si_per_c: f64,
+    pub intercept_si: f64,
+    pub slope_ppm_per_c: Option<f64>,
+    pub r_squared: f64,
+    pub temp_min_c: f64,
+    pub temp_max_c: f64,
+    pub baseline_median_first4: f64,
+}
+
+/// Optional manual axis overrides for the combined multi-meter summary chart.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DatalogSummaryChartBounds {
+    pub x_min: Option<f64>,
+    pub x_max: Option<f64>,
+    pub y_min: Option<f64>,
+    pub y_max: Option<f64>,
+}
+
+/// Selects an engineering time unit (`s`, `min`, `h`, `d`, `mo`) and its divisor in seconds
+/// for the given elapsed-time span.
+pub fn datalog_time_axis_unit(span_secs: f64) -> (&'static str, f64) {
+    let span = span_secs.abs();
+    if span < 120.0 {
+        ("s", 1.0)
+    } else if span < 7_200.0 {
+        ("min", 60.0)
+    } else if span < 172_800.0 {
+        ("h", 3_600.0)
+    } else if span < 5_184_000.0 {
+        ("d", 86_400.0)
+    } else {
+        ("mo", 2_592_000.0)
+    }
+}
+
+/// Computes equally-spaced major timescale ticks in seconds across `[t_min, t_max]`,
+/// returning `(ticks_secs, unit_label, unit_divisor, step_in_unit)`.
+pub fn choose_datalog_time_ticks(
+    t_min: f64,
+    t_max: f64,
+    max_ticks: usize,
+) -> (Vec<f64>, &'static str, f64, f64) {
+    let span = (t_max - t_min).max(1e-6);
+    let (unit, div) = datalog_time_axis_unit(span);
+    let target_ticks = max_ticks.clamp(2, 12);
+    let span_u = span / div;
+    let raw_step = span_u / (target_ticks.saturating_sub(1).max(1) as f64);
+    let exp = raw_step.max(1e-9).log10().floor();
+    let mag = 10.0_f64.powf(exp);
+    let frac = raw_step / mag;
+    let nice_mult = if frac <= 1.0 {
+        1.0
+    } else if frac <= 2.0 {
+        2.0
+    } else if frac <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    let mut step_u = nice_mult * mag;
+    if step_u <= 0.0 || !step_u.is_finite() {
+        step_u = 1.0;
+    }
+    let step_s = step_u * div;
+    let mut start_k = (t_min / step_s).ceil() as i64;
+    let mut end_k = (t_max / step_s).floor() as i64;
+    while end_k >= start_k && (end_k - start_k + 1) as usize > target_ticks {
+        step_u *= 2.0;
+        let step_s2 = step_u * div;
+        start_k = (t_min / step_s2).ceil() as i64;
+        end_k = (t_max / step_s2).floor() as i64;
+    }
+    let step_s = step_u * div;
+    let mut ticks = Vec::new();
+    for k in start_k..=end_k {
+        let t = (k as f64) * step_s;
+        if t >= t_min - step_s * 1e-6 && t <= t_max + step_s * 1e-6 {
+            ticks.push(t.clamp(t_min, t_max));
+        }
+    }
+    if ticks.len() < 2 {
+        ticks.clear();
+        ticks.push(t_min);
+        ticks.push(t_max);
+    }
+    (ticks, unit, div, step_u)
+}
+
+/// Formats an elapsed time tick in engineering units without trailing noise.
+pub fn format_datalog_time_tick(secs: f64, unit: &str, divisor: f64, step_in_unit: f64) -> String {
+    let val = secs / divisor.max(1e-9);
+    let decimals = if step_in_unit >= 1.0 && (step_in_unit - step_in_unit.round()).abs() < 1e-6 {
+        0
+    } else if step_in_unit >= 0.1 {
+        1
+    } else {
+        2
+    };
+    let cleaned = if val.abs() < 1e-9 { 0.0 } else { val };
+    format!("{cleaned:.prec$} {unit}", prec = decimals)
+}
+
+/// Computes relative ppm deviation of `value` against `baseline`.
+pub fn datalog_ppm_deviation(value: f64, baseline: f64) -> Option<f64> {
+    (baseline.abs() > 1e-12 && value.is_finite() && baseline.is_finite())
+        .then_some(((value - baseline) / baseline.abs()) * 1e6)
+}
+
+/// Computes relative ppm magnitude of an uncertainty or spread `delta` against `baseline`.
+pub fn datalog_relative_ppm(delta: f64, baseline: f64) -> Option<f64> {
+    (baseline.abs() > 1e-12 && delta.is_finite() && baseline.is_finite())
+        .then_some((delta.abs() / baseline.abs()) * 1e6)
+}
+
+fn median_first_four(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    let mut head: Vec<f64> = vals.iter().take(4).copied().collect();
+    head.sort_by(|a, b| a.total_cmp(b));
+    let n = head.len();
+    if n % 2 == 1 {
+        head[n / 2]
+    } else {
+        0.5 * (head[n / 2 - 1] + head[n / 2])
+    }
+}
+
+/// Computes OLS temperature coefficient (`slope_si_per_c`, `slope_ppm_per_c`, `R²`) from samples
+/// that carry ambient THP temperature readings.
+pub fn compute_datalog_tempco(samples: &[DatalogSample]) -> Option<DatalogTempcoAnalysis> {
+    let vals: Vec<f64> = samples
+        .iter()
+        .map(|s| s.value)
+        .filter(|v| v.is_finite())
+        .collect();
+    let baseline = median_first_four(&vals);
+    let pairs: Vec<(f64, f64)> = samples
+        .iter()
+        .filter_map(|s| {
+            let t = s.env_temp_c?;
+            (t.is_finite() && s.value.is_finite()).then_some((t, s.value))
+        })
+        .collect();
+    if pairs.len() < 2 {
+        return None;
+    }
+    let n = pairs.len() as f64;
+    let t_min = pairs.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let t_max = pairs.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let t_mean = pairs.iter().map(|p| p.0).sum::<f64>() / n;
+    let y_mean = pairs.iter().map(|p| p.1).sum::<f64>() / n;
+    let mut s_tt = 0.0;
+    let mut s_ty = 0.0;
+    let mut s_yy = 0.0;
+    for &(t, y) in &pairs {
+        let dt = t - t_mean;
+        let dy = y - y_mean;
+        s_tt += dt * dt;
+        s_ty += dt * dy;
+        s_yy += dy * dy;
+    }
+    if s_tt <= 1e-12 {
+        return None;
+    }
+    let slope = s_ty / s_tt;
+    let intercept = y_mean - slope * t_mean;
+    let r_squared = if s_yy > 1e-24 {
+        ((s_ty * s_ty) / (s_tt * s_yy)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let slope_ppm_per_c = (baseline.abs() > 1e-12).then_some((slope / baseline.abs()) * 1e6);
+    Some(DatalogTempcoAnalysis {
+        n_pairs: pairs.len(),
+        slope_si_per_c: slope,
+        intercept_si: intercept,
+        slope_ppm_per_c,
+        r_squared,
+        temp_min_c: t_min,
+        temp_max_c: t_max,
+        baseline_median_first4: baseline,
+    })
+}
+
+fn fmt_ppm_bracket(ppm: Option<f64>) -> String {
+    match ppm {
+        Some(p) => format!("[{p:.3} ppm]"),
+        None => "[N/A]".to_string(),
+    }
+}
+
+fn fmt_signed_ppm_bracket(ppm: Option<f64>) -> String {
+    match ppm {
+        Some(p) => format!("[{p:+.3} ppm]"),
+        None => "[N/A]".to_string(),
+    }
 }
 
 fn student_t_95_factor(dof: usize) -> f64 {
@@ -413,14 +623,21 @@ pub fn compute_datalog_stats(samples: &[DatalogSample]) -> DatalogMeterStats {
         return DatalogMeterStats {
             count: 0,
             mean: 0.0,
+            baseline_median_first4: 0.0,
+            mean_dev_ppm: None,
             std_dev: 0.0,
+            std_dev_ppm: None,
             std_uncert_type_a: 0.0,
+            std_uncert_type_a_ppm: None,
             expanded_u_k2: 0.0,
+            expanded_u_k2_ppm: None,
             expanded_u_95: 0.0,
+            expanded_u_95_ppm: None,
             coverage_k_95: 2.0,
             min: 0.0,
             max: 0.0,
             pk_pk: 0.0,
+            pk_pk_ppm: None,
             spread_ppm: None,
             interval_68: (0.0, 0.0),
             interval_95: (0.0, 0.0),
@@ -437,6 +654,7 @@ pub fn compute_datalog_stats(samples: &[DatalogSample]) -> DatalogMeterStats {
 
     let nf = count as f64;
     let mean = vals.iter().sum::<f64>() / nf;
+    let baseline_median_first4 = median_first_four(&vals);
     let min = vals.iter().copied().fold(f64::INFINITY, f64::min);
     let max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let pk_pk = (max - min).max(0.0);
@@ -450,7 +668,18 @@ pub fn compute_datalog_stats(samples: &[DatalogSample]) -> DatalogMeterStats {
     let k95 = student_t_95_factor(count.saturating_sub(1));
     let expanded_u_k2 = 2.0 * std_uncert_type_a;
     let expanded_u_95 = k95 * std_uncert_type_a;
-    let spread_ppm = (mean.abs() > 1e-12).then_some((std_dev / mean.abs()) * 1e6);
+    let ppm_ref = if baseline_median_first4.abs() > 1e-12 {
+        baseline_median_first4
+    } else {
+        mean
+    };
+    let mean_dev_ppm = datalog_ppm_deviation(mean, baseline_median_first4);
+    let std_dev_ppm = datalog_relative_ppm(std_dev, ppm_ref);
+    let pk_pk_ppm = datalog_relative_ppm(pk_pk, ppm_ref);
+    let std_uncert_type_a_ppm = datalog_relative_ppm(std_uncert_type_a, ppm_ref);
+    let expanded_u_k2_ppm = datalog_relative_ppm(expanded_u_k2, ppm_ref);
+    let expanded_u_95_ppm = datalog_relative_ppm(expanded_u_95, ppm_ref);
+    let spread_ppm = std_dev_ppm;
 
     let sigma_plot = std_dev.max(pk_pk / 6.0).max(mean.abs() * 1e-9).max(1e-12);
     let interval_68 = (mean - sigma_plot, mean + sigma_plot);
@@ -498,14 +727,21 @@ pub fn compute_datalog_stats(samples: &[DatalogSample]) -> DatalogMeterStats {
     DatalogMeterStats {
         count,
         mean,
+        baseline_median_first4,
+        mean_dev_ppm,
         std_dev,
+        std_dev_ppm,
         std_uncert_type_a,
+        std_uncert_type_a_ppm,
         expanded_u_k2,
+        expanded_u_k2_ppm,
         expanded_u_95,
+        expanded_u_95_ppm,
         coverage_k_95: k95,
         min,
         max,
         pk_pk,
+        pk_pk_ppm,
         spread_ppm,
         interval_68,
         interval_95,
@@ -532,6 +768,7 @@ pub struct DatalogPdfExportBundle {
 pub struct DatalogSuncalExportBundle {
     pub individual_yamls: Vec<(String, PathBuf)>,
     pub combined_yaml: PathBuf,
+    pub html_reports: Vec<(String, PathBuf)>,
     pub host_reports: Vec<(String, SuncalHostArtifacts)>,
 }
 
@@ -619,6 +856,68 @@ fn draw_pdf_polyline(
     });
 }
 
+const PDF_INK_DARK: (f32, f32, f32) = (0.05, 0.08, 0.14);
+const PDF_INK_MUTED: (f32, f32, f32) = (0.20, 0.25, 0.32);
+
+const PDF_METER_PALETTE: [(f32, f32, f32); 8] = [
+    (0.06, 0.36, 0.78), // Deep Blue
+    (0.80, 0.16, 0.18), // Crimson
+    (0.10, 0.56, 0.30), // Emerald
+    (0.76, 0.42, 0.04), // Amber
+    (0.48, 0.18, 0.72), // Violet
+    (0.06, 0.52, 0.58), // Teal
+    (0.68, 0.16, 0.48), // Magenta
+    (0.28, 0.34, 0.42), // Slate
+];
+
+fn set_pdf_ink(layer: &PdfLayerReference, rgb: (f32, f32, f32)) {
+    layer.set_fill_color(Color::Rgb(Rgb::new(rgb.0, rgb.1, rgb.2, None)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pdf_time_ticks(
+    layer: &PdfLayerReference,
+    font: &IndirectFontRef,
+    plot_x: f32,
+    plot_y: f32,
+    plot_w: f32,
+    plot_h: f32,
+    t_min: f64,
+    t_max: f64,
+) {
+    let max_ticks = ((plot_w / 24.0).floor() as usize).clamp(3, 8);
+    let (ticks, unit, div, step_u) = choose_datalog_time_ticks(t_min, t_max, max_ticks);
+    let t_span = (t_max - t_min).max(1e-6);
+    let mut last_label_right = f32::NEG_INFINITY;
+
+    for t in ticks {
+        let fx = ((t - t_min) / t_span).clamp(0.0, 1.0) as f32;
+        let gx = plot_x + fx * plot_w;
+        // Subtle vertical gridline
+        draw_pdf_polyline(
+            layer,
+            &[(gx, plot_y), (gx, plot_y + plot_h)],
+            (0.90, 0.92, 0.94),
+            0.25,
+        );
+        // Bottom tick mark
+        draw_pdf_polyline(
+            layer,
+            &[(gx, plot_y), (gx, plot_y - 1.4)],
+            (0.35, 0.40, 0.48),
+            0.45,
+        );
+        let lbl = format_datalog_time_tick(t, unit, div, step_u);
+        let est_w = (lbl.len() as f32) * 1.15;
+        let lx = (gx - est_w * 0.5).clamp(plot_x, (plot_x + plot_w - est_w).max(plot_x));
+        if lx >= last_label_right + 2.5 {
+            set_pdf_ink(layer, PDF_INK_DARK);
+            layer.use_text(lbl, 5.6, Mm(lx), Mm(plot_y - 3.9), font);
+            last_label_right = lx + est_w;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_pdf_timeseries_chart(
     layer: &PdfLayerReference,
@@ -638,11 +937,11 @@ fn draw_pdf_timeseries_chart(
         y_mm,
         w_mm,
         h_mm,
-        Some((0.985, 0.99, 0.995)),
-        Some((0.75, 0.78, 0.82)),
+        Some((0.99, 0.992, 0.996)),
+        Some((0.68, 0.72, 0.78)),
     );
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.16, 0.22, None)));
-    layer.use_text(title, 8.0, Mm(x_mm + 2.5), Mm(y_mm + h_mm - 4.2), font);
+    set_pdf_ink(layer, PDF_INK_DARK);
+    layer.use_text(title, 7.6, Mm(x_mm + 2.5), Mm(y_mm + h_mm - 4.0), font);
 
     if samples.is_empty() {
         layer.use_text(
@@ -655,10 +954,12 @@ fn draw_pdf_timeseries_chart(
         return;
     }
 
+    let has_ppm = stats.baseline_median_first4.abs() > 1e-12;
+    let right_margin = if has_ppm { 22.0 } else { 4.0 };
     let plot_x = x_mm + 22.0;
-    let plot_y = y_mm + 7.5;
-    let plot_w = (w_mm - 26.0).max(10.0);
-    let plot_h = (h_mm - 14.5).max(10.0);
+    let plot_y = y_mm + 10.0;
+    let plot_w = (w_mm - 22.0 - right_margin).max(16.0);
+    let plot_h = (h_mm - 16.5).max(10.0);
 
     let t_min = samples.first().map(|s| s.elapsed_secs).unwrap_or(0.0);
     let t_max = samples
@@ -670,20 +971,45 @@ fn draw_pdf_timeseries_chart(
     let y_lo = stats.min - y_pad;
     let y_hi = stats.max + y_pad;
     let y_span = (y_hi - y_lo).max(1e-12);
+    let ppm_span = datalog_relative_ppm(y_span, stats.baseline_median_first4).unwrap_or(10.0);
 
-    // Subtle horizontal grid + Y ticks
+    // Time ticks + vertical grid
+    draw_pdf_time_ticks(layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max);
+
+    if has_ppm {
+        set_pdf_ink(layer, PDF_INK_MUTED);
+        layer.use_text(
+            "dppm(med4)",
+            5.4,
+            Mm(plot_x + plot_w + 1.2),
+            Mm(plot_y + plot_h + 1.3),
+            font,
+        );
+    }
+
+    // Horizontal grid + Left Y ticks (SI) + Right Y ticks (ppm vs median of first 4)
     for i in 0..=4 {
         let frac = i as f32 / 4.0;
         let gy = plot_y + frac * plot_h;
         draw_pdf_polyline(
             layer,
             &[(plot_x, gy), (plot_x + plot_w, gy)],
-            (0.87, 0.89, 0.92),
+            (0.86, 0.88, 0.92),
             0.3,
         );
         let yv = y_lo + (frac as f64) * y_span;
-        layer.set_fill_color(Color::Rgb(Rgb::new(0.28, 0.32, 0.38, None)));
-        layer.use_text(format!("{yv:.6}"), 6.0, Mm(x_mm + 1.2), Mm(gy - 1.2), font);
+        set_pdf_ink(layer, PDF_INK_DARK);
+        layer.use_text(format!("{yv:.6}"), 5.6, Mm(x_mm + 1.0), Mm(gy - 1.0), font);
+        if let Some(ppm) = datalog_ppm_deviation(yv, stats.baseline_median_first4) {
+            let ppm_lbl = if ppm_span < 5.0 {
+                format!("{ppm:+.3} ppm")
+            } else if ppm_span < 100.0 {
+                format!("{ppm:+.2} ppm")
+            } else {
+                format!("{ppm:+.1} ppm")
+            };
+            layer.use_text(ppm_lbl, 5.4, Mm(plot_x + plot_w + 1.2), Mm(gy - 1.0), font);
+        }
     }
 
     // +/- 1 sigma shaded band
@@ -708,32 +1034,589 @@ fn draw_pdf_timeseries_chart(
     draw_pdf_polyline(
         layer,
         &[(plot_x, mean_y), (plot_x + plot_w, mean_y)],
-        (0.16, 0.60, 0.36),
+        (0.12, 0.56, 0.30),
         0.65,
     );
 
-    // Data trace (decimated to <= 300 vertices for crisp PDF size)
-    let stride = (samples.len() / 300).max(1);
-    let pts: Vec<(f32, f32)> = samples
-        .iter()
-        .step_by(stride)
-        .map(|s| {
-            let fx = ((s.elapsed_secs - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
-            let fy = ((s.value - y_lo) / y_span).clamp(0.0, 1.0) as f32;
-            (plot_x + fx * plot_w, plot_y + fy * plot_h)
-        })
-        .collect();
-    draw_pdf_polyline(layer, &pts, (0.08, 0.38, 0.78), 0.95);
+    // Data trace (split at gaps, decimated to <= 350 vertices per segment)
+    for seg in datalog_line_segments(samples) {
+        let slice = &samples[seg];
+        let stride = (slice.len() / 350).max(1);
+        let pts: Vec<(f32, f32)> = slice
+            .iter()
+            .step_by(stride)
+            .map(|s| {
+                let fx = ((s.elapsed_secs - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
+                let fy = ((s.value - y_lo) / y_span).clamp(0.0, 1.0) as f32;
+                (plot_x + fx * plot_w, plot_y + fy * plot_h)
+            })
+            .collect();
+        draw_pdf_polyline(layer, &pts, (0.06, 0.36, 0.78), 0.95);
+    }
 
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.28, 0.32, 0.38, None)));
+    // Plot border
+    draw_pdf_rect(
+        layer,
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        None,
+        Some((0.45, 0.50, 0.58)),
+    );
+
+    set_pdf_ink(layer, PDF_INK_DARK);
     layer.use_text(
         format!(
-            "t: {:.1}s .. {:.1}s   |   Mean: {:.7} {}   |   s: {:.3e} {}",
-            t_min, t_max, stats.mean, unit, stats.std_dev, unit
+            "Mean: {:.7} {} {}  |  s: {:.3e} {} {}  |  U(k=2): {:.3e} {} {}",
+            stats.mean,
+            unit,
+            fmt_signed_ppm_bracket(stats.mean_dev_ppm),
+            stats.std_dev,
+            unit,
+            fmt_ppm_bracket(stats.std_dev_ppm),
+            stats.expanded_u_k2,
+            unit,
+            fmt_ppm_bracket(stats.expanded_u_k2_ppm),
         ),
-        6.2,
+        5.6,
         Mm(plot_x),
-        Mm(y_mm + 2.2),
+        Mm(y_mm + 1.8),
+        font,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pdf_combined_overlay_chart(
+    layer: &PdfLayerReference,
+    font: &IndirectFontRef,
+    x_mm: f32,
+    y_mm: f32,
+    w_mm: f32,
+    h_mm: f32,
+    meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
+    bounds: Option<DatalogSummaryChartBounds>,
+) {
+    draw_pdf_rect(
+        layer,
+        x_mm,
+        y_mm,
+        w_mm,
+        h_mm,
+        Some((0.99, 0.992, 0.996)),
+        Some((0.68, 0.72, 0.78)),
+    );
+    set_pdf_ink(layer, PDF_INK_DARK);
+    layer.use_text(
+        format!(
+            "Combined All-Meters Summary Chart ({} Active Meters — Global Min/Max Scale)",
+            meters.len()
+        ),
+        7.8,
+        Mm(x_mm + 2.5),
+        Mm(y_mm + h_mm - 4.0),
+        font,
+    );
+
+    let mut auto_t_min = f64::INFINITY;
+    let mut auto_t_max = f64::NEG_INFINITY;
+    let mut auto_y_min = f64::INFINITY;
+    let mut auto_y_max = f64::NEG_INFINITY;
+    let mut first_four_global = Vec::new();
+    for (_, samples) in meters {
+        for s in samples {
+            if s.elapsed_secs.is_finite() && s.value.is_finite() {
+                auto_t_min = auto_t_min.min(s.elapsed_secs);
+                auto_t_max = auto_t_max.max(s.elapsed_secs);
+                auto_y_min = auto_y_min.min(s.value);
+                auto_y_max = auto_y_max.max(s.value);
+            }
+        }
+        if first_four_global.is_empty() {
+            first_four_global.extend(
+                samples
+                    .iter()
+                    .map(|s| s.value)
+                    .filter(|v| v.is_finite())
+                    .take(4),
+            );
+        }
+    }
+    if !auto_t_min.is_finite() || !auto_y_min.is_finite() {
+        layer.use_text(
+            "No samples recorded",
+            7.5,
+            Mm(x_mm + 10.0),
+            Mm(y_mm + h_mm * 0.5),
+            font,
+        );
+        return;
+    }
+
+    let b = bounds.unwrap_or_default();
+    let t_min = b.x_min.unwrap_or(auto_t_min);
+    let t_max = b.x_max.unwrap_or(auto_t_max).max(t_min + 1e-6);
+    let auto_span = (auto_y_max - auto_y_min).max(1e-12);
+    let y_pad = auto_span * 0.08;
+    let y_lo = b.y_min.unwrap_or(auto_y_min - y_pad);
+    let y_hi = b.y_max.unwrap_or(auto_y_max + y_pad).max(y_lo + 1e-12);
+    let y_span = (y_hi - y_lo).max(1e-12);
+
+    let baseline = median_first_four(&first_four_global);
+    let has_ppm = baseline.abs() > 1e-12;
+    let right_margin = if has_ppm { 22.0 } else { 4.0 };
+    let plot_x = x_mm + 22.0;
+    let plot_y = y_mm + 10.5;
+    let plot_w = (w_mm - 22.0 - right_margin).max(16.0);
+    let plot_h = (h_mm - 21.0).max(12.0);
+    let ppm_span = datalog_relative_ppm(y_span, baseline).unwrap_or(10.0);
+
+    // Compact color legend row under title
+    let mut leg_x = x_mm + 2.5;
+    let leg_y = y_mm + h_mm - 8.2;
+    for (idx, (cfg, _)) in meters.iter().enumerate() {
+        let rgb = PDF_METER_PALETTE[idx % PDF_METER_PALETTE.len()];
+        draw_pdf_polyline(
+            layer,
+            &[(leg_x, leg_y + 1.0), (leg_x + 4.5, leg_y + 1.0)],
+            rgb,
+            1.3,
+        );
+        set_pdf_ink(layer, PDF_INK_DARK);
+        let lbl: String = cfg.label.chars().take(16).collect();
+        layer.use_text(&lbl, 5.5, Mm(leg_x + 5.5), Mm(leg_y), font);
+        leg_x += 7.5 + (lbl.len() as f32) * 1.15 + 3.0;
+        if leg_x > x_mm + w_mm - 24.0 {
+            break;
+        }
+    }
+
+    draw_pdf_time_ticks(layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max);
+
+    if has_ppm {
+        set_pdf_ink(layer, PDF_INK_MUTED);
+        layer.use_text(
+            "dppm(med4)",
+            5.3,
+            Mm(plot_x + plot_w + 1.2),
+            Mm(plot_y + plot_h + 1.0),
+            font,
+        );
+    }
+
+    for i in 0..=4 {
+        let frac = i as f32 / 4.0;
+        let gy = plot_y + frac * plot_h;
+        draw_pdf_polyline(
+            layer,
+            &[(plot_x, gy), (plot_x + plot_w, gy)],
+            (0.86, 0.88, 0.92),
+            0.3,
+        );
+        let yv = y_lo + (frac as f64) * y_span;
+        set_pdf_ink(layer, PDF_INK_DARK);
+        layer.use_text(format!("{yv:.6}"), 5.6, Mm(x_mm + 1.0), Mm(gy - 1.0), font);
+        if let Some(ppm) = datalog_ppm_deviation(yv, baseline) {
+            let ppm_lbl = if ppm_span < 5.0 {
+                format!("{ppm:+.3} ppm")
+            } else if ppm_span < 100.0 {
+                format!("{ppm:+.2} ppm")
+            } else {
+                format!("{ppm:+.1} ppm")
+            };
+            layer.use_text(ppm_lbl, 5.3, Mm(plot_x + plot_w + 1.2), Mm(gy - 1.0), font);
+        }
+    }
+
+    for (idx, (_, samples)) in meters.iter().enumerate() {
+        let rgb = PDF_METER_PALETTE[idx % PDF_METER_PALETTE.len()];
+        for seg in datalog_line_segments(samples) {
+            let slice = &samples[seg];
+            let stride = (slice.len() / 350).max(1);
+            let pts: Vec<(f32, f32)> = slice
+                .iter()
+                .step_by(stride)
+                .filter(|s| s.elapsed_secs >= t_min && s.elapsed_secs <= t_max)
+                .map(|s| {
+                    let fx = ((s.elapsed_secs - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
+                    let fy = ((s.value - y_lo) / y_span).clamp(0.0, 1.0) as f32;
+                    (plot_x + fx * plot_w, plot_y + fy * plot_h)
+                })
+                .collect();
+            draw_pdf_polyline(layer, &pts, rgb, 0.95);
+        }
+    }
+
+    draw_pdf_rect(
+        layer,
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        None,
+        Some((0.45, 0.50, 0.58)),
+    );
+
+    set_pdf_ink(layer, PDF_INK_DARK);
+    layer.use_text(
+        format!(
+            "Global Min: {:.7}   |   Global Max: {:.7}   |   Total Span: {:.3e} {}",
+            auto_y_min,
+            auto_y_max,
+            auto_y_max - auto_y_min,
+            fmt_ppm_bracket(datalog_relative_ppm(auto_y_max - auto_y_min, baseline))
+        ),
+        5.8,
+        Mm(plot_x),
+        Mm(y_mm + 2.0),
+        font,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pdf_env_chart(
+    layer: &PdfLayerReference,
+    font: &IndirectFontRef,
+    x_mm: f32,
+    y_mm: f32,
+    w_mm: f32,
+    h_mm: f32,
+    samples: &[DatalogSample],
+) {
+    draw_pdf_rect(
+        layer,
+        x_mm,
+        y_mm,
+        w_mm,
+        h_mm,
+        Some((0.99, 0.992, 0.996)),
+        Some((0.68, 0.72, 0.78)),
+    );
+    set_pdf_ink(layer, PDF_INK_DARK);
+    layer.use_text(
+        "Time-Aligned Lab Environment (THP Sensor: Temperature C / Humidity %RH)",
+        7.6,
+        Mm(x_mm + 2.5),
+        Mm(y_mm + h_mm - 4.0),
+        font,
+    );
+
+    let temp_pts: Vec<(f64, f64)> = samples
+        .iter()
+        .filter_map(|s| {
+            s.env_temp_c
+                .filter(|v| v.is_finite())
+                .map(|v| (s.elapsed_secs, v))
+        })
+        .collect();
+    let rh_pts: Vec<(f64, f64)> = samples
+        .iter()
+        .filter_map(|s| {
+            s.env_rh_pct
+                .filter(|v| v.is_finite())
+                .map(|v| (s.elapsed_secs, v))
+        })
+        .collect();
+    let p_vals: Vec<f64> = samples
+        .iter()
+        .filter_map(|s| s.env_pressure_hpa.filter(|v| v.is_finite()))
+        .collect();
+
+    if temp_pts.is_empty() && rh_pts.is_empty() {
+        layer.use_text(
+            "No THP environmental sensor data recorded",
+            7.2,
+            Mm(x_mm + 10.0),
+            Mm(y_mm + h_mm * 0.5),
+            font,
+        );
+        return;
+    }
+
+    let plot_x = x_mm + 18.0;
+    let plot_y = y_mm + 10.0;
+    let plot_w = (w_mm - 38.0).max(16.0);
+    let plot_h = (h_mm - 16.5).max(10.0);
+
+    let t_min = samples.first().map(|s| s.elapsed_secs).unwrap_or(0.0);
+    let t_max = samples
+        .last()
+        .map(|s| s.elapsed_secs)
+        .unwrap_or(1.0)
+        .max(t_min + 1e-6);
+    draw_pdf_time_ticks(layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max);
+
+    let (t_lo, t_hi) = if !temp_pts.is_empty() {
+        let mn = temp_pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let mx = temp_pts
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let pad = ((mx - mn) * 0.15).max(0.1);
+        (mn - pad, mx + pad)
+    } else {
+        (20.0, 26.0)
+    };
+    let t_span = (t_hi - t_lo).max(1e-6);
+
+    let (rh_lo, rh_hi) = if !rh_pts.is_empty() {
+        let mn = rh_pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let mx = rh_pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        let pad = ((mx - mn) * 0.15).max(0.5);
+        (mn - pad, mx + pad)
+    } else {
+        (30.0, 60.0)
+    };
+    let rh_span = (rh_hi - rh_lo).max(1e-6);
+
+    for i in 0..=4 {
+        let frac = i as f32 / 4.0;
+        let gy = plot_y + frac * plot_h;
+        draw_pdf_polyline(
+            layer,
+            &[(plot_x, gy), (plot_x + plot_w, gy)],
+            (0.87, 0.89, 0.92),
+            0.3,
+        );
+        let tv = t_lo + (frac as f64) * t_span;
+        set_pdf_ink(layer, (0.76, 0.18, 0.16));
+        layer.use_text(
+            format!("{tv:.2} C"),
+            5.5,
+            Mm(x_mm + 1.0),
+            Mm(gy - 1.0),
+            font,
+        );
+        if !rh_pts.is_empty() {
+            let rv = rh_lo + (frac as f64) * rh_span;
+            set_pdf_ink(layer, (0.08, 0.44, 0.68));
+            layer.use_text(
+                format!("{rv:.1} %RH"),
+                5.4,
+                Mm(plot_x + plot_w + 1.2),
+                Mm(gy - 1.0),
+                font,
+            );
+        }
+    }
+
+    if temp_pts.len() >= 2 {
+        let stride = (temp_pts.len() / 300).max(1);
+        let pts: Vec<(f32, f32)> = temp_pts
+            .iter()
+            .step_by(stride)
+            .map(|&(ts, v)| {
+                let fx = ((ts - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
+                let fy = ((v - t_lo) / t_span).clamp(0.0, 1.0) as f32;
+                (plot_x + fx * plot_w, plot_y + fy * plot_h)
+            })
+            .collect();
+        draw_pdf_polyline(layer, &pts, (0.80, 0.18, 0.16), 1.0);
+    }
+
+    if rh_pts.len() >= 2 {
+        let stride = (rh_pts.len() / 300).max(1);
+        let pts: Vec<(f32, f32)> = rh_pts
+            .iter()
+            .step_by(stride)
+            .map(|&(ts, v)| {
+                let fx = ((ts - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
+                let fy = ((v - rh_lo) / rh_span).clamp(0.0, 1.0) as f32;
+                (plot_x + fx * plot_w, plot_y + fy * plot_h)
+            })
+            .collect();
+        draw_pdf_polyline(layer, &pts, (0.08, 0.46, 0.72), 0.85);
+    }
+
+    draw_pdf_rect(
+        layer,
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        None,
+        Some((0.45, 0.50, 0.58)),
+    );
+
+    let p_summary = if !p_vals.is_empty() {
+        let pm = p_vals.iter().sum::<f64>() / p_vals.len() as f64;
+        format!("  |  Pressure mean: {pm:.2} hPa")
+    } else {
+        String::new()
+    };
+    set_pdf_ink(layer, PDF_INK_DARK);
+    layer.use_text(
+        format!("Red: Temperature (C)   |   Blue: Relative Humidity (%RH){p_summary}"),
+        5.6,
+        Mm(plot_x),
+        Mm(y_mm + 1.8),
+        font,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pdf_tempco_chart(
+    layer: &PdfLayerReference,
+    font: &IndirectFontRef,
+    x_mm: f32,
+    y_mm: f32,
+    w_mm: f32,
+    h_mm: f32,
+    title: &str,
+    samples: &[DatalogSample],
+    unit: &str,
+) {
+    draw_pdf_rect(
+        layer,
+        x_mm,
+        y_mm,
+        w_mm,
+        h_mm,
+        Some((0.99, 0.992, 0.996)),
+        Some((0.68, 0.72, 0.78)),
+    );
+    set_pdf_ink(layer, PDF_INK_DARK);
+    layer.use_text(title, 7.6, Mm(x_mm + 2.5), Mm(y_mm + h_mm - 4.0), font);
+
+    let Some(tc) = compute_datalog_tempco(samples) else {
+        layer.use_text(
+            "Need >= 2 THP temperature-varying samples for tempco trendline",
+            7.0,
+            Mm(x_mm + 6.0),
+            Mm(y_mm + h_mm * 0.5),
+            font,
+        );
+        return;
+    };
+
+    let pairs: Vec<(f64, f64)> = samples
+        .iter()
+        .filter_map(|s| {
+            let t = s.env_temp_c?;
+            let ppm = datalog_ppm_deviation(s.value, tc.baseline_median_first4)?;
+            (t.is_finite() && ppm.is_finite()).then_some((t, ppm))
+        })
+        .collect();
+    if pairs.len() < 2 {
+        return;
+    }
+
+    let plot_x = x_mm + 19.0;
+    let plot_y = y_mm + 10.0;
+    let plot_w = (w_mm - 23.0).max(16.0);
+    let plot_h = (h_mm - 16.5).max(10.0);
+
+    let t_pad = ((tc.temp_max_c - tc.temp_min_c) * 0.08).max(0.05);
+    let x_lo = tc.temp_min_c - t_pad;
+    let x_hi = tc.temp_max_c + t_pad;
+    let x_span = (x_hi - x_lo).max(1e-6);
+
+    let y_min = pairs.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let y_max = pairs.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    let y_pad = ((y_max - y_min) * 0.15).max(0.05);
+    let y_lo = y_min - y_pad;
+    let y_hi = y_max + y_pad;
+    let y_span = (y_hi - y_lo).max(1e-6);
+
+    for i in 0..=4 {
+        let frac = i as f32 / 4.0;
+        let gy = plot_y + frac * plot_h;
+        draw_pdf_polyline(
+            layer,
+            &[(plot_x, gy), (plot_x + plot_w, gy)],
+            (0.87, 0.89, 0.92),
+            0.3,
+        );
+        let yv = y_lo + (frac as f64) * y_span;
+        set_pdf_ink(layer, PDF_INK_DARK);
+        layer.use_text(
+            format!("{yv:+.2} ppm"),
+            5.4,
+            Mm(x_mm + 1.0),
+            Mm(gy - 1.0),
+            font,
+        );
+
+        let gx = plot_x + frac * plot_w;
+        draw_pdf_polyline(
+            layer,
+            &[(gx, plot_y), (gx, plot_y + plot_h)],
+            (0.90, 0.92, 0.94),
+            0.25,
+        );
+        let xv = x_lo + (frac as f64) * x_span;
+        layer.use_text(
+            format!("{xv:.2}C"),
+            5.4,
+            Mm(gx - 3.5),
+            Mm(plot_y - 3.8),
+            font,
+        );
+    }
+
+    // Scatter points (tiny filled squares for crisp PDF vector output)
+    let stride = (pairs.len() / 250).max(1);
+    for &(t, ppm) in pairs.iter().step_by(stride) {
+        let fx = ((t - x_lo) / x_span).clamp(0.0, 1.0) as f32;
+        let fy = ((ppm - y_lo) / y_span).clamp(0.0, 1.0) as f32;
+        let px = plot_x + fx * plot_w;
+        let py = plot_y + fy * plot_h;
+        draw_pdf_rect(
+            layer,
+            px - 0.55,
+            py - 0.55,
+            1.1,
+            1.1,
+            Some((0.06, 0.36, 0.78)),
+            None,
+        );
+    }
+
+    // OLS linear trendline
+    let y0_si = tc.intercept_si + tc.slope_si_per_c * tc.temp_min_c;
+    let y1_si = tc.intercept_si + tc.slope_si_per_c * tc.temp_max_c;
+    if let (Some(p0), Some(p1)) = (
+        datalog_ppm_deviation(y0_si, tc.baseline_median_first4),
+        datalog_ppm_deviation(y1_si, tc.baseline_median_first4),
+    ) {
+        let fx0 = ((tc.temp_min_c - x_lo) / x_span).clamp(0.0, 1.0) as f32;
+        let fy0 = ((p0 - y_lo) / y_span).clamp(0.0, 1.0) as f32;
+        let fx1 = ((tc.temp_max_c - x_lo) / x_span).clamp(0.0, 1.0) as f32;
+        let fy1 = ((p1 - y_lo) / y_span).clamp(0.0, 1.0) as f32;
+        draw_pdf_polyline(
+            layer,
+            &[
+                (plot_x + fx0 * plot_w, plot_y + fy0 * plot_h),
+                (plot_x + fx1 * plot_w, plot_y + fy1 * plot_h),
+            ],
+            (0.82, 0.16, 0.18),
+            1.15,
+        );
+    }
+
+    draw_pdf_rect(
+        layer,
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        None,
+        Some((0.45, 0.50, 0.58)),
+    );
+
+    set_pdf_ink(layer, PDF_INK_DARK);
+    let tc_ppm_str = tc
+        .slope_ppm_per_c
+        .map(|p| format!("{p:+.4} ppm/C"))
+        .unwrap_or_else(|| "N/A".to_string());
+    layer.use_text(
+        format!(
+            "Tempco: {tc_ppm_str} ({:+.3e} {unit}/C)  |  R^2 = {:.4}  |  N = {}",
+            tc.slope_si_per_c, tc.r_squared, tc.n_pairs
+        ),
+        5.5,
+        Mm(plot_x),
+        Mm(y_mm + 1.8),
         font,
     );
 }
@@ -820,19 +1703,20 @@ fn draw_pdf_gum_chart(
         .collect();
     draw_pdf_polyline(layer, &curve_pts, (0.82, 0.18, 0.22), 1.0);
 
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.28, 0.32, 0.38, None)));
+    set_pdf_ink(layer, PDF_INK_DARK);
     layer.use_text(
         format!(
-            "u_A: {:.3e} {}  |  U(k=2): {:.3e} {}  |  U_95(k={:.2}): {:.3e} {}",
+            "u_A: {:.2e} {} {} | U(k=2): {:.2e} {} {} | U_95: {:.2e} {}",
             stats.std_uncert_type_a,
             unit,
+            fmt_ppm_bracket(stats.std_uncert_type_a_ppm),
             stats.expanded_u_k2,
             unit,
-            stats.coverage_k_95,
+            fmt_ppm_bracket(stats.expanded_u_k2_ppm),
             stats.expanded_u_95,
             unit
         ),
-        6.0,
+        5.3,
         Mm(plot_x),
         Mm(y_mm + 2.2),
         font,
@@ -909,48 +1793,57 @@ fn write_single_meter_pdf(
         277.0,
         27.0,
         Some((0.97, 0.98, 0.99)),
-        Some((0.75, 0.78, 0.82)),
+        Some((0.68, 0.72, 0.78)),
     );
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.10, 0.16, 0.24, None)));
+    set_pdf_ink(&layer, PDF_INK_DARK);
     layer.use_text(
         format!(
-            "Mean      : {:.9} {}     |   Min     : {:.9} {}     |   Max : {:.9} {}",
-            stats.mean, unit, stats.min, unit, stats.max, unit
+            "Mean      : {:.9} {} {}  |  Med(first 4): {:.9} {}  |  Min/Max: {:.7} .. {:.7} {}",
+            stats.mean,
+            unit,
+            fmt_signed_ppm_bracket(stats.mean_dev_ppm),
+            stats.baseline_median_first4,
+            unit,
+            stats.min,
+            stats.max,
+            unit
         ),
-        7.4,
+        6.8,
         Mm(13.0),
         Mm(172.0),
         &font,
     );
     layer.use_text(
         format!(
-            "Std Dev s : {:.4e} {}       |   Pk-Pk   : {:.4e} {}       |   Spread: {}",
+            "Std Dev s : {:.4e} {} {}  |  Pk-Pk: {:.4e} {} {}  |  Spread: {}",
             stats.std_dev,
             unit,
+            fmt_ppm_bracket(stats.std_dev_ppm),
             stats.pk_pk,
             unit,
-            stats
-                .spread_ppm
-                .map(|p| format!("{p:.3} ppm"))
-                .unwrap_or_else(|| "N/A".to_string())
+            fmt_ppm_bracket(stats.pk_pk_ppm),
+            fmt_ppm_bracket(stats.spread_ppm),
         ),
-        7.4,
+        6.8,
         Mm(13.0),
         Mm(165.5),
         &font,
     );
     layer.use_text(
         format!(
-            "GUM u_A   : {:.4e} {}       |   U(k=2)  : {:.4e} {}       |   U_95(k={:.2}): {:.4e} {}",
+            "GUM u_A   : {:.4e} {} {}  |  U(k=2): {:.4e} {} {}  |  U_95(k={:.2}): {:.4e} {} {}",
             stats.std_uncert_type_a,
             unit,
+            fmt_ppm_bracket(stats.std_uncert_type_a_ppm),
             stats.expanded_u_k2,
             unit,
+            fmt_ppm_bracket(stats.expanded_u_k2_ppm),
             stats.coverage_k_95,
             stats.expanded_u_95,
-            unit
+            unit,
+            fmt_ppm_bracket(stats.expanded_u_95_ppm),
         ),
-        7.4,
+        6.8,
         Mm(13.0),
         Mm(159.0),
         &font,
@@ -968,15 +1861,15 @@ fn write_single_meter_pdf(
         }
         _ => "Lab Environment: THP sensor not active during capture".to_string(),
     };
-    layer.use_text(env_line, 7.2, Mm(13.0), Mm(153.2), &font);
+    layer.use_text(env_line, 6.8, Mm(13.0), Mm(153.2), &font);
 
-    // Charts side-by-side: Time Series (left 165 mm) + GUM Distribution (right 108 mm)
+    // Charts side-by-side: Time Series (left 170 mm) + GUM Distribution (right 103 mm)
     draw_pdf_timeseries_chart(
         &layer,
         &font,
         10.0,
         20.0,
-        165.0,
+        170.0,
         126.0,
         &format!(
             "Time Series — {} ({})",
@@ -990,16 +1883,16 @@ fn write_single_meter_pdf(
     draw_pdf_gum_chart(
         &layer,
         &font,
-        179.0,
+        184.0,
         20.0,
-        108.0,
+        103.0,
         126.0,
         "GUM Type A Distribution & PDF",
         &stats,
         unit,
     );
 
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.50, 0.56, None)));
+    set_pdf_ink(&layer, PDF_INK_MUTED);
     layer.use_text(
         "Pandora-3458A Parallel Datalogger — Vector Metrology Report",
         6.5,
@@ -1007,6 +1900,56 @@ fn write_single_meter_pdf(
         Mm(10.0),
         &font,
     );
+
+    // Optional Page 2: Time-aligned THP Environment & Tempco Analysis when THP data is present
+    let has_thp = samples
+        .iter()
+        .any(|s| s.env_temp_c.is_some() || s.env_rh_pct.is_some() || s.env_pressure_hpa.is_some());
+    if has_thp {
+        let (p2, l2) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let layer2 = doc.get_page(p2).get_layer(l2);
+        draw_pdf_rect(
+            &layer2,
+            10.0,
+            192.0,
+            277.0,
+            11.0,
+            Some((0.10, 0.18, 0.30)),
+            None,
+        );
+        layer2.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
+        layer2.use_text(
+            format!(
+                "PANDORA-3458A ENVIRONMENT & TEMPCO ANALYSIS — {} ({})",
+                cfg.label,
+                cfg.function.short_label()
+            ),
+            10.0,
+            Mm(13.0),
+            Mm(196.2),
+            &font,
+        );
+        draw_pdf_env_chart(&layer2, &font, 10.0, 106.0, 277.0, 80.0, samples);
+        draw_pdf_tempco_chart(
+            &layer2,
+            &font,
+            10.0,
+            20.0,
+            277.0,
+            80.0,
+            &format!("Tempco Regression — {} vs Ambient Temperature", cfg.label),
+            samples,
+            unit,
+        );
+        set_pdf_ink(&layer2, PDF_INK_MUTED);
+        layer2.use_text(
+            "Pandora-3458A Parallel Datalogger — Environmental & Tempco Report (Page 2)",
+            6.5,
+            Mm(10.0),
+            Mm(10.0),
+            &font,
+        );
+    }
 
     let file = File::create(path).map_err(|e| format!("Create PDF {}: {e}", path.display()))?;
     let mut writer = BufWriter::new(file);
@@ -1018,6 +1961,7 @@ fn write_single_meter_pdf(
 fn write_combined_summary_pdf(
     path: &Path,
     meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
+    bounds: Option<DatalogSummaryChartBounds>,
 ) -> Result<(), String> {
     let (doc, page1, layer1) = PdfDocument::new(
         "Pandora-3458A Datalogger Combined Summary Report",
@@ -1052,92 +1996,242 @@ fn write_combined_summary_pdf(
     );
 
     let ts_now = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.16, 0.22, None)));
+    set_pdf_ink(&layer, PDF_INK_DARK);
     layer.use_text(
-        format!("Generated: {ts_now}"),
-        7.5,
+        format!(
+            "Generated: {ts_now}   |   Right-axis ppm baseline: median of first 4 captured samples"
+        ),
+        7.2,
         Mm(12.0),
         Mm(186.5),
         &font,
     );
 
-    // Summary Table
+    // Summary Table (ALL active meters, crisp high-contrast dark ink on white/light-tinted rows)
     let mut row_y = 179.0_f32;
     draw_pdf_rect(
         &layer,
         10.0,
         row_y - 2.0,
         277.0,
-        6.5,
-        Some((0.90, 0.93, 0.97)),
-        Some((0.75, 0.78, 0.82)),
+        6.2,
+        Some((0.88, 0.91, 0.96)),
+        Some((0.60, 0.65, 0.72)),
     );
+    set_pdf_ink(&layer, PDF_INK_DARK);
     layer.use_text(
-        "Meter              Func/Range       N      Mean                 Std Dev s       U(k=2)          Spread",
-        7.0,
+        "Meter             Func/Range      N     Mean (SI)            Std Dev s [ppm]            U(k=2) [ppm]",
+        6.5,
         Mm(12.0),
         Mm(row_y),
         &font,
     );
-    row_y -= 6.8;
+    row_y -= 6.2;
 
-    for (cfg, samples) in meters.iter().take(6) {
+    for (idx, (cfg, samples)) in meters.iter().enumerate() {
         let st = compute_datalog_stats(samples);
         let unit = cfg.function.ascii_unit();
+        if idx % 2 == 1 {
+            draw_pdf_rect(
+                &layer,
+                10.0,
+                row_y - 1.6,
+                277.0,
+                5.4,
+                Some((0.96, 0.97, 0.985)),
+                None,
+            );
+        }
+        set_pdf_ink(&layer, PDF_INK_DARK);
+        let lbl_col: String = cfg.label.chars().take(17).collect();
+        let fn_col: String = format!(
+            "{} {}",
+            cfg.function.short_label(),
+            cfg.function.format_range(cfg.range)
+        )
+        .chars()
+        .take(15)
+        .collect();
+        let mean_col = format!("{:.7} {}", st.mean, unit);
+        let s_col = format!("{:.2e} {}", st.std_dev, fmt_ppm_bracket(st.std_dev_ppm));
+        let u_col = format!(
+            "{:.2e} {}",
+            st.expanded_u_k2,
+            fmt_ppm_bracket(st.expanded_u_k2_ppm)
+        );
         let line = format!(
-            "{:<18} {:<16} {:<6} {:<20} {:<15} {:<15} {}",
-            cfg.label.chars().take(18).collect::<String>(),
-            format!(
-                "{} {}",
-                cfg.function.short_label(),
-                cfg.function.format_range(cfg.range)
-            )
-            .chars()
-            .take(16)
-            .collect::<String>(),
-            st.count,
-            format!("{:.7} {}", st.mean, unit),
-            format!("{:.3e}", st.std_dev),
-            format!("{:.3e}", st.expanded_u_k2),
-            st.spread_ppm
-                .map(|p| format!("{p:.2} ppm"))
-                .unwrap_or_else(|| "N/A".to_string())
+            "{lbl_col:<17} {fn_col:<15} {:<5} {mean_col:<20} {s_col:<26} {u_col}",
+            st.count
         );
-        layer.use_text(line, 6.7, Mm(12.0), Mm(row_y), &font);
-        row_y -= 5.8;
+        layer.use_text(line, 6.2, Mm(12.0), Mm(row_y), &font);
+        row_y -= 5.4;
     }
 
-    // Stacked vector time-series plots for up to 4 active meters on page 1
-    let plot_top = (row_y - 4.0).min(132.0);
-    let visible = meters.len().clamp(1, 4);
-    let gap = 3.5_f32;
-    let avail_h = (plot_top - 16.0).max(40.0);
-    let each_h = ((avail_h - gap * ((visible - 1) as f32)) / (visible as f32)).max(24.0);
-    for (idx, (cfg, samples)) in meters.iter().take(visible).enumerate() {
-        let st = compute_datalog_stats(samples);
-        let y_bot = plot_top - ((idx + 1) as f32) * each_h - (idx as f32) * gap;
-        draw_pdf_timeseries_chart(
-            &layer,
-            &font,
-            10.0,
-            y_bot,
-            277.0,
-            each_h,
-            &format!("{} — {}", cfg.label, cfg.summary_line()),
-            samples,
-            &st,
-            cfg.function.ascii_unit(),
-        );
-    }
+    // Combined All-Meters Overlay Summary Chart on Page 1
+    let overlay_top = (row_y - 3.5).min(138.0);
+    let overlay_h = (overlay_top - 16.0).max(52.0);
+    draw_pdf_combined_overlay_chart(&layer, &font, 10.0, 16.0, 277.0, overlay_h, meters, bounds);
 
-    layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.50, 0.56, None)));
+    set_pdf_ink(&layer, PDF_INK_MUTED);
     layer.use_text(
-        "Pandora-3458A Parallel Datalogger — Combined Multi-Meter Summary Report",
+        "Pandora-3458A Parallel Datalogger — Combined Multi-Meter Summary Report (Page 1)",
         6.5,
         Mm(10.0),
         Mm(8.5),
         &font,
     );
+
+    // Continuation pages: show ALL active meter time-series panes (3 panes per page)
+    let panes_per_page = 3usize;
+    let total_meter_pages = meters.len().div_ceil(panes_per_page);
+    for (p_idx, chunk) in meters.chunks(panes_per_page).enumerate() {
+        let (pg, lyr) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let page_layer = doc.get_page(pg).get_layer(lyr);
+
+        draw_pdf_rect(
+            &page_layer,
+            10.0,
+            192.0,
+            277.0,
+            11.0,
+            Some((0.10, 0.18, 0.30)),
+            None,
+        );
+        page_layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
+        page_layer.use_text(
+            format!(
+                "PANDORA-3458A PER-METER TIME-SERIES PANES ({}/{total_meter_pages} — {} Active Meters)",
+                p_idx + 1,
+                meters.len()
+            ),
+            9.5,
+            Mm(13.0),
+            Mm(196.2),
+            &font,
+        );
+
+        let plot_top = 187.0_f32;
+        let gap = 4.0_f32;
+        let avail_h = plot_top - 16.0;
+        let n_chunk = chunk.len().max(1);
+        let each_h = ((avail_h - gap * ((n_chunk - 1) as f32)) / (n_chunk as f32)).min(56.0);
+        for (idx, (cfg, samples)) in chunk.iter().enumerate() {
+            let st = compute_datalog_stats(samples);
+            let y_bot = plot_top - ((idx + 1) as f32) * each_h - (idx as f32) * gap;
+            draw_pdf_timeseries_chart(
+                &page_layer,
+                &font,
+                10.0,
+                y_bot,
+                277.0,
+                each_h,
+                &format!("{} — {}", cfg.label, cfg.summary_line()),
+                samples,
+                &st,
+                cfg.function.ascii_unit(),
+            );
+        }
+
+        set_pdf_ink(&page_layer, PDF_INK_MUTED);
+        page_layer.use_text(
+            format!(
+                "Pandora-3458A Parallel Datalogger — Per-Meter Panes (Page {})",
+                p_idx + 2
+            ),
+            6.5,
+            Mm(10.0),
+            Mm(8.5),
+            &font,
+        );
+    }
+
+    // Optional final page: Time-aligned THP Environment & Tempco Analysis when THP data exists
+    if let Some((ref_cfg, ref_samples)) = meters.iter().find(|(_, samples)| {
+        samples.iter().any(|s| {
+            s.env_temp_c.is_some() || s.env_rh_pct.is_some() || s.env_pressure_hpa.is_some()
+        })
+    }) {
+        let (pg, lyr) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+        let env_layer = doc.get_page(pg).get_layer(lyr);
+        draw_pdf_rect(
+            &env_layer,
+            10.0,
+            192.0,
+            277.0,
+            11.0,
+            Some((0.10, 0.18, 0.30)),
+            None,
+        );
+        env_layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
+        env_layer.use_text(
+            "PANDORA-3458A LAB ENVIRONMENT (THP) & TEMPCO SUMMARY",
+            9.5,
+            Mm(13.0),
+            Mm(196.2),
+            &font,
+        );
+
+        draw_pdf_env_chart(&env_layer, &font, 10.0, 110.0, 277.0, 76.0, ref_samples);
+        draw_pdf_tempco_chart(
+            &env_layer,
+            &font,
+            10.0,
+            20.0,
+            175.0,
+            84.0,
+            &format!("Tempco Regression — {}", ref_cfg.label),
+            ref_samples,
+            ref_cfg.function.ascii_unit(),
+        );
+
+        // Per-meter tempco summary box on the right
+        draw_pdf_rect(
+            &env_layer,
+            189.0,
+            20.0,
+            98.0,
+            84.0,
+            Some((0.97, 0.98, 0.99)),
+            Some((0.68, 0.72, 0.78)),
+        );
+        set_pdf_ink(&env_layer, PDF_INK_DARK);
+        env_layer.use_text("Per-Meter Tempco Summary", 7.4, Mm(192.0), Mm(99.5), &font);
+        let mut ty = 93.0_f32;
+        for (cfg, samples) in meters {
+            if ty < 24.0 {
+                break;
+            }
+            let tc_line = match compute_datalog_tempco(samples) {
+                Some(tc) => {
+                    let ppm_s = tc
+                        .slope_ppm_per_c
+                        .map(|p| format!("{p:+.3} ppm/C"))
+                        .unwrap_or_else(|| "N/A".to_string());
+                    format!(
+                        "{:<12} {:<13} R2={:.3}",
+                        cfg.label.chars().take(12).collect::<String>(),
+                        ppm_s,
+                        tc.r_squared
+                    )
+                }
+                None => format!(
+                    "{:<12} (need dT > 0)",
+                    cfg.label.chars().take(12).collect::<String>()
+                ),
+            };
+            env_layer.use_text(tc_line, 5.8, Mm(192.0), Mm(ty), &font);
+            ty -= 5.8;
+        }
+
+        set_pdf_ink(&env_layer, PDF_INK_MUTED);
+        env_layer.use_text(
+            "Pandora-3458A Parallel Datalogger — Lab Environment & Tempco Analysis",
+            6.5,
+            Mm(10.0),
+            Mm(8.5),
+            &font,
+        );
+    }
 
     let file = File::create(path).map_err(|e| format!("Create PDF {}: {e}", path.display()))?;
     let mut writer = BufWriter::new(file);
@@ -1150,6 +2244,16 @@ fn write_combined_summary_pdf(
 pub fn export_datalog_pdf_reports(
     dir: &Path,
     meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
+) -> Result<DatalogPdfExportBundle, String> {
+    export_datalog_pdf_reports_with_bounds(dir, meters, None)
+}
+
+/// Exports individual per-meter PDF reports AND a combined multi-meter summary PDF,
+/// optionally applying manual X/Y axis bounds to the combined summary overlay chart.
+pub fn export_datalog_pdf_reports_with_bounds(
+    dir: &Path,
+    meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
+    summary_bounds: Option<DatalogSummaryChartBounds>,
 ) -> Result<DatalogPdfExportBundle, String> {
     if meters.is_empty() {
         return Err("No active meters with datalogger data to export.".to_string());
@@ -1168,7 +2272,7 @@ pub fn export_datalog_pdf_reports(
     }
 
     let combined_pdf = resolved.join(format!("datalog_combined_summary_{ts}.pdf"));
-    write_combined_summary_pdf(&combined_pdf, meters)?;
+    write_combined_summary_pdf(&combined_pdf, meters, summary_bounds)?;
 
     Ok(DatalogPdfExportBundle {
         individual_pdfs,
@@ -1176,107 +2280,166 @@ pub fn export_datalog_pdf_reports(
     })
 }
 
+fn suncal_pint_unit(func: DatalogFunction) -> &'static str {
+    match func {
+        DatalogFunction::DcVolts | DatalogFunction::AcVolts => "V",
+        DatalogFunction::Ohms2W | DatalogFunction::Ohms4W => "ohm",
+        DatalogFunction::DcCurrent | DatalogFunction::AcCurrent => "A",
+        DatalogFunction::Frequency => "Hz",
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 fn build_single_meter_suncal_yaml(cfg: &DatalogMeterConfig, samples: &[DatalogSample]) -> String {
     let st = compute_datalog_stats(samples);
-    let unit = cfg.function.ascii_unit();
+    let unit = suncal_pint_unit(cfg.function);
     let dof = st.count.saturating_sub(1).max(1);
     let u_a = st.std_uncert_type_a.max(1e-12);
+    let safe_label = cfg.label.replace('"', "'");
+    let safe_slot = sanitize_filename_part(&cfg.slot_id);
+    let mean_s = fmt_signed_sci(st.mean);
+    let std_s = fmt_signed_sci(st.std_dev);
+    let ua_s = fmt_signed_sci(u_a);
+    let fn_short = cfg.function.short_label();
+    let cfg_sum = cfg.summary_line();
+    let n = st.count;
     format!(
         "# Sandia PSL SunCAL Project (Pandora-3458A Datalogger)\n\
-         # Meter: {} ({})\n\
-         # Config: {}\n\
-         # Samples: {} | Mean: {} {} | s: {} {}\n\
-         - mode: uncertainty\n\
-           name: {}\n\
-           samples: 100000\n\
-           seed: 3458\n\
-           functions:\n\
-             - name: y\n\
-               expr: x_meas\n\
-               units: {}\n\
-               desc: \"{} ({})\"\n\
-           inputs:\n\
-             - name: x_meas\n\
-               mean: {}\n\
-               units: {}\n\
-               desc: \"3458A Datalogger Mean ({} samples)\"\n\
-               uncerts:\n\
-                 - name: u_type_a\n\
-                   desc: \"Type A Repeatability (s / sqrt(N))\"\n\
-                   dist: normal\n\
-                   std: {}\n\
-                   degf: {}\n",
-        cfg.label,
-        cfg.slot_id,
-        cfg.summary_line(),
-        st.count,
-        fmt_signed_sci(st.mean),
-        unit,
-        fmt_signed_sci(st.std_dev),
-        unit,
-        sanitize_filename_part(&cfg.slot_id),
-        unit,
-        cfg.label.replace('"', "'"),
-        cfg.function.short_label(),
-        fmt_signed_sci(st.mean),
-        unit,
-        st.count,
-        fmt_signed_sci(u_a),
-        dof,
+# Meter: {safe_label} ({safe_slot})\n\
+# Config: {cfg_sum}\n\
+# Samples: {n} | Mean: {mean_s} {unit} | s: {std_s} {unit}\n\
+- mode: uncertainty\n  name: \"{safe_slot}\"\n  desc: \"{safe_label} ({fn_short})\"\n  samples: 100000\n  seed: 3458\n  functions:\n    - name: y\n      expr: x_meas\n      units: {unit}\n      desc: \"{safe_label} ({fn_short})\"\n  inputs:\n    - name: x_meas\n      mean: {mean_s}\n      units: {unit}\n      desc: \"3458A Datalogger Mean ({n} samples)\"\n      uncerts:\n        - name: u_type_a\n          desc: \"Type A Repeatability (s / sqrt(N))\"\n          dist: normal\n          std: {ua_s}\n          degf: {dof}\n          units: {unit}\n"
     )
 }
 
 fn build_combined_suncal_yaml(meters: &[(DatalogMeterConfig, Vec<DatalogSample>)]) -> String {
     let mut out = String::from(
-        "# Sandia PSL SunCAL Combined Multi-Meter Project (Pandora-3458A Datalogger)\n\
-         - mode: uncertainty\n\
-           name: datalog_combined_summary\n\
-           samples: 100000\n\
-           seed: 3458\n\
-           functions:\n",
+        "# Sandia PSL SunCAL Combined Multi-Meter Project (Pandora-3458A Datalogger)\n- mode: uncertainty\n  name: \"datalog_combined_summary\"\n  desc: \"Pandora-3458A Parallel Multi-Meter Datalogger Summary\"\n  samples: 100000\n  seed: 3458\n  functions:\n",
     );
     for (idx, (cfg, _)) in meters.iter().enumerate() {
         let var = format!("m{}", idx + 1);
+        let unit = suncal_pint_unit(cfg.function);
+        let safe_label = cfg.label.replace('"', "'");
+        let fn_short = cfg.function.short_label();
         out.push_str(&format!(
-            "    - name: y_{var}\n\
-               expr: {var}\n\
-               units: {}\n\
-               desc: \"{} ({})\"\n",
-            cfg.function.ascii_unit(),
-            cfg.label.replace('"', "'"),
-            cfg.function.short_label(),
+            "    - name: y_{var}\n      expr: {var}\n      units: {unit}\n      desc: \"{safe_label} ({fn_short})\"\n"
         ));
     }
     out.push_str("  inputs:\n");
     for (idx, (cfg, samples)) in meters.iter().enumerate() {
         let st = compute_datalog_stats(samples);
         let var = format!("m{}", idx + 1);
+        let unit = suncal_pint_unit(cfg.function);
+        let safe_label = cfg.label.replace('"', "'");
         let dof = st.count.saturating_sub(1).max(1);
         let u_a = st.std_uncert_type_a.max(1e-12);
+        let mean_s = fmt_signed_sci(st.mean);
+        let ua_s = fmt_signed_sci(u_a);
+        let n = st.count;
         out.push_str(&format!(
-            "    - name: {var}\n\
-               mean: {}\n\
-               units: {}\n\
-               desc: \"{} ({} samples)\"\n\
-               uncerts:\n\
-                 - name: u_a_{var}\n\
-                   desc: \"Type A Repeatability (s / sqrt(N))\"\n\
-                   dist: normal\n\
-                   std: {}\n\
-                   degf: {}\n",
-            fmt_signed_sci(st.mean),
-            cfg.function.ascii_unit(),
-            cfg.label.replace('"', "'"),
-            st.count,
-            fmt_signed_sci(u_a),
-            dof,
+            "    - name: {var}\n      mean: {mean_s}\n      units: {unit}\n      desc: \"{safe_label} ({n} samples)\"\n      uncerts:\n        - name: u_a_{var}\n          desc: \"Type A Repeatability (s / sqrt(N))\"\n          dist: normal\n          std: {ua_s}\n          degf: {dof}\n          units: {unit}\n"
         ));
     }
     out
 }
 
+fn write_fallback_suncal_html(
+    html_path: &Path,
+    title: &str,
+    meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
+    yaml_filename: &str,
+) -> Result<(), String> {
+    let ts_now = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let mut rows = String::new();
+    for (cfg, samples) in meters {
+        let st = compute_datalog_stats(samples);
+        let unit = html_escape(cfg.function.unit());
+        let tc_str = match compute_datalog_tempco(samples) {
+            Some(tc) => format!(
+                "{} (R²={:.4})",
+                tc.slope_ppm_per_c
+                    .map(|p| format!("{p:+.4} ppm/°C"))
+                    .unwrap_or_else(|| "N/A".to_string()),
+                tc.r_squared
+            ),
+            None => "—".to_string(),
+        };
+        rows.push_str(&format!(
+            "<tr>\
+<td>{}</td>\
+<td>{} {}</td>\
+<td>{}</td>\
+<td>{:.9} {} {}</td>\
+<td>{:.4e} {} {}</td>\
+<td>{:.4e} {} {}</td>\
+<td>{:.4e} {} {}</td>\
+<td>{:.4e} {} {} (k={:.2})</td>\
+<td>{}</td>\
+</tr>\n",
+            html_escape(&cfg.label),
+            html_escape(cfg.function.short_label()),
+            html_escape(&cfg.function.format_range(cfg.range)),
+            st.count,
+            st.mean,
+            unit,
+            html_escape(&fmt_signed_ppm_bracket(st.mean_dev_ppm)),
+            st.std_dev,
+            unit,
+            html_escape(&fmt_ppm_bracket(st.std_dev_ppm)),
+            st.std_uncert_type_a,
+            unit,
+            html_escape(&fmt_ppm_bracket(st.std_uncert_type_a_ppm)),
+            st.expanded_u_k2,
+            unit,
+            html_escape(&fmt_ppm_bracket(st.expanded_u_k2_ppm)),
+            st.expanded_u_95,
+            unit,
+            html_escape(&fmt_ppm_bracket(st.expanded_u_95_ppm)),
+            st.coverage_k_95,
+            html_escape(&tc_str),
+        ));
+    }
+    let html = format!(
+        "<!DOCTYPE html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<title>{title_esc}</title>\n\
+<style>\n\
+body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace; background: #ffffff; color: #0f172a; margin: 24px; }}\n\
+h1 {{ color: #0f294a; border-bottom: 2px solid #1e3a5f; padding-bottom: 6px; font-size: 20px; }}\n\
+p.meta {{ color: #334155; font-size: 13px; }}\n\
+table {{ border-collapse: collapse; width: 100%; margin-top: 14px; font-size: 13px; }}\n\
+th, td {{ border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; font-variant-numeric: tabular-nums; }}\n\
+th {{ background: #e2e8f0; color: #0f172a; }}\n\
+tr:nth-child(even) {{ background: #f8fafc; }}\n\
+</style>\n\
+</head>\n\
+<body>\n\
+<h1>{title_esc}</h1>\n\
+<p class=\"meta\">Generated: {ts_now} | SunCAL Project YAML: <code>{yaml_esc}</code> | Relative ppm baseline: median of first 4 captured values.</p>\n\
+<table>\n\
+<thead><tr><th>Meter</th><th>Function / Range</th><th>N</th><th>Mean [Δppm]</th><th>Std Dev s [ppm]</th><th>GUM u_A [ppm]</th><th>Expanded U (k=2) [ppm]</th><th>Expanded U_95 [ppm]</th><th>Tempco</th></tr></thead>\n\
+<tbody>\n{rows}</tbody>\n\
+</table>\n\
+</body>\n\
+</html>\n",
+        title_esc = html_escape(title),
+        yaml_esc = html_escape(yaml_filename),
+    );
+    std::fs::write(html_path, html)
+        .map_err(|e| format!("Write Suncal HTML {}: {e}", html_path.display()))
+}
+
 /// Exports individual per-meter Suncal `.yaml` projects AND a combined multi-meter Suncal `.yaml`
-/// project, and invokes host `suncalf` (when installed) to generate PDF/HTML Suncal reports.
+/// project, invokes host `suncalf` (when installed) to generate Sandia HTML/PDF reports, and
+/// guarantees an `.html` results file is generated alongside every `.yaml`.
 pub fn export_datalog_suncal_reports(
     dir: &Path,
     meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
@@ -1290,6 +2453,7 @@ pub fn export_datalog_suncal_reports(
     let ts = Utc::now().format("%Y%m%d_%H%M%S").to_string();
 
     let mut individual_yamls = Vec::with_capacity(meters.len());
+    let mut html_reports = Vec::with_capacity(meters.len() + 1);
     let mut host_reports = Vec::new();
 
     for (cfg, samples) in meters {
@@ -1297,35 +2461,70 @@ pub fn export_datalog_suncal_reports(
             "datalog_{}_{ts}_suncal.yaml",
             sanitize_filename_part(&cfg.slot_id)
         );
-        let yaml_path = resolved.join(fname);
+        let yaml_path = resolved.join(&fname);
         let yaml = build_single_meter_suncal_yaml(cfg, samples);
         std::fs::write(&yaml_path, yaml)
             .map_err(|e| format!("Write Suncal YAML {}: {e}", yaml_path.display()))?;
+        let mut produced_html = None;
         if let Ok(art) = run_host_suncal_on_yaml(&yaml_path) {
+            produced_html = art.html_path.clone();
             host_reports.push((cfg.label.clone(), art));
         }
+        let html_path = match produced_html {
+            Some(p) if p.is_file() => p,
+            _ => {
+                let fallback = yaml_path.with_extension("html");
+                write_fallback_suncal_html(
+                    &fallback,
+                    &format!("Pandora-3458A SunCAL GUM Results — {}", cfg.label),
+                    &[(cfg.clone(), samples.clone())],
+                    &fname,
+                )?;
+                fallback
+            }
+        };
+        html_reports.push((cfg.label.clone(), html_path));
         individual_yamls.push((cfg.label.clone(), yaml_path));
     }
 
-    let combined_yaml = resolved.join(format!("datalog_combined_summary_{ts}_suncal.yaml"));
+    let comb_fname = format!("datalog_combined_summary_{ts}_suncal.yaml");
+    let combined_yaml = resolved.join(&comb_fname);
     std::fs::write(&combined_yaml, build_combined_suncal_yaml(meters)).map_err(|e| {
         format!(
             "Write combined Suncal YAML {}: {e}",
             combined_yaml.display()
         )
     })?;
+    let mut comb_html = None;
     if let Ok(art) = run_host_suncal_on_yaml(&combined_yaml) {
+        comb_html = art.html_path.clone();
         host_reports.push(("Combined Summary".to_string(), art));
     }
+    let comb_html_path = match comb_html {
+        Some(p) if p.is_file() => p,
+        _ => {
+            let fallback = combined_yaml.with_extension("html");
+            write_fallback_suncal_html(
+                &fallback,
+                "Pandora-3458A SunCAL GUM Results — Combined Multi-Meter Summary",
+                meters,
+                &comb_fname,
+            )?;
+            fallback
+        }
+    };
+    html_reports.push(("Combined Summary".to_string(), comb_html_path));
 
     Ok(DatalogSuncalExportBundle {
         individual_yamls,
         combined_yaml,
+        html_reports,
         host_reports,
     })
 }
 
-/// Exports individual per-meter CSV logs + a combined CSV file.
+/// Exports individual per-meter CSV logs + a timestamp-aligned wide-format combined CSV file
+/// where each active meter occupies its own data column and common environmental data is shared.
 pub fn export_datalog_csv(
     dir: &Path,
     meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],
@@ -1339,18 +2538,22 @@ pub fn export_datalog_csv(
     let ts = Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let mut written = Vec::new();
 
-    let combined_path = resolved.join(format!("datalog_combined_{ts}.csv"));
-    let mut comb = BufWriter::new(
-        File::create(&combined_path)
-            .map_err(|e| format!("Create CSV {}: {e}", combined_path.display()))?,
-    );
-    writeln!(
-        comb,
-        "timestamp_utc,elapsed_secs,slot_id,meter_label,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s"
-    )
-    .map_err(|e| e.to_string())?;
+    struct AlignedRow {
+        timestamp_utc: DateTime<Utc>,
+        elapsed_secs: f64,
+        values: Vec<Option<f64>>,
+        env_temp_c: Option<f64>,
+        env_rh_pct: Option<f64>,
+        env_pressure_hpa: Option<f64>,
+        resumed_after_acal: bool,
+        gap_before_s: Option<f64>,
+    }
 
-    for (cfg, samples) in meters {
+    let mut aligned: std::collections::BTreeMap<i64, AlignedRow> =
+        std::collections::BTreeMap::new();
+    let n_meters = meters.len();
+
+    for (m_idx, (cfg, samples)) in meters.iter().enumerate() {
         let p = resolved.join(format!(
             "datalog_{}_{ts}.csv",
             sanitize_filename_part(&cfg.slot_id)
@@ -1390,26 +2593,82 @@ pub fn export_datalog_csv(
                 gap
             )
             .map_err(|e| e.to_string())?;
-            writeln!(
-                comb,
-                "{},{:.3},{},{},{},{:.10},{},{},{},{},{},{}",
-                s.timestamp_utc.to_rfc3339(),
-                s.elapsed_secs,
-                s.slot_id,
-                cfg.label.replace(',', " "),
-                s.function_label,
-                s.value,
-                cfg.function.ascii_unit(),
-                et,
-                er,
-                ep,
-                s.resumed_after_acal,
-                gap
-            )
-            .map_err(|e| e.to_string())?;
+
+            let ts_key = s.timestamp_utc.timestamp_millis();
+            let row = aligned.entry(ts_key).or_insert_with(|| AlignedRow {
+                timestamp_utc: s.timestamp_utc,
+                elapsed_secs: s.elapsed_secs,
+                values: vec![None; n_meters],
+                env_temp_c: s.env_temp_c,
+                env_rh_pct: s.env_rh_pct,
+                env_pressure_hpa: s.env_pressure_hpa,
+                resumed_after_acal: s.resumed_after_acal,
+                gap_before_s: s.gap_before_s,
+            });
+            row.values[m_idx] = Some(s.value);
+            if row.env_temp_c.is_none() {
+                row.env_temp_c = s.env_temp_c;
+            }
+            if row.env_rh_pct.is_none() {
+                row.env_rh_pct = s.env_rh_pct;
+            }
+            if row.env_pressure_hpa.is_none() {
+                row.env_pressure_hpa = s.env_pressure_hpa;
+            }
+            row.resumed_after_acal |= s.resumed_after_acal;
+            if let Some(g) = s.gap_before_s {
+                row.gap_before_s = Some(row.gap_before_s.map_or(g, |cur| cur.max(g)));
+            }
         }
         written.push(p);
     }
+
+    let combined_path = resolved.join(format!("datalog_combined_{ts}.csv"));
+    let mut comb = BufWriter::new(
+        File::create(&combined_path)
+            .map_err(|e| format!("Create CSV {}: {e}", combined_path.display()))?,
+    );
+    let mut header = String::from("timestamp_utc,elapsed_secs");
+    for (cfg, _) in meters {
+        let clean_lbl = cfg.label.replace(',', " ");
+        header.push_str(&format!(
+            ",{} ({} {})",
+            clean_lbl,
+            cfg.function.short_label(),
+            cfg.function.ascii_unit()
+        ));
+    }
+    header.push_str(",env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s");
+    writeln!(comb, "{header}").map_err(|e| e.to_string())?;
+
+    for row in aligned.values() {
+        let mut line = format!("{},{:.3}", row.timestamp_utc.to_rfc3339(), row.elapsed_secs);
+        for val in &row.values {
+            line.push(',');
+            if let Some(v) = val {
+                line.push_str(&format!("{v:.10}"));
+            }
+        }
+        let et = row
+            .env_temp_c
+            .map(|v| format!("{v:.3}"))
+            .unwrap_or_default();
+        let er = row
+            .env_rh_pct
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_default();
+        let ep = row
+            .env_pressure_hpa
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_default();
+        let gap = row
+            .gap_before_s
+            .map(|v| format!("{v:.3}"))
+            .unwrap_or_default();
+        line.push_str(&format!(",{et},{er},{ep},{},{gap}", row.resumed_after_acal));
+        writeln!(comb, "{line}").map_err(|e| e.to_string())?;
+    }
+
     written.push(combined_path);
     Ok(written)
 }
@@ -1419,7 +2678,7 @@ mod tests {
     use super::*;
     use pandora_instruments::hp3458a::{
         validate_3458a_calstr, HP3458A_ACAL_ALL_TIMEOUT_SECS, HP3458A_CAL_10K_TIMEOUT_SECS,
-        HP3458A_CAL_10V_TIMEOUT_SECS, HP3458A_CAL_ZERO_TIMEOUT_SECS,
+        HP3458A_CAL_10V_TIMEOUT_SECS, HP3458A_CAL_ZERO_TIMEOUT_SECS, HP3458A_SCAL_TIMEOUT_SECS,
     };
 
     fn make_sample(slot_id: &str, t: f64, val: f64) -> DatalogSample {
@@ -1444,6 +2703,7 @@ mod tests {
         assert_eq!(HP3458A_CAL_ZERO_TIMEOUT_SECS, 430);
         assert_eq!(HP3458A_CAL_10V_TIMEOUT_SECS, 180);
         assert_eq!(HP3458A_CAL_10K_TIMEOUT_SECS, 680);
+        assert_eq!(HP3458A_SCAL_TIMEOUT_SECS, 15);
         const { assert!(HP3458A_ACAL_ALL_TIMEOUT_SECS >= 900) };
 
         let exact_75 = "A".repeat(75);
@@ -1647,6 +2907,117 @@ mod tests {
             assert_eq!(last_col(lines[2]), "30.000");
             assert_eq!(last_col(lines[3]), "");
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn six_meter_pdf_suncal_html_time_ticks_ppm_tempco_and_wide_csv() {
+        // 1. Engineering time axis units across s, min, h, d, mo
+        assert_eq!(datalog_time_axis_unit(45.0).0, "s");
+        assert_eq!(datalog_time_axis_unit(900.0).0, "min");
+        assert_eq!(datalog_time_axis_unit(36_000.0).0, "h");
+        assert_eq!(datalog_time_axis_unit(500_000.0).0, "d");
+        assert_eq!(datalog_time_axis_unit(10_000_000.0).0, "mo");
+        let (ticks, unit, div, step_u) = choose_datalog_time_ticks(0.0, 3600.0, 6);
+        assert_eq!(unit, "min");
+        assert!(ticks.len() >= 2 && ticks.len() <= 6);
+        assert!(format_datalog_time_tick(ticks[0], unit, div, step_u).ends_with(" min"));
+
+        // 2. Six active meters with shared timestamps and varying ambient temperature
+        let t0 = DateTime::parse_from_rfc3339("2026-12-17T01:00:00+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut payload = Vec::new();
+        for m in 1..=6usize {
+            let ep = EndpointConfig::Simulated {
+                profile: "hp3458a".to_string(),
+                pad: 20 + m as u8,
+            };
+            let cfg = DatalogMeterConfig::default_for_slot(
+                format!("slot_{m}"),
+                format!("3458A-{m}"),
+                ep,
+                true,
+            );
+            let samples: Vec<DatalogSample> = (0..10)
+                .map(|i| {
+                    let temp = 22.0 + 0.25 * (i as f64);
+                    // Exact +0.5 ppm/C linear tempco on 10 V
+                    let val = 10.0 * (1.0 + 0.5e-6 * (temp - 22.0)) + (m as f64) * 1e-6;
+                    DatalogSample {
+                        timestamp_utc: t0 + chrono::Duration::seconds((i * 10) as i64),
+                        elapsed_secs: (i * 10) as f64,
+                        slot_id: format!("slot_{m}"),
+                        value: val,
+                        unit: "V".to_string(),
+                        function_label: "DCV".to_string(),
+                        env_temp_c: Some(temp),
+                        env_rh_pct: Some(45.0),
+                        env_pressure_hpa: Some(1013.2),
+                        resumed_after_acal: false,
+                        gap_before_s: None,
+                        failed_reads_before: None,
+                    }
+                })
+                .collect();
+            payload.push((cfg, samples));
+        }
+
+        // Verify median of first 4 values and tempco regression
+        let st = compute_datalog_stats(&payload[0].1);
+        assert!(st.std_dev_ppm.is_some());
+        assert!(st.expanded_u_k2_ppm.is_some());
+        assert!(st.mean_dev_ppm.is_some());
+        let tc = compute_datalog_tempco(&payload[0].1).expect("tempco analysis");
+        assert!((tc.slope_ppm_per_c.unwrap() - 0.5).abs() < 1e-3);
+        assert!(tc.r_squared > 0.999);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "pandora_datalog_6m_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+
+        // 3. PDF export with 6 meters -> multi-page combined PDF
+        let pdfs = export_datalog_pdf_reports_with_bounds(
+            &tmp,
+            &payload,
+            Some(DatalogSummaryChartBounds {
+                x_min: Some(0.0),
+                x_max: Some(90.0),
+                y_min: None,
+                y_max: None,
+            }),
+        )
+        .expect("6-meter PDF export");
+        assert_eq!(pdfs.individual_pdfs.len(), 6);
+        let comb_pdf = std::fs::read(&pdfs.combined_pdf).expect("read combined PDF");
+        assert!(comb_pdf.starts_with(b"%PDF-"));
+        assert!(comb_pdf.len() > 8000);
+
+        // 4. Suncal export -> valid indented YAML + HTML results for all 6 meters + combined
+        let suncal = export_datalog_suncal_reports(&tmp, &payload).expect("Suncal export");
+        assert_eq!(suncal.individual_yamls.len(), 6);
+        assert_eq!(suncal.html_reports.len(), 7);
+        let single_yaml = std::fs::read_to_string(&suncal.individual_yamls[0].1).unwrap();
+        assert!(single_yaml.contains("\n  functions:\n    - name: y\n      expr: x_meas\n"));
+        assert!(single_yaml.contains("\n      uncerts:\n        - name: u_type_a\n"));
+        let comb_yaml = std::fs::read_to_string(&suncal.combined_yaml).unwrap();
+        assert!(comb_yaml.contains("\n  functions:\n    - name: y_m1\n      expr: m1\n"));
+        assert!(comb_yaml.contains("y_m6"));
+        for (_, html_p) in &suncal.html_reports {
+            let html = std::fs::read_to_string(html_p).expect("read Suncal HTML");
+            assert!(html.to_ascii_lowercase().contains("<html"));
+        }
+
+        // 5. Combined CSV -> wide format, timestamp-aligned with 6 meter columns
+        let csvs = export_datalog_csv(&tmp, &payload).expect("CSV export");
+        assert_eq!(csvs.len(), 7);
+        let comb_csv = std::fs::read_to_string(csvs.last().unwrap()).unwrap();
+        let lines: Vec<&str> = comb_csv.lines().collect();
+        assert_eq!(lines.len(), 11, "1 header + 10 aligned timestamps");
+        assert!(lines[0].contains("3458A-1 (DCV V),3458A-2 (DCV V)"));
+        assert!(lines[0].contains("3458A-6 (DCV V),env_temp_c,env_rh_pct,env_pressure_hpa"));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

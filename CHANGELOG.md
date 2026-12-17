@@ -4,6 +4,25 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.42] - 2026-12-16
+
+### Added
+- **3458A Datalogger Combined All-Meters Summary Chart**: Added a combined multi-meter overlay chart in `Pandora-3458A` using the global minimum and maximum across all active meters, with manual controls to force and adjust vertical (`Y Min` / `Y Max`) and horizontal time (`T Min` / `T Max`) scales plus an `Auto-Fit` reset. Included in both PDF and CSV exports.
+- **Right-Side Relative PPM Scale & Bracketed PPM Uncertainty Budget**: Time-series charts (both live GUI and vector PDF) now display a second vertical axis on the right showing ppm deviation relative to the median of the first 4 captured samples. Statistics and GUM uncertainty budgets (`Mean`, `Std Dev s`, `Pk-Pk`, `u_A`, `U(k=2)`, `U_95`) display relative ppm in square brackets (`[... ppm]`) alongside SI units.
+- **Time-Aligned THP Environmental & Tempco Analysis Charts**: Added time-aligned ambient Temperature / Relative Humidity / Barometric Pressure charts and an OLS Tempco scatter + linear trendline analysis (`ppm/°C` and `R²`) in both the live Datalogger UI and exported PDF reports whenever THP environmental data is available.
+- **Collapsible Per-Meter Configuration & Resizable Chart Panes**: Added a `Hide` / `Show` toggle inside the Per-Meter Datalogger Configuration pane and draggable vertical resize handles (plus pixel height controls) on all Datalogger chart panes.
+
+### Changed
+- **Timestamp-Aligned Wide-Format Combined Datalogger CSV**: `datalog_combined_*.csv` now aligns rows chronologically by timestamp with one data column per active meter and shared THP environmental sensor columns.
+- **3458A `SCAL` Adjustment Timeout**: Reduced `HP3458A_SCAL_TIMEOUT_SECS` from `180 s` to `15 s` to match the 10-second maximum duration of HP 3458A high-frequency `SCAL` steps.
+
+### Fixed
+- **Combined Summary PDF Shows All Active Meters**: Fixed the 4-meter cap in the combined Datalogger PDF report by paginating per-meter vector time-series panes across continuation pages so all 6+ active meters are rendered.
+- **Engineering Timescale Ticks Without Overlap**: Added equally-spaced major timescale ticks in engineering units (`s`, `min`, `h`, `d`, `mo`) with overlap prevention on all Datalogger charts.
+- **PDF Summary Table Text Contrast**: Fixed a PDF fill-color bug where summary table text inherited the light-blue header rectangle fill color; all summary text now renders in high-contrast dark ink on light backgrounds.
+- **Suncal Export Generates HTML Results**: Fixed YAML indentation in Datalogger Suncal `.yaml` exports so host `suncalf` parses them cleanly and produces `.html` reports, with a built-in GUM HTML results fallback whenever `suncalf` is unavailable.
+- **3458A Web Console OFF by Default**: Ensured the embedded web console server stays OFF by default in `Pandora-3458A` (including when loading legacy local config files from earlier versions) unless explicitly enabled by the operator in Options or via `--web`.
+
 ## [0.6.41] - 2026-12-16
 
 ### Added

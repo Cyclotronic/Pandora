@@ -301,7 +301,7 @@ fn ac_flatness_csv_and_dsv_are_pinned() {
 
 const DATALOG_METER_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s";
 
-const DATALOG_COMBINED_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,meter_label,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s";
+const DATALOG_COMBINED_HEADER_AB: &str = "timestamp_utc,elapsed_secs,3458A A (DCV V),3458A-B (DCV V),env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s";
 
 fn datalog_sample(slot: &str, secs: f64, value: f64, with_env: bool) -> DatalogSample {
     DatalogSample {
@@ -362,12 +362,15 @@ fn datalog_csv_per_meter_and_combined_are_pinned() {
 
     let combined = read_lf(&files[2]);
     let c_lines: Vec<&str> = combined.lines().collect();
-    assert_eq!(c_lines.len(), 4);
-    assert_eq!(c_lines[0], DATALOG_COMBINED_HEADER);
-    assert_eq!(c_lines[1], "2026-03-14T13:00:00+00:00,0.000,slot_a,3458A A,DCV,10.0000010000,V,23.150,45.20,1013.20,false,");
+    assert_eq!(c_lines.len(), 3);
+    assert_eq!(c_lines[0], DATALOG_COMBINED_HEADER_AB);
     assert_eq!(
-        c_lines[3],
-        "2026-03-14T13:00:00+00:00,0.000,slot_b,3458A-B,DCV,9.9999990000,V,23.150,45.20,1013.20,false,"
+        c_lines[1],
+        "2026-03-14T13:00:00+00:00,0.000,10.0000010000,9.9999990000,23.150,45.20,1013.20,false,"
+    );
+    assert_eq!(
+        c_lines[2],
+        "2026-03-14T13:00:02+00:00,2.000,10.0000020000,,,,,true,"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

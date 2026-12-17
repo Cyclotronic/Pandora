@@ -7583,7 +7583,7 @@ impl EngineWorker {
                  1. Verify HP 3458A Front/Rear switch is set to FRONT and GUARD switch is set to TO LO.\n\
                  2. Connect your RF Synthesizer through a short 50 Ohm BNC cable + 50 Ohm resistive load + BNC-to-banana adapter to HP 3458A Front INPUT HI and INPUT LO.\n\
                  3. Set Synthesizer output to: {amp} sinewave at {freq} (using the flatness-characterized voltage recorded with thermal converters per 03458-90017 pp. 28-30).\n\
-                 4. Click Proceed to execute `SCAL {scal_val}` (timeout: 180 s)."
+                 4. Click Proceed to execute `SCAL {scal_val}` (timeout: 15 s)."
             );
             match self.await_meter_only_gate(
                 OperatorGate::WiringChange {

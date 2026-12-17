@@ -1209,6 +1209,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 }
                 if cli_web_enabled {
                     app.web_security.enabled = true;
+                    app.web_server_user_opt_in = true;
                     app.start_or_restart_web_server();
                 }
             }

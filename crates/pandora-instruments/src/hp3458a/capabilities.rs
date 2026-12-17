@@ -8,7 +8,7 @@ pub const HP3458A_ACAL_PARTIAL_TIMEOUT_SECS: u64 = 360;
 pub const HP3458A_CAL_ZERO_TIMEOUT_SECS: u64 = 430;
 pub const HP3458A_CAL_10V_TIMEOUT_SECS: u64 = 180;
 pub const HP3458A_CAL_10K_TIMEOUT_SECS: u64 = 680;
-pub const HP3458A_SCAL_TIMEOUT_SECS: u64 = 180;
+pub const HP3458A_SCAL_TIMEOUT_SECS: u64 = 15;
 pub const HP3458A_CALSTR_MAX_LEN: usize = 75;
 
 /// Validates an HP 3458A `CALSTR` stamp against the Calibration Manual (`03458-90017` p. 74):

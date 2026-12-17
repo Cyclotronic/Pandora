@@ -8,18 +8,81 @@
 
 use crate::app::Cal5700App;
 use crate::theme::{card_frame, draw_pill, interactive_plot, with_subtle_plot_grid, Palette};
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use egui::{Color32, CornerRadius, CursorIcon, Frame, Margin, RichText, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{
-    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon, VLine,
+    AxisHints, Bar, BarChart, HLine, HPlacement, Legend, Line, LineStyle, MarkerShape, PlotBounds,
+    PlotPoints, Points, Polygon, VLine,
 };
 use pandora_core::{
-    compute_datalog_stats, datalog_line_segments, export_datalog_csv, export_datalog_pdf_reports,
+    compute_datalog_stats, compute_datalog_tempco, datalog_line_segments, datalog_ppm_deviation,
+    datalog_time_axis_unit, export_datalog_csv, export_datalog_pdf_reports_with_bounds,
     export_datalog_suncal_reports, DatalogAcvMode, DatalogFunction, DatalogInputImpedance,
-    DatalogMeterConfig, DatalogSample, DatalogSessionConfig, EngineCommand,
+    DatalogMeterConfig, DatalogSample, DatalogSessionConfig, DatalogSummaryChartBounds,
+    EngineCommand,
 };
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
+
+const METER_COLORS: [Color32; 8] = [
+    Color32::from_rgb(56, 189, 248),  // Sky Blue
+    Color32::from_rgb(248, 113, 113), // Coral Red
+    Color32::from_rgb(74, 222, 128),  // Emerald
+    Color32::from_rgb(251, 191, 36),  // Amber
+    Color32::from_rgb(192, 132, 252), // Violet
+    Color32::from_rgb(45, 212, 191),  // Teal
+    Color32::from_rgb(244, 114, 182), // Pink
+    Color32::from_rgb(148, 163, 184), // Slate
+];
+
+fn fmt_ppm_bracket_ui(ppm: Option<f64>) -> String {
+    match ppm {
+        Some(p) => format!("[{p:.3} ppm]"),
+        None => "[—]".to_string(),
+    }
+}
+
+fn fmt_signed_ppm_bracket_ui(ppm: Option<f64>) -> String {
+    match ppm {
+        Some(p) => format!("[{p:+.3} ppm]"),
+        None => "[—]".to_string(),
+    }
+}
+
+/// Draws a draggable bottom resize bar for a chart pane so the user can smoothly enlarge or shrink it.
+fn chart_resize_handle(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    height: &mut f32,
+    min_h: f32,
+    max_h: f32,
+    pal: &Palette,
+) {
+    ui.push_id(id_salt, |ui| {
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 9.0), Sense::drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        }
+        if resp.dragged() {
+            *height = (*height + resp.drag_delta().y).clamp(min_h, max_h);
+        }
+        let color = if resp.dragged() {
+            pal.accent
+        } else if resp.hovered() {
+            pal.text_secondary
+        } else {
+            pal.border
+        };
+        let cy = rect.center().y;
+        let cx = rect.center().x;
+        ui.painter().line_segment(
+            [egui::pos2(cx - 28.0, cy), egui::pos2(cx + 28.0, cy)],
+            Stroke::new(2.0_f32, color),
+        );
+        resp.on_hover_text("Drag vertically to resize chart pane");
+    });
+}
 
 /// Persistent UI state for the `Pandora-3458A` Datalogger workspace.
 pub struct Datalogger3458aState {
@@ -30,6 +93,19 @@ pub struct Datalogger3458aState {
     pub meter_configs: Vec<DatalogMeterConfig>,
     pub samples_by_slot: BTreeMap<String, Vec<DatalogSample>>,
     pub selected_chart_slot: usize,
+    /// Collapsible state of the Per-Meter Datalogger Configuration pane.
+    pub config_pane_expanded: bool,
+    /// Resizable chart pane heights (pixels).
+    pub summary_chart_height: f32,
+    pub detail_chart_height: f32,
+    pub env_chart_height: f32,
+    /// Manual axis scale controls for the Combined All-Meters Summary Chart.
+    pub summary_force_y: bool,
+    pub summary_y_min: f64,
+    pub summary_y_max: f64,
+    pub summary_force_x: bool,
+    pub summary_x_min: f64,
+    pub summary_x_max: f64,
     pub export_busy: bool,
     pub export_status: Option<(bool, String)>,
     pub export_tx: Sender<(bool, String)>,
@@ -47,11 +123,35 @@ impl Default for Datalogger3458aState {
             meter_configs: Vec::new(),
             samples_by_slot: BTreeMap::new(),
             selected_chart_slot: 0,
+            config_pane_expanded: true,
+            summary_chart_height: 300.0,
+            detail_chart_height: 300.0,
+            env_chart_height: 240.0,
+            summary_force_y: false,
+            summary_y_min: 0.0,
+            summary_y_max: 10.0,
+            summary_force_x: false,
+            summary_x_min: 0.0,
+            summary_x_max: 60.0,
             export_busy: false,
             export_status: None,
             export_tx,
             export_rx,
         }
+    }
+}
+
+impl Datalogger3458aState {
+    pub fn summary_bounds_override(&self) -> Option<DatalogSummaryChartBounds> {
+        if !self.summary_force_x && !self.summary_force_y {
+            return None;
+        }
+        Some(DatalogSummaryChartBounds {
+            x_min: self.summary_force_x.then_some(self.summary_x_min),
+            x_max: self.summary_force_x.then_some(self.summary_x_max),
+            y_min: self.summary_force_y.then_some(self.summary_y_min),
+            y_max: self.summary_force_y.then_some(self.summary_y_max),
+        })
     }
 }
 
@@ -220,13 +320,14 @@ impl Datalogger3458aPanel {
                     .clicked()
                 {
                     let payload = Self::collect_export_payload(app);
+                    let bounds = app.datalogger_3458a.summary_bounds_override();
                     let dir = std::path::PathBuf::from(app.cal72_log_dir_text.trim());
                     let tx = app.datalogger_3458a.export_tx.clone();
                     app.datalogger_3458a.export_busy = true;
                     app.datalogger_3458a.export_status =
                         Some((true, "Generating Datalogger PDF reports...".to_string()));
                     std::thread::spawn(move || {
-                        let res = export_datalog_pdf_reports(&dir, &payload);
+                        let res = export_datalog_pdf_reports_with_bounds(&dir, &payload, bounds);
                         let msg = match res {
                             Ok(b) => (
                                 true,
@@ -250,7 +351,7 @@ impl Datalogger3458aPanel {
                         ),
                     )
                     .on_hover_text(
-                        "Exports individual Sandia Suncal .yaml project per active meter + combined summary .yaml (and runs host suncalf if installed)",
+                        "Exports individual Sandia Suncal .yaml + .html results per active meter and combined summary (invokes host suncalf when installed)",
                     )
                     .clicked()
                 {
@@ -260,7 +361,7 @@ impl Datalogger3458aPanel {
                     app.datalogger_3458a.export_busy = true;
                     app.datalogger_3458a.export_status = Some((
                         true,
-                        "Generating Sandia Suncal projects & reports...".to_string(),
+                        "Generating Sandia Suncal YAML & HTML results...".to_string(),
                     ));
                     std::thread::spawn(move || {
                         let res = export_datalog_suncal_reports(&dir, &payload);
@@ -268,10 +369,11 @@ impl Datalogger3458aPanel {
                             Ok(b) => (
                                 true,
                                 format!(
-                                    "Saved {} individual Suncal YAML(s) + combined ({} host suncalf report(s)) -> {}",
-                                    b.individual_yamls.len(),
+                                    "Saved {} YAML(s) + {} HTML result(s) ({} host suncalf) -> {}",
+                                    b.individual_yamls.len() + 1,
+                                    b.html_reports.len(),
                                     b.host_reports.len(),
-                                    b.combined_yaml.display()
+                                    b.combined_yaml.with_extension("html").display()
                                 ),
                             ),
                             Err(e) => (false, format!("Suncal export failed: {e}")),
@@ -329,14 +431,40 @@ impl Datalogger3458aPanel {
 
         ui.add_space(8.0);
 
-        // 2. Per-Meter Configuration Card
+        // 2. Per-Meter Configuration Card (Collapsible via Hide/Show button)
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Per-Meter Datalogger Configuration")
-                    .size(14.0)
-                    .strong(),
-            );
+            let enabled_count = app
+                .datalogger_3458a
+                .meter_configs
+                .iter()
+                .filter(|m| m.enabled)
+                .count();
+            let total_count = app.datalogger_3458a.meter_configs.len();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Per-Meter Datalogger Configuration")
+                        .size(14.0)
+                        .strong(),
+                );
+                let toggle_lbl = if app.datalogger_3458a.config_pane_expanded {
+                    "Hide"
+                } else {
+                    "Show"
+                };
+                if ui.small_button(toggle_lbl).clicked() {
+                    app.datalogger_3458a.config_pane_expanded =
+                        !app.datalogger_3458a.config_pane_expanded;
+                }
+                ui.label(
+                    RichText::new(format!("({enabled_count}/{total_count} meters enabled)"))
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+            });
+            if !app.datalogger_3458a.config_pane_expanded {
+                return;
+            }
             if app.datalogger_3458a.meter_configs.is_empty() {
                 ui.label("No 3458A meters configured in 'Meters & Schedule'.");
             } else {
@@ -502,7 +630,247 @@ impl Datalogger3458aPanel {
 
         ui.add_space(8.0);
 
-        // 3. Live Charts Card (Time Series + GUM Distribution side by side)
+        // 3. Combined All-Meters Summary Chart (Global Min/Max + Manual X/Y Scale Controls)
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut auto_t_min = f64::INFINITY;
+            let mut auto_t_max = f64::NEG_INFINITY;
+            let mut auto_y_min = f64::INFINITY;
+            let mut auto_y_max = f64::NEG_INFINITY;
+            let mut first_four_global = Vec::new();
+            let mut active_series: Vec<(usize, DatalogMeterConfig, Vec<DatalogSample>)> =
+                Vec::new();
+            for (idx, cfg) in app.datalogger_3458a.meter_configs.iter().enumerate() {
+                if !cfg.enabled {
+                    continue;
+                }
+                let samples = app
+                    .datalogger_3458a
+                    .samples_by_slot
+                    .get(&cfg.slot_id)
+                    .cloned()
+                    .unwrap_or_default();
+                for s in &samples {
+                    if s.elapsed_secs.is_finite() && s.value.is_finite() {
+                        auto_t_min = auto_t_min.min(s.elapsed_secs);
+                        auto_t_max = auto_t_max.max(s.elapsed_secs);
+                        auto_y_min = auto_y_min.min(s.value);
+                        auto_y_max = auto_y_max.max(s.value);
+                    }
+                }
+                if first_four_global.is_empty() && !samples.is_empty() {
+                    first_four_global.extend(
+                        samples
+                            .iter()
+                            .map(|s| s.value)
+                            .filter(|v| v.is_finite())
+                            .take(4),
+                    );
+                }
+                if !samples.is_empty() {
+                    active_series.push((idx, cfg.clone(), samples));
+                }
+            }
+
+            let has_global = auto_t_min.is_finite() && auto_y_min.is_finite();
+            let global_baseline = if first_four_global.is_empty() {
+                0.0
+            } else {
+                first_four_global.sort_by(|a, b| a.total_cmp(b));
+                let n = first_four_global.len();
+                if n % 2 == 1 {
+                    first_four_global[n / 2]
+                } else {
+                    0.5 * (first_four_global[n / 2 - 1] + first_four_global[n / 2])
+                }
+            };
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Combined All-Meters Summary Chart")
+                        .size(14.0)
+                        .strong(),
+                );
+                if has_global {
+                    ui.label(
+                        RichText::new(format!(
+                            "({} active meter(s) | Global Min: {:.7} .. Max: {:.7})",
+                            active_series.len(),
+                            auto_y_min,
+                            auto_y_max
+                        ))
+                        .size(11.5)
+                        .monospace()
+                        .color(pal.text_muted),
+                    );
+                }
+                ui.separator();
+                ui.label(RichText::new("Height:").size(11.5).color(pal.text_muted));
+                ui.add(
+                    egui::DragValue::new(&mut app.datalogger_3458a.summary_chart_height)
+                        .speed(4.0)
+                        .range(180.0..=900.0)
+                        .fixed_decimals(0)
+                        .suffix(" px"),
+                );
+            });
+
+            // Manual Vertical (Y) and Horizontal Time (X) Scale Controls
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let prev_fy = app.datalogger_3458a.summary_force_y;
+                ui.checkbox(&mut app.datalogger_3458a.summary_force_y, "Force Y Scale");
+                if !prev_fy && app.datalogger_3458a.summary_force_y && has_global {
+                    let pad = ((auto_y_max - auto_y_min) * 0.08).max(1e-9);
+                    app.datalogger_3458a.summary_y_min = auto_y_min - pad;
+                    app.datalogger_3458a.summary_y_max = auto_y_max + pad;
+                }
+                ui.add_enabled_ui(app.datalogger_3458a.summary_force_y, |ui| {
+                    ui.label("Y Min:");
+                    ui.add(
+                        egui::DragValue::new(&mut app.datalogger_3458a.summary_y_min)
+                            .speed(1e-5)
+                            .max_decimals(7),
+                    );
+                    ui.label("Y Max:");
+                    ui.add(
+                        egui::DragValue::new(&mut app.datalogger_3458a.summary_y_max)
+                            .speed(1e-5)
+                            .max_decimals(7),
+                    );
+                });
+
+                ui.separator();
+                let prev_fx = app.datalogger_3458a.summary_force_x;
+                ui.checkbox(
+                    &mut app.datalogger_3458a.summary_force_x,
+                    "Force Time Scale (s)",
+                );
+                if !prev_fx && app.datalogger_3458a.summary_force_x && has_global {
+                    app.datalogger_3458a.summary_x_min = auto_t_min;
+                    app.datalogger_3458a.summary_x_max = auto_t_max.max(auto_t_min + 1.0);
+                }
+                ui.add_enabled_ui(app.datalogger_3458a.summary_force_x, |ui| {
+                    ui.label("T Min:");
+                    ui.add(
+                        egui::DragValue::new(&mut app.datalogger_3458a.summary_x_min)
+                            .speed(1.0)
+                            .range(0.0..=1e9)
+                            .fixed_decimals(1)
+                            .suffix(" s"),
+                    );
+                    ui.label("T Max:");
+                    ui.add(
+                        egui::DragValue::new(&mut app.datalogger_3458a.summary_x_max)
+                            .speed(1.0)
+                            .range(0.1..=1e9)
+                            .fixed_decimals(1)
+                            .suffix(" s"),
+                    );
+                });
+
+                if ui.small_button("Auto-Fit").clicked() {
+                    app.datalogger_3458a.summary_force_y = false;
+                    app.datalogger_3458a.summary_force_x = false;
+                }
+            });
+
+            ui.add_space(4.0);
+            let sum_span_s = if app.datalogger_3458a.summary_force_x {
+                (app.datalogger_3458a.summary_x_max - app.datalogger_3458a.summary_x_min).max(1.0)
+            } else if has_global {
+                (auto_t_max - auto_t_min).max(1.0)
+            } else {
+                60.0
+            };
+            let (sum_t_unit, sum_t_div) = datalog_time_axis_unit(sum_span_s);
+            let mut sum_y_axes = vec![AxisHints::new_y()
+                .label("Measured Value (All Active Meters)")
+                .placement(HPlacement::Left)];
+            if global_baseline.abs() > 1e-12 {
+                let base = global_baseline;
+                sum_y_axes.push(
+                    AxisHints::new_y()
+                        .label("Δppm (vs med first 4)")
+                        .placement(HPlacement::Right)
+                        .formatter(move |mark, _range| {
+                            datalog_ppm_deviation(mark.value, base)
+                                .map(|p| format!("{p:+.2} ppm"))
+                                .unwrap_or_default()
+                        }),
+                );
+            }
+
+            let sum_h = app.datalogger_3458a.summary_chart_height;
+            with_subtle_plot_grid(ui, pal, |ui| {
+                let mut plot = interactive_plot("datalog_combined_summary_plot", 0)
+                    .height(sum_h)
+                    .x_axis_label(format!("Elapsed Time ({sum_t_unit})"))
+                    .x_axis_formatter(move |mark, _range| {
+                        format!("{:.1} {sum_t_unit}", mark.value / sum_t_div)
+                    })
+                    .custom_y_axes(sum_y_axes)
+                    .legend(Legend::default());
+                if app.datalogger_3458a.summary_force_x || app.datalogger_3458a.summary_force_y {
+                    plot = plot.allow_boxed_zoom(false);
+                }
+                plot.show(ui, |plot_ui| {
+                    for (idx, cfg, samples) in &active_series {
+                        let color = METER_COLORS[*idx % METER_COLORS.len()];
+                        let pts: Vec<[f64; 2]> =
+                            samples.iter().map(|s| [s.elapsed_secs, s.value]).collect();
+                        for seg in datalog_line_segments(samples) {
+                            plot_ui.line(
+                                Line::new(PlotPoints::new(pts[seg].to_vec()))
+                                    .name(&cfg.label)
+                                    .color(color)
+                                    .width(1.8_f32),
+                            );
+                        }
+                    }
+                    if has_global
+                        && (app.datalogger_3458a.summary_force_x
+                            || app.datalogger_3458a.summary_force_y)
+                    {
+                        let cur = plot_ui.plot_bounds();
+                        let pad = ((auto_y_max - auto_y_min) * 0.08).max(1e-9);
+                        let x0 = if app.datalogger_3458a.summary_force_x {
+                            app.datalogger_3458a.summary_x_min
+                        } else {
+                            cur.min()[0].min(auto_t_min)
+                        };
+                        let x1 = if app.datalogger_3458a.summary_force_x {
+                            app.datalogger_3458a.summary_x_max.max(x0 + 1e-3)
+                        } else {
+                            cur.max()[0].max(auto_t_max)
+                        };
+                        let y0 = if app.datalogger_3458a.summary_force_y {
+                            app.datalogger_3458a.summary_y_min
+                        } else {
+                            auto_y_min - pad
+                        };
+                        let y1 = if app.datalogger_3458a.summary_force_y {
+                            app.datalogger_3458a.summary_y_max.max(y0 + 1e-12)
+                        } else {
+                            auto_y_max + pad
+                        };
+                        plot_ui.set_plot_bounds(PlotBounds::from_min_max([x0, y0], [x1, y1]));
+                    }
+                });
+            });
+            chart_resize_handle(
+                ui,
+                "dl_summary_resize",
+                &mut app.datalogger_3458a.summary_chart_height,
+                180.0,
+                900.0,
+                pal,
+            );
+        });
+
+        ui.add_space(8.0);
+
+        // 4. Live Per-Meter Charts Card (Time Series + GUM Distribution side by side)
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -527,6 +895,15 @@ impl Datalogger3458aPanel {
                         app.datalogger_3458a.selected_chart_slot = i;
                     }
                 }
+                ui.separator();
+                ui.label(RichText::new("Height:").size(11.5).color(pal.text_muted));
+                ui.add(
+                    egui::DragValue::new(&mut app.datalogger_3458a.detail_chart_height)
+                        .speed(4.0)
+                        .range(180.0..=900.0)
+                        .fixed_decimals(0)
+                        .suffix(" px"),
+                );
             });
 
             if let Some(cfg) = app
@@ -543,41 +920,71 @@ impl Datalogger3458aPanel {
                     .unwrap_or_default();
                 let stats = compute_datalog_stats(&samples);
                 let unit = cfg.function.unit();
+                let t0_all = samples.first().map(|s| s.elapsed_secs).unwrap_or(0.0);
+                let t1_all = samples
+                    .last()
+                    .map(|s| s.elapsed_secs)
+                    .unwrap_or(60.0)
+                    .max(t0_all + 1.0);
+                let (t_unit, t_div) = datalog_time_axis_unit(t1_all - t0_all);
 
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
-                            "N={}  |  Mean: {:.8} {}  |  s: {:.3e} {}  |  u_A: {:.3e} {}  |  U(k=2): {:.3e} {}  |  Spread: {}",
+                            "N={}  |  Mean: {:.8} {} {}  |  s: {:.3e} {} {}  |  u_A: {:.3e} {} {}  |  U(k=2): {:.3e} {} {}  |  Pk-Pk: {:.3e} {} {}",
                             stats.count,
                             stats.mean,
                             unit,
+                            fmt_signed_ppm_bracket_ui(stats.mean_dev_ppm),
                             stats.std_dev,
                             unit,
+                            fmt_ppm_bracket_ui(stats.std_dev_ppm),
                             stats.std_uncert_type_a,
                             unit,
+                            fmt_ppm_bracket_ui(stats.std_uncert_type_a_ppm),
                             stats.expanded_u_k2,
                             unit,
-                            stats
-                                .spread_ppm
-                                .map(|p| format!("{p:.3} ppm"))
-                                .unwrap_or_else(|| "—".into())
+                            fmt_ppm_bracket_ui(stats.expanded_u_k2_ppm),
+                            stats.pk_pk,
+                            unit,
+                            fmt_ppm_bracket_ui(stats.pk_pk_ppm),
                         ))
-                        .size(12.0)
+                        .size(11.8)
                         .monospace()
                         .color(pal.text_secondary),
                     );
                 });
                 ui.add_space(6.0);
 
-                let chart_h = 280.0;
+                let chart_h = app.datalogger_3458a.detail_chart_height;
+                let base_med4 = stats.baseline_median_first4;
+                let mut ts_y_axes = vec![AxisHints::new_y()
+                    .label(format!("{} ({})", cfg.function.short_label(), unit))
+                    .placement(HPlacement::Left)];
+                if base_med4.abs() > 1e-12 {
+                    ts_y_axes.push(
+                        AxisHints::new_y()
+                            .label("Δppm (vs med first 4)")
+                            .placement(HPlacement::Right)
+                            .formatter(move |mark, _range| {
+                                datalog_ppm_deviation(mark.value, base_med4)
+                                    .map(|p| format!("{p:+.2} ppm"))
+                                    .unwrap_or_default()
+                            }),
+                    );
+                }
+
                 ui.columns(2, |cols| {
-                    // Left: Time Series
+                    // Left: Time Series with engineering time axis + right-side ppm axis
                     with_subtle_plot_grid(&mut cols[0], pal, |ui| {
                         interactive_plot("datalog_ts_plot", 0)
                             .height(chart_h)
-                            .x_axis_label("Elapsed Time (s)")
-                            .y_axis_label(format!("{} ({})", cfg.function.short_label(), unit))
+                            .x_axis_label(format!("Elapsed Time ({t_unit})"))
+                            .x_axis_formatter(move |mark, _range| {
+                                format!("{:.1} {t_unit}", mark.value / t_div)
+                            })
+                            .custom_y_axes(ts_y_axes)
                             .legend(Legend::default())
                             .show(ui, |plot_ui| {
                                 if !samples.is_empty() {
@@ -609,8 +1016,6 @@ impl Datalogger3458aPanel {
                                     );
                                     let pts: Vec<[f64; 2]> =
                                         samples.iter().map(|s| [s.elapsed_secs, s.value]).collect();
-                                    // One line segment per gap-free run, same name and colour so the
-                                    // legend shows a single entry; the line is not drawn across a gap.
                                     for seg in datalog_line_segments(&samples) {
                                         plot_ui.line(
                                             Line::new(PlotPoints::new(pts[seg].to_vec()))
@@ -690,12 +1095,181 @@ impl Datalogger3458aPanel {
                             });
                     });
                 });
+
+                chart_resize_handle(
+                    ui,
+                    "dl_detail_resize",
+                    &mut app.datalogger_3458a.detail_chart_height,
+                    180.0,
+                    900.0,
+                    pal,
+                );
+
+                // 5. Time-Aligned Lab Environment (THP) & Tempco Analysis Card
+                let has_thp_data = samples.iter().any(|s| {
+                    s.env_temp_c.is_some()
+                        || s.env_rh_pct.is_some()
+                        || s.env_pressure_hpa.is_some()
+                });
+                if has_thp_data || app.cal72_thp_sensor.enabled {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    let tempco = compute_datalog_tempco(&samples);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Time-Aligned Environment (THP) & Tempco Analysis — {}",
+                                cfg.label
+                            ))
+                            .size(13.5)
+                            .strong(),
+                        );
+                        if let Some(ref tc) = tempco {
+                            let tc_ppm = tc
+                                .slope_ppm_per_c
+                                .map(|p| format!("{p:+.4} ppm/°C"))
+                                .unwrap_or_else(|| "N/A".to_string());
+                            ui.label(
+                                RichText::new(format!(
+                                    "Tempco: {tc_ppm} ({:+.3e} {unit}/°C)  |  R² = {:.4}  |  N = {}",
+                                    tc.slope_si_per_c, tc.r_squared, tc.n_pairs
+                                ))
+                                .size(11.8)
+                                .monospace()
+                                .color(pal.accent),
+                            );
+                        } else if !has_thp_data {
+                            ui.label(
+                                RichText::new("(Waiting for THP sensor readings...)")
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                            );
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Height:").size(11.5).color(pal.text_muted));
+                        ui.add(
+                            egui::DragValue::new(&mut app.datalogger_3458a.env_chart_height)
+                                .speed(4.0)
+                                .range(150.0..=700.0)
+                                .fixed_decimals(0)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    let env_h = app.datalogger_3458a.env_chart_height;
+                    ui.columns(2, |cols| {
+                        // Left: Time-aligned THP Environment chart (T, RH, P)
+                        with_subtle_plot_grid(&mut cols[0], pal, |ui| {
+                            interactive_plot("datalog_env_plot", 0)
+                                .height(env_h)
+                                .x_axis_label(format!("Elapsed Time ({t_unit})"))
+                                .x_axis_formatter(move |mark, _range| {
+                                    format!("{:.1} {t_unit}", mark.value / t_div)
+                                })
+                                .y_axis_label("Temp (°C) / RH (%)")
+                                .legend(Legend::default())
+                                .show(ui, |plot_ui| {
+                                    let t_pts: Vec<[f64; 2]> = samples
+                                        .iter()
+                                        .filter_map(|s| s.env_temp_c.map(|v| [s.elapsed_secs, v]))
+                                        .collect();
+                                    let rh_pts: Vec<[f64; 2]> = samples
+                                        .iter()
+                                        .filter_map(|s| s.env_rh_pct.map(|v| [s.elapsed_secs, v]))
+                                        .collect();
+                                    if !t_pts.is_empty() {
+                                        plot_ui.line(
+                                            Line::new(PlotPoints::new(t_pts))
+                                                .name("Temp (°C)")
+                                                .color(Color32::from_rgb(248, 113, 113))
+                                                .width(1.8_f32),
+                                        );
+                                    }
+                                    if !rh_pts.is_empty() {
+                                        plot_ui.line(
+                                            Line::new(PlotPoints::new(rh_pts))
+                                                .name("Humidity (%RH)")
+                                                .color(Color32::from_rgb(56, 189, 248))
+                                                .width(1.6_f32),
+                                        );
+                                    }
+                                });
+                        });
+
+                        // Right: Tempco Scatter + OLS Trendline Chart
+                        with_subtle_plot_grid(&mut cols[1], pal, |ui| {
+                            interactive_plot("datalog_tempco_plot", 0)
+                                .height(env_h)
+                                .x_axis_label("Ambient Temperature (°C)")
+                                .y_axis_label("Deviation vs med4 (ppm)")
+                                .legend(Legend::default())
+                                .show(ui, |plot_ui| {
+                                    if let Some(ref tc) = tempco {
+                                        let scatter: Vec<[f64; 2]> = samples
+                                            .iter()
+                                            .filter_map(|s| {
+                                                let t = s.env_temp_c?;
+                                                let ppm = datalog_ppm_deviation(
+                                                    s.value,
+                                                    tc.baseline_median_first4,
+                                                )?;
+                                                Some([t, ppm])
+                                            })
+                                            .collect();
+                                        if !scatter.is_empty() {
+                                            plot_ui.points(
+                                                Points::new(PlotPoints::new(scatter))
+                                                    .name("Samples")
+                                                    .color(pal.accent)
+                                                    .radius(3.0_f32)
+                                                    .shape(MarkerShape::Circle),
+                                            );
+                                        }
+                                        let y0 = tc.intercept_si + tc.slope_si_per_c * tc.temp_min_c;
+                                        let y1 = tc.intercept_si + tc.slope_si_per_c * tc.temp_max_c;
+                                        if let (Some(p0), Some(p1)) = (
+                                            datalog_ppm_deviation(y0, tc.baseline_median_first4),
+                                            datalog_ppm_deviation(y1, tc.baseline_median_first4),
+                                        ) {
+                                            let trend_lbl = tc
+                                                .slope_ppm_per_c
+                                                .map(|p| {
+                                                    format!(
+                                                        "OLS Trend ({p:+.4} ppm/°C, R²={:.3})",
+                                                        tc.r_squared
+                                                    )
+                                                })
+                                                .unwrap_or_else(|| "OLS Trend".to_string());
+                                            plot_ui.line(
+                                                Line::new(PlotPoints::new(vec![
+                                                    [tc.temp_min_c, p0],
+                                                    [tc.temp_max_c, p1],
+                                                ]))
+                                                .name(trend_lbl)
+                                                .color(pal.hv_danger)
+                                                .width(2.0_f32),
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                    chart_resize_handle(
+                        ui,
+                        "dl_env_resize",
+                        &mut app.datalogger_3458a.env_chart_height,
+                        150.0,
+                        700.0,
+                        pal,
+                    );
+                }
             }
         });
 
         ui.add_space(8.0);
 
-        // 4. Multi-Meter Summary Table
+        // 6. Multi-Meter Summary Table (with relative ppm in square brackets)
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -708,13 +1282,13 @@ impl Datalogger3458aPanel {
                 .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::auto().at_least(120.0))
-                .column(Column::auto().at_least(110.0))
-                .column(Column::auto().at_least(48.0))
-                .column(Column::auto().at_least(120.0))
-                .column(Column::auto().at_least(120.0))
-                .column(Column::auto().at_least(95.0))
-                .column(Column::auto().at_least(95.0))
+                .column(Column::auto().at_least(115.0))
+                .column(Column::auto().at_least(105.0))
+                .column(Column::auto().at_least(44.0))
+                .column(Column::auto().at_least(115.0))
+                .column(Column::auto().at_least(155.0))
+                .column(Column::auto().at_least(145.0))
+                .column(Column::auto().at_least(145.0))
                 .column(Column::remainder().at_least(120.0))
                 .header(20.0, |mut header| {
                     for h in [
@@ -722,9 +1296,9 @@ impl Datalogger3458aPanel {
                         "Func / Range",
                         "N",
                         "Latest",
-                        "Mean",
-                        "Std Dev s",
-                        "U(k=2)",
+                        "Mean [Δppm]",
+                        "Std Dev s [ppm]",
+                        "U(k=2) [ppm]",
                         "Lab Env (T / RH / P)",
                     ] {
                         header.col(|ui| {
@@ -773,21 +1347,33 @@ impl Datalogger3458aPanel {
                             });
                             row.col(|ui| {
                                 ui.monospace(if st.count > 0 {
-                                    format!("{:.7} {u}", st.mean)
+                                    format!(
+                                        "{:.7} {u} {}",
+                                        st.mean,
+                                        fmt_signed_ppm_bracket_ui(st.mean_dev_ppm)
+                                    )
                                 } else {
                                     "—".into()
                                 });
                             });
                             row.col(|ui| {
                                 ui.monospace(if st.count >= 2 {
-                                    format!("{:.3e}", st.std_dev)
+                                    format!(
+                                        "{:.3e} {}",
+                                        st.std_dev,
+                                        fmt_ppm_bracket_ui(st.std_dev_ppm)
+                                    )
                                 } else {
                                     "—".into()
                                 });
                             });
                             row.col(|ui| {
                                 ui.monospace(if st.count >= 2 {
-                                    format!("{:.3e}", st.expanded_u_k2)
+                                    format!(
+                                        "{:.3e} {}",
+                                        st.expanded_u_k2,
+                                        fmt_ppm_bracket_ui(st.expanded_u_k2_ppm)
+                                    )
                                 } else {
                                     "—".into()
                                 });

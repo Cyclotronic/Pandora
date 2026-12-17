@@ -621,6 +621,7 @@ pub struct Cal5700App {
 
     // Embedded Web Interface, Salted SHA-256 PIN Security & Configuration Menu State
     pub web_security: WebSecurityConfig,
+    pub web_server_user_opt_in: bool,
     pub shared_web: Arc<RwLock<SharedWebSnapshot>>,
     pub web_server_handle: Option<WebServerHandle>,
     pub web_last_error: Option<String>,
@@ -1207,6 +1208,7 @@ impl Cal5700App {
             options_drawer_open: false,
             novice_mode: false,
             web_security,
+            web_server_user_opt_in: false,
             shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim))),
             web_server_handle: None,
             web_last_error: None,
@@ -1706,6 +1708,7 @@ impl Cal5700App {
             cal72_log_dir_text: self.cal72_log_dir_text.clone(),
             cal72_monitor: Some(self.build_cal72_config()),
             web_security: self.web_security.clone(),
+            web_server_user_opt_in: self.web_server_user_opt_in,
             cable_harness: self.config.cable_harness,
             calibrator_family: Some(self.config.calibrator_family),
             datron_opt_20_acv: self.config.datron_opt_20_acv,
@@ -1875,6 +1878,10 @@ impl Cal5700App {
                 {
                     self.web_security.bind_addr = snap.web_security.bind_addr.clone();
                 }
+            }
+            self.web_server_user_opt_in = snap.web_server_user_opt_in;
+            if self.web_security.enabled && !self.web_server_user_opt_in {
+                self.web_security.enabled = false;
             }
             self.config.cable_harness = snap.cable_harness;
             if let Some(saved_fam) = snap.calibrator_family {

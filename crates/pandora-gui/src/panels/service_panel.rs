@@ -400,6 +400,7 @@ impl ServicePanel {
                     )
                     .changed()
                 {
+                    app.web_server_user_opt_in = app.web_security.enabled;
                     app.persist_local_state();
                 }
 
@@ -413,6 +414,7 @@ impl ServicePanel {
                         .fill(pal.good);
                 if ui.add(start_btn).clicked() {
                     app.web_security.enabled = true;
+                    app.web_server_user_opt_in = true;
                     app.start_or_restart_web_server();
                     app.persist_local_state();
                 }
@@ -426,6 +428,7 @@ impl ServicePanel {
                     .fill(pal.fail);
                     if ui.add(stop_btn).clicked() {
                         app.web_security.enabled = false;
+                        app.web_server_user_opt_in = false;
                         app.stop_web_server();
                         app.persist_local_state();
                     }
