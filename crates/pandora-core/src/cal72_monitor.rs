@@ -315,6 +315,13 @@ impl Cal72SessionCheckpoint {
     }
 }
 
+fn deserialize_f64_or_nan<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<f64>::deserialize(deserializer).map(|opt| opt.unwrap_or(f64::NAN))
+}
+
 /// One immutable time-series observation for a monitored 3458A unit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cal72Sample {
@@ -323,15 +330,18 @@ pub struct Cal72Sample {
     pub elapsed_hours: f64,
     pub slot_id: String,
     pub meter_id: String,
-    /// `"ACAL_DCV"`, `"ACAL_ALL"`, `"PASSIVE"`, or `"IMPORTED"`.
+    /// `"ACAL_DCV"`, `"ACAL_ALL"`, `"PASSIVE"`, `"FAULT"`, or `"IMPORTED"`.
     pub event_kind: String,
-    /// Internal temperature (`TEMP?`) in `°C`.
+    /// Internal temperature (`TEMP?`) in `°C` (`NaN` on FAULT rows without a reading).
+    #[serde(deserialize_with = "deserialize_f64_or_nan")]
     pub temp_c: f64,
     #[serde(default)]
     pub temp_imputed: bool,
-    /// Active `CAL? 72` DCV 10 V A3 gain transfer constant (~`0.9977`).
+    /// Active `CAL? 72` DCV 10 V A3 gain transfer constant (~`0.9977`; `NaN` on FAULT rows).
+    #[serde(deserialize_with = "deserialize_f64_or_nan")]
     pub cal72: f64,
-    /// Relative deviation from the slot's first baseline `cal72_0` in `ppm`: `((cal72 - c0) / c0) * 1e6`.
+    /// Relative deviation from the slot's first valid baseline `cal72_0` in `ppm`: `((cal72 - c0) / c0) * 1e6`.
+    #[serde(deserialize_with = "deserialize_f64_or_nan")]
     pub cal72_ppm: f64,
     pub cal73: Option<f64>,
     /// Internal `40 kOhm` reference standard (`CAL? 1,1`).
@@ -398,6 +408,16 @@ fn fmt_opt_sci(v: Option<f64>, prec: usize) -> String {
 pub(crate) const CAL72_CSV_LEGACY_COLUMNS: usize = 23;
 
 impl Cal72Sample {
+    /// True when this row records a communication/hardware cycle fault rather than a measurement.
+    pub fn is_fault(&self) -> bool {
+        self.event_kind.eq_ignore_ascii_case("FAULT")
+    }
+
+    /// True when this row carries a real, finite, non-zero `CAL? 72` measurement (not a FAULT placeholder).
+    pub fn has_valid_cal72(&self) -> bool {
+        !self.is_fault() && self.cal72.is_finite() && self.cal72.abs() > 1e-12
+    }
+
     /// One slot CSV row including the trailing `temp_imputed` column (`1` / `0`).
     pub fn to_csv_line(&self) -> String {
         format!(
@@ -419,16 +439,31 @@ impl Cal72Sample {
                 .collect::<Vec<_>>()
                 .join(";")
         };
+        let temp_str = if self.temp_c.is_finite() {
+            format!("{:.3}", self.temp_c)
+        } else {
+            String::new()
+        };
+        let cal72_str = if self.cal72.is_finite() {
+            format!("{:+.9E}", self.cal72)
+        } else {
+            String::new()
+        };
+        let ppm_str = if self.cal72_ppm.is_finite() {
+            format!("{:+.4}", self.cal72_ppm)
+        } else {
+            String::new()
+        };
         format!(
-            "{},{:.6},{},{},{},{:.3},{:+.9E},{:+.4},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{:.6},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             self.timestamp_utc.to_rfc3339(),
             self.elapsed_hours,
             csv_escape(&self.slot_id),
             csv_escape(&self.meter_id),
             csv_escape(&self.event_kind),
-            self.temp_c,
-            self.cal72,
-            self.cal72_ppm,
+            temp_str,
+            cal72_str,
+            ppm_str,
             fmt_opt_sci(self.cal73, 9),
             fmt_opt_sci(self.cal_40k_ohm, 8),
             fmt_opt_sci(self.cal_7v_ref, 8),
@@ -1042,50 +1077,72 @@ pub fn constant_uses_40k_ref(key: &str) -> bool {
 /// Lists all 253 HP 3458A calibration constants (`CAL? 1,1 .. CAL? 253,1`) in canonical metrology order:
 /// primary headline constants first, followed by every remaining index in `1..=253` in ascending numeric
 /// order (`(canonical_key, display_label, sample_count)`), plus any custom non-indexed keys in `samples`.
+///
+/// Computed in a single O(N) pass over `samples` rather than O(253 × N) repeated scans.
 pub fn available_constants_in_samples(samples: &[Cal72Sample]) -> Vec<(String, String, usize)> {
     let preferred_indices: [u16; 11] = [72, 73, 71, 70, 78, 79, 86, 87, 97, 2, 1];
-    let mut out = Vec::with_capacity(253);
-    let mut seen_idx = [false; 254];
-    let mut seen_keys = std::collections::BTreeSet::new();
-
-    for &idx in &preferred_indices {
-        seen_idx[idx as usize] = true;
-        let k = canonical_constant_key_for_index(idx);
-        let cnt = samples
-            .iter()
-            .filter(|s| s.constant_value(&k).is_some())
-            .count();
-        seen_keys.insert(k.clone());
-        seen_keys.insert(format!("CAL{idx}"));
-        out.push((k.clone(), constant_display_label(&k), cnt));
-    }
-
-    for idx in 1..=253u16 {
-        if seen_idx[idx as usize] {
-            continue;
-        }
-        seen_idx[idx as usize] = true;
-        let k = canonical_constant_key_for_index(idx);
-        let cnt = samples
-            .iter()
-            .filter(|s| s.constant_value(&k).is_some())
-            .count();
-        seen_keys.insert(k.clone());
-        seen_keys.insert(format!("CAL{idx}"));
-        if idx == 59 {
-            seen_keys.insert("CAL59_EXT_TEMP".to_string());
-        }
-        out.push((k.clone(), constant_display_label(&k), cnt));
-    }
-
+    let mut idx_counts = [0usize; 254];
     let mut custom_counts: BTreeMap<String, usize> = BTreeMap::new();
+
     for s in samples {
+        let mut present_in_sample = [false; 254];
+        if s.cal72.is_finite() && !s.is_fault() {
+            present_in_sample[72] = true;
+        }
+        if s.cal73.is_some_and(f64::is_finite) {
+            present_in_sample[73] = true;
+        }
+        if s.cal_40k_ohm.is_some_and(f64::is_finite) {
+            present_in_sample[1] = true;
+        }
+        if s.cal_7v_ref.is_some_and(f64::is_finite) {
+            present_in_sample[2] = true;
+        }
         for (k, v) in &s.extra_constants {
-            if v.is_finite() && !seen_keys.contains(k) && parse_cal_key_number(k).is_none() {
+            if !v.is_finite() {
+                continue;
+            }
+            if let Some(num) = parse_cal_key_number(k) {
+                if (1..=253).contains(&num) {
+                    present_in_sample[num as usize] = true;
+                }
+            } else {
                 *custom_counts.entry(k.clone()).or_insert(0) += 1;
             }
         }
+        for idx in 1..=253usize {
+            if present_in_sample[idx] {
+                idx_counts[idx] += 1;
+            }
+        }
     }
+
+    let mut out = Vec::with_capacity(253 + custom_counts.len());
+    let mut emitted = [false; 254];
+
+    for &idx in &preferred_indices {
+        emitted[idx as usize] = true;
+        let k = canonical_constant_key_for_index(idx);
+        out.push((
+            k.clone(),
+            constant_display_label(&k),
+            idx_counts[idx as usize],
+        ));
+    }
+
+    for idx in 1..=253u16 {
+        if emitted[idx as usize] {
+            continue;
+        }
+        emitted[idx as usize] = true;
+        let k = canonical_constant_key_for_index(idx);
+        out.push((
+            k.clone(),
+            constant_display_label(&k),
+            idx_counts[idx as usize],
+        ));
+    }
+
     for (k, cnt) in custom_counts {
         if cnt >= 1 {
             let lbl = constant_display_label(&k);
@@ -1441,16 +1498,108 @@ pub(crate) fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
     out
 }
 
+/// Copies an existing slot CSV to a unique dated archive file before an import overwrites it,
+/// returning `Ok(Some(archive_path))` when a backup was created or `Ok(None)` if no file existed.
+pub fn backup_csv_before_overwrite(csv_path: &Path) -> Result<Option<PathBuf>, Cal72Error> {
+    if !csv_path.is_file() {
+        return Ok(None);
+    }
+    let meta = fs::metadata(csv_path)?;
+    if meta.len() == 0 {
+        return Ok(None);
+    }
+    let parent = csv_path.parent().unwrap_or_else(|| Path::new("."));
+    let archive_dir = parent.join("archive");
+    fs::create_dir_all(&archive_dir)?;
+    let stem = csv_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("slot");
+    let stamp = Utc::now().format("%Y%m%d_%H%M%S");
+    let mut candidate = archive_dir.join(format!("{stem}_pre_import_{stamp}.csv"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = archive_dir.join(format!("{stem}_pre_import_{stamp}_{suffix}.csv"));
+        suffix = suffix.saturating_add(1);
+    }
+    let original = fs::read(csv_path)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&candidate)?;
+    f.write_all(&original)?;
+    f.flush()?;
+    f.sync_all()?;
+    Ok(Some(candidate))
+}
+
+/// Removes duplicate rows sharing the same `(timestamp_utc, meter_id)` (or matching `timestamp_utc`
+/// when one row has an empty `meter_id`), keeping the richer record (more `extra_constants`,
+/// non-fault over fault, non-empty annotation/calstr). Returns the number of duplicates removed.
+pub fn deduplicate_samples(samples: &mut Vec<Cal72Sample>) -> usize {
+    if samples.len() <= 1 {
+        return 0;
+    }
+    samples.sort_by_key(|s| s.timestamp_utc);
+    let before = samples.len();
+    let mut deduped: Vec<Cal72Sample> = Vec::with_capacity(before);
+    for s in samples.drain(..) {
+        let s_id = s.meter_id.trim();
+        let dup_pos = deduped.iter().rposition(|existing| {
+            if existing.timestamp_utc != s.timestamp_utc {
+                return false;
+            }
+            let e_id = existing.meter_id.trim();
+            e_id.eq_ignore_ascii_case(s_id) || e_id.is_empty() || s_id.is_empty()
+        });
+        if let Some(idx) = dup_pos {
+            let existing = &deduped[idx];
+            let score = |row: &Cal72Sample| -> (u8, usize, u8, u8) {
+                (
+                    u8::from(row.has_valid_cal72()),
+                    row.extra_constants.len(),
+                    u8::from(row.annotation.as_deref().is_some_and(|a| !a.is_empty())),
+                    u8::from(!row.calstr.trim().is_empty()),
+                )
+            };
+            if score(&s) > score(existing) {
+                deduped[idx] = s;
+            }
+        } else {
+            deduped.push(s);
+        }
+    }
+    let removed = before.saturating_sub(deduped.len());
+    *samples = deduped;
+    removed
+}
+
 /// Loads native `cal5700` `CAL72` CSV rows (or transparently falls back to `ingest_external_log`
-/// if the file uses an external tool's column layout).
-pub fn load_slot_csv(
+/// if the file uses an external tool's column layout), tolerating invalid UTF-8 bytes and corrupt
+/// lines while reporting any skipped lines in `warnings`.
+pub fn load_slot_csv_with_diagnostics(
     csv_path: &Path,
     slot_id_fallback: &str,
-) -> Result<Vec<Cal72Sample>, Cal72Error> {
+) -> Result<(Vec<Cal72Sample>, Vec<String>), Cal72Error> {
     if !csv_path.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
-    let mut text = fs::read_to_string(csv_path)?;
+    let raw_bytes = fs::read(csv_path)?;
+    let mut warnings = Vec::new();
+    let mut text = match String::from_utf8(raw_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            let lossy = String::from_utf8_lossy(e.as_bytes()).into_owned();
+            let bad_utf8_lines = lossy.lines().filter(|l| l.contains('\u{FFFD}')).count();
+            warnings.push(format!(
+                "{}: recovered from invalid UTF-8 bytes on {} line(s) using lossy decoding",
+                csv_path.display(),
+                bad_utf8_lines.max(1)
+            ));
+            lossy
+        }
+    };
     // An older slot file is upgraded in memory (the file itself is only rewritten by the append
     // path, which keeps a `.pre-migration` copy); a newer one is refused. A file the chain cannot
     // upgrade (a row wider than its version allows) is read as it is, as before.
@@ -1478,11 +1627,12 @@ pub fn load_slot_csv(
     }
 
     let Some(header) = first_non_empty else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), warnings));
     };
 
     if header.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
         let mut out = Vec::new();
+        let mut skipped_lines = 0usize;
         for (idx, line) in raw_lines.iter().enumerate() {
             let t = line.trim();
             if idx == 0 || t.is_empty() || t.starts_with('#') || t.starts_with("timestamp_utc,") {
@@ -1490,20 +1640,37 @@ pub fn load_slot_csv(
             }
             let cols = split_delimited_line(t, ',');
             if cols.len() < 8 {
+                skipped_lines += 1;
                 continue;
             }
             let Ok(ts) = DateTime::parse_from_rfc3339(&cols[0]).map(|d| d.with_timezone(&Utc))
             else {
+                skipped_lines += 1;
                 continue;
             };
-            let Ok(temp_c) = cols[5].parse::<f64>() else {
-                continue;
+            let is_fault = cols[4].eq_ignore_ascii_case("FAULT");
+            let temp_c = match cols[5].parse::<f64>() {
+                Ok(v) if v.is_finite() => v,
+                _ if is_fault && cols[5].trim().is_empty() => f64::NAN,
+                _ => {
+                    skipped_lines += 1;
+                    continue;
+                }
             };
-            let Ok(cal72) = cols[6].parse::<f64>() else {
-                continue;
+            let cal72 = match cols[6].parse::<f64>() {
+                Ok(v) if v.is_finite() => v,
+                _ if is_fault && cols[6].trim().is_empty() => f64::NAN,
+                _ => {
+                    skipped_lines += 1;
+                    continue;
+                }
             };
             let elapsed_hours = cols[1].parse::<f64>().unwrap_or(0.0);
-            let cal72_ppm = cols[7].parse::<f64>().unwrap_or(0.0);
+            let cal72_ppm = if !cal72.is_finite() {
+                f64::NAN
+            } else {
+                cols[7].parse::<f64>().unwrap_or(0.0)
+            };
             let parse_opt = |i: usize| -> Option<f64> {
                 cols.get(i)
                     .and_then(|s| (!s.is_empty()).then(|| s.parse::<f64>().ok()).flatten())
@@ -1559,36 +1726,69 @@ pub fn load_slot_csv(
                     .filter(|s| !s.is_empty()),
             });
         }
+        if skipped_lines > 0 {
+            warnings.push(format!(
+                "{}: skipped {} malformed/corrupt CSV line(s) while preserving {} valid row(s)",
+                csv_path.display(),
+                skipped_lines,
+                out.len()
+            ));
+        }
         renormalize_samples(&mut out);
-        return Ok(out);
+        return Ok((out, warnings));
     }
 
-    ingest_external_log(csv_path, slot_id_fallback)
+    let imported = ingest_external_log(csv_path, slot_id_fallback)?;
+    Ok((imported, warnings))
+}
+
+/// Loads native `cal5700` `CAL72` CSV rows (or transparently falls back to `ingest_external_log`
+/// if the file uses an external tool's column layout).
+pub fn load_slot_csv(
+    csv_path: &Path,
+    slot_id_fallback: &str,
+) -> Result<Vec<Cal72Sample>, Cal72Error> {
+    load_slot_csv_with_diagnostics(csv_path, slot_id_fallback).map(|(rows, _)| rows)
 }
 
 /// Re-sorts samples chronologically and recomputes `elapsed_hours` and `cal72_ppm` relative to
-/// the first sample (`t0`, `cal72_0`) so merged/resumed logs share a single consistent baseline.
+/// the first valid (non-FAULT) sample (`t0`, `cal72_0`) so merged/resumed logs share a single
+/// consistent baseline.
 pub fn renormalize_samples(samples: &mut [Cal72Sample]) {
     samples.sort_by_key(|s| s.timestamp_utc);
-    let Some(first) = samples.first() else {
+    if samples.is_empty() {
         return;
-    };
-    let t0 = first.timestamp_utc;
-    let c0 = if first.cal72.abs() > 1e-12 {
-        first.cal72
-    } else {
-        1.0
-    };
-    for s in samples.iter_mut() {
-        let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
-        s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
-        s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+    }
+    let baseline = samples
+        .iter()
+        .find(|s| s.has_valid_cal72())
+        .map(|s| (s.timestamp_utc, s.cal72));
+    match baseline {
+        Some((t0, c0)) => {
+            for s in samples.iter_mut() {
+                let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
+                s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
+                if s.cal72.is_finite() {
+                    s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+                } else {
+                    s.cal72_ppm = f64::NAN;
+                }
+            }
+        }
+        None => {
+            let t0 = samples[0].timestamp_utc;
+            for s in samples.iter_mut() {
+                let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
+                s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
+                s.cal72_ppm = f64::NAN;
+            }
+        }
     }
 }
 
 /// Returns a non-destructive derived slice of `samples` starting at `origin_idx`,
 /// re-anchoring `elapsed_hours` (`0.0 h` / `Day 0.000`) and `cal72_ppm` (`0.000 ppm`)
-/// to `samples[origin_idx]`.
+/// to the first valid non-FAULT sample at or after `samples[origin_idx]`.
 ///
 /// When `origin_idx` is `None`, `Some(0)`, or out of bounds, returns `samples.to_vec()` unchanged.
 pub fn reanchor_samples_at_epoch(
@@ -1599,16 +1799,20 @@ pub fn reanchor_samples_at_epoch(
         return samples.to_vec();
     };
     let mut out = samples[idx..].to_vec();
-    let t0 = out[0].timestamp_utc;
-    let c0 = if out[0].cal72.abs() > 1e-12 {
-        out[0].cal72
-    } else {
-        1.0
-    };
-    for s in out.iter_mut() {
-        let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
-        s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
-        s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+    let baseline = out
+        .iter()
+        .find(|s| s.has_valid_cal72())
+        .map(|s| (s.timestamp_utc, s.cal72));
+    if let Some((t0, c0)) = baseline {
+        for s in out.iter_mut() {
+            let dt_secs = (s.timestamp_utc - t0).num_milliseconds() as f64 / 1000.0;
+            s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
+            if s.has_valid_cal72() {
+                s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+            } else {
+                s.cal72_ppm = f64::NAN;
+            }
+        }
     }
     out
 }
@@ -3631,6 +3835,9 @@ fn compute_temp_histogram(samples: &[Cal72Sample]) -> (Option<f64>, Vec<(i32, us
     }
     let mut bins: std::collections::BTreeMap<i32, (usize, f64)> = std::collections::BTreeMap::new();
     for s in samples {
+        if !s.has_valid_cal72() || !s.temp_c.is_finite() || !s.cal72_ppm.is_finite() {
+            continue;
+        }
         let bin_key = (s.temp_c * 2.0).round() as i32; // 0.5 °C resolution
         let entry = bins.entry(bin_key).or_insert((0, 0.0));
         entry.0 += 1;
@@ -3759,11 +3966,29 @@ pub fn analyze_slot(slot_id: &str, samples: &[Cal72Sample]) -> Cal72SlotAnalysis
 /// Computes the complete `Cal72SlotAnalysis` with a configurable daily drift watch limit (`ppm/day`).
 pub fn analyze_slot_with_limit(
     slot_id: &str,
-    samples: &[Cal72Sample],
+    all_samples: &[Cal72Sample],
     drift_limit_ppm_per_day: f64,
 ) -> Cal72SlotAnalysis {
+    let total_hardware_fault_count = all_samples
+        .iter()
+        .filter(|s| s.has_a3_hardware_fault())
+        .count();
+    let fault_row_count = all_samples.iter().filter(|s| s.is_fault()).count();
+    let valid_samples: Vec<Cal72Sample> = all_samples
+        .iter()
+        .filter(|s| s.has_valid_cal72())
+        .cloned()
+        .collect();
+    let samples = valid_samples.as_slice();
     let n = samples.len();
     if n == 0 {
+        let finding = if fault_row_count > 0 {
+            format!(
+                "No valid CAL? 72 measurements recorded yet ({fault_row_count} cycle fault row(s) logged)."
+            )
+        } else {
+            "No samples recorded yet. Start monitoring or import an existing CSV/DSV log.".into()
+        };
         return Cal72SlotAnalysis {
             slot_id: slot_id.to_string(),
             sample_count: 0,
@@ -3794,15 +4019,12 @@ pub fn analyze_slot_with_limit(
             mean_aperture_offset_ppm: None,
             latest_aperture_offset_ppm: None,
             calnum_changed_count: 0,
-            hardware_fault_count: 0,
+            hardware_fault_count: total_hardware_fault_count,
             temp_compensated_trace: Vec::new(),
             temp_projections: Vec::new(),
             window_summaries: Vec::new(),
             verdict: U180HealthVerdict::CollectingBaseline,
-            findings: vec![
-                "No samples recorded yet. Start monitoring or import an existing CSV/DSV log."
-                    .into(),
-            ],
+            findings: vec![finding],
         };
     }
 
@@ -4079,7 +4301,7 @@ pub fn analyze_slot_with_limit(
         }
         prev_calnum = Some(cn);
     }
-    let hardware_fault_count = samples.iter().filter(|s| s.has_a3_hardware_fault()).count();
+    let hardware_fault_count = total_hardware_fault_count;
 
     // Verdict & Plain-English Metrology Findings (unified CI-aware classifier H3/H4/H7)
     let mut findings = Vec::new();
@@ -5154,6 +5376,221 @@ CAL? 176 = 39.56
         assert!(after.starts_with(&original));
         let appended = String::from_utf8(after[original.len()..].to_vec()).unwrap();
         assert_eq!(split_delimited_line(appended.trim(), ',').len(), 23);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fault_first_row_writes_empty_fields_and_does_not_poison_baseline_or_analysis() {
+        let dir = temp_imputed_scratch("fault_baseline");
+        let path = dir.join("slot_1.csv");
+        let t0 = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let fault = Cal72Sample {
+            timestamp_utc: t0,
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "FAULT".into(),
+            temp_c: f64::NAN,
+            temp_imputed: true,
+            cal72: f64::NAN,
+            cal72_ppm: f64::NAN,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: None,
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: "FAULT(connect): timeout".into(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+        let real1 = Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::hours(1),
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 38.2,
+            temp_imputed: false,
+            cal72: 1.001_684_48,
+            cal72_ppm: 0.0,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: Some(12),
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+        let real2 = Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::hours(25),
+            cal72: 1.001_684_50,
+            temp_c: 38.4,
+            ..real1.clone()
+        };
+
+        // FAULT CSV row must serialize temp_c, cal72, cal72_ppm as empty fields (never 35.0 / 1.0).
+        let fault_cols = split_delimited_line(&fault.to_csv_line(), ',');
+        assert_eq!(fault_cols[4], "FAULT");
+        assert!(fault_cols[5].is_empty(), "FAULT temp_c must be empty");
+        assert!(fault_cols[6].is_empty(), "FAULT cal72 must be empty");
+        assert!(fault_cols[7].is_empty(), "FAULT cal72_ppm must be empty");
+
+        write_all_samples_csv(&path, &[fault, real1, real2]).unwrap();
+        let loaded = load_slot_csv(&path, "slot_1").unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert!(loaded[0].is_fault());
+        assert!(loaded[0].cal72.is_nan());
+        assert!(
+            loaded[1].cal72_ppm.abs() < 1e-9,
+            "first real sample must be 0 ppm baseline"
+        );
+        assert!(
+            loaded[2].cal72_ppm.abs() < 0.1,
+            "second real sample must not be offset by ~1684 ppm, got {}",
+            loaded[2].cal72_ppm
+        );
+
+        let analysis = analyze_slot("slot_1", &loaded);
+        assert_eq!(analysis.sample_count, 2);
+        assert!((analysis.baseline_cal72.unwrap() - 1.001_684_48).abs() < 1e-9);
+        assert!((analysis.min_temp_c.unwrap() - 38.2).abs() < 1e-6);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_slot_csv_recovers_from_invalid_utf8_and_corrupt_lines_with_diagnostics() {
+        let dir = temp_imputed_scratch("bad_utf8_csv");
+        let path = dir.join("slot_1.csv");
+        let t0 = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let s1 = Cal72Sample {
+            timestamp_utc: t0,
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 38.0,
+            temp_imputed: false,
+            cal72: 1.001_684_48,
+            cal72_ppm: 0.0,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: Some(12),
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+        let mut s2 = s1.clone();
+        s2.timestamp_utc = s1.timestamp_utc + chrono::Duration::hours(2);
+        write_all_samples_csv(&path, &[s1, s2]).unwrap();
+
+        // Append a corrupt truncated UTF-8 trailing line as from a mid-write crash.
+        let mut raw = fs::read(&path).unwrap();
+        raw.extend_from_slice(b"2026-12-01T05:00:00Z,5.0,slot_1,HP3458A,ACAL_DCV,38.1,1.0,0.0,,,,,,,,,,,,,calstr\xE2\x80\n");
+        raw.extend_from_slice(b"not-a-timestamp,bad,row\n");
+        fs::write(&path, &raw).unwrap();
+
+        let (rows, warnings) = load_slot_csv_with_diagnostics(&path, "slot_1").unwrap();
+        assert!(
+            rows.len() >= 2,
+            "valid history must be preserved, got {}",
+            rows.len()
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("UTF-8")),
+            "expected invalid UTF-8 recovery warning, got {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("skipped")),
+            "expected skipped corrupt line warning, got {warnings:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_csv_before_overwrite_and_deduplicate_samples_preserve_history() {
+        let dir = temp_imputed_scratch("import_backup_dedup");
+        let path = dir.join("slot_1.csv");
+        let t0 = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let s1 = Cal72Sample {
+            timestamp_utc: t0,
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A REV 8,2".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 38.0,
+            temp_imputed: false,
+            cal72: 1.001_684_48,
+            cal72_ppm: 0.0,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: Some(12),
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+        let mut s2 = s1.clone();
+        s2.timestamp_utc = s1.timestamp_utc + chrono::Duration::hours(1);
+        write_all_samples_csv(&path, &[s1.clone(), s2.clone()]).unwrap();
+
+        let b1 = backup_csv_before_overwrite(&path)
+            .unwrap()
+            .expect("first backup");
+        let b2 = backup_csv_before_overwrite(&path)
+            .unwrap()
+            .expect("second backup");
+        assert!(b1.is_file());
+        assert!(b2.is_file());
+        assert_ne!(b1, b2, "repeated backups must get unique names");
+
+        let mut dup = s1.clone();
+        dup.extra_constants.insert("CAL73".into(), 1.0001);
+        let mut merged = vec![s1, s2, dup];
+        let removed = deduplicate_samples(&mut merged);
+        assert_eq!(removed, 1);
+        assert_eq!(merged.len(), 2);
+        assert!(
+            merged[0].extra_constants.contains_key("CAL73"),
+            "dedup should retain the richer duplicate row"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

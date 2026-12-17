@@ -899,6 +899,8 @@ impl Cal72MonitorPanel {
                         display_state: None,
                         display_pending: false,
                         epoch_origin_idx: None,
+                        cached_available_constants: Vec::new(),
+                        cached_epoch_samples: Vec::new(),
                     });
                 }
                 if ui.small_button("Scan VISA").clicked() {
@@ -1464,12 +1466,11 @@ impl Cal72MonitorPanel {
             let mut open_unit_btn: Option<usize> = None;
             let mut available_consts: Vec<(String, String, usize)> = Vec::new();
             for s in &app.cal72_slots {
-                for (k, lbl, cnt) in available_constants_in_samples(&s.samples) {
-                    if let Some(existing) = available_consts.iter_mut().find(|(ek, _, _)| ek == &k)
-                    {
-                        existing.2 = existing.2.max(cnt);
+                for (k, lbl, cnt) in s.available_constants() {
+                    if let Some(existing) = available_consts.iter_mut().find(|(ek, _, _)| ek == k) {
+                        existing.2 = existing.2.max(*cnt);
                     } else {
-                        available_consts.push((k, lbl, cnt));
+                        available_consts.push((k.clone(), lbl.clone(), *cnt));
                     }
                 }
             }
@@ -1798,7 +1799,7 @@ impl Cal72MonitorPanel {
                 .filter(|s| s.visible_on_plot)
                 .flat_map(|s| {
                     s.epoch_samples()
-                        .into_iter()
+                        .iter()
                         .map(|p| (p.elapsed_hours * x_scale).max(0.0))
                 })
                 .fold(0.0_f64, f64::max)
@@ -1854,9 +1855,11 @@ impl Cal72MonitorPanel {
                     .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
                     .filter(|v| v.abs() > 1e-15)
                 {
-                    for s in &eff_samples {
-                        min_temp_obs = min_temp_obs.min(s.temp_c);
-                        max_temp_obs = max_temp_obs.max(s.temp_c);
+                    for s in eff_samples {
+                        if s.temp_c.is_finite() {
+                            min_temp_obs = min_temp_obs.min(s.temp_c);
+                            max_temp_obs = max_temp_obs.max(s.temp_c);
+                        }
                         if let Some(cv) = s.constant_value(&app.cal72_monitor_constant_key) {
                             let y = if y_mode.absolute_mode {
                                 cv

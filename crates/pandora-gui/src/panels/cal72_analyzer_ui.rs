@@ -3870,5 +3870,5 @@ impl Cal72AnalyzerPanel {
 pub fn compute_deep_for_slot(app: &Cal5700App, slot_idx: usize) -> DeepSlotAnalysis {
     let slot = &app.cal72_slots[slot_idx];
     let eff = slot.epoch_samples();
-    analyze_slot_deep(&slot.slot_id, &eff, &app.cal72_analyzer_spec)
+    analyze_slot_deep(&slot.slot_id, eff, &app.cal72_analyzer_spec)
 }

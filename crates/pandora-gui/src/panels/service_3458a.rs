@@ -676,7 +676,7 @@ impl Service3458aPanel {
                         .trim()
                         .chars()
                         .count();
-                    let svc_busy = app.service_3458a.op_busy;
+                    let svc_busy = app.service_3458a.op_busy || app.cal72_polling_now;
                     egui::Grid::new("study_3458a_adj_grid")
                         .num_columns(2)
                         .spacing([10.0, 6.0])
@@ -848,7 +848,7 @@ impl Service3458aPanel {
             ui.add_space(8.0);
 
             let selected = Self::show_slot_selector(app, ui, "cal72_svc_slot_sel");
-            let busy = app.service_3458a.op_busy;
+            let busy = app.service_3458a.op_busy || app.cal72_polling_now;
 
             if busy || !app.service_3458a.op_status.is_empty() {
                 ui.add_space(6.0);
@@ -1476,7 +1476,7 @@ impl Service3458aPanel {
 
     fn spawn_footprint(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Reading 3458A footprint & condition...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1516,7 +1516,7 @@ impl Service3458aPanel {
     fn spawn_self_test(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, abort, tmo) =
             Self::start_worker_guard(app, "Starting HP 3458A Self-Test (TEST)...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1572,7 +1572,7 @@ impl Service3458aPanel {
 
     fn spawn_drain_faults(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Draining ERRSTR? & AUXERR?...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1624,7 +1624,7 @@ impl Service3458aPanel {
         security_code: String,
     ) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Programming CALSTR stamp...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1675,7 +1675,7 @@ impl Service3458aPanel {
 
     fn spawn_acv_sync(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Configuring SETACV SYNC...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1729,7 +1729,7 @@ impl Service3458aPanel {
 
     fn spawn_reset_preset(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) = Self::start_worker_guard(app, "Sending RESET + PRESET NORM...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1784,7 +1784,7 @@ impl Service3458aPanel {
     ) {
         let label = format!("ACAL {kind:?}");
         let (tx, _, tmo) = Self::start_worker_guard(app, &format!("Running {label}..."));
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -1838,7 +1838,7 @@ impl Service3458aPanel {
     fn spawn_dump_253(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, abort, tmo) =
             Self::start_worker_guard(app, "Dumping all 253 CAL? constants to .dsv...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         let dir = pandora_transport::resolve_app_path(std::path::Path::new(
             app.cal72_log_dir_text.trim(),
         ));
@@ -1898,7 +1898,7 @@ impl Service3458aPanel {
     fn spawn_calram_backup(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) =
             Self::start_worker_guard(app, "Reading 2048-byte U132 CalRAM (MREAD)...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         let backup_dir = pandora_transport::resolve_app_path(std::path::Path::new(
             app.cal72_log_dir_text.trim(),
         ))
@@ -1968,7 +1968,7 @@ impl Service3458aPanel {
     fn spawn_calram_test_write(app: &mut Cal5700App, sid: String, lbl: String, ep: EndpointConfig) {
         let (tx, _, tmo) =
             Self::start_worker_guard(app, "Running safe non-destructive CalRAM Test Write...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -2025,7 +2025,7 @@ impl Service3458aPanel {
         ))
         .join("calram_backups");
         let stem = pandora_instruments::hp3458a::sanitize_slot_dsv_stem(&lbl);
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
@@ -2087,7 +2087,7 @@ impl Service3458aPanel {
     ) {
         let (tx, abort, tmo) =
             Self::start_worker_guard(app, "Verifying 2048-byte U132 CalRAM readback...");
-        let hub = pandora_transport::TransportHub::new();
+        let hub = app.transport_hub.clone();
         std::thread::spawn(move || {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();

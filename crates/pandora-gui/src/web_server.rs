@@ -111,10 +111,35 @@ fn claim_seq_or_reject(
 }
 
 fn bump_seq(shared: &Arc<RwLock<SharedWebSnapshot>>) -> u64 {
-    shared
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .bump_control_seq()
+    let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+    let seq = g.bump_control_seq();
+    let wake = g.ui_wake.clone();
+    drop(g);
+    if let Some(w) = wake {
+        w.wake();
+    }
+    seq
+}
+
+/// Event-driven wake-up callback invoked by the embedded Web/MCP server when a request mutates
+/// state, removing the need for a fixed 100 ms idle GUI repaint loop.
+#[derive(Clone)]
+pub struct UiWakeHandle(Arc<dyn Fn() + Send + Sync>);
+
+impl UiWakeHandle {
+    pub fn new<F: Fn() + Send + Sync + 'static>(f: F) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub fn wake(&self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for UiWakeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UiWakeHandle(..)")
+    }
 }
 
 fn write_ok_with_seq(stream: &mut TcpStream, seq: u64) -> std::io::Result<()> {
@@ -160,6 +185,8 @@ pub struct SharedWebSnapshot {
     /// request (web or MCP) and is published in the state snapshot; a control request must
     /// carry the value its page last saw, so stale tabs and replayed requests are rejected.
     pub control_seq: u64,
+    /// Optional event-driven UI repaint wake handle (populated in desktop GUI mode).
+    pub ui_wake: Option<UiWakeHandle>,
 }
 
 impl SharedWebSnapshot {
@@ -225,6 +252,7 @@ impl SharedWebSnapshot {
             config_export_json: "{}".into(),
             cached_update_check: None,
             control_seq: 1,
+            ui_wake: None,
         }
     }
 
@@ -235,6 +263,9 @@ impl SharedWebSnapshot {
             None => Err(ControlSeqError::Missing),
             Some(n) if n == self.control_seq => {
                 self.control_seq += 1;
+                if let Some(ref w) = self.ui_wake {
+                    w.wake();
+                }
                 Ok(self.control_seq)
             }
             Some(_) => Err(ControlSeqError::Stale {

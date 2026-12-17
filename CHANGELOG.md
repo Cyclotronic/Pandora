@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.44] - 2026-12-16
+
+### Fixed
+- **3458A Monitor Idle CPU & Event-Driven Wake-Up**: Replaced the fixed 100 ms idle GUI redraw timer when the web server is active with an event-driven wake-up forwarder for engine events and mutating web/MCP requests, cached per-slot available calibration constants (computed in a single O(N) pass), switched `epoch_samples()` to return a borrowed slice with zero per-frame deep copies, and made `--web` ephemeral for the current run only instead of persisting as enabled.
+- **3458A Failed First Cycle Baseline Integrity**: Stopped writing synthetic `1.0` / `35.0 °C` placeholder values into `FAULT` rows; `FAULT` rows now write empty numeric fields in CSV and are excluded from baseline selection, `cal72_ppm` renormalization, temperature histograms, and drift/tempco fits.
+- **3458A Transient Communication Fault Resilience**: Stopped aborting unattended multi-meter monitoring permanently on a single failed connect or `ID?` query; transient faults now record a `FAULT` row, allow other healthy meters in the cycle to continue, and keep the schedule active until 5 consecutive completely failed cycles occur.
+- **3458A Slot CSV Lossy Recovery & Diagnostics**: Switched slot CSV loading to read raw bytes with lossy UTF-8 recovery and per-line fault skipping so a single truncated/corrupt byte from a crash no longer discards the entire recorded history; skipped lines and load failures are logged and surfaced without silently wiping in-memory history.
+- **3458A Auto-Resume Preservation Across Shutdown, `Esc`, and Calibrator Emergency Stop**: Separated the independent 3458A stability monitor stop signal from calibrator `EmergencyStandby`, checked the app shutdown flag before `handle_stop()` in every in-cycle wait/poll check so closing the app mid-cycle preserves auto-resume, and ignored `Esc` while a text field or widget wants keyboard input.
+- **3458A ACAL Wait Re-Entrancy Protection**: Queued non-stop commands received during `wait_acal_interruptible` and datalogger trigger waits so a web or UI `Poll Now`, import, or reload cannot start a second cycle on top of an active ACAL cycle.
+- **3458A Service Tab Shared Bus Lock**: Wired all 3458A Service tab workers (footprint, self-test, reset, CalRAM backup/write/verify, constants dump) to share the engine's `TransportHub` per-bus locks and disabled Service hardware actions while a monitor cycle is actively polling.
+- **Atomic Settings Persistence & Corrupt Load Protection**: Switched settings file writes (`save_to`) to atomic temp-file + `sync_all` + rename, preserved unreadable/corrupt settings files under unique dated `.corrupt.<timestamp>.json` backups, and paused auto-save with a clear UI warning banner until the operator explicitly confirms saving new settings.
+- **3458A External Log Import Backup & Merge Deduplication**: Always archive any existing slot CSV to a unique dated copy in `archive/` before an import rewrites it (refusing to overwrite if the backup fails), and deduplicate rows sharing the same timestamp and meter identity when merging imported logs.
+
 ## [0.6.43] - 2026-12-16
 
 ### Fixed

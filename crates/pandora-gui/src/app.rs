@@ -305,9 +305,31 @@ pub struct Cal72SlotUiState {
     pub display_pending: bool,
     /// Non-destructive custom Epoch / Origin sample index into `samples` (`None` = session start).
     pub epoch_origin_idx: Option<usize>,
+    /// Cached `available_constants_in_samples(&samples)` recomputed only when `samples` changes.
+    pub cached_available_constants: Vec<(String, String, usize)>,
+    /// Cached re-anchored epoch slice (populated only when `epoch_origin_idx` is `Some(i)` with `i > 0`).
+    pub cached_epoch_samples: Vec<Cal72Sample>,
 }
 
 impl Cal72SlotUiState {
+    /// Recomputes per-slot derived caches (`cached_available_constants` and `cached_epoch_samples`).
+    /// Call whenever `samples` or `epoch_origin_idx` is modified.
+    pub fn refresh_sample_caches(&mut self) {
+        self.cached_available_constants =
+            pandora_core::available_constants_in_samples(&self.samples);
+        if self.has_custom_epoch() {
+            self.cached_epoch_samples =
+                pandora_core::reanchor_samples_at_epoch(&self.samples, self.epoch_origin_idx);
+        } else {
+            self.cached_epoch_samples.clear();
+        }
+    }
+
+    /// Returns the cached `available_constants_in_samples` list for this slot (zero per-frame scan).
+    pub fn available_constants(&self) -> &[(String, String, usize)] {
+        &self.cached_available_constants
+    }
+
     /// Returns the effective origin sample index clamped to `samples` (`0` = original start).
     pub fn effective_epoch_idx(&self) -> usize {
         self.epoch_origin_idx
@@ -320,10 +342,14 @@ impl Cal72SlotUiState {
         self.effective_epoch_idx() > 0
     }
 
-    /// Returns a non-destructive derived slice starting at the active Epoch / Origin,
-    /// re-anchored to `elapsed_hours = 0.0` (`Day 0.000`) and `cal72_ppm = 0.000`.
-    pub fn epoch_samples(&self) -> Vec<Cal72Sample> {
-        pandora_core::reanchor_samples_at_epoch(&self.samples, self.epoch_origin_idx)
+    /// Returns a borrowed slice starting at the active Epoch / Origin,
+    /// re-anchored to `elapsed_hours = 0.0` (`Day 0.000`) and `cal72_ppm = 0.000` (zero per-frame copy).
+    pub fn epoch_samples(&self) -> &[Cal72Sample] {
+        if self.has_custom_epoch() && !self.cached_epoch_samples.is_empty() {
+            &self.cached_epoch_samples
+        } else {
+            &self.samples
+        }
     }
 
     /// Returns a concise human-readable indicator of the active custom Epoch / Origin, if any.
@@ -622,9 +648,18 @@ pub struct Cal5700App {
     // Embedded Web Interface, Salted SHA-256 PIN Security & Configuration Menu State
     pub web_security: WebSecurityConfig,
     pub web_server_user_opt_in: bool,
+    /// True when `--web` was passed on the command line for this run only (not saved to settings).
+    pub cli_web_ephemeral: bool,
     pub shared_web: Arc<RwLock<SharedWebSnapshot>>,
     pub web_server_handle: Option<WebServerHandle>,
     pub web_last_error: Option<String>,
+    /// Shared transport hub (same per-bus locks as the engine & 3458A monitor) for Service actions.
+    pub transport_hub: pandora_transport::TransportHub,
+    /// Set when an existing settings file failed to read/parse on launch; blocks silent overwrite.
+    pub settings_load_failure: Option<crate::presets::SettingsLoadFailure>,
+    pub settings_overwrite_confirmed: bool,
+    /// Event-forwarder receiver wired to `ctx.request_repaint()` in desktop GUI mode.
+    ui_event_rx: Option<std::sync::mpsc::Receiver<EngineEvent>>,
     pub config_modal_open: bool,
     pub config_new_pin_input: String,
     pub config_reveal_pin_input: bool,
@@ -963,6 +998,8 @@ impl Cal5700App {
                 display_state: None,
                 display_pending: false,
                 epoch_origin_idx: None,
+                cached_available_constants: Vec::new(),
+                cached_epoch_samples: Vec::new(),
             })
             .collect();
 
@@ -1209,9 +1246,14 @@ impl Cal5700App {
             novice_mode: false,
             web_security,
             web_server_user_opt_in: false,
+            cli_web_ephemeral: false,
             shared_web: Arc::new(RwLock::new(SharedWebSnapshot::new(flavor, start_in_sim))),
             web_server_handle: None,
             web_last_error: None,
+            transport_hub: pandora_transport::TransportHub::new(),
+            settings_load_failure: None,
+            settings_overwrite_confirmed: false,
+            ui_event_rx: None,
             config_modal_open: false,
             config_new_pin_input: String::new(),
             config_reveal_pin_input: false,
@@ -1333,8 +1375,10 @@ impl Cal5700App {
             .to_string();
         let slot_label = slot.label.clone();
         slot.epoch_origin_idx = (clamped_idx > 0).then_some(clamped_idx);
-        let eff = slot.epoch_samples();
-        slot.analysis = analyze_slot_with_limit(&slot.slot_id, &eff, limit);
+        slot.refresh_sample_caches();
+        let eff_len = slot.epoch_samples().len();
+        let analysis = analyze_slot_with_limit(&slot.slot_id, slot.epoch_samples(), limit);
+        slot.analysis = analysis;
         self.cal72_deep_cache = None;
         self.reset_plot_zoom();
         if clamped_idx == 0 {
@@ -1348,7 +1392,7 @@ impl Cal5700App {
                 format!(
                     "{slot_label}: Set Epoch / Origin to Sample #{} ({ts_str}) — recalculated {} samples from t = 0, Δ = 0.000 ppm",
                     clamped_idx + 1,
-                    eff.len()
+                    eff_len
                 ),
             );
         }
@@ -1367,6 +1411,7 @@ impl Cal5700App {
             }
             if slot.epoch_origin_idx.is_some() {
                 slot.epoch_origin_idx = None;
+                slot.refresh_sample_caches();
                 slot.analysis = analyze_slot_with_limit(&slot.slot_id, &slot.samples, limit);
                 reset_labels.push(slot.label.clone());
             }
@@ -1513,8 +1558,8 @@ impl Cal5700App {
         self.cal72_analyzer_spec.drift_limit_ppm_per_day = limit;
         self.cal72_deep_cache = None;
         for s in &mut self.cal72_slots {
-            let eff = s.epoch_samples();
-            s.analysis = analyze_slot_with_limit(&s.slot_id, &eff, limit);
+            let analysis = analyze_slot_with_limit(&s.slot_id, s.epoch_samples(), limit);
+            s.analysis = analysis;
         }
     }
 
@@ -1707,8 +1752,18 @@ impl Cal5700App {
             output_dir_text: self.output_dir_text.clone(),
             cal72_log_dir_text: self.cal72_log_dir_text.clone(),
             cal72_monitor: Some(self.build_cal72_config()),
-            web_security: self.web_security.clone(),
-            web_server_user_opt_in: self.web_server_user_opt_in,
+            web_security: {
+                let mut ws = self.web_security.clone();
+                if self.cli_web_ephemeral {
+                    ws.enabled = false;
+                }
+                ws
+            },
+            web_server_user_opt_in: if self.cli_web_ephemeral {
+                false
+            } else {
+                self.web_server_user_opt_in
+            },
             cable_harness: self.config.cable_harness,
             calibrator_family: Some(self.config.calibrator_family),
             datron_opt_20_acv: self.config.datron_opt_20_acv,
@@ -1862,6 +1917,8 @@ impl Cal5700App {
                             display_state: None,
                             display_pending: false,
                             epoch_origin_idx: None,
+                            cached_available_constants: Vec::new(),
+                            cached_epoch_samples: Vec::new(),
                         })
                         .collect();
                 }
@@ -1979,7 +2036,26 @@ impl Cal5700App {
                 self.service_working_dir_text = parent.display().to_string();
             }
         }
-        let store = UserProfilesStore::load_for_flavor(&path, self.flavor);
+        let (store, load_failure) =
+            UserProfilesStore::load_for_flavor_with_status(&path, self.flavor);
+        if let Some(ref fail) = load_failure {
+            let backup_note = fail
+                .backup_path
+                .as_ref()
+                .map(|p| format!(" Original copied to {}.", p.display()))
+                .unwrap_or_default();
+            self.push_log(
+                LogLevel::Error,
+                format!(
+                    "Settings file {} could not be loaded ({}).{} Auto-save is paused until you confirm.",
+                    fail.path.display(),
+                    fail.reason,
+                    backup_note
+                ),
+            );
+        }
+        self.settings_load_failure = load_failure;
+        self.settings_overwrite_confirmed = false;
         self.profiles_path = Some(path);
         self.apply_loaded_store(store, force_sim, reload_engine_cal72);
 
@@ -1993,7 +2069,75 @@ impl Cal5700App {
         );
     }
 
+    /// Wires an event-driven wake-up forwarder for `EngineEvent`s and mutating Web/MCP requests
+    /// so the window repaints immediately when state changes without a fixed 100 ms idle timer.
+    pub fn attach_repaint_context(&mut self, ctx: egui::Context) {
+        if self.ui_event_rx.is_none() {
+            let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+            let engine_rx = self.channels.event_rx.clone();
+            let wake_ctx = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("pandora-ui-wake".into())
+                .spawn(move || {
+                    while let Ok(ev) = engine_rx.recv() {
+                        if ui_tx.send(ev).is_err() {
+                            break;
+                        }
+                        wake_ctx.request_repaint();
+                    }
+                });
+            self.ui_event_rx = Some(ui_rx);
+        }
+        let web_ctx = ctx;
+        if let Ok(mut g) = self.shared_web.write() {
+            g.ui_wake = Some(crate::web_server::UiWakeHandle::new(move || {
+                web_ctx.request_repaint();
+            }));
+        }
+    }
+
+    /// Computes the next scheduled repaint interval for the current frame.
+    /// With event-driven wake-up, an idle web server asks for no fixed 100 ms redraw.
+    pub fn compute_idle_repaint_delay(&self, received_any: bool) -> Option<std::time::Duration> {
+        if received_any || self.phase_status.3 || self.service_op_progress.is_some() {
+            Some(std::time::Duration::from_millis(33))
+        } else if self.cal72_active {
+            Some(std::time::Duration::from_secs(1))
+        } else {
+            None
+        }
+    }
+
+    fn drain_pending_engine_events(&mut self) -> bool {
+        let mut received_any = false;
+        if let Some(ref rx) = self.ui_event_rx {
+            let mut batch = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                batch.push(ev);
+            }
+            for ev in batch {
+                self.handle_event(ev);
+                received_any = true;
+            }
+        } else {
+            let mut batch = Vec::new();
+            while let Ok(ev) = self.channels.event_rx.try_recv() {
+                batch.push(ev);
+            }
+            for ev in batch {
+                self.handle_event(ev);
+                received_any = true;
+            }
+        }
+        received_any
+    }
+
     pub fn persist_local_state(&mut self) {
+        if self.settings_load_failure.is_some() && !self.settings_overwrite_confirmed {
+            // Do not silently overwrite a settings file that failed to load on startup.
+            self.sync_shared_web_security();
+            return;
+        }
         let Some(path) = self.profiles_path.clone() else {
             return;
         };
@@ -3639,6 +3783,7 @@ impl Cal5700App {
                     self.cal72_drift_limit_ppm_day,
                 );
                 slot.samples = samples;
+                slot.refresh_sample_caches();
             }
         }
         self.cal72_active = true;
@@ -4980,11 +5125,7 @@ impl Cal5700App {
         self.poll_service_op_results();
         self.poll_bus_storage_faults();
 
-        let mut received_any = false;
-        while let Ok(ev) = self.channels.event_rx.try_recv() {
-            self.handle_event(ev);
-            received_any = true;
-        }
+        let mut received_any = self.drain_pending_engine_events();
         // If an attached MCP client (`POST /mcp`) updated endpoint configuration, mirror it into GUI forms:
         {
             let dirty_cfg = {
@@ -5039,12 +5180,8 @@ impl Cal5700App {
                 }
             }
         }
-        if received_any || self.phase_status.3 || self.service_op_progress.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        } else if self.web_server_handle.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        } else if self.cal72_active {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if let Some(delay) = self.compute_idle_repaint_delay(received_any) {
+            ctx.request_repaint_after(delay);
         }
 
         if self.fullscreen_sync_frames_skip > 0 {
@@ -5065,7 +5202,7 @@ impl Cal5700App {
             self.persist_local_state();
         }
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             let energized_or_running = self.phase_status.3
                 || self.service_op_progress.is_some()
                 || self.calibrator_state.as_ref().is_some_and(|c| c.operate);
@@ -5103,6 +5240,40 @@ impl Cal5700App {
             .show(ctx, |ui| {
                 HeaderPanel::show_top_functional_bar(self, ui, &pal);
             });
+
+        if let Some(fail) = self.settings_load_failure.clone() {
+            egui::TopBottomPanel::top("settings_load_failure_banner")
+                .resizable(false)
+                .frame(
+                    Frame::NONE
+                        .fill(Color32::from_rgb(125, 38, 28))
+                        .inner_margin(Margin::symmetric(14, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let backup_str = fail
+                            .backup_path
+                            .as_ref()
+                            .map(|p| format!(" Backup saved to '{}'.", p.display()))
+                            .unwrap_or_default();
+                        ui.label(
+                            RichText::new(format!(
+                                "Settings file '{}' could not be loaded ({}).{} Auto-save is paused so your original file is not overwritten.",
+                                fail.path.display(),
+                                fail.reason,
+                                backup_str
+                            ))
+                            .color(Color32::WHITE)
+                            .strong(),
+                        );
+                        if ui.button("Confirm & Save New Settings").clicked() {
+                            self.settings_overwrite_confirmed = true;
+                            self.settings_load_failure = None;
+                            self.persist_local_state();
+                        }
+                    });
+                });
+        }
 
         // 2. Calibration Instrument Bezels Deck (57xxCal & DatronCal)
         if self.flavor.is_calibrator_suite() {
@@ -5908,6 +6079,8 @@ impl Cal5700App {
                             display_state: None,
                             display_pending: false,
                             epoch_origin_idx: None,
+                            cached_available_constants: Vec::new(),
+                            cached_epoch_samples: Vec::new(),
                         })
                         .collect();
                 }
@@ -5920,6 +6093,7 @@ impl Cal5700App {
                         s.csv_path = Some(csv_path);
                         s.samples = samples;
                         s.epoch_origin_idx = None;
+                        s.refresh_sample_caches();
                         s.analysis = analysis;
                     }
                 }
@@ -5973,13 +6147,14 @@ impl Cal5700App {
                     {
                         s.epoch_origin_idx = None;
                     }
+                    s.refresh_sample_caches();
                     if s.has_custom_epoch() {
-                        let eff = s.epoch_samples();
-                        s.analysis = analyze_slot_with_limit(
+                        let reanchored_analysis = analyze_slot_with_limit(
                             &s.slot_id,
-                            &eff,
+                            s.epoch_samples(),
                             self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0),
                         );
+                        s.analysis = reanchored_analysis;
                     } else {
                         s.analysis = analysis;
                     }
@@ -8879,5 +9054,58 @@ mod tests {
         app.resync_result_selection();
         assert_eq!(app.selected_result_idx, None);
         assert!(!app.result_link.is_pinned());
+    }
+
+    #[test]
+    fn web_server_idle_asks_for_no_redraw_sooner_than_monitor_tick_and_cli_web_is_ephemeral() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
+        app.cal72_active = true;
+        app.web_security.enabled = true;
+        app.cli_web_ephemeral = true;
+
+        // With web server on, monitor active, and no events, repaint interval is >= 1 s (no 100 ms idle loop).
+        let delay = app.compute_idle_repaint_delay(false);
+        assert_eq!(delay, Some(std::time::Duration::from_secs(1)));
+
+        // With monitor inactive and no events, no periodic redraw is requested at all.
+        app.cal72_active = false;
+        assert_eq!(app.compute_idle_repaint_delay(false), None);
+
+        // Ephemeral `--web` must not be persisted as enabled in the saved settings snapshot.
+        let snap = app.build_snapshot_for_store();
+        assert!(!snap.web_security.enabled);
+        assert!(!snap.web_server_user_opt_in);
+    }
+
+    #[test]
+    fn corrupt_settings_load_blocks_silent_overwrite_until_confirmed() {
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_corrupt_settings_guard_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Pandora-3458A.local.json");
+        std::fs::write(&path, "{ corrupt json").unwrap();
+
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
+        app.enable_local_persistence(path.clone(), true, false);
+        assert!(app.settings_load_failure.is_some());
+
+        // Attempting to persist without confirmation must NOT clobber the original file.
+        app.persist_local_state();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ corrupt json");
+
+        // Once the user confirms, saving writes valid JSON atomically.
+        app.settings_overwrite_confirmed = true;
+        app.settings_load_failure = None;
+        app.persist_local_state();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("last_session"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

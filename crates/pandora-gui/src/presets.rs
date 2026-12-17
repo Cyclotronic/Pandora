@@ -15,6 +15,14 @@ use pandora_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Diagnostic details when an existing settings file could not be read or parsed on launch.
+#[derive(Debug, Clone)]
+pub struct SettingsLoadFailure {
+    pub path: PathBuf,
+    pub backup_path: Option<PathBuf>,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SavedBenchPreset {
     pub name: String,
@@ -396,40 +404,77 @@ impl UserProfilesStore {
     }
 
     pub fn load_from_for_flavor(path: &Path, flavor: AppFlavor) -> Self {
+        Self::load_from_for_flavor_with_status(path, flavor).0
+    }
+
+    pub fn load_from_for_flavor_with_status(
+        path: &Path,
+        flavor: AppFlavor,
+    ) -> (Self, Option<SettingsLoadFailure>) {
         if !path.exists() {
-            return Self::with_factory_defaults_for_flavor(flavor);
+            return (Self::with_factory_defaults_for_flavor(flavor), None);
         }
-        let text = std::fs::read_to_string(path).ok();
-        match text.as_deref().map(Self::parse_text) {
-            Some(Ok(parsed)) => parsed,
-            other => {
-                if let Some(Err(why)) = other {
-                    eprintln!("{}: not loaded: {why}", path.display());
-                }
-                // Preserve any corrupt, hand-edited or newer-version JSON before falling back to
-                // factory defaults
-                let bad = path.with_extension("json.corrupt");
-                let _ = std::fs::copy(path, &bad);
-                Self::with_factory_defaults_for_flavor(flavor)
-            }
+        let reason = match std::fs::read_to_string(path) {
+            Ok(text) => match Self::parse_text(&text) {
+                Ok(parsed) => return (parsed, None),
+                Err(why) => why,
+            },
+            Err(e) => format!("I/O error reading settings: {e}"),
+        };
+        eprintln!("{}: not loaded: {reason}", path.display());
+        // Preserve any corrupt, hand-edited or newer-version JSON under a unique dated name
+        // so previous backups are never overwritten.
+        let backup_path = Self::backup_corrupt_settings_file(path);
+        (
+            Self::with_factory_defaults_for_flavor(flavor),
+            Some(SettingsLoadFailure {
+                path: path.to_path_buf(),
+                backup_path,
+                reason,
+            }),
+        )
+    }
+
+    fn backup_corrupt_settings_file(path: &Path) -> Option<PathBuf> {
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("settings");
+        let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let mut candidate = parent.join(format!("{stem}.corrupt.{stamp}.json"));
+        let mut suffix = 1u32;
+        while candidate.exists() {
+            candidate = parent.join(format!("{stem}.corrupt.{stamp}_{suffix}.json"));
+            suffix = suffix.saturating_add(1);
         }
+        std::fs::copy(path, &candidate).ok().map(|_| candidate)
     }
 
     /// Loads the flavor-specific store (`Pandora-*.local.json`), seamlessly migrating
     /// from legacy `57xxCal.local.json` / `3458aStudy.local.json` / `DatronCal.local.json`
     /// or `cal5700.local.json` in the same folder if present.
     pub fn load_for_flavor(path: &Path, flavor: AppFlavor) -> Self {
+        Self::load_for_flavor_with_status(path, flavor).0
+    }
+
+    pub fn load_for_flavor_with_status(
+        path: &Path,
+        flavor: AppFlavor,
+    ) -> (Self, Option<SettingsLoadFailure>) {
         if path.exists() {
-            return Self::load_from_for_flavor(path, flavor);
+            return Self::load_from_for_flavor_with_status(path, flavor);
         }
         if let Some(parent) = path.parent() {
             let legacy_flavor = parent.join(flavor.legacy_store_filename());
             if legacy_flavor.exists() {
-                return Self::load_from_for_flavor(&legacy_flavor, flavor);
+                return Self::load_from_for_flavor_with_status(&legacy_flavor, flavor);
             }
             let legacy = parent.join("cal5700.local.json");
             if legacy.exists() {
-                let mut migrated = Self::load_from_for_flavor(&legacy, flavor);
+                let (mut migrated, failure) =
+                    Self::load_from_for_flavor_with_status(&legacy, flavor);
                 if flavor == AppFlavor::Study3458a {
                     if let Some(ref mut snap) = migrated.last_session {
                         let host = snap
@@ -447,20 +492,36 @@ impl UserProfilesStore {
                         }
                     }
                 }
-                return migrated;
+                return (migrated, failure);
             }
         }
-        Self::with_factory_defaults_for_flavor(flavor)
+        (Self::with_factory_defaults_for_flavor(flavor), None)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| e.to_string())
+        let mut tmp_name = path
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("settings.json"))
+            .to_os_string();
+        tmp_name.push(".tmp");
+        let tmp_path = path.with_file_name(tmp_name);
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+            f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+            f.flush().map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            e.to_string()
+        })
     }
 
     pub fn upsert_bench(&mut self, preset: SavedBenchPreset) {
@@ -741,5 +802,40 @@ mod tests {
         assert!(loaded.workflow_presets.is_empty());
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn settings_save_is_atomic_and_corrupt_load_keeps_unique_dated_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_settings_atomic_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Pandora-3458A.local.json");
+
+        let store = UserProfilesStore::with_factory_defaults_for_flavor(AppFlavor::Study3458a);
+        store.save_to(&path).expect("atomic save succeeds");
+        assert!(path.is_file());
+        assert!(!dir.join("Pandora-3458A.local.json.tmp").exists());
+
+        std::fs::write(&path, "{ invalid json").unwrap();
+        let (_, fail1) =
+            UserProfilesStore::load_for_flavor_with_status(&path, AppFlavor::Study3458a);
+        let (_, fail2) =
+            UserProfilesStore::load_for_flavor_with_status(&path, AppFlavor::Study3458a);
+        let b1 = fail1
+            .expect("first failure")
+            .backup_path
+            .expect("first backup");
+        let b2 = fail2
+            .expect("second failure")
+            .backup_path
+            .expect("second backup");
+        assert!(b1.is_file());
+        assert!(b2.is_file());
+        assert_ne!(b1, b2, "corrupt backups must use unique dated names");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

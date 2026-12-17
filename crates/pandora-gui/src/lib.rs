@@ -1150,10 +1150,11 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
         return Ok(());
     }
 
+    let transport_hub = pandora_transport::TransportHub::new();
     let channels = if screenshot_dir.is_some() {
         EngineChannels::dummy().0
     } else {
-        pandora_core::spawn_engine()
+        pandora_core::engine::spawn_engine_with_hub(transport_hub.clone())
     };
 
     let saved_start_fullscreen = screenshot_dir.is_none()
@@ -1186,6 +1187,8 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 channels,
                 start_in_sim || screenshot_dir.is_some(),
             );
+            app.transport_hub = transport_hub;
+            app.attach_repaint_context(cc.egui_ctx.clone());
             if let Some(out_dir) = screenshot_dir {
                 app.seed_demo_data();
                 app.ui_zoom = capture_zoom;
@@ -1208,6 +1211,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                     app.web_security.bind_addr = bind;
                 }
                 if cli_web_enabled {
+                    app.cli_web_ephemeral = true;
                     app.web_security.enabled = true;
                     app.web_server_user_opt_in = true;
                     app.start_or_restart_web_server();

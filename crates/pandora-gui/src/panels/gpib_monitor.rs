@@ -1438,6 +1438,8 @@ impl GpibMonitor {
                                             display_state: None,
                                             display_pending: false,
                                             epoch_origin_idx: None,
+                                            cached_available_constants: Vec::new(),
+                                            cached_epoch_samples: Vec::new(),
                                         };
                                         app.cal72_slots.push(s);
                                     }
