@@ -1167,7 +1167,8 @@ fn sanitize_dsv_field(s: &str) -> String {
 }
 
 /// Writes BOTH:
-/// 1. A per-ACAL semicolon-delimited snapshot `<sanitized_slot>_cal_constants_<YYYYMMDD_HHMMSS>.dsv`, and
+/// 1. Atomically updates a single per-meter latest snapshot `<sanitized_slot>_cal_constants_latest.dsv`
+///    (avoiding unbounded per-cycle file accumulation on long monitor runs), and
 /// 2. Appends one timestamped row to `<sanitized_slot>_cal_constants_history.dsv` across columns
 ///    `timestamp_utc;temp_c;cal_1;cal_2;...;cal_253` so users can track any of the 253 constants over time.
 pub fn save_all_cal_constants_dsv(
@@ -1184,16 +1185,16 @@ pub fn save_all_cal_constants_dsv(
     let now = Utc::now();
     let stem = sanitize_slot_dsv_stem(slot_label);
     let ts_rfc = now.to_rfc3339();
-    let ts_file = now.format("%Y%m%d_%H%M%S");
     let temp_str = temp_c
         .filter(|v| v.is_finite())
         .map(|v| format!("{v:.3}"))
         .unwrap_or_default();
 
-    // 1. Write individual per-ACAL snapshot DSV
-    let snap_path = dir.join(format!("{stem}_cal_constants_{ts_file}.dsv"));
+    // 1. Update single per-meter latest snapshot DSV atomically (no per-cycle file proliferation)
+    let snap_path = dir.join(format!("{stem}_cal_constants_latest.dsv"));
+    let snap_tmp = dir.join(format!("{stem}_cal_constants_latest.dsv.tmp"));
     {
-        let mut f = std::fs::File::create(&snap_path)?;
+        let mut f = std::fs::File::create(&snap_tmp)?;
         writeln!(f, "# timestamp_utc;{}", sanitize_dsv_field(&ts_rfc))?;
         writeln!(f, "# slot_label;{}", sanitize_dsv_field(slot_label))?;
         writeln!(f, "# meter_id;{}", sanitize_dsv_field(id_str))?;
@@ -1208,8 +1209,9 @@ pub fn save_all_cal_constants_dsv(
             writeln!(f, "{idx};CAL? {idx},1;{val}")?;
         }
         f.flush()?;
-        f.sync_data()?;
+        f.sync_all()?;
     }
+    std::fs::rename(&snap_tmp, &snap_path)?;
 
     // 2. Append one row to rolling time-series `<sanitized_slot>_cal_constants_history.dsv`
     let hist_path = dir.join(format!("{stem}_cal_constants_history.dsv"));

@@ -126,11 +126,7 @@ pub fn export_results_json(
 }
 
 fn esc_csv(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
+    crate::csv_escape_text(s)
 }
 
 /// CSV line for an As-Returned result that a later run replaced on row `r`: the same columns as
@@ -3471,6 +3467,41 @@ mod tests {
         assert_eq!(parsed.total_points, 2);
         assert_eq!(parsed.results.len(), 2);
         assert_eq!(parsed.results[0].range_token, r0.range_token);
+    }
+
+    #[test]
+    fn export_results_csv_protects_formula_prefixed_text_cells_while_leaving_numeric_columns_unchanged(
+    ) {
+        let mut r = make_result(0);
+        r.nominal = -10.0;
+        r.pre_stats =
+            SampleBurstStats::compute(-10.0, vec![-10.000_05, -10.000_05, -10.000_05, -10.000_05]);
+        r.notes = "=HYPERLINK(\"http://192.0.2.1\",\"click\")".to_string();
+        r.annotation = Some("+cmd|' /C calc'!A0".to_string());
+        r.spec_source = "@SUM(1,2)".to_string();
+        r.skipped_reason = Some("-1+1".to_string());
+        r.run_id = Some("=1+1".to_string());
+
+        let dir = std::env::temp_dir().join("pandora_results_csv_formula_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let csv_path = dir.join("results.csv");
+        export_results_csv(&[r], &csv_path).unwrap();
+        let text = std::fs::read_to_string(&csv_path).unwrap();
+        let data_line = text.lines().nth(1).expect("data row");
+
+        // Every formula-prefixed text cell is neutralized with a leading apostrophe:
+        assert!(data_line.contains("'=HYPERLINK("));
+        assert!(data_line.contains("'+cmd|' /C calc'!A0"));
+        assert!(data_line.contains("'@SUM(1,2)"));
+        assert!(data_line.contains("'-1+1"));
+        assert!(data_line.contains("'=1+1"));
+        // True numeric columns remain unprefixed numbers (including negative nominal & mean):
+        assert!(data_line.contains(",-10,"));
+        assert!(data_line.contains(",-10.00005,"));
+        assert!(!data_line.contains(",'-10,"));
+        assert!(!data_line.contains(",'-10.00005,"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

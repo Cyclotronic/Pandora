@@ -1322,8 +1322,8 @@ pub fn export_editable_points_csv(
             w,
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             enabled,
-            function,
-            label,
+            crate::csv_escape_text(function),
+            crate::csv_escape_text(label),
             nominal,
             freq_hz,
             range_lock_from,
@@ -1334,7 +1334,7 @@ pub fn export_editable_points_csv(
             ref_uncert,
             nplc,
             soak_secs,
-            detector
+            crate::csv_escape_text(detector)
         )?;
     }
     Ok(out_path)
@@ -2036,15 +2036,15 @@ impl RangePointResult {
         }
     }
 
-    /// Relative deviation expressed as signed percentage of UUT specification (`mean_ppm / spec_ppm * 100%`).
+    /// Relative deviation expressed as signed percentage of UUT specification (`effective_mean_ppm / spec_ppm * 100%`).
     pub fn stage_pct_of_uut_spec(&self, stats: &SampleBurstStats) -> f64 {
         let denom = self.spec_ppm.abs().max(1e-9);
-        (stats.mean_ppm / denom) * 100.0
+        (stats.effective_mean_ppm() / denom) * 100.0
     }
 
     pub fn stage_pct_of_total_uncert(&self, stats: &SampleBurstStats) -> f64 {
         let tot = self.total_uncertainty_ppm(stats).max(1e-9);
-        (stats.mean_ppm / tot) * 100.0
+        (stats.effective_mean_ppm() / tot) * 100.0
     }
 
     /// Quality grade evaluated against RSS Total Uncertainty (`<=30% Good`, `<=60% Pass`, `<=100% Weak`).
@@ -2052,7 +2052,7 @@ impl RangePointResult {
         if self.skipped_reason.is_some() {
             return crate::ConformanceVerdict::NotTested;
         }
-        let err = stats.mean_ppm.abs();
+        let err = stats.effective_mean_ppm().abs();
         let spec = self.spec_ppm.abs();
         if let Some(u) = self.measurement_uncert_ppm(stats) {
             if u >= spec {
@@ -2695,11 +2695,11 @@ pub fn export_linearity_records(
             r.step_index,
             r.sweep_order_index,
             r.completed_at.to_rfc3339(),
-            r.function,
-            r.range_token,
+            crate::csv_escape_text_cell(&r.function, sep),
+            crate::csv_escape_text_cell(&r.range_token, sep),
             r.pct_full_scale,
             r.nominal,
-            r.unit,
+            crate::csv_escape_text_cell(&r.unit, sep),
             r.freq_hz,
             r.measured_mean,
             r.measured_median,
@@ -3041,10 +3041,10 @@ pub fn export_ac_flatness_records(
             r.amp_index,
             r.freq_index,
             r.completed_at.to_rfc3339(),
-            r.function,
-            r.range_token,
+            crate::csv_escape_text_cell(&r.function, sep),
+            crate::csv_escape_text_cell(&r.range_token, sep),
             r.programmed_amplitude,
-            r.unit,
+            crate::csv_escape_text_cell(&r.unit, sep),
             r.programmed_freq_hz,
             r.measured_freq_hz.map(|v| format!("{v:.3}")).unwrap_or_default(),
             r.measured_mean,

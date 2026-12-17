@@ -839,6 +839,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         paused: paused.clone(),
         parked_5790a_in_run: false,
         meter_blank_display_flag,
+        deferred_cmds: std::collections::VecDeque::new(),
     };
 
     thread::Builder::new()
@@ -955,6 +956,7 @@ struct EngineWorker {
     paused: Arc<AtomicBool>,
     parked_5790a_in_run: bool,
     meter_blank_display_flag: Arc<AtomicBool>,
+    deferred_cmds: std::collections::VecDeque<EngineCommand>,
 }
 
 struct Cal72MonitorWorker {
@@ -1192,12 +1194,22 @@ impl EngineWorker {
     }
 
     fn run(mut self) {
-        while let Ok(cmd) = self.cmd_rx.recv() {
+        loop {
+            let cmd = if let Some(deferred) = self.deferred_cmds.pop_front() {
+                deferred
+            } else {
+                match self.cmd_rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => break,
+                }
+            };
             if matches!(cmd, EngineCommand::Shutdown) {
+                self.deferred_cmds.clear();
                 break;
             }
             if matches!(cmd, EngineCommand::EmergencyStandby) {
                 // Drain any pending queued commands so nothing executes after Reset All.
+                self.deferred_cmds.clear();
                 let mut saw_shutdown = false;
                 while let Ok(queued) = self.cmd_rx.try_recv() {
                     if matches!(queued, EngineCommand::Shutdown) {
@@ -7021,11 +7033,19 @@ impl EngineWorker {
             return Err(CampaignAbort::EmergencyStop);
         }
         while let Ok(cmd) = self.cmd_rx.try_recv() {
-            if matches!(
-                cmd,
-                EngineCommand::Shutdown | EngineCommand::EmergencyStandby
-            ) {
-                return Err(CampaignAbort::EmergencyStop);
+            match cmd {
+                EngineCommand::Shutdown => {
+                    self.deferred_cmds.clear();
+                    self.deferred_cmds.push_front(EngineCommand::Shutdown);
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                EngineCommand::EmergencyStandby => {
+                    self.deferred_cmds.clear();
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                other => {
+                    self.deferred_cmds.push_back(other);
+                }
             }
         }
         Ok(())
@@ -8798,10 +8818,14 @@ impl EngineWorker {
                     (v_out, None)
                 } else {
                     let dmm = meter_3458.as_mut().unwrap();
+                    let total_reads = sweep
+                        .samples_per_step
+                        .max(1)
+                        .saturating_add(sweep.reject_first_samples);
                     let rds = match self.acquire_streaming_burst(
                         &mut fluke,
                         dmm,
-                        sweep.samples_per_step.max(1),
+                        total_reads,
                         sweep.reject_first_samples,
                         sweep.nplc,
                         1.0,
@@ -9830,10 +9854,14 @@ impl EngineWorker {
                     } else {
                         let dmm = meter_3458.as_mut().unwrap();
                         let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
+                        let total_reads = sweep
+                            .samples_per_step
+                            .max(1)
+                            .saturating_add(sweep.reject_first_samples);
                         let v_out = match self.acquire_streaming_burst(
                             &mut fluke,
                             dmm,
-                            sweep.samples_per_step.max(1),
+                            total_reads,
                             sweep.reject_first_samples,
                             sweep.nplc,
                             1.0,
@@ -12332,6 +12360,24 @@ impl EngineWorker {
 // Dedicated Concurrent Background Worker: Multi-Unit HP 3458A `CAL? 72` Monitor
 // ============================================================================
 
+pub(crate) fn compute_next_due_from_start(
+    planned_start: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+    effective_interval_secs: u64,
+) -> chrono::DateTime<Utc> {
+    let step_secs = (effective_interval_secs.max(1)) as i64;
+    let candidate = planned_start + chrono::Duration::seconds(step_secs);
+    if candidate > now {
+        candidate
+    } else {
+        // Cycle (or system suspend) ran past the next slot: advance on the fixed planned grid
+        // so periods stay aligned without firing back-to-back catch-up bursts.
+        let elapsed_secs = (now - planned_start).num_seconds().max(0);
+        let steps = (elapsed_secs / step_secs) + 1;
+        planned_start + chrono::Duration::seconds(steps * step_secs)
+    }
+}
+
 pub(crate) fn compute_rescheduled_next_due(
     now: chrono::DateTime<Utc>,
     last_cycle_utc: Option<chrono::DateTime<Utc>>,
@@ -13909,6 +13955,7 @@ impl Cal72MonitorWorker {
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let archive_dir = Self::unique_archive_dir(&self.config.log_dir, &stamp);
         let mut archived_files = 0usize;
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
 
         for slot in &self.config.slots {
             let csv_path = slot.resolved_csv_path(&self.config.log_dir);
@@ -13919,15 +13966,36 @@ impl Cal72MonitorWorker {
                     .unwrap_or("slot_cal72.csv");
                 let dest = archive_dir.join(fname);
                 if let Err(err) = Self::move_file_checked(&csv_path, &dest) {
+                    // Roll back every file already moved so disk and in-memory histories stay in step.
+                    let mut rollback_failed = Vec::new();
+                    for (orig, archived) in moved.into_iter().rev() {
+                        if let Err(rb_err) = Self::move_file_checked(&archived, &orig) {
+                            rollback_failed.push(format!(
+                                "{} -> {}: {rb_err}",
+                                archived.display(),
+                                orig.display()
+                            ));
+                        }
+                    }
+                    let _ = std::fs::remove_dir(&archive_dir);
+                    let rollback_note = if rollback_failed.is_empty() {
+                        " All previously moved CSVs were restored so memory and disk remain unchanged.".to_string()
+                    } else {
+                        format!(
+                            " Warning: rollback could not restore: {}",
+                            rollback_failed.join("; ")
+                        )
+                    };
                     self.emit_error(
                         "New Fresh Session",
                         format!(
-                            "Aborted Fresh Session reset because '{}' could not be moved cleanly ({err}). Close Excel or any process locking the CSV and retry.",
+                            "Aborted Fresh Session reset because '{}' could not be moved cleanly ({err}). Close Excel or any process locking the CSV and retry.{rollback_note}",
                             csv_path.display()
                         ),
                     );
                     return;
                 }
+                moved.push((csv_path, dest));
                 archived_files += 1;
             }
         }
@@ -13980,6 +14048,7 @@ impl Cal72MonitorWorker {
     }
 
     fn execute_cycle(&mut self) {
+        let planned_start = self.next_due_utc.unwrap_or_else(Utc::now);
         let enabled_slots: Vec<_> = self
             .config
             .slots
@@ -13988,7 +14057,12 @@ impl Cal72MonitorWorker {
             .cloned()
             .collect();
         if enabled_slots.is_empty() {
-            self.emit_status(false, "No 3458A slots enabled");
+            if self.active {
+                self.active = false;
+                self.next_due_utc = None;
+                self.save_checkpoint();
+            }
+            self.emit_status(false, "No 3458A slots enabled — monitor paused");
             return;
         }
 
@@ -14604,8 +14678,8 @@ impl Cal72MonitorWorker {
             }
         }
         if self.active {
-            let secs = self.config.effective_interval_secs() as i64;
-            self.next_due_utc = Some(now + chrono::Duration::seconds(secs));
+            let secs = self.config.effective_interval_secs();
+            self.next_due_utc = Some(compute_next_due_from_start(planned_start, now, secs));
             self.save_checkpoint();
             if polled_count == 0 && !ready_slots.is_empty() {
                 self.emit_status(
@@ -18770,6 +18844,152 @@ mod tests {
             "calibrator-only mode must generate zero 3458A/5790A traffic, got: {meter_traffic:?}"
         );
 
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn cal72_next_due_schedules_from_planned_start_without_drift() {
+        let planned = chrono::DateTime::parse_from_rfc3339("2026-12-16T16:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // Cycle took 2.5 minutes (finished 16:02:30): hourly schedule must target 17:00:00, not 17:02:30.
+        let finished = planned + chrono::Duration::seconds(150);
+        let next = compute_next_due_from_start(planned, finished, 3600);
+        assert_eq!(next, planned + chrono::Duration::seconds(3600));
+
+        // Cycle overran a 15-minute interval (took 18 minutes): advance onto the 30-minute grid mark.
+        let overrun = planned + chrono::Duration::seconds(18 * 60);
+        let next_overrun = compute_next_due_from_start(planned, overrun, 900);
+        assert_eq!(next_overrun, planned + chrono::Duration::seconds(1800));
+    }
+
+    #[test]
+    fn cal72_no_enabled_slots_pauses_monitor_instead_of_spinning() {
+        let ch = spawn_engine();
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_cal72_no_slots_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = dir.clone();
+        for s in &mut cfg.slots {
+            s.enabled = false;
+        }
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: cfg,
+                capture_immediately: true,
+            })
+            .unwrap();
+
+        let mut status_msgs = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline {
+            if let Ok(EngineEvent::Cal72Status {
+                active,
+                next_due_utc,
+                status_text,
+                ..
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                status_msgs.push((active, next_due_utc, status_text));
+            }
+        }
+        assert!(
+            status_msgs.len() <= 2,
+            "monitor with no enabled slots must pause instead of spinning 4x/sec, got {} status events",
+            status_msgs.len()
+        );
+        let last = status_msgs.last().expect("at least one status event");
+        assert!(!last.0, "monitor should be paused (active=false)");
+        assert!(last.1.is_none(), "next_due_utc should be cleared");
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cal72_shutdown_during_acal_wait_preserves_monitoring_active_checkpoint() {
+        let ch = spawn_engine();
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_cal72_shutdown_acal_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(2)
+        ));
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = dir.clone();
+        cfg.acal_dcv_wait_secs = 20;
+        for (i, s) in cfg.slots.iter_mut().enumerate() {
+            s.enabled = i == 0;
+        }
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: cfg,
+                capture_immediately: true,
+            })
+            .unwrap();
+
+        // Wait briefly for the worker to enter the ACAL wait and write its active checkpoint.
+        std::thread::sleep(Duration::from_millis(300));
+        let t0 = Instant::now();
+        ch.cmd_tx.send(EngineCommand::Shutdown).unwrap();
+        // Give the worker thread a moment to exit cleanly.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "shutdown during ACAL wait must exit promptly"
+        );
+
+        let ckpt = cal72_monitor::Cal72SessionCheckpoint::load(&dir)
+            .expect("checkpoint load ok")
+            .expect("checkpoint should exist after StartCal72Monitor");
+        assert!(
+            ckpt.monitoring_active,
+            "Shutdown during ACAL wait must preserve monitoring_active=true for auto-resume"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn emergency_stop_aborts_paused_campaign_cleanly() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join(format!(
+            "pandora_estop_paused_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(3)
+        ));
+        let mut cfg = sim_config(&out_dir);
+        cfg.readings_per_point = 2;
+        cfg.discard_first_readings = 0;
+
+        // Pause before starting the campaign so the worker enters the pause wait immediately.
+        ch.set_paused(true);
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        std::thread::sleep(Duration::from_millis(200));
+        ch.trigger_emergency_standby();
+        ch.set_paused(false);
+
+        let mut saw_finished_or_aborted = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(EngineEvent::CampaignAborted { .. })
+                | Ok(EngineEvent::CampaignFinished { .. }) => {
+                    saw_finished_or_aborted = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_finished_or_aborted,
+            "EmergencyStandby while paused must abort the campaign cleanly"
+        );
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&out_dir);
     }

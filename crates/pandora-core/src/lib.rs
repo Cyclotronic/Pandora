@@ -512,6 +512,43 @@ impl SampleBurstStats {
     /// Rejects the first `discard_first` readings (clamped so at least 1 sample remains when
     /// `all_readings` is non-empty) and computes full statistics + GUM combined uncertainty
     /// (`U_meas = sqrt(U_ref^2 + U_typeA^2)`) over ALL kept samples before stride-decimating stored vectors.
+    /// Number of kept samples excluding rejected outliers (falls back to `effective_kept_count()`
+    /// if no outliers were rejected or if all samples were flagged).
+    pub fn effective_clean_count(&self) -> usize {
+        let n_kept = self.effective_kept_count();
+        let n_out = self.outlier_indices.len();
+        if n_out > 0 && n_out < n_kept {
+            n_kept - n_out
+        } else {
+            n_kept
+        }
+    }
+
+    /// Representative relative error in ppm for conformance grading: uses the outlier-free mean
+    /// (`trimmed_mean_ppm`) whenever outliers were rejected, otherwise `mean_ppm`.
+    pub fn effective_mean_ppm(&self) -> f64 {
+        let n_kept = self.effective_kept_count();
+        if !self.outlier_indices.is_empty() && self.outlier_indices.len() < n_kept {
+            self.trimmed_mean_ppm
+        } else {
+            self.mean_ppm
+        }
+    }
+
+    /// Human-readable label stating which sample set was used for conformance and Type A uncertainty.
+    pub fn conformance_sample_set_label(&self) -> String {
+        let n_kept = self.effective_kept_count();
+        let n_out = self.outlier_indices.len();
+        if n_out > 0 && n_out < n_kept {
+            format!(
+                "outlier-free ({}/{n_kept} samples, {n_out} rejected)",
+                n_kept - n_out
+            )
+        } else {
+            format!("all kept ({n_kept} samples)")
+        }
+    }
+
     pub fn compute_with_discard(
         nominal: f64,
         all_readings: Vec<f64>,
@@ -569,11 +606,12 @@ impl SampleBurstStats {
         if let Some(u_ref) = ref_uncert_ppm {
             // Type B reference standard limit L_ref is treated as a 95% (k=2) expanded specification -> u_B = L_ref / 2.0
             let u_b = u_ref / 2.0;
-            // Type A repeatability of the mean has standard uncertainty u_A = stdev / sqrt(n) with df_A = n - 1
-            // over ALL kept samples (`stats.effective_kept_count()`), even when `readings` was decimated!
-            let n = stats.effective_kept_count();
-            let u_a = if n >= 2 {
-                stats.outlier_free_stdev_ppm / (n as f64).sqrt()
+            // Type A repeatability of the mean has standard uncertainty u_A = stdev / sqrt(n_clean)
+            // with df_A = n_clean - 1 over the EXACT same outlier-free sample set used for
+            // `outlier_free_stdev_ppm` and `effective_mean_ppm()`.
+            let n_clean = stats.effective_clean_count();
+            let u_a = if n_clean >= 2 {
+                stats.outlier_free_stdev_ppm / (n_clean as f64).sqrt()
             } else {
                 0.0
             };
@@ -582,8 +620,8 @@ impl SampleBurstStats {
             let u_c = u_b.hypot(u_a);
 
             // Welch-Satterthwaite effective degrees of freedom
-            let nu_eff = if u_a > 0.0 && n >= 2 {
-                u_c.powi(4) / (u_a.powi(4) / ((n - 1) as f64))
+            let nu_eff = if u_a > 0.0 && n_clean >= 2 {
+                u_c.powi(4) / (u_a.powi(4) / ((n_clean - 1) as f64))
             } else {
                 1e9
             };
@@ -764,7 +802,9 @@ impl SampleBurstStats {
                     let rem_ssd = (work_ssd - (nf / rem_n) * d * d).max(0.0);
                     let rem_var = rem_ssd / rem_df;
                     let se_del = (rem_var * (1.0 + 1.0 / rem_n)).sqrt();
-                    let phys_glitch = (v - rem_mean).abs() > 2.0;
+                    // Require a meaningful excursion above typical sub-0.1 ppm thermal noise
+                    // while still catching sub-2 ppm glitches on quiet bursts.
+                    let phys_glitch = (v - rem_mean).abs() > 0.25;
                     let loo_flag = phys_glitch
                         && if se_del > 1e-12 {
                             (v - rem_mean).abs() > loo_crit * se_del
@@ -1073,6 +1113,37 @@ impl WebSecurityConfig {
     }
 }
 
+/// Sanitizes and RFC-4180-escapes a text cell for CSV/DSV export:
+/// - Strips ASCII control characters (except `\n` and `\r` which are preserved inside RFC-4180 quotes).
+/// - Neutralizes spreadsheet formula injection by prefixing any text cell starting with
+///   `=`, `+`, `-`, or `@` with a leading apostrophe (`'`).
+/// - Leaves true numeric columns untouched (callers should only pass text columns here).
+pub fn csv_escape_text_cell(s: &str, sep: char) -> String {
+    let cleaned: String = s
+        .chars()
+        .filter(|&c| c == '\n' || c == '\r' || (!c.is_control() && c != '\u{FFFD}'))
+        .collect();
+    let defended = if cleaned.starts_with(['=', '+', '-', '@']) {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    };
+    if defended.contains(sep)
+        || defended.contains('"')
+        || defended.contains('\n')
+        || defended.contains('\r')
+    {
+        format!("\"{}\"", defended.replace('"', "\"\""))
+    } else {
+        defended
+    }
+}
+
+/// Convenience wrapper for comma-delimited CSV text cells.
+pub fn csv_escape_text(s: &str) -> String {
+    csv_escape_text_cell(s, ',')
+}
+
 #[cfg(test)]
 mod burst_stats_tests {
     use super::*;
@@ -1177,5 +1248,47 @@ mod burst_stats_tests {
 
         let json = serde_json::to_string(&UnitsBasis::RelativeToZeroReferenceScale).unwrap();
         assert_eq!(json, "\"relative_to_zero_reference_scale\"");
+    }
+
+    #[test]
+    fn verdict_and_type_a_uncertainty_use_consistent_outlier_free_sample_set_and_catch_sub_2ppm_glitches(
+    ) {
+        // 7 clean readings near 0.0 ppm + 1 glitch of +1.0 ppm (below the old 2.0 ppm floor).
+        let readings = vec![
+            10.000_000_1,
+            10.000_000_0,
+            9.999_999_9,
+            10.000_000_1,
+            10.000_000_0,
+            10.000_010_0, // +1.0 ppm glitch on a ~0.01 ppm noise floor
+            10.000_000_0,
+            9.999_999_9,
+        ];
+        let stats = SampleBurstStats::compute_with_discard(10.0, readings, 0, Some(0.5));
+        assert_eq!(stats.outlier_indices, vec![5]);
+        assert_eq!(stats.effective_kept_count(), 8);
+        assert_eq!(stats.effective_clean_count(), 7);
+        assert!((stats.effective_mean_ppm() - stats.trimmed_mean_ppm).abs() < 1e-12);
+        assert!(stats.effective_mean_ppm().abs() < 0.02);
+        assert!(stats.conformance_sample_set_label().contains("7/8"));
+
+        // Verify Type A uncertainty uses n_clean = 7, not n_kept = 8:
+        let u_b = 0.5_f64 / 2.0;
+        let u_a = stats.outlier_free_stdev_ppm / (7.0_f64).sqrt();
+        let u_c = u_b.hypot(u_a);
+        let nu_eff = u_c.powi(4) / (u_a.powi(4) / 6.0);
+        let expected_u = student_t_crit_95(nu_eff).max(2.0) * u_c;
+        assert!((stats.full_meas_uncert_ppm.unwrap() - expected_u).abs() < 1e-9);
+    }
+
+    #[test]
+    fn csv_escape_text_cell_protects_formula_prefixes_and_strips_control_chars() {
+        assert_eq!(csv_escape_text("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+        assert_eq!(csv_escape_text("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0");
+        assert_eq!(csv_escape_text("-1+1"), "'-1+1");
+        assert_eq!(csv_escape_text("@SUM(1,2)"), "\"'@SUM(1,2)\"");
+        assert_eq!(csv_escape_text("normal text"), "normal text");
+        assert_eq!(csv_escape_text("HP\x003458A\x07\u{FFFD}\x7f"), "HP3458A");
+        assert_eq!(csv_escape_text("line1\nline2"), "\"line1\nline2\"");
     }
 }

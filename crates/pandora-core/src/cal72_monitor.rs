@@ -383,11 +383,7 @@ pub struct Cal72Sample {
 pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
 
 fn csv_escape(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
+    crate::csv_escape_text(s)
 }
 
 fn fmt_opt_f64(v: Option<f64>, prec: usize) -> String {
@@ -1416,6 +1412,21 @@ pub fn append_sample_csv_noted(
             legacy_rows = true;
         }
     }
+    let needs_leading_newline = if !write_header {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut rf = File::open(csv_path)?;
+        let len = rf.metadata()?.len();
+        if len > 0 {
+            rf.seek(SeekFrom::End(-1))?;
+            let mut last = [0u8; 1];
+            rf.read_exact(&mut last)?;
+            last[0] != b'\n'
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let mut f = OpenOptions::new()
         .create(true)
         .append(true)
@@ -1428,6 +1439,10 @@ pub fn append_sample_csv_noted(
             crate::record_upgrade::SLOT_CSV_SCHEMA_VERSION
         )?;
         writeln!(f, "{CAL72_CSV_HEADER}")?;
+    } else if needs_leading_newline {
+        // Recover cleanly from a torn last line (e.g. crash mid-write) so the new sample
+        // is never concatenated onto the partial row.
+        writeln!(f)?;
     }
     if legacy_rows {
         writeln!(f, "{}", sample.to_csv_line_legacy())?;
@@ -1465,6 +1480,41 @@ pub fn write_all_samples_csv(csv_path: &Path, samples: &[Cal72Sample]) -> Result
     }
     fs::rename(&tmp, csv_path)?;
     Ok(())
+}
+
+/// Splits RFC-4180 CSV text into logical records, keeping embedded `\n` / `\r\n` inside
+/// double-quoted fields attached to their parent record so multiline annotations round-trip cleanly.
+fn split_csv_records(text: &str) -> Vec<String> {
+    let mut records = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                cur.push('"');
+                if in_quotes && chars.peek() == Some(&'"') {
+                    cur.push(chars.next().unwrap());
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            }
+            '\r' if !in_quotes => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                records.push(std::mem::take(&mut cur));
+            }
+            '\n' if !in_quotes => {
+                records.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        records.push(cur);
+    }
+    records
 }
 
 /// Splits a delimited CSV/DSV line honoring RFC-4180 double-quoted fields.
@@ -1614,8 +1664,7 @@ pub fn load_slot_csv_with_diagnostics(
     }
     let mut first_non_empty = None;
     let mut raw_lines = Vec::new();
-    for line in text.lines() {
-        let line = line.to_string();
+    for line in split_csv_records(&text) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -5590,6 +5639,86 @@ CAL? 176 = 39.56
         assert!(
             merged[0].extra_constants.contains_key("CAL73"),
             "dedup should retain the richer duplicate row"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slot_csv_sanitizes_control_chars_defends_formulas_roundtrips_multiline_notes_and_recovers_torn_last_line(
+    ) {
+        let dir = temp_imputed_scratch("csv_sanitize_and_torn_line");
+        let path = dir.join("slot_1_cal72.csv");
+        let t0 = DateTime::parse_from_rfc3339("2026-12-16T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let s1 = Cal72Sample {
+            timestamp_utc: t0,
+            elapsed_hours: 0.0,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: "ACAL_DCV".into(),
+            temp_c: 35.1,
+            temp_imputed: false,
+            cal72: 0.997711420,
+            cal72_ppm: 0.0,
+            cal73: None,
+            cal_40k_ohm: None,
+            cal_7v_ref: None,
+            calnum: Some(42),
+            dcv_mean_v: None,
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: "CAL\x00OK\x07\u{FFFD}".into(),
+            annotation: Some("=CMD|note\nsecond line".into()),
+        };
+        append_sample_csv(&path, &s1).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains('\x00') && !raw.contains('\x07') && !raw.contains('\u{FFFD}'));
+        assert!(raw.contains("'=CMD|note\nsecond line"));
+
+        let loaded = load_slot_csv(&path, "slot_1").unwrap();
+        assert_eq!(
+            loaded.len(),
+            1,
+            "multiline annotation must not lose the row"
+        );
+        assert_eq!(loaded[0].calstr, "CALOK");
+        assert_eq!(
+            loaded[0].annotation.as_deref(),
+            Some("'=CMD|note\nsecond line")
+        );
+
+        // Simulate a torn last line (crash mid-write with no trailing newline):
+        {
+            use std::io::Write;
+            let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+            write!(f, "2026-12-16T01:00:00Z,1.0,slot_1,HP3458A,TRUNC").unwrap();
+        }
+        let mut s2 = s1.clone();
+        s2.timestamp_utc = t0 + chrono::Duration::hours(2);
+        s2.elapsed_hours = 2.0;
+        s2.annotation = Some("recovered after torn line".into());
+        append_sample_csv(&path, &s2).unwrap();
+
+        let (reloaded, warnings) = load_slot_csv_with_diagnostics(&path, "slot_1").unwrap();
+        assert_eq!(
+            reloaded.len(),
+            2,
+            "new sample appended after a torn line must not be swallowed"
+        );
+        assert_eq!(
+            reloaded[1].annotation.as_deref(),
+            Some("recovered after torn line")
+        );
+        assert!(
+            !warnings.is_empty(),
+            "torn line should be reported in load diagnostics"
         );
         let _ = fs::remove_dir_all(&dir);
     }

@@ -959,14 +959,27 @@ pub fn export_family_csv(family: &ViCurveFamily) -> String {
     );
     for tr in &family.traces {
         for p in &tr.points {
-            let ann = p.annotation.as_deref().unwrap_or("").replace('"', "\"\"");
+            let defend_quoted = |s: &str| -> String {
+                let cleaned: String = s
+                    .chars()
+                    .filter(|&c| c == '\n' || c == '\r' || (!c.is_control() && c != '\u{FFFD}'))
+                    .collect();
+                let defended = if cleaned.starts_with(['=', '+', '-', '@']) {
+                    format!("'{cleaned}")
+                } else {
+                    cleaned
+                };
+                defended.replace('"', "\"\"")
+            };
+            let lbl = defend_quoted(&tr.label);
+            let ann = defend_quoted(p.annotation.as_deref().unwrap_or(""));
             out.push_str(&format!(
                 "{},{},{},{},\"{}\",{:.9E},{:.9E},{:.9E},{:.9E},{:.9E},{},\"{}\"\n",
                 p.run_id,
                 p.trace_idx,
                 p.point_idx,
                 p.timestamp.to_rfc3339(),
-                tr.label.replace('"', "\"\""),
+                lbl,
                 p.step_value,
                 p.v_forced,
                 p.v_measured,
@@ -2031,5 +2044,41 @@ mod tests {
             "Unexpected R: {}",
             r_entry.1
         );
+    }
+
+    #[test]
+    fn export_family_csv_protects_formula_text_cells_and_keeps_numerics_unquoted() {
+        let family = ViCurveFamily {
+            run_id: 1,
+            started_at: Utc::now(),
+            completed_at: Some(Utc::now()),
+            family: SmuFamily::Keithley2400,
+            topology: ViTestTopology::TwoTerminalResistor,
+            simulated: true,
+            traces: vec![ViCurveTrace {
+                trace_idx: 0,
+                step_value: -1.5,
+                label: "=SUM(A1:A5)".into(),
+                points: vec![ViSamplePoint {
+                    run_id: 1,
+                    trace_idx: 0,
+                    point_idx: 0,
+                    timestamp: Utc::now(),
+                    step_value: -1.5,
+                    v_forced: -2.0,
+                    v_measured: -2.0001,
+                    i_measured: -0.002,
+                    power_w: 0.004,
+                    compliance_hit: false,
+                    annotation: Some("@HYPERLINK(\"http://192.0.2.1\")".into()),
+                }],
+            }],
+            extracted: ViExtractedParams::default(),
+        };
+        let csv = export_family_csv(&family);
+        let row = csv.lines().nth(1).expect("data row");
+        assert!(row.contains("'=SUM(A1:A5)"));
+        assert!(row.contains("'@HYPERLINK("));
+        assert!(row.contains(",-1.500000000E0,-2.000000000E0,"));
     }
 }

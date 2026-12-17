@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.47] - 2026-12-17
+
+### Security
+- **Results CSV Spreadsheet Formula Protection**: Protected exported CSV text cells across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` (calibration results, editable point lists, linearity/flatness sweeps, datalogger exports, VI-Tracer curve families, and 3458A slot CSVs) by prefixing text fields starting with `=`, `+`, `-`, or `@` with a leading apostrophe (`'`) while leaving true numeric columns unchanged.
+
+### Fixed
+- **3458A Monitor Fixed-Rate Scheduling**: Scheduled the next `CAL? 72` monitor due time from the planned cycle start time instead of cycle completion time so hourly and periodic runs stay aligned to the clock instead of drifting by ACAL duration.
+- **3458A Monitor Pause When No Slots Enabled**: Paused the monitor and cleared `next_due_utc` when all slots are disabled instead of retrying every 250 ms.
+- **3458A Atomic "New Fresh Session" Archive Rollback**: Rolled back any previously moved slot CSVs if moving a later slot's CSV fails (e.g. locked by another process) so disk files and in-memory histories never fall out of sync.
+- **3458A Slot CSV Sanitization, Multiline Round-Trip & Torn-Line Recovery**: Stripped ASCII control bytes and replacement characters on CSV write, switched slot CSV loading to an RFC-4180 multiline record parser so notes containing newlines never lose rows, and checked for a trailing newline before appending so a torn last line from a crash cannot swallow the next sample.
+- **Consistent Outlier-Free Sample Set for Conformance Verdicts & Type A Uncertainty**: Evaluated `stage_verdict`, `stage_pct_of_uut_spec`, `stage_pct_of_total_uncert`, and Type A repeatability (`u_A` and Welch-Satterthwaite degrees of freedom) over the exact same outlier-free sample set (`effective_mean_ppm`, `outlier_free_stdev_ppm`, `effective_clean_count`), lowered the outlier floor from `2.0 ppm` to `0.25 ppm` to catch sub-2 ppm glitches on quiet bursts, and added `conformance_sample_set_label()`.
+- **57xx Linearity & AC Flatness 3458A Sample Count**: Read `samples_per_step + reject_first_samples` on the HP 3458A linearity and AC flatness paths (matching the Fluke 5790A path) so the full requested number of samples is kept after rejecting initial readings.
+- **Campaign In-Flight Command Deferral**: Queued non-abort commands received during an active campaign into `deferred_cmds` so manual queries, exports, and disconnects run cleanly after the campaign completes instead of being silently dropped.
+- **Bounded In-Memory Log Queues & Single Per-Meter Constants Snapshot**: Capped in-memory bus event and activity log queues in `BusMonitor` (5,000 events; full unbounded history remains on disk in the session journal/flight log), GUI state (4,000 bus / 2,000 log), and web state (2,000 / 2,000), and switched 253-constant DSV dumps to atomically update one `<meter>_cal_constants_latest.dsv` file alongside the rolling `<meter>_cal_constants_history.dsv` instead of creating unbounded per-cycle snapshot files.
+
 ## [0.6.46] - 2026-12-16
 
 ### Security

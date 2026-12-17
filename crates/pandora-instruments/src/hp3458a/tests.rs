@@ -334,6 +334,35 @@ fn dump_all_253_cal_constants_and_save_snapshot_plus_history_dsv() {
     assert_eq!(lines[0].split(';').count(), 255);
     assert_eq!(lines[1].split(';').count(), 255);
 
+    // Second cycle must overwrite the single `_latest.dsv` and append to `_history.dsv`
+    // without creating unbounded per-cycle snapshot files.
+    let snap_path_2 = save_all_cal_constants_dsv(
+        &dir,
+        "3458A #1 (Primary)",
+        "HP3458A",
+        "9,2",
+        Some(35.30),
+        &dumped,
+    )
+    .unwrap();
+    assert_eq!(snap_path, snap_path_2);
+    let dsv_files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("dsv"))
+        .collect();
+    assert_eq!(
+        dsv_files.len(),
+        2,
+        "only _latest.dsv and _history.dsv should exist per meter"
+    );
+    let hist_lines_after: Vec<String> = std::fs::read_to_string(&hist_path)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(hist_lines_after.len(), 3);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -144,11 +144,15 @@ fn reserve_flight_log_file(
     path
 }
 
+/// Maximum number of recent bus events kept in memory by [`BusMonitor`].
+/// Full unbounded history is always persisted to the on-disk journal / flight log.
+pub const MAX_IN_MEMORY_BUS_EVENTS: usize = 5_000;
+
 #[derive(Clone)]
 pub struct BusMonitor {
     seq: Arc<AtomicU64>,
     subscribers: Arc<Mutex<Vec<Sender<BusEvent>>>>,
-    recent: Arc<Mutex<Vec<BusEvent>>>,
+    recent: Arc<Mutex<std::collections::VecDeque<BusEvent>>>,
     journal_path: Arc<Mutex<Option<PathBuf>>>,
     flight_log_path: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -158,7 +162,7 @@ impl BusMonitor {
         Self {
             seq: Arc::new(AtomicU64::new(0)),
             subscribers: Arc::new(Mutex::new(Vec::new())),
-            recent: Arc::new(Mutex::new(Vec::new())),
+            recent: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             journal_path: Arc::new(Mutex::new(None)),
             flight_log_path: Arc::new(Mutex::new(None)),
         }
@@ -173,11 +177,11 @@ impl BusMonitor {
     pub fn recent_events(&self, limit: usize) -> Vec<BusEvent> {
         let r = self.recent.lock();
         let start = r.len().saturating_sub(limit);
-        r[start..].to_vec()
+        r.iter().skip(start).cloned().collect()
     }
 
     pub fn all_events_chronological(&self) -> Vec<BusEvent> {
-        self.recent.lock().clone()
+        self.recent.lock().iter().cloned().collect()
     }
 
     pub fn journal_path(&self) -> Option<PathBuf> {
@@ -319,7 +323,10 @@ impl BusMonitor {
         subs.retain(|s| s.send(event.clone()).is_ok());
 
         let mut rec = self.recent.lock();
-        rec.push(event.clone());
+        rec.push_back(event.clone());
+        while rec.len() > MAX_IN_MEMORY_BUS_EVENTS {
+            rec.pop_front();
+        }
         drop(rec);
 
         let json = serde_json::to_string(&event).unwrap_or_default();
@@ -360,9 +367,12 @@ mod tests {
     use chrono::Utc;
 
     #[test]
-    fn bus_monitor_retains_more_than_25000_events_preserving_oldest_and_newest() {
+    fn bus_monitor_caps_in_memory_queue_while_persisting_full_journal() {
+        let dir = test_dir("cap_ring");
+        let journal = dir.join("bus.jsonl");
         let monitor = BusMonitor::new();
-        let total_events = 26_000;
+        monitor.set_journal_path(Some(journal.clone()));
+        let total_events = MAX_IN_MEMORY_BUS_EVENTS + 500;
         for i in 0..total_events {
             monitor.broadcast(BusEvent {
                 seq: 0,
@@ -377,15 +387,21 @@ mod tests {
             });
         }
 
-        let all = monitor.all_events_chronological();
-        assert_eq!(all.len(), total_events);
-        assert_eq!(all.first().unwrap().payload, "*IDN? seq_0");
-        assert_eq!(all.first().unwrap().seq, 0);
+        let in_mem = monitor.all_events_chronological();
+        assert_eq!(in_mem.len(), MAX_IN_MEMORY_BUS_EVENTS);
+        assert_eq!(in_mem.first().unwrap().seq, 500);
         assert_eq!(
-            all.last().unwrap().payload,
+            in_mem.last().unwrap().payload,
             format!("*IDN? seq_{}", total_events - 1)
         );
-        assert_eq!(all.last().unwrap().seq, (total_events - 1) as u64);
+        assert_eq!(in_mem.last().unwrap().seq, (total_events - 1) as u64);
+
+        // Full unbounded record is still preserved in the on-disk journal file.
+        let on_disk = BusMonitor::load_recorded_events(&journal).unwrap();
+        assert_eq!(on_disk.len(), total_events);
+        assert_eq!(on_disk.first().unwrap().seq, 0);
+        assert_eq!(on_disk.last().unwrap().seq, (total_events - 1) as u64);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn test_dir(name: &str) -> PathBuf {

@@ -2582,10 +2582,10 @@ pub fn export_datalog_csv(
                 "{},{:.3},{},{},{:.10},{},{},{},{},{},{}",
                 s.timestamp_utc.to_rfc3339(),
                 s.elapsed_secs,
-                s.slot_id,
-                s.function_label,
+                crate::csv_escape_text(&s.slot_id),
+                crate::csv_escape_text(&s.function_label),
                 s.value,
-                cfg.function.ascii_unit(),
+                crate::csv_escape_text(cfg.function.ascii_unit()),
                 et,
                 er,
                 ep,
@@ -2630,13 +2630,14 @@ pub fn export_datalog_csv(
     );
     let mut header = String::from("timestamp_utc,elapsed_secs");
     for (cfg, _) in meters {
-        let clean_lbl = cfg.label.replace(',', " ");
-        header.push_str(&format!(
-            ",{} ({} {})",
-            clean_lbl,
+        let col_hdr = format!(
+            "{} ({} {})",
+            cfg.label.replace(',', " "),
             cfg.function.short_label(),
             cfg.function.ascii_unit()
-        ));
+        );
+        header.push(',');
+        header.push_str(&crate::csv_escape_text(&col_hdr));
     }
     header.push_str(",env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s");
     writeln!(comb, "{header}").map_err(|e| e.to_string())?;
