@@ -6,8 +6,16 @@ use crate::{
 };
 use chrono::Utc;
 use std::ffi::{c_char, CStr, CString};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Process-lifetime cache for the dynamically loaded host VISA runtime (`visa64.dll` / `libvisa`).
+/// Unloading NI-VISA / Keysight VISA via `FreeLibrary` after `viOpenDefaultRM` / `viOpen` on
+/// Windows can tear down internal COM / C++ runtime state and raise a foreign SEH/C++ exception
+/// (`fatal runtime error: Rust cannot catch foreign exceptions, aborting`). Pinning the loaded
+/// handle for the process lifetime prevents premature unloading while still allowing retries if
+/// an initial load attempt failed before VISA was available.
+static CACHED_VISA_LIBRARY: Mutex<Option<Arc<VisaLibrary>>> = Mutex::new(None);
 
 pub type ViStatus = i32;
 pub type ViSession = u32;
@@ -145,6 +153,13 @@ pub struct VisaLibrary {
 impl VisaLibrary {
     pub fn load() -> Result<Arc<Self>, TransportError> {
         ensure_worker_thread_com_initialized();
+        let mut guard = CACHED_VISA_LIBRARY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(ref lib) = *guard {
+            return Ok(Arc::clone(lib));
+        }
+
         let paths = if cfg!(windows) {
             vec![
                 "visa64.dll",
@@ -219,7 +234,7 @@ impl VisaLibrary {
                 .get(b"viStatusDesc\0")
                 .map_err(|e| TransportError::VisaUnavailable(e.to_string()))?;
 
-            Ok(Arc::new(Self {
+            let loaded = Arc::new(Self {
                 p_viOpenDefaultRM: *p_viOpenDefaultRM,
                 p_viFindRsrc: *p_viFindRsrc,
                 p_viFindNext: *p_viFindNext,
@@ -233,7 +248,9 @@ impl VisaLibrary {
                 p_viSetAttribute: *p_viSetAttribute,
                 p_viStatusDesc: *p_viStatusDesc,
                 _lib: lib,
-            }))
+            });
+            *guard = Some(Arc::clone(&loaded));
+            Ok(loaded)
         }
     }
 }

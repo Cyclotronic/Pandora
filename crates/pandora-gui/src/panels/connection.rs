@@ -727,9 +727,19 @@ impl ConnectionPanel {
                         );
                     });
                 });
-                if m3458a_en_before && !app.config.meter_3458a_enabled {
-                    app.meter_5790a_enabled = true;
+                if m3458a_en_before && !app.config.meter_3458a_enabled && app.meter_5790a_enabled {
                     app.active_meter_bezel_5790a = true;
+                }
+                if !app.config.meter_3458a_enabled && !app.meter_5790a_enabled {
+                    app.active_meter_bezel_5790a = false;
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Calibrator-only mode (HP 3458A and Fluke 5790A disabled) — suitable for calibrator diagnostics, self-tests, and calibration backups without reference meters.",
+                        )
+                        .size(12.2)
+                        .color(pal.text_muted),
+                    );
                 }
 
                 app.config.sim_fast_settle = app.sim_knobs.fast_settle;
@@ -785,6 +795,11 @@ impl ConnectionPanel {
                                     .changed()
                                 {
                                     meta_changed = true;
+                                    if !app.meter_5790a_enabled {
+                                        app.config.use_5790a_for_acv = false;
+                                        app.config.use_5790a_for_aci = false;
+                                        app.active_meter_bezel_5790a = false;
+                                    }
                                 }
                                 if app.meter_5790a_enabled
                                     || app.config.use_5790a_for_acv
@@ -822,7 +837,6 @@ impl ConnectionPanel {
                         if app.meter_5790a_enabled
                             || app.config.use_5790a_for_acv
                             || app.config.use_5790a_for_aci
-                            || !app.config.meter_3458a_enabled
                         {
                             ui.add_space(6.0);
                             let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| {
@@ -1075,9 +1089,15 @@ impl ConnectionPanel {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         let connect_lbl = if app.config.meter_3458a_enabled {
-                            "Connect & Verify Both Instruments"
-                        } else {
+                            if app.meter_5790a_enabled {
+                                "Connect & Verify All Instruments"
+                            } else {
+                                "Connect & Verify Both Instruments"
+                            }
+                        } else if app.meter_5790a_enabled {
                             "Connect & Verify Calibrator + 5790A"
+                        } else {
+                            "Connect & Verify Calibrator Only"
                         };
                         let connect_btn = egui::Button::new(
                             RichText::new(connect_lbl)
@@ -1126,12 +1146,13 @@ impl ConnectionPanel {
                                 m.state_certainty
                                     == pandora_instruments::HardwareStateCertainty::Verified
                             })
+                        } else if app.meter_5790a_enabled {
+                            app.meter_5790a_state.as_ref().is_some_and(|m| {
+                                m.state_certainty
+                                    == pandora_instruments::HardwareStateCertainty::Verified
+                            })
                         } else {
-                            app.meter_5790a_enabled
-                                && app.meter_5790a_state.as_ref().is_some_and(|m| {
-                                    m.state_certainty
-                                        == pandora_instruments::HardwareStateCertainty::Verified
-                                })
+                            true
                         };
                         let cal_ready = app.calibrator_state.as_ref().is_some_and(|c| {
                             c.state_certainty

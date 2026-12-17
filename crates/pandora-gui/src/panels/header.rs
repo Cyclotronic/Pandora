@@ -2159,8 +2159,10 @@ impl HeaderPanel {
                                                     RichText::new(
                                                         if app.config.meter_3458a_enabled {
                                                             "NOT CONNECTED"
-                                                        } else {
+                                                        } else if app.meter_5790a_enabled {
                                                             "3458A DISABLED"
+                                                        } else {
+                                                            "NO REF METER"
                                                         },
                                                     )
                                                     .monospace()
@@ -2170,7 +2172,13 @@ impl HeaderPanel {
                                                 );
                                                 ui.label(
                                                     RichText::new(
-                                                        "HPL mode (ID?, FUNC?, TEMP?, ACAL, 8.5-digit TARM SGL)",
+                                                        if !app.config.meter_3458a_enabled
+                                                            && !app.meter_5790a_enabled
+                                                        {
+                                                            "Calibrator-only mode (checks & backups)"
+                                                        } else {
+                                                            "HPL mode (ID?, FUNC?, TEMP?, ACAL, 8.5-digit TARM SGL)"
+                                                        },
                                                     )
                                                     .size(12.4)
                                                     .color(vfd.label_muted),

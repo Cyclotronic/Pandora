@@ -1548,7 +1548,7 @@ impl LinearitySweepPanel {
         let can_use_5790a = matches!(self.sweep.function.as_str(), "DCV" | "ACV" | "ACI");
         if !can_use_5790a {
             self.sweep.ref_meter = LinearityRefMeter::Hp3458A;
-        } else if !config.meter_3458a_enabled {
+        } else if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() {
             self.sweep.ref_meter = LinearityRefMeter::Fluke5790A;
         }
 
@@ -1581,8 +1581,10 @@ impl LinearitySweepPanel {
                 ui.label(RichText::new("Reference Meter:").strong());
                 if can_use_5790a {
                     for rm in LinearityRefMeter::ALL {
-                        let enabled =
-                            rm != LinearityRefMeter::Hp3458A || config.meter_3458a_enabled;
+                        let enabled = match rm {
+                            LinearityRefMeter::Hp3458A => config.meter_3458a_enabled,
+                            LinearityRefMeter::Fluke5790A => config.meter_5790a_endpoint.is_some(),
+                        };
                         if ui
                             .add_enabled(
                                 enabled,

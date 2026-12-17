@@ -635,7 +635,7 @@ impl SequencerPanel {
 
         if is_datron {
             ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
-            if !m3458a_on {
+            if !m3458a_on && app.meter_5790a_enabled {
                 ui.label(
                     RichText::new(
                         "   ↳ HP 3458A disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
@@ -677,7 +677,7 @@ impl SequencerPanel {
                 &mut app.fn_dcv,
                 "DC Voltage (DCV)  —  220 mV to 1100 V ranges",
             );
-            if !m3458a_on {
+            if !m3458a_on && app.meter_5790a_enabled {
                 ui.label(
                     RichText::new(
                         "   ↳ HP 3458A disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
@@ -1828,8 +1828,7 @@ impl SequencerPanel {
 
                                 let show_5790a_params = app.meter_5790a_enabled
                                     || app.config.use_5790a_for_acv
-                                    || app.config.use_5790a_for_aci
-                                    || !app.config.meter_3458a_enabled;
+                                    || app.config.use_5790a_for_aci;
                                 if show_5790a_params {
                                     ui.label("5790A Input:");
                                     ui.horizontal_wrapped(|ui| {
@@ -2075,7 +2074,6 @@ impl SequencerPanel {
                             if app.meter_5790a_enabled
                                 || app.config.use_5790a_for_acv
                                 || app.config.use_5790a_for_aci
-                                || !app.config.meter_3458a_enabled
                             {
                                 ui.add_space(4.0);
                                 ui.label(

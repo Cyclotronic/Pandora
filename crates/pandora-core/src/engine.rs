@@ -1420,7 +1420,8 @@ impl EngineWorker {
                 } else {
                     self.log(
                         LogLevel::Info,
-                        "HP 3458A is disabled in Bench Connection.".to_string(),
+                        "Reference meters (HP 3458A and Fluke 5790A) are disabled — calibrator-only mode."
+                            .to_string(),
                     );
                 }
 
@@ -3048,9 +3049,8 @@ impl EngineWorker {
                             .to_string(),
                     );
                 } else {
-                    ok = false;
                     lines.push(
-                        "[WARN] HP 3458A disabled and no Fluke 5790A endpoint configured"
+                        "[INFO] Reference meters (HP 3458A and Fluke 5790A) disabled — calibrator-only mode (checks & backups)"
                             .to_string(),
                     );
                 }
@@ -3858,7 +3858,7 @@ impl EngineWorker {
             || is_5790a_acv_profile
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
-            || !config.meter_3458a_enabled;
+            || (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some());
         let needs_unlock = phases.iter().any(|p| {
             matches!(
                 p,
@@ -3926,6 +3926,7 @@ impl EngineWorker {
             || config.use_5790a_for_aci
             || has_custom_5790a
             || (!config.meter_3458a_enabled
+                && config.meter_5790a_endpoint.is_some()
                 && phases.contains(&CalibrationPhase::PerformanceVerification));
         let mut meter_5790a = if needs_5790a {
             let drv5790 = self
@@ -5448,7 +5449,7 @@ impl EngineWorker {
             || config.point_profile == VerificationPointProfile::Fluke5790AAcv
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
-            || !config.meter_3458a_enabled;
+            || (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some());
         for row in dyn_rows {
             let func_code = row.func_code.as_str();
             let unit_str = row.unit_str.as_str();
@@ -10487,7 +10488,7 @@ impl EngineWorker {
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
             || has_custom_5790a
-            || !config.meter_3458a_enabled;
+            || (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some());
         let needs_3458a = config.meter_3458a_enabled
             && (needs_unlock
                 || (!is_5790a_acv_profile && !config.enabled_functions.is_empty())
@@ -18671,5 +18672,107 @@ mod tests {
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&log_dir);
+    }
+
+    #[test]
+    fn calibrator_only_mode_connect_precheck_backup_and_no_meter_traffic() {
+        let out_dir = std::env::temp_dir().join(format!(
+            "pandora_calibrator_only_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&out_dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let hub = TransportHub::new();
+        let ch = spawn_engine_with_hub(hub.clone());
+        let mut cfg = sim_config(&out_dir);
+        cfg.meter_3458a_enabled = false;
+        cfg.meter_5790a_endpoint = None;
+        cfg.use_5790a_for_acv = false;
+        cfg.use_5790a_for_aci = false;
+
+        // 1. ConnectAndPoll succeeds with calibrator only and zero meter traffic.
+        ch.cmd_tx
+            .send(EngineCommand::ConnectAndPoll {
+                config: cfg.clone(),
+            })
+            .unwrap();
+        let mut got_cal = false;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(3)) {
+            match ev {
+                EngineEvent::CalibratorState(_) => {
+                    got_cal = true;
+                    break;
+                }
+                EngineEvent::Error { context, message } => {
+                    panic!("Calibrator-only ConnectAndPoll failed in {context}: {message}");
+                }
+                _ => {}
+            }
+        }
+        assert!(got_cal, "ConnectAndPoll must report calibrator state");
+        std::thread::sleep(Duration::from_millis(80));
+
+        // 2. PrecheckBench succeeds in calibrator-only mode.
+        ch.cmd_tx
+            .send(EngineCommand::PrecheckBench {
+                config: cfg.clone(),
+            })
+            .unwrap();
+        let mut precheck_ok = None;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+            if let EngineEvent::PrecheckCompleted { ok, .. } = ev {
+                precheck_ok = Some(ok);
+                break;
+            }
+        }
+        assert_eq!(
+            precheck_ok,
+            Some(true),
+            "PrecheckBench must succeed in calibrator-only mode"
+        );
+
+        // 3. CaptureCalibratorBackup succeeds with both reference meters disabled.
+        ch.cmd_tx
+            .send(EngineCommand::CaptureCalibratorBackup {
+                config: cfg.clone(),
+            })
+            .unwrap();
+        let mut backup_ok = false;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(8)) {
+            match ev {
+                EngineEvent::CalibratorBackupSaved { .. } => {
+                    backup_ok = true;
+                    break;
+                }
+                EngineEvent::Error { context, message } => {
+                    panic!(
+                        "Calibrator-only CaptureCalibratorBackup failed in {context}: {message}"
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            backup_ok,
+            "CaptureCalibratorBackup must succeed in calibrator-only mode"
+        );
+
+        // 4. Zero bus traffic to either HP 3458A or Fluke 5790A.
+        let bus_events = hub.monitor.all_events_chronological();
+        let meter_traffic: Vec<_> = bus_events
+            .iter()
+            .filter(|e| {
+                let t = e.target.to_ascii_uppercase();
+                t.contains("3458") || t.contains("5790")
+            })
+            .collect();
+        assert!(
+            meter_traffic.is_empty(),
+            "calibrator-only mode must generate zero 3458A/5790A traffic, got: {meter_traffic:?}"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 }

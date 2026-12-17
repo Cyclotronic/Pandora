@@ -2429,12 +2429,12 @@ impl Cal5700App {
             self.fn_ohm = false;
             self.fn_ohm_2w = false;
         }
-        // Only populate `meter_5790a_endpoint` when 5790A is explicitly enabled in Bench Connection,
-        // selected for Alternate ACV/ACI, or required because HP 3458A is disabled.
+        // Only populate `meter_5790a_endpoint` when 5790A is explicitly enabled in Bench Connection
+        // or selected for Alternate ACV/ACI. When both HP 3458A and Fluke 5790A are disabled, keep
+        // `meter_5790a_endpoint` as `None` so calibrator-only checks & backups never probe 5790A.
         self.config.meter_5790a_endpoint = (self.meter_5790a_enabled
             || self.config.use_5790a_for_acv
-            || self.config.use_5790a_for_aci
-            || !self.config.meter_3458a_enabled)
+            || self.config.use_5790a_for_aci)
             .then(|| self.meter_5790a_form.to_endpoint());
         self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(1, 4_294_967);
         if let Some(ref mut ms) = self.config.io_timeout_ms {
@@ -4692,8 +4692,11 @@ impl Cal5700App {
 
         let meter_ok = if self.config.meter_3458a_enabled {
             self.meter_state.is_some()
+        } else if self.meter_5790a_enabled {
+            self.meter_5790a_state.is_some()
         } else {
-            self.meter_5790a_enabled && self.meter_5790a_state.is_some()
+            // Calibrator-only mode (both reference meters disabled)
+            true
         };
         let both_connected = self.calibrator_state.is_some() && meter_ok;
         let web_badge = self
@@ -6930,6 +6933,38 @@ mod tests {
         app.meter_5790a_enabled = false;
         app.sync_config_from_forms();
         assert!(app.config.meter_5790a_endpoint.is_none());
+    }
+
+    #[test]
+    fn calibrator_only_mode_keeps_5790a_none_and_renders_all_tabs() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        let ctx = egui::Context::default();
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        app.config.meter_3458a_enabled = false;
+        app.meter_5790a_enabled = false;
+        app.config.use_5790a_for_acv = false;
+        app.config.use_5790a_for_aci = false;
+        app.meter_state = None;
+        app.meter_5790a_state = None;
+        app.sync_config_from_forms();
+        assert!(
+            app.config.meter_5790a_endpoint.is_none(),
+            "calibrator-only mode (both 3458A and 5790A disabled) must leave meter_5790a_endpoint as None"
+        );
+
+        for tab in WorkspaceTab::ALL_CALIBRATOR {
+            app.active_workspace = tab;
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |c| app.update_ui(c));
+            assert!(
+                app.config.meter_5790a_endpoint.is_none(),
+                "rendering tab {tab:?} in calibrator-only mode must not force-enable 5790A"
+            );
+        }
     }
 
     #[test]

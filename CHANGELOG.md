@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.45] - 2026-12-16
+
+### Fixed
+- **Calibrator-Only Mode (Both HP 3458A and Fluke 5790A Disabled)**: Fixed an issue in `Pandora-57xx` and `Pandora-Datron` where disabling both reference standards in `1. Bench Connection` still populated the default Fluke 5790A `HostVisa` endpoint (`GPIB0::6::INSTR`) and attempted to open a VISA session. Disabling both reference meters now keeps `meter_5790a_endpoint` as `None`, stops auto-enabling Fluke 5790A when HP 3458A is unchecked, updates connection labels/readiness and reference bezel status for calibrator-only checks and backups, and passes `PrecheckBench` and `CaptureCalibratorBackup` with zero bus traffic to disabled meters.
+- **Process-Lifetime Caching for Host VISA Runtime (`visa64.dll` / `libvisa`)**: Pinned the dynamically loaded host VISA library handle in a process-lifetime cache inside `pandora-transport` so failed or closed VISA sessions no longer invoke `FreeLibrary` on `visa64.dll` mid-process, preventing foreign SEH/C++ exceptions (`fatal runtime error: Rust cannot catch foreign exceptions, aborting`) on Windows hosts.
+
 ## [0.6.44] - 2026-12-16
 
 ### Fixed
