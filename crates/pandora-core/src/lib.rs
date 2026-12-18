@@ -7,6 +7,7 @@ pub mod datron_specs;
 pub mod diagnostics;
 pub mod engine;
 pub mod gum_mc;
+pub mod log_migration;
 pub mod manual_specs;
 pub mod mcp;
 pub mod pps;

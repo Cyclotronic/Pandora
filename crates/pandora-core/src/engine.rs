@@ -13167,6 +13167,22 @@ impl Cal72MonitorWorker {
 
         if !batch.is_empty() {
             self.datalog_just_resumed_after_acal = false;
+            let log_dir = pandora_transport::resolve_app_path(&self.config.log_dir);
+            let datalog_path = log_dir.join(format!(
+                "datalog_session_{}.log",
+                t0.format("%Y%m%dT%H%M%SZ")
+            ));
+            let fault_src = format!("Datalogger log {}", datalog_path.display());
+            match crate::datalogger::append_datalog_samples_pipe_log(&datalog_path, &batch) {
+                Ok(()) => pandora_transport::clear_storage_fault(&fault_src),
+                Err(e) => pandora_transport::report_storage_fault(
+                    &fault_src,
+                    format!(
+                        "Datalogger log not written to {}: {e}",
+                        datalog_path.display()
+                    ),
+                ),
+            }
             let n = batch.len();
             let _ = self
                 .ev_tx
@@ -17239,12 +17255,10 @@ mod tests {
 
     /// Every line of a run's journal file, parsed.
     fn read_journal(dir: &Path, run_id: &str) -> Vec<serde_json::Value> {
-        let path = dir.join(format!("pandora_records_{run_id}.jsonl"));
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("journal {} not readable: {e}", path.display()));
-        text.lines()
-            .map(|l| serde_json::from_str(l).expect("every journal line is one JSON object"))
-            .collect()
+        let path = dir.join(crate::record_journal::journal_file_name(run_id));
+        crate::record_upgrade::upgrade_journal_path(&path)
+            .unwrap_or_else(|e| panic!("journal {} not readable: {e}", path.display()))
+            .lines
     }
 
     fn journal_files(dir: &Path) -> Vec<String> {
@@ -17335,7 +17349,7 @@ mod tests {
         assert_eq!(last["points_written"], points.len());
         assert_eq!(
             journal_files(&out_dir),
-            vec![format!("pandora_records_{run_id}.jsonl")]
+            vec![crate::record_journal::journal_file_name(&run_id)]
         );
 
         // A second run writes a file of its own and leaves the first one untouched.

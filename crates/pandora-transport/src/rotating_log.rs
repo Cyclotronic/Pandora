@@ -170,6 +170,7 @@ pub struct RotatingLineWriter {
     active_size: u64,
     max_bytes: u64,
     sync_on_write: bool,
+    header_lines: Vec<String>,
     file: Option<File>,
 }
 
@@ -192,6 +193,7 @@ impl RotatingLineWriter {
             active_size,
             max_bytes,
             sync_on_write: false,
+            header_lines: Vec::new(),
             file: None,
         }
     }
@@ -219,6 +221,18 @@ impl RotatingLineWriter {
     pub fn with_sync_on_write(mut self, sync: bool) -> Self {
         self.sync_on_write = sync;
         self
+    }
+
+    /// Configures header lines written automatically at the start of every empty segment
+    /// (both segment 1 when newly created and every rotated `.partNNNN` segment).
+    pub fn with_header_lines(mut self, header_lines: Vec<String>) -> Self {
+        self.header_lines = header_lines;
+        self
+    }
+
+    /// Updates the header lines written automatically at the start of every empty segment.
+    pub fn set_header_lines(&mut self, header_lines: Vec<String>) {
+        self.header_lines = header_lines;
     }
 
     /// Updates the rotation threshold (at least 1 byte).
@@ -325,8 +339,20 @@ impl RotatingLineWriter {
             self.roll_to_next_segment()?;
         }
 
+        let mut header_bytes_written = 0u64;
         let write_result = (|| -> std::io::Result<()> {
             let file = self.file.as_mut().expect("segment file opened");
+            if self.active_size == 0 && !self.header_lines.is_empty() {
+                let mut hbuf = Vec::new();
+                for h in &self.header_lines {
+                    hbuf.extend_from_slice(h.as_bytes());
+                    if !h.ends_with('\n') {
+                        hbuf.push(b'\n');
+                    }
+                }
+                file.write_all(&hbuf)?;
+                header_bytes_written = hbuf.len() as u64;
+            }
             if needs_nl {
                 let mut buf = Vec::with_capacity(line.len() + 1);
                 buf.extend_from_slice(line.as_bytes());
@@ -344,7 +370,10 @@ impl RotatingLineWriter {
 
         match write_result {
             Ok(()) => {
-                self.active_size = self.active_size.saturating_add(bytes_needed);
+                self.active_size = self
+                    .active_size
+                    .saturating_add(header_bytes_written)
+                    .saturating_add(bytes_needed);
                 Ok(self.active_path.clone())
             }
             Err(e) => {

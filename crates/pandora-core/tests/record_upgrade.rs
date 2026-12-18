@@ -170,7 +170,9 @@ fn journal_v1_is_upgraded_on_read_and_a_new_copy_is_written() {
     );
     assert_eq!(std::fs::read(&src).unwrap(), before);
     let copy_text = std::fs::read_to_string(&copy).unwrap();
-    assert_eq!(copy_text.lines().count(), 4);
+    // 2 header lines (# pandora_schema_version=4 + column header) + 4 data lines = 6 lines
+    assert_eq!(copy_text.lines().count(), 6);
+    assert_eq!(copy_text.lines().next(), Some("# pandora_schema_version=4"));
     assert_eq!(
         upgrade_journal_text(&copy_text).unwrap().found_version,
         JOURNAL_SCHEMA_VERSION
@@ -217,25 +219,62 @@ fn slot_csv_v1_is_upgraded_in_memory_and_as_a_copy() {
     let UpgradeOutcome::Upgraded { copy, .. } = upgrade_file(&src) else {
         panic!("expected a copy");
     };
-    assert_eq!(copy, dir.join("slot_1_cal72.v2.csv"));
+    assert_eq!(copy, dir.join("slot_1_cal72.v3.csv"));
     assert_eq!(std::fs::read(&src).unwrap(), before);
     let up = std::fs::read_to_string(&copy).unwrap();
-    assert_eq!(up.lines().next(), Some("# pandora_schema_version=2"));
-    assert_eq!(slot_csv_version(&up), Some(2));
+    assert_eq!(up.lines().next(), Some("# pandora_schema_version=3"));
+    assert_eq!(slot_csv_version(&up), Some(3));
     let widths: Vec<usize> = up
         .lines()
         .filter(|l| !l.starts_with('#'))
-        .map(|l| l.split(',').count())
+        .map(|l| pandora_transport::split_pipe_fields(l).len())
         .collect();
     assert_eq!(widths, vec![24; 4]);
     assert!(up
         .lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with("timestamp_utc"))
-        .all(|l| l.ends_with(",0")));
+        .all(|l| l.ends_with("|0")));
     let again = pandora_core::load_slot_csv(&copy, "slot_1").unwrap();
     assert_eq!(
         serde_json::to_value(&again).unwrap(),
         serde_json::to_value(&samples).unwrap()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn journal_v3_and_slot_csv_v2_upgrade_to_pipe_delimited_current_versions() {
+    let dir = scratch_dir("upgrade_v3_v2_pipe");
+    let j_src = copy_fixture(&dir, "journal.v3.jsonl.txt", "pandora_records_v3.jsonl");
+    let j_text = std::fs::read_to_string(&j_src).unwrap();
+    let j = upgrade_journal_text(&j_text).unwrap();
+    assert_eq!(j.found_version, 3);
+    assert_eq!(j.lines[0]["schema_version"], JOURNAL_SCHEMA_VERSION);
+    let v4_text = format_journal_v4_text(&j.lines).unwrap();
+    assert_eq!(v4_text.lines().next(), Some("# pandora_schema_version=4"));
+    let roundtrip = upgrade_journal_text(&v4_text).unwrap();
+    assert_eq!(roundtrip.found_version, JOURNAL_SCHEMA_VERSION);
+    assert_eq!(
+        roundtrip.lines[1]["record"]["notes"],
+        "pipe | and \"quotes\""
+    );
+    assert_eq!(
+        roundtrip.lines[1]["record"]["annotation"],
+        "=SUM(A1:A2)\nline2"
+    );
+
+    let s_src = copy_fixture(&dir, "slot_csv.v2.csv", "slot_v2.csv");
+    let s_text = std::fs::read_to_string(&s_src).unwrap();
+    assert_eq!(slot_csv_version(&s_text), Some(2));
+    let (up, found) = upgrade_slot_csv_text(&s_text).unwrap();
+    assert_eq!(found, 2);
+    assert_eq!(slot_csv_version(&up), Some(SLOT_CSV_SCHEMA_VERSION));
+    let loaded = pandora_core::load_slot_csv(&s_src, "slot_1").unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded[1].temp_imputed);
+    assert_eq!(
+        loaded[1].annotation.as_deref(),
+        Some("after acal | note, with comma")
     );
     let _ = std::fs::remove_dir_all(dir);
 }

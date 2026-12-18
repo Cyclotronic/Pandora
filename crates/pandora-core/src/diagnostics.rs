@@ -119,12 +119,17 @@ pub fn write_debug_capture_bundle_with_tags(
     let mut clipboard = String::with_capacity(512 + bus_events.len().saturating_mul(96));
     let _ = writeln!(
         clipboard,
-        "[{app_flavor} {version} ({git_hash}, {os_arch})] @ {}",
+        "{}",
+        pandora_transport::format_schema_version_header(pandora_transport::BUS_LOG_SCHEMA_VERSION)
+    );
+    let _ = writeln!(
+        clipboard,
+        "# [{app_flavor} {version} ({git_hash}, {os_arch})] @ {}",
         now.to_rfc3339()
     );
-    let _ = writeln!(clipboard, "Exe Dir: {}", exe_base_dir().display());
+    let _ = writeln!(clipboard, "# Exe Dir: {}", exe_base_dir().display());
     if let Some(r) = abort_reason {
-        let _ = writeln!(clipboard, "ABORTED DUE TO: {r}");
+        let _ = writeln!(clipboard, "# ABORTED DUE TO: {r}");
     }
     if let Some(tags) = user_tags.filter(|t| !t.is_empty()) {
         let mut parts = Vec::new();
@@ -141,7 +146,7 @@ pub fn write_debug_capture_bundle_with_tags(
             parts.push(format!("THP=\"{}\"", tags.thp_sensor.trim()));
         }
         if !parts.is_empty() {
-            let _ = writeln!(clipboard, "User Tags: {}", parts.join(" | "));
+            let _ = writeln!(clipboard, "# User Tags: {}", parts.join(" | "));
         }
     }
     let cal_tag_suffix = user_tags
@@ -163,7 +168,7 @@ pub fn write_debug_capture_bundle_with_tags(
     if let Some(c) = calibrator {
         let _ = writeln!(
             clipboard,
-            "Calibrator: {} SN {} (FW {}){cal_tag_suffix} | Range={} | Oper={} | Sense={} | Guard={} | State={:?} | Fault={:?}",
+            "# Calibrator: {} SN {} (FW {}){cal_tag_suffix} | Range={} | Oper={} | Sense={} | Guard={} | State={:?} | Fault={:?}",
             model_display_str(c.model),
             c.serial,
             c.firmware,
@@ -178,7 +183,7 @@ pub fn write_debug_capture_bundle_with_tags(
     if let Some(m) = meter {
         let _ = writeln!(
             clipboard,
-            "HP 3458A: {}{m3458_tag_suffix} | Func={} Range={} NPLC={} | Temp={:?} C | State={:?}",
+            "# HP 3458A: {}{m3458_tag_suffix} | Func={} Range={} NPLC={} | Temp={:?} C | State={:?}",
             m.id_string,
             m.active_function,
             m.meter_range,
@@ -190,7 +195,7 @@ pub fn write_debug_capture_bundle_with_tags(
     if let Some(f) = fluke_5790a {
         let _ = writeln!(
             clipboard,
-            "Fluke 5790A: SN {} (FW {}){m5790_tag_suffix} | Input={} Range={}V Locked={} ExtGuard={} | State={:?}",
+            "# Fluke 5790A: SN {} (FW {}){m5790_tag_suffix} | Input={} Range={}V Locked={} ExtGuard={} | State={:?}",
             f.serial,
             f.firmware_display(),
             f.active_input,
@@ -204,21 +209,15 @@ pub fn write_debug_capture_bundle_with_tags(
     let mut full_log = clipboard;
     let _ = writeln!(
         full_log,
-        "\n--- I/O Stream Frames ({} recorded) ---",
+        "# I/O Stream Frames ({} recorded)",
         bus_events.len()
     );
+    let _ = writeln!(full_log, "{}", pandora_transport::BUS_LOG_HEADER);
     for ev in bus_events {
-        let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
         let _ = writeln!(
             full_log,
-            "#{:05} {} [{}] {:?} ({} us): {}{}",
-            ev.seq,
-            ev.timestamp.format("%H:%M:%S%.3f"),
-            ev.target,
-            ev.direction,
-            ev.elapsed_us,
-            clean,
-            if ev.eoi { " [EOI]" } else { "" }
+            "{}",
+            pandora_transport::format_bus_event_pipe_line(ev)
         );
     }
     let payload = DebugBundlePayload {

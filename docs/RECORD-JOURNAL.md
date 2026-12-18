@@ -9,8 +9,10 @@ The journal is extra. Nothing in the program reads it back, the tables, plots, r
 The journal is written to the output folder of the run (the report output directory setting, `reports` by default, the same folder the calibrator backups go to), in a file named
 
 ```text
-pandora_records_<run id>.jsonl
+pandora_records_<run id>.log
 ```
+
+(Earlier releases wrote `pandora_records_<run id>.jsonl`, which is still read by `record_upgrade` and automatically migrated to pipe-delimited schema v4 on application startup.)
 
 The run id is the same text that is stored in the `run_id` of every point record of that run, for example `20261216T153000.123Z-9f3a0007`. Every run has its own file, so a rerun never overwrites or appends to an earlier run.
 
@@ -24,11 +26,11 @@ A journal that cannot be written is a storage error, and a result that cannot be
 
 Fix the folder or the disk, then press Resume. The program retries the write, oldest point first, and the run only carries on once everything taken so far is in the file. If the write still fails, the Error entry appears again and the run stays paused. If the run ends (for example it is aborted) while the journal still cannot be written, the activity log says how many points are not in the journal; they are still in the results table and in the saved results files.
 
-There is no limit on the number of lines, and the readings stored with each point are the same ones that appear in the saved results. When a journal grows past `100 MiB` (`100 * 1024 * 1024` bytes), it rolls over cleanly on a line boundary to sequential sibling segments (`pandora_records_<run id>.part0002.jsonl`, `pandora_records_<run id>.part0003.jsonl`, ...) with **no file-count cap and no deletion** of earlier segments; a single JSON line is never split across segments.
+There is no limit on the number of lines, and the readings stored with each point are the same ones that appear in the saved results. When a journal grows past `100 MiB` (`100 * 1024 * 1024` bytes), it rolls over cleanly on a line boundary to sequential sibling segments (`pandora_records_<run id>.part0002.log`, `pandora_records_<run id>.part0003.log`, ...) with **no file-count cap and no deletion** of earlier segments; a single record line is never split across segments, and every segment starts with the `# pandora_schema_version=4` and pipe-delimited column header.
 
 ## What is in it
 
-The file has one JSON object per line (JSON Lines). Each line is written and flushed as soon as it is complete, so the file is always readable up to the last full line, even after a crash. Every line has `"schema": 3` and a `"kind"`; the `run_start` line also has `"schema_version": 3`, the version of the journal format, and `resolved_plan`, the complete immutable resolved test plan (points, ranges, settings, limits, and `plan_sha256` digest per `DESIGN.md` Section 5.2). Journals written by earlier releases say `"schema": 1` (no `schema_version`, no `point_id`, no `resolved_plan`) or `"schema": 2` (no `resolved_plan`). See [RECORD-FORMATS.md](RECORD-FORMATS.md) for how older journals are upgraded. There are three kinds.
+Schema v4 journals use pipe-delimited (`|`) lines with an explicit `# pandora_schema_version=4` comment header and column header `schema|kind|run_id|timestamp_utc|meta|payload_json` (using lossless escaping `\\`, `\|`, `\r`, `\n`). Each line is written and flushed as soon as it is complete, so the file is always readable up to the last full line, even after a crash. The `payload_json` column holds the complete canonical JSON object with `"schema": 4` and `"kind"` (`run_start` also has `"schema_version": 4` and `resolved_plan`, the complete immutable resolved test plan per `DESIGN.md` Section 5.2). Journals written by earlier releases (v1, v2, v3 JSONL) are upgraded on read and migrated automatically on startup. See [RECORD-FORMATS.md](RECORD-FORMATS.md) for how older journals are upgraded. There are three kinds.
 
 ### `run_start`
 

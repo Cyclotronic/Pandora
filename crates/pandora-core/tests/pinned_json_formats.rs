@@ -728,7 +728,7 @@ fn record_journal_line_kinds_keep_their_shape() {
     let mut journal = RecordJournal::open(&dir, "run-example").unwrap();
     assert_eq!(
         journal.path().file_name().unwrap().to_string_lossy(),
-        "pandora_records_run-example.jsonl"
+        "pandora_records_run-example.log"
     );
     let roles = InstrumentRoles {
         source: Some("Fluke 5720A".to_string()),
@@ -754,9 +754,17 @@ fn record_journal_line_kinds_keep_their_shape() {
 
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.ends_with('\n'));
+    assert_eq!(text.lines().next(), Some("# pandora_schema_version=4"));
+    assert_eq!(
+        text.lines().nth(1),
+        Some(pandora_core::record_journal::JOURNAL_PIPE_HEADER)
+    );
     let lines: Vec<serde_json::Value> = text
         .lines()
-        .map(|l| serde_json::from_str(l).expect("every line is one JSON object"))
+        .filter_map(|l| {
+            pandora_core::record_journal::parse_journal_line(l)
+                .expect("every pipe-delimited journal line parses cleanly")
+        })
         .collect();
     assert_eq!(lines.len(), 4);
     for line in &lines {
@@ -846,8 +854,13 @@ fn record_journal_rotates_on_line_boundaries_and_replays_cleanly() {
     for seg in &segs {
         let raw = std::fs::read_to_string(seg).unwrap();
         assert!(raw.ends_with('\n'));
+        assert_eq!(raw.lines().next(), Some("# pandora_schema_version=4"));
+        assert_eq!(
+            raw.lines().nth(1),
+            Some(pandora_core::record_journal::JOURNAL_PIPE_HEADER)
+        );
         for line in raw.lines() {
-            let _: serde_json::Value = serde_json::from_str(line).unwrap();
+            let _ = pandora_core::record_journal::parse_journal_line(line).unwrap();
         }
     }
 

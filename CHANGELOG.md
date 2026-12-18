@@ -4,6 +4,23 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.54] - 2026-12-18
+
+### Changed
+- **Pipe-Delimited (`|`) Log Format Across All Applications (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Standardized all Pandora logs across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` on the pipe bar (`|`) field delimiter with explicit `# pandora_schema_version=<N>` headers and lossless single-line escaping (`\\`, `\|`, `\r`, `\n`) via `pandora_transport::pipe_log`, retaining uncapped retention and 100 MiB line-boundary rotation (with schema and column headers repeated at the top of every rotated `.partNNNN` segment).
+  - Converted **Activity & Fault Logs** (`<app>_activity_*.log`, schema `v2`) from space/bracket lines to `timestamp_utc|level|message`.
+  - Converted **Flight Logs, Bus Session Journals & Session Recordings** (`<app>_flight_*.log` and `BusMonitor` session logs, schema `v2`) from JSONL to `seq|timestamp_utc|backend|target|direction|payload|eoi|stb|elapsed_us`, while keeping `BusMonitor::load_recorded_events` compatible with both migrated pipe-delimited files and legacy JSONL files across rotated segments.
+  - Bumped **Per-Run Record Journals** (`pandora_records_<run_id>.log`, `JOURNAL_SCHEMA_VERSION` `3 -> 4`) to pipe-delimited `schema|kind|run_id|timestamp_utc|meta|payload_json` with a lossless `v3 -> v4` upgrade step in `record_upgrade.rs`, golden `journal.v3.jsonl.txt` fixture, and full round-trip of `run_start` (including `resolved_plan`), `point`, and `run_end` records.
+  - Bumped **3458A Stability-Monitor Slot Logs** (`SLOT_CSV_SCHEMA_VERSION` `2 -> 3`), **253 Cal Constants DSV Logs** (`*_cal_constants_latest.dsv` / `*_cal_constants_history.dsv`, schema `v2`), and **Continuous Datalogger Session Logs** (`datalog_session_*.log`, schema `v2`) to pipe-delimited (`|`) format with a `v2 -> v3` upgrade step and golden `slot_csv.v2.csv` fixture, while preserving external third-party log import parsers and explicit user-initiated spreadsheet CSV exports.
+  - Updated **Saved Debug Logs & Diagnostic Bundle `.log` Files** (`diagnostics.rs`, `app.rs`) to emit `# pandora_schema_version=2` and pipe-delimited activity and I/O stream rows.
+
+### Added
+- **Safe, Atomic, Idempotent Automatic Startup Log Migration (`pandora-core::log_migration`)**:
+  - On startup of all four applications (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`), automatically scans active `diagnostics`, `reports`, and `cal72_logs` directories for legacy/pre-pipe Pandora logs (including rotated `.partNNNN` segments) and converts them to the current pipe-delimited schema.
+  - Preserves a non-destructive byte-identical `<filename>.pre-migration` backup before atomically replacing each file via temporary file + `flush` + `sync_all` + rename, skips files already at the current schema version on subsequent startups, and surfaces any failure via the standing storage-fault indicator and Activity Log without crashing or blocking startup.
+  - Updated `DESIGN.md`, `docs/RECORD-FORMATS.md`, `docs/RECORD-JOURNAL.md`, and `docs/SETTINGS-AND-LIMITS.md` with pipe-delimited schema specifications, escaping rules, and startup migration guarantees.
+
 ## [0.6.53] - 2026-12-17
 
 ### Changed

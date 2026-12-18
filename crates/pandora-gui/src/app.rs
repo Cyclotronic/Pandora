@@ -2182,6 +2182,25 @@ impl Cal5700App {
         self.profiles_path = Some(path);
         self.apply_loaded_store(store, force_sim, reload_engine_cal72);
 
+        // Automatically and safely migrate any existing legacy/pre-pipe Pandora logs (including
+        // rotated `.partNNNN` segments) across active log, diagnostics, reports, and session data
+        // directories before opening this session's new log files.
+        let mut migration_dirs = vec![
+            PathBuf::from("diagnostics"),
+            PathBuf::from("reports"),
+            PathBuf::from("cal72_logs"),
+        ];
+        let cfg_out = self.output_dir_text.trim();
+        if !cfg_out.is_empty() {
+            migration_dirs.push(PathBuf::from(cfg_out));
+        }
+        let cfg_cal72 = self.cal72_log_dir_text.trim();
+        if !cfg_cal72.is_empty() {
+            migration_dirs.push(PathBuf::from(cfg_cal72));
+        }
+        let migration_report =
+            pandora_core::log_migration::migrate_legacy_logs_in_dirs(&migration_dirs);
+
         // Enable the process-wide always-on 100 MiB rotating flight log and activity/fault log
         // next to the executable: one file per session, named after the session start, never
         // overwriting or deleting earlier sessions or rotated segments. A folder that cannot be
@@ -2197,6 +2216,27 @@ impl Cal5700App {
             self.flavor.bin_name(),
             session_started,
         );
+
+        if !migration_report.migrated.is_empty() {
+            self.push_log(
+                LogLevel::Info,
+                format!(
+                    "Startup log migration converted {} legacy log file(s) to pipe-delimited (|) format (.pre-migration backups preserved).",
+                    migration_report.migrated.len()
+                ),
+            );
+        }
+        for (failed_path, reason) in migration_report.errors {
+            let msg = format!(
+                "Startup log migration failed for {}: {reason}",
+                failed_path.display()
+            );
+            pandora_transport::report_storage_fault(
+                &format!("Log migration {}", failed_path.display()),
+                msg.clone(),
+            );
+            self.push_log(LogLevel::Error, msg);
+        }
     }
 
     /// Wires an event-driven wake-up forwarder for `EngineEvent`s and mutating Web/MCP requests
@@ -2713,33 +2753,32 @@ impl Cal5700App {
         let mut buf = String::with_capacity(64 * 1024);
         let _ = writeln!(
             buf,
-            "================================================================================"
+            "{}",
+            pandora_transport::format_schema_version_header(
+                pandora_transport::ACTIVITY_LOG_SCHEMA_VERSION
+            )
         );
         let _ = writeln!(
             buf,
-            "{} [{}] Diagnostic & I/O Stream Log",
+            "# {} [{}] Diagnostic & I/O Stream Log",
             self.flavor.display_name(),
             self.flavor.bin_name()
         );
         let _ = writeln!(
             buf,
-            "Generated UTC : {}",
+            "# Generated UTC : {}",
             now.format("%Y-%m-%d %H:%M:%S%.3f UTC")
         );
         let _ = writeln!(
             buf,
-            "Version       : {} (git {})",
+            "# Version       : {} (git {})",
             APP_VERSION_TAG, APP_GIT_HASH
         );
         let _ = writeln!(
             buf,
-            "Host OS/Arch  : {} / {}",
+            "# Host OS/Arch  : {} / {}",
             std::env::consts::OS,
             std::env::consts::ARCH
-        );
-        let _ = writeln!(
-            buf,
-            "================================================================================\n"
         );
 
         match self.flavor {
@@ -2909,59 +2948,27 @@ impl Cal5700App {
 
         let _ = writeln!(
             buf,
-            "\n--------------------------------------------------------------------------------"
-        );
-        let _ = writeln!(
-            buf,
-            "[Activity & Fault Log — {} entries, chronological oldest -> newest]",
+            "\n# [Activity & Fault Log — {} entries, chronological oldest -> newest]",
             self.activity_log.len()
         );
-        let _ = writeln!(
-            buf,
-            "--------------------------------------------------------------------------------"
-        );
+        let _ = writeln!(buf, "{}", pandora_transport::ACTIVITY_LOG_HEADER);
         for (ts, lvl, msg) in self.activity_log.iter().rev() {
+            let lvl_str = format!("{lvl:?}");
             let _ = writeln!(
                 buf,
-                "{}  [{:<7?}]  {}",
-                ts.format("%Y-%m-%d %H:%M:%S%.3fZ"),
-                lvl,
-                msg
+                "{}",
+                pandora_transport::format_activity_log_line(*ts, &lvl_str, msg)
             );
         }
 
         let _ = writeln!(
             buf,
-            "\n--------------------------------------------------------------------------------"
-        );
-        let _ = writeln!(
-            buf,
-            "[I/O Stream Log — {} frames, chronological oldest -> newest]",
+            "\n# [I/O Stream Log — {} frames, chronological oldest -> newest]",
             self.bus_events.len()
         );
-        let _ = writeln!(
-            buf,
-            "--------------------------------------------------------------------------------"
-        );
+        let _ = writeln!(buf, "{}", pandora_transport::BUS_LOG_HEADER);
         for ev in self.bus_events.iter().rev() {
-            let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
-            let clean_payload = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
-            let dur_ms = ev.elapsed_us as f64 / 1_000.0;
-            let _ = writeln!(
-                buf,
-                "#{:<5} {}  {:<12} {:<20} {:<16} {:<6} PAD={:<4} {:<11?} {:>8.2} ms  {}{}",
-                ev.seq,
-                ev.timestamp.format("%H:%M:%S%.3fZ"),
-                ev.backend,
-                inst_lbl,
-                gw_lbl,
-                bus_lbl,
-                pad_lbl,
-                ev.direction,
-                dur_ms,
-                clean_payload,
-                if ev.eoi { " [EOI]" } else { "" }
-            );
+            let _ = writeln!(buf, "{}", pandora_transport::format_bus_event_pipe_line(ev));
         }
 
         std::fs::write(&out_path, buf.as_bytes())
@@ -8991,7 +8998,7 @@ mod tests {
                 .lines()
                 .filter_map(|line| {
                     line.split_once("*IDN? ")
-                        .map(|(_, v)| v.split_whitespace().next().unwrap())
+                        .and_then(|(_, v)| v.split('|').next())
                 })
                 .collect();
             assert_eq!(frames.len(), total_bus);

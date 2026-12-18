@@ -43,12 +43,12 @@ fn field_count(line: &str, sep: char) -> usize {
 // Cal72 slot CSV (read back by the app)
 // ---------------------------------------------------------------------------------------------
 
-const CAL72_HEADER_LINE: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
+const CAL72_HEADER_LINE: &str = "timestamp_utc|elapsed_hours|slot_id|meter_id|event_kind|temp_c|cal72|cal72_ppm|cal73|cal_40k_ohm|cal_7v_ref|calnum|dcv_mean_v|rms_noise_ppm|allan_dev_ppm|nplc1_vs_100_ppm|err_codes|extra_constants|env_temp_c|env_rh_pct|env_pressure_hpa|calstr|annotation|temp_imputed";
 
 #[test]
 fn cal72_csv_header_is_pinned() {
     assert_eq!(CAL72_CSV_HEADER, CAL72_HEADER_LINE);
-    assert_eq!(CAL72_CSV_HEADER.split(',').count(), 24);
+    assert_eq!(CAL72_CSV_HEADER.split('|').count(), 24);
 }
 
 #[test]
@@ -117,9 +117,9 @@ fn cal72_fixture_is_reproduced_by_the_writer_plus_trailing_flag_column() {
     for s in &samples {
         append_sample_csv(&out, s).unwrap();
     }
-    // The fixture has no `temp_imputed` column; the writer adds exactly that one trailing column,
-    // and a version comment as the first line of a new file.
-    let expected: String = std::iter::once("# pandora_schema_version=2\n".to_string())
+    // The fixture is legacy v1 (comma-delimited, no `temp_imputed`); the v3 writer emits
+    // `# pandora_schema_version=3`, the pipe-delimited header, and pipe-delimited rows with `|0`.
+    let expected: String = std::iter::once("# pandora_schema_version=3\n".to_string())
         .chain(
             read_lf(&fixture)
                 .lines()
@@ -128,7 +128,8 @@ fn cal72_fixture_is_reproduced_by_the_writer_plus_trailing_flag_column() {
                     if i == 0 {
                         format!("{CAL72_CSV_HEADER}\n")
                     } else {
-                        format!("{l},0\n")
+                        let pipe_row = l.replace(',', "|");
+                        format!("{pipe_row}|0\n")
                     }
                 })
                 .collect::<Vec<_>>(),

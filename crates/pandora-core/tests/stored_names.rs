@@ -159,7 +159,7 @@ fn record_journal_file_name_is_pinned() {
     // script) finds the journals, so they must not change.
     assert_eq!(
         pandora_core::record_journal::journal_file_name("20261216T153000.123Z-0123abcd"),
-        "pandora_records_20261216T153000.123Z-0123abcd.jsonl"
+        "pandora_records_20261216T153000.123Z-0123abcd.log"
     );
     let needle = "\"pandora_records_\"";
     assert!(

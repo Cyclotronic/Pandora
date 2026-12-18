@@ -2523,8 +2523,130 @@ pub fn export_datalog_suncal_reports(
     })
 }
 
+/// Schema version for continuous pipe-delimited (`|`) datalogger session logs.
+/// Version 1 used comma-delimited CSV; version 2 uses pipe (`|`) delimiters with explicit schema
+/// header and 100 MiB line-boundary rotation.
+pub const DATALOG_LOG_SCHEMA_VERSION: u32 = 2;
+
+/// Pipe-delimited column header for continuous datalogger session logs (schema v2).
+pub const DATALOG_LOG_HEADER: &str = "timestamp_utc|elapsed_secs|slot_id|function|value|unit|env_temp_c|env_rh_pct|env_pressure_hpa|resumed_after_acal|gap_before_s";
+
+/// Legacy comma-delimited header for v1 datalogger logs.
+pub const DATALOG_CSV_V1_HEADER: &str = "timestamp_utc,elapsed_secs,slot_id,function,value,unit,env_temp_c,env_rh_pct,env_pressure_hpa,resumed_after_acal,gap_before_s";
+
+/// Formats one [`DatalogSample`] as a schema-v2 pipe-delimited (`|`) log line with lossless
+/// escaping for embedded `|`, `\`, `\r`, and `\n`.
+pub fn format_datalog_sample_pipe_line(s: &DatalogSample) -> String {
+    let ts = s.timestamp_utc.to_rfc3339();
+    let elapsed = format!("{:.3}", s.elapsed_secs);
+    let val = format!("{:.10}", s.value);
+    let et = s.env_temp_c.map(|v| format!("{v:.3}")).unwrap_or_default();
+    let er = s.env_rh_pct.map(|v| format!("{v:.2}")).unwrap_or_default();
+    let ep = s
+        .env_pressure_hpa
+        .map(|v| format!("{v:.2}"))
+        .unwrap_or_default();
+    let resumed = if s.resumed_after_acal { "1" } else { "0" };
+    let gap = s
+        .gap_before_s
+        .map(|v| format!("{v:.3}"))
+        .unwrap_or_default();
+    pandora_transport::join_pipe_fields(&[
+        ts.as_str(),
+        elapsed.as_str(),
+        s.slot_id.as_str(),
+        s.function_label.as_str(),
+        val.as_str(),
+        s.unit.as_str(),
+        et.as_str(),
+        er.as_str(),
+        ep.as_str(),
+        resumed,
+        gap.as_str(),
+    ])
+}
+
+/// Appends a batch of [`DatalogSample`] entries to a 100 MiB line-boundary rotating
+/// pipe-delimited (`|`) datalogger session log (`# pandora_schema_version=2`).
+pub fn append_datalog_samples_pipe_log(
+    base_path: &Path,
+    samples: &[DatalogSample],
+) -> std::io::Result<()> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let headers = vec![
+        pandora_transport::format_schema_version_header(DATALOG_LOG_SCHEMA_VERSION),
+        DATALOG_LOG_HEADER.to_string(),
+    ];
+    let mut writer = pandora_transport::RotatingLineWriter::open(base_path.to_path_buf())?
+        .with_sync_on_write(true)
+        .with_header_lines(headers);
+    for s in samples {
+        let line = format_datalog_sample_pipe_line(s);
+        writer.write_line(&line)?;
+    }
+    Ok(())
+}
+
+/// Detects the schema version of a datalogger log file (v2 pipe-delimited or v1 comma-delimited).
+pub fn detect_datalog_log_version(text: &str) -> Option<u32> {
+    let marker = pandora_transport::parse_schema_version_header(text);
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t == DATALOG_LOG_HEADER {
+            return Some(marker.unwrap_or(DATALOG_LOG_SCHEMA_VERSION));
+        }
+        if t == DATALOG_CSV_V1_HEADER {
+            return Some(marker.unwrap_or(1));
+        }
+        return None;
+    }
+    marker
+}
+
+/// Upgrades a legacy v1 comma-delimited datalogger log to schema v2 pipe-delimited (`|`) format.
+pub fn upgrade_datalog_log_text(text: &str) -> Result<(String, u32), String> {
+    let found = detect_datalog_log_version(text)
+        .ok_or_else(|| "Not a Pandora datalogger log file.".to_string())?;
+    if found > DATALOG_LOG_SCHEMA_VERSION {
+        return Err(format!(
+            "Datalogger log was written by a newer version of Pandora (schema {found}; supported up to {DATALOG_LOG_SCHEMA_VERSION})."
+        ));
+    }
+    if found == DATALOG_LOG_SCHEMA_VERSION {
+        return Ok((text.to_string(), found));
+    }
+    let mut out = String::with_capacity(text.len() + 128);
+    out.push_str(&pandora_transport::format_schema_version_header(
+        DATALOG_LOG_SCHEMA_VERSION,
+    ));
+    out.push('\n');
+    out.push_str(DATALOG_LOG_HEADER);
+    out.push('\n');
+    let mut header_done = false;
+    for rec in crate::cal72_monitor::split_csv_records(text) {
+        let t = rec.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !header_done {
+            header_done = true;
+            continue;
+        }
+        let cols = crate::cal72_monitor::split_delimited_line(t, ',');
+        out.push_str(&pandora_transport::join_pipe_fields(&cols));
+        out.push('\n');
+    }
+    Ok((out, found))
+}
+
 /// Exports individual per-meter CSV logs + a timestamp-aligned wide-format combined CSV file
 /// where each active meter occupies its own data column and common environmental data is shared.
+/// (Explicit user-initiated spreadsheet CSV export.)
 pub fn export_datalog_csv(
     dir: &Path,
     meters: &[(DatalogMeterConfig, Vec<DatalogSample>)],

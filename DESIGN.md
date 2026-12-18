@@ -38,7 +38,7 @@ flowchart LR
     subgraph Transport["Transport & Safety Gate"]
         Gate["WriteGate + HV Lock\n+ Drop->STBY Guard"]
         Backends["Host VISA | VXI-11 LAN\nPrologix TCP/USB | SimBench"]
-        Journal["Per-Session .jsonl Bus Journal"]
+        Journal["Per-Session Pipe-Delimited Bus Journal"]
     end
 
     NavRail --> SM
@@ -152,7 +152,7 @@ All Pandora applications follow an Instrument-Centric State and Telemetry UX mod
    - Minimum `12.0 pt` font size at `100%` zoom, tabular monospace numerals on all readouts and tables, user-resizable rails/decks, and solid `14 px` non-autohiding scrollbars.
    - Unified chart interaction: plain mouse-wheel rescales the vertical (Y) axis only, elapsed-time X axes hard-clamp at `>= 0.0`, cursor hover snaps to actual datapoints, and interactive `A/B` delta cursors report `ΔY`, `Δt`, `dY/dt`, `σ`, and peak-to-peak span.
 4. **Built-in bench diagnostics, session recording, and automation export**:
-   - Always-on per-session `.jsonl` flight recording and `.log` activity & fault recording (each rotating cleanly at `100 MiB` on line boundaries with no deletion of rotated segments, plus optional `.jsonl` bus session journal toggle in `Options`), automatic `.diag.json` + `.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible SCPI / Python (`PyVISA`) snippet drawer.
+   - Always-on per-session pipe-delimited (`|`) flight recording (`<app>_flight_*.log`, schema v2), activity & fault recording (`<app>_activity_*.log`, schema v2), per-run record journals (`pandora_records_<run_id>.log`, schema v4), 3458A stability-monitor slot/constants/datalogger logs, and optional bus session journals — each with explicit `# pandora_schema_version=<N>` headers, lossless escaping (`\\`, `\|`, `\r`, `\n`), `100 MiB` line-boundary rotation with no deletion of rotated segments, and safe atomic idempotent automatic startup migration of legacy pre-pipe logs (preserving `.pre-migration` backups). Also includes automatic `.diag.json` + pipe-delimited `.bundle.log` capture into `<exe_dir>/diagnostics/` on any campaign fault or abort, non-invasive GPIB bus scanning (`ID?` + optional `*IDN?`), signal-path routing diagram, and a collapsible SCPI / Python (`PyVISA`) snippet drawer.
 
 Design each screen around the decision the operator came to make:
 

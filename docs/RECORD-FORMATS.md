@@ -26,8 +26,10 @@ Pandora saves records that it reads back later: results, journals, stability-mon
 | File | Writer | Reader | Current version | Older versions today |
 |---|---|---|---|---|
 | Results / session dataset JSON (`Save Data`, `pandora_results.json`). Also the `ExportCsvJson` bundle `.json`, which shares the series, and a bare list of records. | `protocol::save_calibration_results_file_with_plans`, `report::export_results_json_with_plans` | `protocol::load_calibration_results_file` (and `..._upgraded`), `record_upgrade::upgrade_dataset_value` | 3 (`schema_version`) | v1 (no `point_id`, `readback_at`, `failed_attempts`, `resolved_plans`) and v2 (no `resolved_plans`) are upgraded on read. The bundle and bare-list shapes without a version are read as v1. |
-| Record journal `pandora_records_<run id>.jsonl` (see `RECORD-JOURNAL.md`) | `record_journal::RecordJournal` | Not read by the apps. Scripts and `record_upgrade::upgrade_journal_text` | 3 (`schema_version` in the `run_start` line; every line also has `schema`) | v1 (`schema: 1`; no `point_id`, no `resolved_plan`) and v2 (`schema: 2`; no `resolved_plan`) are upgraded on read. A cut-off last line (crash) is left out and reported. |
-| Stability-monitor slot CSV `<slot>_cal72.csv` | `cal72_monitor::append_sample_csv`, `write_all_samples_csv` | `cal72_monitor::load_slot_csv` | 2 (first line `# pandora_schema_version=2`, which every reader skips as a comment) | v1: no `temp_imputed` column. A file without the comment has the version of its header (23 columns is v1, 24 is v2). Reading upgrades in memory. Appending to a v1 file keeps the long-standing in-place migration, which first saves the original bytes as `<name>.pre-migration` (never overwritten), through the same step chain. |
+| Record journal `pandora_records_<run id>.log` (legacy `.jsonl`; see `RECORD-JOURNAL.md`) | `record_journal::RecordJournal` | Not read by the apps. Scripts and `record_upgrade::upgrade_journal_text` | 4 (`# pandora_schema_version=4` + pipe-delimited `schema|kind|run_id|timestamp_utc|meta|payload_json`; every payload also has `schema: 4`) | v1 (`schema: 1`; no `point_id`, no `resolved_plan`), v2 (`schema: 2`; no `resolved_plan`), and v3 (JSONL) are upgraded on read and migrated automatically on app startup. A cut-off last line (crash) is left out and reported. |
+| Stability-monitor slot log `<slot>_cal72.csv` | `cal72_monitor::append_sample_csv`, `write_all_samples_csv` | `cal72_monitor::load_slot_csv` | 3 (first line `# pandora_schema_version=3`, pipe-delimited `|` columns with lossless escaping) | v1 (23 comma-delimited columns, no `temp_imputed`) and v2 (24 comma-delimited columns) are upgraded in memory on read and migrated atomically on app startup or append, preserving a byte-identical `<name>.pre-migration` backup. |
+| 3458A 253 Cal Constants DSV (`*_cal_constants_latest.dsv`, `*_cal_constants_history.dsv`) | `hp3458a::save_all_cal_constants_dsv` | `cal72_monitor::merge_slot_253_constants_dsv` | 2 (`# pandora_schema_version=2`, pipe-delimited `|`) | v1 (`;`-delimited) is read seamlessly and migrated atomically on app startup or append with a `.pre-migration` backup. |
+| Continuous Activity, Flight, Bus Session & Datalogger Logs (`*_activity_*.log`, `*_flight_*.log`, `datalog_session_*.log`) | `pandora_transport::journal`, `pandora_core::datalogger` | `load_activity_log_lines`, `BusMonitor::load_recorded_events` | 2 (`# pandora_schema_version=2`, pipe-delimited `|`, 100 MiB line-boundary rotation) | v1 (space/bracket activity logs, JSONL flight/bus logs, comma-delimited datalogger logs, including `.partNNNN` rotated segments) are read seamlessly and migrated atomically on app startup with `.pre-migration` backups. |
 | Calibrator backup `*.cal5700.json` (vault manifest, SHA-256 sealed) | `vault::capture_calibrator_backup` | `vault::load_calibrator_backup` | 1 (`schema_version`) | None. A newer version is refused before the seal is checked. A future step that changes a field covered by the seal must also recompute `payload_sha256`. |
 | Stability-monitor checkpoint `cal72_monitor_checkpoint.json` | `Cal72SessionCheckpoint::save` | `Cal72SessionCheckpoint::load` | 1 (`schema_version`) | None. |
 | App settings `Pandora-*.local.json` and portable `*.config.json` bundle | `presets::UserProfilesStore::save_to`, Export configuration | `UserProfilesStore::load_from_for_flavor`, Import configuration | 1 (`schema_version`) | None. A file that cannot be read (corrupt or newer) is copied to `<name>.json.corrupt` before the defaults are used, and the reason is printed. The pre-0.6 file names are still found and read as before. |
@@ -47,6 +49,22 @@ These are exports for people, other programs or printing. Nothing in Pandora loa
 
 - Test-point CSV (`Import points`). Written by `export_editable_points_csv`, edited by the operator and imported again, but it is an input template, not a record of what happened. It is read by column position with a header line, and extra columns are ignored.
 - PPS spell files and external stability logs (the slot reader's `ingest_external_log`). These are other tools' formats.
+
+## Pipe-delimited (`|`) log format & automatic startup migration
+
+All continuous and session logs across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` use the pipe bar (`|`) as their field delimiter with an explicit `# pandora_schema_version=<N>` comment header and lossless single-line escaping (`pandora_transport::pipe_log`):
+
+- `\` -> `\\`
+- `|` -> `\|`
+- `\r` -> `\r`
+- `\n` -> `\n`
+
+All other characters (including quotes `"`, commas `,`, semicolons `;`, and formula prefixes like `=`) are written verbatim without quoting so every record stays on a single physical line across 100 MiB line-boundary rotation segments.
+
+On startup of all four applications, `pandora_core::log_migration::migrate_legacy_logs_in_dirs` scans the active `diagnostics`, `reports`, and `cal72_logs` directories (including rotated `.partNNNN` segments) and safely converts legacy pre-pipe logs to the current pipe-delimited schema:
+- Original bytes are preserved once in `<filename>.pre-migration` (`create_new`, flushed and `sync_all`'d; never overwritten).
+- Converted output is written to `<filename>.migrating.tmp`, flushed, `sync_all`'d, and atomically renamed into place.
+- Files already at the current schema version are skipped (idempotent). Any failure is reported via the standing storage-fault indicator and Activity Log without crashing or blocking startup.
 
 ## Procedure for a schema change
 

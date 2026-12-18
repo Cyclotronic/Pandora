@@ -384,10 +384,26 @@ pub struct Cal72Sample {
     pub annotation: Option<String>,
 }
 
-pub const CAL72_CSV_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
+/// Comma-delimited schema v2 header (retained for v1 -> v2 upgrade chain).
+pub(crate) const CAL72_CSV_V2_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
+
+/// Pipe-delimited (`|`) schema v3 header for 3458A stability-monitor slot logs.
+pub const CAL72_CSV_HEADER: &str = "timestamp_utc|elapsed_hours|slot_id|meter_id|event_kind|temp_c|cal72|cal72_ppm|cal73|cal_40k_ohm|cal_7v_ref|calnum|dcv_mean_v|rms_noise_ppm|allan_dev_ppm|nplc1_vs_100_ppm|err_codes|extra_constants|env_temp_c|env_rh_pct|env_pressure_hpa|calstr|annotation|temp_imputed";
 
 fn csv_escape(s: &str) -> String {
     crate::csv_escape_text(s)
+}
+
+fn sanitize_slot_pipe_text(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| c != '\u{FFFD}' && (c == '\r' || c == '\n' || c == '\t' || !c.is_control()))
+        .collect();
+    if matches!(cleaned.chars().next(), Some('=' | '+' | '-' | '@')) {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    }
 }
 
 fn fmt_opt_f64(v: Option<f64>, prec: usize) -> String {
@@ -418,13 +434,61 @@ impl Cal72Sample {
         !self.is_fault() && self.cal72.is_finite() && self.cal72.abs() > 1e-12
     }
 
-    /// One slot CSV row including the trailing `temp_imputed` column (`1` / `0`).
+    /// One schema-v3 pipe-delimited (`|`) slot log row including the trailing `temp_imputed`
+    /// column (`1` / `0`), with lossless escaping for embedded `|`, `\`, `\r`, and `\n`.
     pub fn to_csv_line(&self) -> String {
-        format!(
-            "{},{}",
-            self.to_csv_line_legacy(),
-            u8::from(self.temp_imputed)
-        )
+        let extra_str = if self.extra_constants.is_empty() {
+            String::new()
+        } else {
+            self.extra_constants
+                .iter()
+                .filter(|(_, v)| v.is_finite())
+                .map(|(k, v)| format!("{k}={v:+.9E}"))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        let temp_str = if self.temp_c.is_finite() {
+            format!("{:.3}", self.temp_c)
+        } else {
+            String::new()
+        };
+        let cal72_str = if self.cal72.is_finite() {
+            format!("{:+.9E}", self.cal72)
+        } else {
+            String::new()
+        };
+        let ppm_str = if self.cal72_ppm.is_finite() {
+            format!("{:+.4}", self.cal72_ppm)
+        } else {
+            String::new()
+        };
+        let fields = [
+            self.timestamp_utc.to_rfc3339(),
+            format!("{:.6}", self.elapsed_hours),
+            sanitize_slot_pipe_text(&self.slot_id),
+            sanitize_slot_pipe_text(&self.meter_id),
+            sanitize_slot_pipe_text(&self.event_kind),
+            temp_str,
+            cal72_str,
+            ppm_str,
+            fmt_opt_sci(self.cal73, 9),
+            fmt_opt_sci(self.cal_40k_ohm, 8),
+            fmt_opt_sci(self.cal_7v_ref, 8),
+            self.calnum.map(|n| n.to_string()).unwrap_or_default(),
+            fmt_opt_sci(self.dcv_mean_v, 9),
+            fmt_opt_f64(self.rms_noise_ppm, 5),
+            fmt_opt_f64(self.allan_dev_ppm, 5),
+            fmt_opt_f64(self.nplc1_vs_100_ppm, 4),
+            sanitize_slot_pipe_text(&self.err_codes),
+            extra_str,
+            fmt_opt_f64(self.env_temp_c, 3),
+            fmt_opt_f64(self.env_rh_pct, 2),
+            fmt_opt_f64(self.env_pressure_hpa, 2),
+            sanitize_slot_pipe_text(&self.calstr),
+            sanitize_slot_pipe_text(self.annotation.as_deref().unwrap_or("")),
+            u8::from(self.temp_imputed).to_string(),
+        ];
+        pandora_transport::join_pipe_fields(&fields)
     }
 
     /// One slot CSV row in the older 23-column layout (no `temp_imputed` column).
@@ -1203,7 +1267,15 @@ pub fn merge_slot_253_constants_dsv(samples: &mut [Cal72Sample], log_dir: &Path,
     let Some(hdr_line) = lines.next() else {
         return;
     };
-    let hdr_cols: Vec<&str> = hdr_line.split(';').map(str::trim).collect();
+    let use_pipe = hdr_line.contains('|');
+    let hdr_cols: Vec<String> = if use_pipe {
+        pandora_transport::split_pipe_fields(hdr_line)
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .collect()
+    } else {
+        hdr_line.split(';').map(|s| s.trim().to_string()).collect()
+    };
     if hdr_cols.len() < 10 || !hdr_cols[0].eq_ignore_ascii_case("timestamp_utc") {
         return;
     }
@@ -1220,11 +1292,18 @@ pub fn merge_slot_253_constants_dsv(samples: &mut [Cal72Sample], log_dir: &Path,
 
     let mut dsv_rows: Vec<(DateTime<Utc>, BTreeMap<u16, f64>)> = Vec::new();
     for row_line in lines {
-        let cols: Vec<&str> = row_line.split(';').map(str::trim).collect();
+        let cols: Vec<String> = if use_pipe {
+            pandora_transport::split_pipe_fields(row_line)
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .collect()
+        } else {
+            row_line.split(';').map(|s| s.trim().to_string()).collect()
+        };
         if cols.len() < 3 {
             continue;
         }
-        let Ok(ts) = DateTime::parse_from_rfc3339(cols[0]).map(|dt| dt.with_timezone(&Utc)) else {
+        let Ok(ts) = DateTime::parse_from_rfc3339(&cols[0]).map(|dt| dt.with_timezone(&Utc)) else {
             continue;
         };
         let mut vals = BTreeMap::new();
@@ -1298,16 +1377,13 @@ fn detect_slot_csv_layout(text: &str) -> SlotCsvLayout {
     else {
         return SlotCsvLayout::Other;
     };
-    if !header.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
-        return SlotCsvLayout::Other;
+    if header.starts_with("timestamp_utc|elapsed_hours|slot_id|") {
+        return SlotCsvLayout::Current;
     }
-    if header.ends_with(",temp_imputed") {
-        SlotCsvLayout::Current
-    } else if header.split(',').count() <= CAL72_CSV_LEGACY_COLUMNS {
-        SlotCsvLayout::Legacy
-    } else {
-        SlotCsvLayout::Other
+    if header.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
+        return SlotCsvLayout::Legacy;
     }
+    SlotCsvLayout::Other
 }
 
 /// Rewrites a legacy-header slot CSV (version 1) to the current version with the same step chain
@@ -1488,7 +1564,7 @@ pub fn write_all_samples_csv(csv_path: &Path, samples: &[Cal72Sample]) -> Result
 
 /// Splits RFC-4180 CSV text into logical records, keeping embedded `\n` / `\r\n` inside
 /// double-quoted fields attached to their parent record so multiline annotations round-trip cleanly.
-fn split_csv_records(text: &str) -> Vec<String> {
+pub(crate) fn split_csv_records(text: &str) -> Vec<String> {
     let mut records = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
@@ -1683,15 +1759,26 @@ pub fn load_slot_csv_with_diagnostics(
         return Ok((Vec::new(), warnings));
     };
 
-    if header.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
+    let is_pipe_native = header.starts_with("timestamp_utc|elapsed_hours|slot_id|");
+    let is_csv_native = header.starts_with("timestamp_utc,elapsed_hours,slot_id,");
+    if is_pipe_native || is_csv_native {
         let mut out = Vec::new();
         let mut skipped_lines = 0usize;
         for (idx, line) in raw_lines.iter().enumerate() {
             let t = line.trim();
-            if idx == 0 || t.is_empty() || t.starts_with('#') || t.starts_with("timestamp_utc,") {
+            if idx == 0
+                || t.is_empty()
+                || t.starts_with('#')
+                || t.starts_with("timestamp_utc|")
+                || t.starts_with("timestamp_utc,")
+            {
                 continue;
             }
-            let cols = split_delimited_line(t, ',');
+            let cols = if is_pipe_native {
+                pandora_transport::split_pipe_fields(t)
+            } else {
+                split_delimited_line(t, ',')
+            };
             if cols.len() < 8 {
                 skipped_lines += 1;
                 continue;
@@ -5251,7 +5338,13 @@ CAL? 176 = 39.56
             .unwrap()
             .lines()
             .filter(|l| !l.starts_with('#'))
-            .map(|l| split_delimited_line(l, ',').len())
+            .map(|l| {
+                if l.contains('|') {
+                    pandora_transport::split_pipe_fields(l).len()
+                } else {
+                    split_delimited_line(l, ',').len()
+                }
+            })
             .collect()
     }
 
@@ -5285,7 +5378,7 @@ CAL? 176 = 39.56
             .lines()
             .nth(1)
             .unwrap()
-            .ends_with(",annotation,temp_imputed"));
+            .ends_with("|annotation|temp_imputed"));
 
         // A full rewrite keeps the flag as well.
         write_all_samples_csv(&path, &loaded).unwrap();
@@ -5331,7 +5424,7 @@ CAL? 176 = 39.56
         append_sample_csv(&path, &new_sample).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(text.lines().next(), Some("# pandora_schema_version=2"));
+        assert_eq!(text.lines().next(), Some("# pandora_schema_version=3"));
         assert_eq!(text.lines().nth(1), Some(CAL72_CSV_HEADER));
         let widths = data_line_widths(&path);
         assert_eq!(widths, vec![24, 24, 24, 24]);
@@ -5392,7 +5485,7 @@ CAL? 176 = 39.56
                 original
             );
             let migrated = fs::read_to_string(&path).unwrap();
-            assert_eq!(migrated.lines().next(), Some("# pandora_schema_version=2"));
+            assert_eq!(migrated.lines().next(), Some("# pandora_schema_version=3"));
             assert_eq!(migrated.lines().nth(1), Some(CAL72_CSV_HEADER));
             assert!(!dir.join("slot_1.csv.tmp").exists());
             let _ = fs::remove_dir_all(&dir);
@@ -5498,8 +5591,8 @@ CAL? 176 = 39.56
             ..real1.clone()
         };
 
-        // FAULT CSV row must serialize temp_c, cal72, cal72_ppm as empty fields (never 35.0 / 1.0).
-        let fault_cols = split_delimited_line(&fault.to_csv_line(), ',');
+        // FAULT row must serialize temp_c, cal72, cal72_ppm as empty fields (never 35.0 / 1.0).
+        let fault_cols = pandora_transport::split_pipe_fields(&fault.to_csv_line());
         assert_eq!(fault_cols[4], "FAULT");
         assert!(fault_cols[5].is_empty(), "FAULT temp_c must be empty");
         assert!(fault_cols[6].is_empty(), "FAULT cal72 must be empty");
@@ -5684,7 +5777,7 @@ CAL? 176 = 39.56
         append_sample_csv(&path, &s1).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
         assert!(!raw.contains('\x00') && !raw.contains('\x07') && !raw.contains('\u{FFFD}'));
-        assert!(raw.contains("'=CMD|note\nsecond line"));
+        assert!(raw.contains(r"'=CMD\|note\nsecond line"));
 
         let loaded = load_slot_csv(&path, "slot_1").unwrap();
         assert_eq!(

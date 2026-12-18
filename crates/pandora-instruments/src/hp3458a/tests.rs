@@ -321,18 +321,20 @@ fn dump_all_253_cal_constants_and_save_snapshot_plus_history_dsv() {
     .unwrap();
     assert!(snap_path.exists());
     let snap_txt = std::fs::read_to_string(&snap_path).unwrap();
-    assert!(snap_txt.contains("72;CAL? 72,1;0.997711420"));
-    assert!(snap_txt.contains("253;CAL? 253,1;253.0"));
+    assert_eq!(snap_txt.lines().next(), Some("# pandora_schema_version=2"));
+    assert!(snap_txt.contains("72|CAL? 72,1|0.997711420"));
+    assert!(snap_txt.contains("253|CAL? 253,1|253.0"));
 
     let hist_path = dir.join("3458a_1_primary_cal_constants_history.dsv");
     assert!(hist_path.exists());
     let hist_txt = std::fs::read_to_string(&hist_path).unwrap();
     let lines: Vec<&str> = hist_txt.lines().collect();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("timestamp_utc;temp_c;cal_1;cal_2;"));
-    assert!(lines[0].ends_with(";cal_253"));
-    assert_eq!(lines[0].split(';').count(), 255);
-    assert_eq!(lines[1].split(';').count(), 255);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], "# pandora_schema_version=2");
+    assert!(lines[1].starts_with("timestamp_utc|temp_c|cal_1|cal_2|"));
+    assert!(lines[1].ends_with("|cal_253"));
+    assert_eq!(lines[1].split('|').count(), 255);
+    assert_eq!(lines[2].split('|').count(), 255);
 
     // Second cycle must overwrite the single `_latest.dsv` and append to `_history.dsv`
     // without creating unbounded per-cycle snapshot files.
@@ -361,7 +363,7 @@ fn dump_all_253_cal_constants_and_save_snapshot_plus_history_dsv() {
         .lines()
         .map(str::to_string)
         .collect();
-    assert_eq!(hist_lines_after.len(), 3);
+    assert_eq!(hist_lines_after.len(), 4);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

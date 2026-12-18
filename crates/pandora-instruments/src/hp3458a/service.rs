@@ -1153,25 +1153,89 @@ pub fn sanitize_slot_dsv_stem(slot_label: &str) -> String {
     }
 }
 
+/// Schema version for `*_cal_constants_latest.dsv` and `*_cal_constants_history.dsv`.
+/// Version 1 used `;` delimiters; version 2 uses pipe (`|`) delimiters with lossless escaping.
+pub const CAL_CONSTANTS_DSV_SCHEMA_VERSION: u32 = 2;
+
 fn sanitize_dsv_field(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if matches!(c, ';' | '\r' | '\n') {
-                ' '
-            } else {
-                c
+    pandora_transport::escape_pipe_field(s.trim())
+}
+
+/// Detects the schema version of a `*_cal_constants_latest.dsv` or `*_cal_constants_history.dsv` file.
+pub fn detect_cal_constants_dsv_version(text: &str) -> Option<u32> {
+    let marker = pandora_transport::parse_schema_version_header(text);
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with("timestamp_utc|temp_c|") || t == "cal_index|hpl_query|value" {
+            return Some(marker.unwrap_or(CAL_CONSTANTS_DSV_SCHEMA_VERSION));
+        }
+        if t.starts_with("timestamp_utc;temp_c;") || t == "cal_index;hpl_query;value" {
+            return Some(marker.unwrap_or(1));
+        }
+        return None;
+    }
+    marker
+}
+
+/// Upgrades a legacy v1 semicolon-delimited `*_cal_constants_*.dsv` file to schema v2
+/// pipe-delimited (`|`) format. Returns `(upgraded_text, found_version)`.
+pub fn upgrade_cal_constants_dsv_text(text: &str) -> Result<(String, u32), String> {
+    let found = detect_cal_constants_dsv_version(text)
+        .ok_or_else(|| "Not a Pandora 3458A cal constants DSV file.".to_string())?;
+    if found > CAL_CONSTANTS_DSV_SCHEMA_VERSION {
+        return Err(format!(
+            "Cal constants DSV was written by a newer version of Pandora (schema {found}; supported up to {CAL_CONSTANTS_DSV_SCHEMA_VERSION})."
+        ));
+    }
+    if found == CAL_CONSTANTS_DSV_SCHEMA_VERSION {
+        return Ok((text.to_string(), found));
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    out.push_str(&pandora_transport::format_schema_version_header(
+        CAL_CONSTANTS_DSV_SCHEMA_VERSION,
+    ));
+    out.push('\n');
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with(pandora_transport::PANDORA_SCHEMA_VERSION_PREFIX) {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# ") {
+            if let Some((k, v)) = rest.split_once(';') {
+                out.push_str("# ");
+                out.push_str(&pandora_transport::escape_pipe_field(k.trim()));
+                out.push('|');
+                out.push_str(&pandora_transport::escape_pipe_field(v.trim()));
+                out.push('\n');
+                continue;
             }
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if t.starts_with('#') {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let cols: Vec<&str> = t.split(';').map(str::trim).collect();
+        out.push_str(&pandora_transport::join_pipe_fields(&cols));
+        out.push('\n');
+    }
+    Ok((out, found))
 }
 
 /// Writes BOTH:
 /// 1. Atomically updates a single per-meter latest snapshot `<sanitized_slot>_cal_constants_latest.dsv`
 ///    (avoiding unbounded per-cycle file accumulation on long monitor runs), and
 /// 2. Appends one timestamped row to `<sanitized_slot>_cal_constants_history.dsv` across columns
-///    `timestamp_utc;temp_c;cal_1;cal_2;...;cal_253` so users can track any of the 253 constants over time.
+///    `timestamp_utc|temp_c|cal_1|cal_2|...|cal_253` so users can track any of the 253 constants over time.
 pub fn save_all_cal_constants_dsv(
     dir: &std::path::Path,
     slot_label: &str,
@@ -1196,18 +1260,23 @@ pub fn save_all_cal_constants_dsv(
     let snap_tmp = dir.join(format!("{stem}_cal_constants_latest.dsv.tmp"));
     {
         let mut f = std::fs::File::create(&snap_tmp)?;
-        writeln!(f, "# timestamp_utc;{}", sanitize_dsv_field(&ts_rfc))?;
-        writeln!(f, "# slot_label;{}", sanitize_dsv_field(slot_label))?;
-        writeln!(f, "# meter_id;{}", sanitize_dsv_field(id_str))?;
-        writeln!(f, "# firmware_rev;{}", sanitize_dsv_field(rev))?;
-        writeln!(f, "# temp_c;{temp_str}")?;
-        writeln!(f, "cal_index;hpl_query;value")?;
+        writeln!(
+            f,
+            "{}",
+            pandora_transport::format_schema_version_header(CAL_CONSTANTS_DSV_SCHEMA_VERSION)
+        )?;
+        writeln!(f, "# timestamp_utc|{}", sanitize_dsv_field(&ts_rfc))?;
+        writeln!(f, "# slot_label|{}", sanitize_dsv_field(slot_label))?;
+        writeln!(f, "# meter_id|{}", sanitize_dsv_field(id_str))?;
+        writeln!(f, "# firmware_rev|{}", sanitize_dsv_field(rev))?;
+        writeln!(f, "# temp_c|{temp_str}")?;
+        writeln!(f, "cal_index|hpl_query|value")?;
         for idx in 1u16..=253u16 {
             let val = constants
                 .get(&idx)
                 .map(|s| sanitize_dsv_field(s))
                 .unwrap_or_default();
-            writeln!(f, "{idx};CAL? {idx},1;{val}")?;
+            writeln!(f, "{idx}|CAL? {idx},1|{val}")?;
         }
         f.flush()?;
         f.sync_all()?;
@@ -1216,6 +1285,44 @@ pub fn save_all_cal_constants_dsv(
 
     // 2. Append one row to rolling time-series `<sanitized_slot>_cal_constants_history.dsv`
     let hist_path = dir.join(format!("{stem}_cal_constants_history.dsv"));
+    // If an existing history file is still v1 semicolon-delimited, migrate it atomically first
+    // (preserving a non-destructive `.pre-migration` backup) so delimiters are never mixed.
+    if hist_path.is_file() {
+        if let Ok(existing) = std::fs::read_to_string(&hist_path) {
+            if let Some(v) = detect_cal_constants_dsv_version(&existing) {
+                if v < CAL_CONSTANTS_DSV_SCHEMA_VERSION {
+                    if let Ok((upgraded, _)) = upgrade_cal_constants_dsv_text(&existing) {
+                        let mut backup_name =
+                            hist_path.file_name().unwrap_or_default().to_os_string();
+                        backup_name.push(".pre-migration");
+                        let backup = hist_path.with_file_name(backup_name);
+                        if !backup.is_file() {
+                            if let Ok(mut bf) = std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&backup)
+                            {
+                                let _ = bf.write_all(existing.as_bytes());
+                                let _ = bf.flush();
+                                let _ = bf.sync_all();
+                            }
+                        }
+                        let tmp = dir.join(format!("{stem}_cal_constants_history.dsv.tmp"));
+                        if let Ok(mut tf) = std::fs::File::create(&tmp) {
+                            if tf
+                                .write_all(upgraded.as_bytes())
+                                .and_then(|_| tf.flush())
+                                .and_then(|_| tf.sync_all())
+                                .is_ok()
+                            {
+                                let _ = std::fs::rename(&tmp, &hist_path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let write_header = !hist_path.exists() || std::fs::metadata(&hist_path)?.len() == 0;
     {
         let mut hf = std::fs::OpenOptions::new()
@@ -1223,15 +1330,20 @@ pub fn save_all_cal_constants_dsv(
             .append(true)
             .open(&hist_path)?;
         if write_header {
-            let mut hdr = String::from("timestamp_utc;temp_c");
+            writeln!(
+                hf,
+                "{}",
+                pandora_transport::format_schema_version_header(CAL_CONSTANTS_DSV_SCHEMA_VERSION)
+            )?;
+            let mut hdr = String::from("timestamp_utc|temp_c");
             for idx in 1u16..=253u16 {
-                hdr.push_str(&format!(";cal_{idx}"));
+                hdr.push_str(&format!("|cal_{idx}"));
             }
             writeln!(hf, "{hdr}")?;
         }
-        let mut row = format!("{};{temp_str}", sanitize_dsv_field(&ts_rfc));
+        let mut row = format!("{}|{temp_str}", sanitize_dsv_field(&ts_rfc));
         for idx in 1u16..=253u16 {
-            row.push(';');
+            row.push('|');
             if let Some(v) = constants.get(&idx) {
                 row.push_str(&sanitize_dsv_field(v));
             }

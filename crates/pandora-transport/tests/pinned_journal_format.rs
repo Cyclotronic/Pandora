@@ -77,9 +77,6 @@ fn journal_fixture_still_loads() {
 
 #[test]
 fn journal_writer_reproduces_the_fixture_line_for_line() {
-    let fixture_text = std::fs::read_to_string(fixture())
-        .unwrap()
-        .replace("\r\n", "\n");
     let loaded = load_fixture("rewrite_source");
     assert_eq!(loaded.len(), 3, "a line was dropped by the reader");
 
@@ -89,20 +86,33 @@ fn journal_writer_reproduces_the_fixture_line_for_line() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("journal.jsonl");
+    let path = dir.join("journal.log");
 
     let monitor = BusMonitor::new();
     monitor.set_journal_path(Some(path.clone()));
-    for ev in loaded {
-        monitor.broadcast(BusEvent { seq: 99, ..ev });
+    for ev in &loaded {
+        monitor.broadcast(BusEvent {
+            seq: 99,
+            ..ev.clone()
+        });
     }
     let written = std::fs::read_to_string(&path)
         .unwrap()
         .replace("\r\n", "\n");
-    assert_eq!(written, fixture_text);
+    let expected = concat!(
+        "# pandora_schema_version=2\n",
+        "seq|timestamp_utc|backend|target|direction|payload|eoi|stb|elapsed_us\n",
+        "0|2026-03-14T09:00:00.250+00:00|visa|FL5720A [192.0.2.10\\|gpib0\\|4]|TX|*IDN?|1||120\n",
+        "1|2026-03-14T09:00:00.500+00:00|visa|FL5720A [192.0.2.10\\|gpib0\\|4]|RX|FLUKE,5720A,0000000,1.0|1||2450\n",
+        "2|2026-03-14T09:00:01+00:00|visa|FL5720A [192.0.2.10\\|gpib0\\|4]|SPOLL||0|64|310\n",
+    );
+    assert_eq!(written, expected);
 
     let reread = BusMonitor::load_recorded_events(&path).unwrap();
     assert_eq!(reread.len(), 3);
+    assert_eq!(reread[0].target, loaded[0].target);
+    assert_eq!(reread[1].payload, loaded[1].payload);
+    assert_eq!(reread[2].stb, loaded[2].stb);
     let _ = std::fs::remove_dir_all(dir);
 }
 

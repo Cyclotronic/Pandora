@@ -28,10 +28,10 @@ use std::path::{Path, PathBuf};
 
 /// Current version of the results / session dataset JSON (also the `ExportCsvJson` bundle).
 pub const DATASET_SCHEMA_VERSION: u32 = 3;
-/// Current version of the record journal (`pandora_records_<run id>.jsonl`).
-pub const JOURNAL_SCHEMA_VERSION: u32 = 3;
-/// Current version of the stability-monitor slot CSV.
-pub const SLOT_CSV_SCHEMA_VERSION: u32 = 2;
+/// Current version of the record journal (`pandora_records_<run id>.log`; legacy `.jsonl`).
+pub const JOURNAL_SCHEMA_VERSION: u32 = 4;
+/// Current version of the stability-monitor slot log (`<slot>_cal72.csv`, pipe-delimited from v3).
+pub const SLOT_CSV_SCHEMA_VERSION: u32 = 3;
 /// Current version of the calibrator backup manifest (`.cal5700.json`).
 pub const VAULT_SCHEMA_VERSION: u32 = 1;
 /// Current version of the stability-monitor session checkpoint JSON.
@@ -72,9 +72,13 @@ pub type TextStep = fn(&str) -> Result<String, UpgradeError>;
 /// Steps of the dataset JSON; entry `i` upgrades version `i + 1` to `i + 2`.
 pub const DATASET_STEPS: &[JsonStep] = &[dataset_v1_to_v2, dataset_v2_to_v3];
 /// Steps of one record journal line.
-pub const JOURNAL_STEPS: &[JsonStep] = &[journal_line_v1_to_v2, journal_line_v2_to_v3];
-/// Steps of the slot CSV text.
-pub const SLOT_CSV_STEPS: &[TextStep] = &[slot_csv_v1_to_v2];
+pub const JOURNAL_STEPS: &[JsonStep] = &[
+    journal_line_v1_to_v2,
+    journal_line_v2_to_v3,
+    journal_line_v3_to_v4,
+];
+/// Steps of the slot log text.
+pub const SLOT_CSV_STEPS: &[TextStep] = &[slot_csv_v1_to_v2, slot_csv_v2_to_v3];
 /// Steps of the calibrator backup manifest (none yet).
 pub const VAULT_STEPS: &[JsonStep] = &[];
 /// Steps of the stability-monitor checkpoint (none yet).
@@ -377,6 +381,41 @@ fn journal_line_v2_to_v3(mut line: Value) -> Result<Value, UpgradeError> {
     Ok(line)
 }
 
+/// Journal v3 -> v4: wire format moves from JSON Lines to pipe-delimited (`|`) records with
+/// explicit `# pandora_schema_version=4` header and lossless `payload_json` column. Every line
+/// declares `"schema": 4` (and `run_start` declares `"schema_version": 4`).
+fn journal_line_v3_to_v4(mut line: Value) -> Result<Value, UpgradeError> {
+    let kind = line
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(o) = line.as_object_mut() {
+        o.insert("schema".into(), 4.into());
+        if kind == "run_start" {
+            o.insert("schema_version".into(), 4.into());
+        }
+    }
+    Ok(line)
+}
+
+/// Formats upgraded journal lines into schema-v4 pipe-delimited (`|`) text with explicit
+/// `# pandora_schema_version=4` and column headers.
+pub fn format_journal_v4_text(lines: &[Value]) -> Result<String, UpgradeError> {
+    let mut out = String::new();
+    for h in crate::record_journal::journal_v4_header_lines() {
+        out.push_str(&h);
+        out.push('\n');
+    }
+    for l in lines {
+        let pipe_line = crate::record_journal::format_journal_pipe_line(l)
+            .map_err(|e| UpgradeError::Invalid(format!("Could not write a journal line: {e}")))?;
+        out.push_str(&pipe_line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 /// The version a journal line declares: `schema_version` (journal v2 on) or `schema`.
 fn journal_line_version(line: &Value) -> Option<u32> {
     line.get("schema_version")
@@ -410,15 +449,27 @@ pub fn upgrade_journal_path(path: &Path) -> Result<JournalFile, UpgradeError> {
     upgrade_journal_text(&combined)
 }
 
-/// Reads journal text and upgrades every line to the current version. The version comes from the
+/// Reads journal text (either schema-v4 pipe-delimited or legacy v1–v3 JSONL) and upgrades every
+/// line to the current version. The version comes from `# pandora_schema_version=N` or the
 /// `run_start` line. A cut-off last line (a crash) is left out and reported.
 pub fn upgrade_journal_text(text: &str) -> Result<JournalFile, UpgradeError> {
+    let header_version = pandora_transport::parse_schema_version_header(text);
+    if let Some(v) = header_version {
+        check_version("The record journal", v, JOURNAL_SCHEMA_VERSION)?;
+    }
     let mut parsed: Vec<Value> = Vec::new();
     let mut partial_last_line = false;
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty() && !l.starts_with('#') && *l != crate::record_journal::JOURNAL_PIPE_HEADER
+        })
+        .collect();
     for (i, l) in lines.iter().enumerate() {
-        match serde_json::from_str::<Value>(l) {
-            Ok(v) => parsed.push(v),
+        match crate::record_journal::parse_journal_line(l) {
+            Ok(Some(v)) => parsed.push(v),
+            Ok(None) => {}
             Err(_) if i + 1 == lines.len() => partial_last_line = true,
             Err(e) => {
                 return Err(UpgradeError::Invalid(format!(
@@ -429,9 +480,11 @@ pub fn upgrade_journal_text(text: &str) -> Result<JournalFile, UpgradeError> {
         }
     }
     let found = match parsed.first() {
-        None => JOURNAL_SCHEMA_VERSION,
+        None => header_version.unwrap_or(JOURNAL_SCHEMA_VERSION),
         Some(first) if first.get("kind").and_then(Value::as_str) == Some("run_start") => {
-            journal_line_version(first).unwrap_or(1)
+            header_version
+                .or_else(|| journal_line_version(first))
+                .unwrap_or(1)
         }
         Some(_) => {
             return Err(UpgradeError::Invalid(
@@ -464,9 +517,10 @@ pub fn upgrade_journal_text(text: &str) -> Result<JournalFile, UpgradeError> {
 /// The column count of the native slot CSV before `temp_imputed` was added (version 1).
 const SLOT_CSV_V1_COLUMNS: usize = crate::cal72_monitor::CAL72_CSV_LEGACY_COLUMNS;
 
-/// The version of a slot CSV text: the `# pandora_schema_version=N` comment when there is one,
-/// otherwise inferred from the header (the version 1 header has no `temp_imputed` column).
-/// `None` when the text is not a native slot CSV (an external tool's layout, or empty).
+/// The version of a slot log text: the `# pandora_schema_version=N` comment when there is one,
+/// otherwise inferred from the header (pipe-delimited is v3, comma-delimited with `temp_imputed`
+/// is v2, comma-delimited without `temp_imputed` is v1).
+/// `None` when the text is not a native slot log (an external tool's layout, or empty).
 pub fn slot_csv_version(text: &str) -> Option<u32> {
     let mut marker = None;
     for line in text.lines().map(str::trim) {
@@ -480,14 +534,17 @@ pub fn slot_csv_version(text: &str) -> Option<u32> {
         if line.starts_with('#') {
             continue;
         }
-        if !line.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
-            return None;
+        if line.starts_with("timestamp_utc|elapsed_hours|slot_id|") {
+            return Some(marker.unwrap_or(3));
         }
-        return Some(marker.unwrap_or(if line.ends_with(",temp_imputed") {
-            2
-        } else {
-            1
-        }));
+        if line.starts_with("timestamp_utc,elapsed_hours,slot_id,") {
+            return Some(marker.unwrap_or(if line.ends_with(",temp_imputed") {
+                2
+            } else {
+                1
+            }));
+        }
+        return None;
     }
     None
 }
@@ -522,7 +579,7 @@ fn slot_csv_v1_to_v2(text: &str) -> Result<String, UpgradeError> {
         }
         if !header_done {
             header_done = true;
-            out.push_str(crate::cal72_monitor::CAL72_CSV_HEADER);
+            out.push_str(crate::cal72_monitor::CAL72_CSV_V2_HEADER);
         } else {
             let n = crate::cal72_monitor::split_delimited_line(t, ',').len();
             if n > SLOT_CSV_V1_COLUMNS {
@@ -539,6 +596,33 @@ fn slot_csv_v1_to_v2(text: &str) -> Result<String, UpgradeError> {
         out.push('\n');
     }
     Ok(set_slot_csv_version(&out, 2))
+}
+
+/// Slot log v2 -> v3: converts comma-delimited RFC-4180 CSV (including any quoted fields or
+/// multiline annotations) into single-line pipe-delimited (`|`) format with lossless escaping and
+/// `# pandora_schema_version=3`.
+fn slot_csv_v2_to_v3(text: &str) -> Result<String, UpgradeError> {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut header_done = false;
+    for record in crate::cal72_monitor::split_csv_records(text) {
+        let t = record.trim();
+        if t.is_empty() || t.starts_with('#') {
+            if !t.starts_with(SLOT_CSV_VERSION_PREFIX) && !t.is_empty() {
+                out.push_str(&record);
+                out.push('\n');
+            }
+            continue;
+        }
+        if !header_done {
+            header_done = true;
+            out.push_str(crate::cal72_monitor::CAL72_CSV_HEADER);
+        } else {
+            let cols = crate::cal72_monitor::split_delimited_line(t, ',');
+            out.push_str(&pandora_transport::join_pipe_fields(&cols));
+        }
+        out.push('\n');
+    }
+    Ok(set_slot_csv_version(&out, 3))
 }
 
 /// Upgrades slot CSV text to the current version. Returns the text and the version it had.
@@ -712,24 +796,35 @@ pub fn upgrade_file(source: &Path) -> UpgradeOutcome {
         Kind::PpaSettings => PPA_SETTINGS_SCHEMA_VERSION,
     };
 
+    let file_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
     // Each branch gives (kind, found version, upgraded bytes, note).
     let result: Result<(Kind, u32, Vec<u8>, Option<String>), UpgradeError> = match ext.as_str() {
         "jsonl" => upgrade_journal_path(source).and_then(|j| {
             if j.lines.is_empty() {
                 return Err(UpgradeError::Invalid("The journal is empty.".into()));
             }
-            let mut out = String::new();
-            for l in &j.lines {
-                out.push_str(&serde_json::to_string(l).map_err(|e| {
-                    UpgradeError::Invalid(format!("Could not write a journal line: {e}"))
-                })?);
-                out.push('\n');
-            }
+            let out = format_journal_v4_text(&j.lines)?;
             let note = j
                 .partial_last_line
                 .then(|| "a cut-off last line was left out".to_string());
             Ok((Kind::Journal, j.found_version, out.into_bytes(), note))
         }),
+        "log" if file_name.starts_with(crate::record_journal::JOURNAL_FILE_PREFIX) => {
+            upgrade_journal_path(source).and_then(|j| {
+                if j.lines.is_empty() {
+                    return Err(UpgradeError::Invalid("The journal is empty.".into()));
+                }
+                let out = format_journal_v4_text(&j.lines)?;
+                let note = j
+                    .partial_last_line
+                    .then(|| "a cut-off last line was left out".to_string());
+                Ok((Kind::Journal, j.found_version, out.into_bytes(), note))
+            })
+        }
         "csv" => {
             if slot_csv_version(&text).is_none() {
                 return not_a_record();

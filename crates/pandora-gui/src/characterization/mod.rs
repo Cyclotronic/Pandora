@@ -2815,6 +2815,13 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Automatically and safely migrate any existing legacy/pre-pipe Pandora logs before starting
+    // this session's new 100 MiB rotating flight and activity logs.
+    let migration_report = pandora_core::log_migration::migrate_legacy_logs_in_dirs(&[
+        std::path::PathBuf::from("diagnostics"),
+        std::path::PathBuf::from("reports"),
+    ]);
+
     // Start per-session 100 MiB rotating flight and activity logs next to the executable.
     let started = chrono::Utc::now();
     pandora_transport::BusMonitor::start_flight_log_session(
@@ -2827,6 +2834,28 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         "Pandora-PPA",
         started,
     );
+
+    if !migration_report.migrated.is_empty() {
+        pandora_transport::append_activity_log_entry(
+            chrono::Utc::now(),
+            "Info",
+            &format!(
+                "Startup log migration converted {} legacy log file(s) to pipe-delimited (|) format (.pre-migration backups preserved).",
+                migration_report.migrated.len()
+            ),
+        );
+    }
+    for (failed_path, reason) in migration_report.errors {
+        let msg = format!(
+            "Startup log migration failed for {}: {reason}",
+            failed_path.display()
+        );
+        pandora_transport::report_storage_fault(
+            &format!("Log migration {}", failed_path.display()),
+            msg.clone(),
+        );
+        pandora_transport::append_activity_log_entry(chrono::Utc::now(), "Error", &msg);
+    }
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

@@ -4,6 +4,7 @@
 pub mod gate;
 pub mod hub;
 pub mod journal;
+pub mod pipe_log;
 pub mod prologix;
 pub mod rom_tables;
 pub mod rotating_log;
@@ -14,6 +15,7 @@ pub mod vxi11;
 pub use gate::*;
 pub use hub::*;
 pub use journal::*;
+pub use pipe_log::*;
 pub use prologix::*;
 pub use rotating_log::*;
 pub use sim::*;
