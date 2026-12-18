@@ -9,7 +9,8 @@ use pandora_core::manual_specs::{CalInterval, Meter3458ARefTier};
 use pandora_core::{
     protocol::{CaptureStageMode, Meter5790AInputChoice},
     Artifact3458AConfig, CableHarnessMode, Cal72MonitorConfig, CalibratorFamily, EnvSensorConfig,
-    ExtendedStandardsConfig, InstrumentUserTags, OperationMode, WebSecurityConfig,
+    ExtendedStandardsConfig, GraphTimeAxisMode, InstrumentUserTags, OperationMode,
+    WebSecurityConfig,
 };
 use pandora_instruments::MeterOcompMode;
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,8 @@ pub struct LastSessionSnapshot {
     pub ui_zoom: f32,
     #[serde(default)]
     pub raw_scientific_readout: bool,
+    #[serde(default)]
+    pub graph_time_axis_mode: GraphTimeAxisMode,
     #[serde(default)]
     pub left_panel_collapsed: bool,
     #[serde(default = "default_recent_readings_count")]

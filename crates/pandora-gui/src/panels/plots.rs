@@ -480,7 +480,12 @@ impl PlotsPanel {
                     } else {
                         ui.checkbox(&mut app.plot_y_ppm, "ppm");
                     }
-                    ui.checkbox(&mut app.plot_x_elapsed, "Time (s)");
+                    ui.checkbox(&mut app.plot_x_elapsed, "Time");
+                    if app.plot_x_elapsed {
+                        crate::panels::options_drawer::OptionsDrawerPanel::show_time_axis_segmented(
+                            app, ui, pal,
+                        );
+                    }
                     if ui
                         .checkbox(&mut show_uncert_bars, "±Total Uncert")
                         .on_hover_text(
@@ -1346,10 +1351,22 @@ impl PlotsPanel {
                 .clone()
                 .unwrap_or((1.0, 3.5e-6, 1.0, "V".to_string(), 6));
 
-        let x_lbl = if app.plot_x_elapsed && app.selected_result_idx.is_none() {
-            "Elapsed Time (s)"
+        let time_mode = app.graph_time_axis_mode;
+        let use_time_x = app.plot_x_elapsed && app.selected_result_idx.is_none();
+        let burst_origin_unix = app
+            .live_burst_origin_utc
+            .map(pandora_core::datetime_to_unix_secs)
+            .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
+        let live_x_span = app
+            .live_pre_samples
+            .last()
+            .or_else(|| app.live_post_samples.last())
+            .map(|s| s.elapsed_secs.max(5.0))
+            .unwrap_or(10.0);
+        let x_lbl = if use_time_x {
+            pandora_core::format_time_axis_label(time_mode, live_x_span, None)
         } else {
-            "Sample Number"
+            "Sample Number".to_string()
         };
         let y_unit_lbl = if is_strip_zero {
             z_unit.clone()
@@ -1402,7 +1419,9 @@ impl PlotsPanel {
             ^ ((is_strip_zero as u64) << 17)
             ^ ((show_uncert_bars as u64) << 20)
             ^ ((as_returned as u64) << 24)
-            ^ ((overlay as u64) << 25);
+            ^ ((overlay as u64) << 25)
+            ^ ((use_time_x as u64) << 26)
+            ^ ((time_mode.is_elapsed() as u64) << 27);
 
         let strip_spec_tick = if app.show_spec_lines {
             if is_strip_zero {
@@ -1428,20 +1447,28 @@ impl PlotsPanel {
         } else {
             7
         };
-        let hover_x_elapsed = app.plot_x_elapsed && app.selected_result_idx.is_none();
+        let hover_x_time = use_time_x;
 
         with_subtle_plot_grid(ui, pal, |ui| {
-            let plot = interactive_plot("cal5700_strip_chart", strip_nonce)
+            let mut plot = interactive_plot("cal5700_strip_chart", strip_nonce)
                 .legend(Legend::default())
                 .grid_spacing(13.0..=28.0)
                 .y_grid_spacer(spec_aware_y_grid_spacer(strip_spec_tick))
                 .y_axis_formatter(spec_aware_y_axis_formatter(strip_spec_tick))
                 .y_axis_min_width(52.0)
-                .x_axis_label(x_lbl)
                 .y_axis_label(y_lbl)
                 .label_formatter(move |name, val| {
-                    let x_txt = if hover_x_elapsed {
-                        format!("t = {:.2} s", val.x)
+                    let x_txt = if hover_x_time {
+                        let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                            time_mode,
+                            val.x,
+                            burst_origin_unix,
+                        );
+                        format!(
+                            "{} (Elapsed {})",
+                            pandora_core::format_utc_timestamp_full(ts_u),
+                            pandora_core::format_elapsed_engineering(el_s)
+                        )
                     } else {
                         format!("Sample #{:.0}", val.x)
                     };
@@ -1451,6 +1478,11 @@ impl PlotsPanel {
                         format!("{name}\n{x_txt}: {:+.hover_dec$} {hover_u}", val.y)
                     }
                 });
+            if use_time_x {
+                plot = crate::theme::configure_time_axis_plot(plot, time_mode, live_x_span, None);
+            } else {
+                plot = plot.x_axis_label(x_lbl);
+            }
 
             plot.show(ui, |plot_ui| {
                 let mut x_max = 10.0_f64;
@@ -1600,11 +1632,21 @@ impl PlotsPanel {
                 } else {
                     ((y_max - y_min).abs() * 0.15).max(1e-6)
                 };
-                apply_time_plot_zoom_and_bounds(
+                let strip_x_bounds = if use_time_x && time_mode.is_timestamp() {
+                    (burst_origin_unix, burst_origin_unix + x_max)
+                } else {
+                    (0.0, x_max)
+                };
+                crate::theme::apply_time_axis_plot_zoom_and_bounds(
                     plot_ui,
                     "cal5700_strip_chart",
                     strip_nonce,
-                    (0.0, x_max),
+                    if use_time_x {
+                        time_mode
+                    } else {
+                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch
+                    },
+                    strip_x_bounds,
                     (y_min - pad_y, y_max + pad_y),
                     None,
                     None,
@@ -1873,7 +1915,14 @@ impl PlotsPanel {
                         .iter()
                         .map(|s| {
                             let x = if app.plot_x_elapsed {
-                                s.elapsed_secs
+                                match time_mode {
+                                    pandora_core::GraphTimeAxisMode::Timestamp => {
+                                        burst_origin_unix + s.elapsed_secs
+                                    }
+                                    pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                        s.elapsed_secs
+                                    }
+                                }
                             } else {
                                 (s.sample_index + 1) as f64
                             };
@@ -1972,7 +2021,14 @@ impl PlotsPanel {
                                 .iter()
                                 .filter_map(|s| {
                                     let x = if app.plot_x_elapsed {
-                                        s.elapsed_secs
+                                        match time_mode {
+                                            pandora_core::GraphTimeAxisMode::Timestamp => {
+                                                burst_origin_unix + s.elapsed_secs
+                                            }
+                                            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                                s.elapsed_secs
+                                            }
+                                        }
                                     } else {
                                         (s.sample_index + 1) as f64
                                     };
@@ -1994,7 +2050,14 @@ impl PlotsPanel {
                         .iter()
                         .map(|s| {
                             let x = if app.plot_x_elapsed {
-                                s.elapsed_secs
+                                match time_mode {
+                                    pandora_core::GraphTimeAxisMode::Timestamp => {
+                                        burst_origin_unix + s.elapsed_secs
+                                    }
+                                    pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                        s.elapsed_secs
+                                    }
+                                }
                             } else {
                                 (s.sample_index + 1) as f64
                             };

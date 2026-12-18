@@ -355,8 +355,54 @@ let S = {
   completedResultsEpoch: null,
   deep: null,
   deepKey: '',
-  epochOrigin: {}
+  epochOrigin: {},
+  timeAxisMode: (typeof localStorage !== 'undefined' && localStorage.getItem('pandora_time_axis_mode')) || 'elapsed_since_epoch',
+  timeAxisUserOverride: (typeof localStorage !== 'undefined' && !!localStorage.getItem('pandora_time_axis_mode'))
 };
+
+function setTimeAxisMode(mode) {
+  S.timeAxisMode = (mode === 'timestamp') ? 'timestamp' : 'elapsed_since_epoch';
+  S.timeAxisUserOverride = true;
+  try { localStorage.setItem('pandora_time_axis_mode', S.timeAxisMode); } catch (_) {}
+  render();
+}
+
+function timeAxisToggleHtml() {
+  const isTs = S.timeAxisMode === 'timestamp';
+  return `<span style="display:inline-flex;gap:3px;align-items:center;border:1px solid var(--border);border-radius:6px;padding:2px 4px;background:var(--card-alt)">
+    <button class="pill-btn ${!isTs ? 'btn-primary' : ''}" style="padding:2px 8px;font-size:11.5px" onclick="setTimeAxisMode('elapsed_since_epoch')">${!isTs ? '● ' : ''}Elapsed</button>
+    <button class="pill-btn ${isTs ? 'btn-primary' : ''}" style="padding:2px 8px;font-size:11.5px" onclick="setTimeAxisMode('timestamp')">${isTs ? '● ' : ''}Timestamp</button>
+  </span>`;
+}
+
+function parseUtcSecs(tsStr, fallbackSecs) {
+  if (!tsStr) return fallbackSecs;
+  const ms = Date.parse(tsStr);
+  return Number.isFinite(ms) ? ms / 1000 : fallbackSecs;
+}
+
+function formatUtcTick(unixSecs, spanSecs) {
+  const d = new Date(unixSecs * 1000);
+  if (!Number.isFinite(d.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  const yr = d.getUTCFullYear(), mo = pad(d.getUTCMonth() + 1), dy = pad(d.getUTCDate());
+  const hh = pad(d.getUTCHours()), mm = pad(d.getUTCMinutes()), ss = pad(d.getUTCSeconds());
+  if (spanSecs < 6 * 3600) return `${hh}:${mm}:${ss}`;
+  if (spanSecs < 14 * 86400) return `${mo}-${dy} ${hh}:${mm}`;
+  return `${yr}-${mo}-${dy}`;
+}
+
+function formatElapsedTick(secs, spanSecs) {
+  const sp = Math.abs(spanSecs);
+  let unit = 's', div = 1;
+  if (sp >= 7776000) { unit = 'mo'; div = 2592000; }
+  else if (sp >= 172800) { unit = 'd'; div = 86400; }
+  else if (sp >= 7200) { unit = 'h'; div = 3600; }
+  else if (sp >= 120) { unit = 'min'; div = 60; }
+  const v = secs / div;
+  const dec = (sp / div) < 2 ? 2 : ((sp / div) < 20 ? 1 : 0);
+  return `${v.toFixed(dec)} ${unit}`;
+}
 
 function getSlotEpochIdx(slotIdx) {
   const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[slotIdx];
@@ -1063,6 +1109,7 @@ function renderStackedMonitor(main, st) {
         <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
           <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
           <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
+          ${timeAxisToggleHtml()}
           ${(() => {
             const activeEps = st.cal72_slots.map((sl, i) => {
               const lbl = getSlotEpochLabel(i);
@@ -1147,6 +1194,9 @@ function renderDeepAnalyzer(main, st, idx) {
     const constLbl = esc(d.active_constant_label || 'CAL? 72');
     const meterHdr = esc(sl.label + (d.meter_id ? ' [' + d.meter_id + ']' : ''));
     subBody = `
+      <div class="toolbar" style="margin-bottom:6px;font-size:12px;color:var(--fg-sec)">
+        <span>Time-Series X-Axis:</span> ${timeAxisToggleHtml()}
+      </div>
       <div class="two-col">
         <div>
           <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — ${constLbl} Stability</div>
@@ -1635,11 +1685,11 @@ function setupCanvas(id) {
   return { ctx, w, h };
 }
 
-function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
+function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[], xMode='elapsed_since_epoch') {
   const c = setupCanvas(id);
   if (!c) return;
   const { ctx, w, h } = c;
-  const padL = 58, padR = 14, padT = 10, padB = 22;
+  const padL = 58, padR = 16, padT = 10, padB = 24;
   const pw = Math.max(10, w - padL - padR), ph = Math.max(10, h - padT - padB);
   ctx.clearRect(0, 0, w, h);
 
@@ -1652,6 +1702,7 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
   let [xMin, xMax] = arrMinMax(xs);
   let [yMin, yMax] = arrMinMax(ys);
   if (xMax - xMin < 1e-6) xMax = xMin + 1;
+  const xSpan = xMax - xMin;
   const ySpan = Math.max(1e-6, yMax - yMin);
   yMin -= ySpan * 0.12; yMax += ySpan * 0.12;
 
@@ -1677,11 +1728,29 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
     ctx.fillText(yLabel, 4, 11);
     ctx.restore();
   }
-  for (let i = 0; i <= 5; i++) {
-    const xv = xMin + (i / 5) * (xMax - xMin);
+  const nTicks = xMode === 'timestamp' ? 4 : 5;
+  let lastRight = -1e9;
+  for (let i = 0; i <= nTicks; i++) {
+    const xv = xMin + (i / nTicks) * xSpan;
     const px = tx(xv);
     ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph); ctx.stroke();
-    ctx.fillText(xv.toFixed(1) + 'd', px - 10, h - 5);
+    let lbl = '';
+    if (xMode === 'timestamp') lbl = formatUtcTick(xv, xSpan);
+    else if (xMode === 'elapsed_since_epoch') lbl = formatElapsedTick(xv, xSpan);
+    else lbl = xv.toFixed(2) + '°C';
+    const tw = ctx.measureText(lbl).width;
+    const lx = Math.max(padL, Math.min(padL + pw - tw, px - tw * 0.5));
+    if (lx >= lastRight + 8) {
+      ctx.fillText(lbl, lx, h - 6);
+      lastRight = lx + tw;
+    }
+  }
+  if (xMode === 'timestamp') {
+    ctx.save();
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle = cs.getPropertyValue('--fg-muted').trim();
+    ctx.fillText('UTC', padL + pw - 20, padT + ph - 4);
+    ctx.restore();
   }
 
   bands.forEach(b => {
@@ -1745,39 +1814,55 @@ function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[]) {
 function drawStackedPlots() {
   const st = S.state;
   if (!st) return;
-  let s1 = [], s2 = [], s3 = [], maxD = 0;
+  if (!S.timeAxisUserOverride && st.graph_time_axis_mode) {
+    S.timeAxisMode = st.graph_time_axis_mode;
+  }
+  const mode = S.timeAxisMode;
+  const isTs = mode === 'timestamp';
+  let s1 = [], s2 = [], s3 = [], coneX0 = Infinity, coneX1 = -Infinity;
   st.cal72_slots.forEach((sl, i) => {
     if (!S.vis[i] || !sl.samples.length) return;
     const c = slotColor(i);
     const epSamples = getEpochSamples(sl, i);
+    const originSecs = epSamples.length ? parseUtcSecs(epSamples[0].p.timestamp_utc, Date.now()/1000) : Date.now()/1000;
+    const xOf = item => isTs ? parseUtcSecs(item.p.timestamp_utc, originSecs + item.elapsed_hours * 3600) : (item.elapsed_hours * 3600);
     const metaAll = epSamples.map(item => ({ ts: (item.p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: item.elapsed_hours / 24, slotIdx: i, sampleIdx: item.origIdx, seriesName: sl.label }));
-    const p1 = epSamples.map(item => { const d = item.elapsed_hours/24; if (d > maxD) maxD = d; return [d, item.cal72_ppm]; });
+    const p1 = epSamples.map(item => { const x = xOf(item); if (x < coneX0) coneX0 = x; if (x > coneX1) coneX1 = x; return [x, item.cal72_ppm]; });
     s1.push({ name: sl.label, pts: p1, meta: metaAll, color: c, width: 2, dots: p1.length <= 60, radius: 2.6 });
     if (S.showTempComp && getSlotEpochIdx(i) === 0 && sl.analysis.temp_compensated_trace.length >= 2) {
-      s1.push({ pts: sl.analysis.temp_compensated_trace.map(t => [t[0]/24, t[1]]), color: c, width: 1.7, dash: [6,4] });
+      s1.push({ pts: sl.analysis.temp_compensated_trace.map(t => [isTs ? (originSecs + t[0]*3600) : (t[0]*3600), t[1]]), color: c, width: 1.7, dash: [6,4] });
     }
-    s2.push({ name: sl.label + ' TEMP?', pts: epSamples.map(item => [item.elapsed_hours/24, item.p.temp_c]), meta: metaAll, color: c, width: 1.8 });
+    s2.push({ name: sl.label + ' TEMP?', pts: epSamples.map(item => [xOf(item), item.p.temp_c]), meta: metaAll, color: c, width: 1.8 });
     const p3 = [], m3 = [];
-    epSamples.forEach((item, k) => { if (item.p.rms_noise_ppm != null) { p3.push([item.elapsed_hours/24, item.p.rms_noise_ppm]); m3.push(metaAll[k]); } });
+    epSamples.forEach((item, k) => { if (item.p.rms_noise_ppm != null) { p3.push([xOf(item), item.p.rms_noise_ppm]); m3.push(metaAll[k]); } });
     if (p3.length) s3.push({ name: sl.label + ' Noise', pts: p3, meta: m3, color: c, width: 1.8, dots: true, radius: 2.5 });
   });
-  if (S.showCone && maxD > 0) {
-    s1.push({ pts: [[0,0],[maxD, 0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
-    s1.push({ pts: [[0,0],[maxD, -0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
+  if (S.showCone && Number.isFinite(coneX0) && coneX1 > coneX0) {
+    const x0 = isTs ? coneX0 : 0;
+    const maxD = (coneX1 - x0) / 86400;
+    s1.push({ pts: [[x0,0],[coneX1, 0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
+    s1.push({ pts: [[x0,0],[coneX1, -0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
   }
-  drawMultiSeries('cv-stack-1', s1, 'ppm', [{ y: 0, color: '#64748b' }]);
-  drawMultiSeries('cv-stack-2', s2, 'C');
-  drawMultiSeries('cv-stack-3', s3, 'ppm', [{ y: 0.025, color: '#f59e0b' }]);
+  drawMultiSeries('cv-stack-1', s1, 'ppm', [{ y: 0, color: '#64748b' }], [], mode);
+  drawMultiSeries('cv-stack-2', s2, 'C', [], [], mode);
+  drawMultiSeries('cv-stack-3', s3, 'ppm', [{ y: 0.025, color: '#f59e0b' }], [], mode);
 }
 
 function drawDeepPlots(idx) {
   const d = S.deep;
   if (!d || !d.points.length) return;
+  if (!S.timeAxisUserOverride && S.state && S.state.graph_time_axis_mode) {
+    S.timeAxisMode = S.state.graph_time_axis_mode;
+  }
+  const mode = S.timeAxisMode;
+  const isTs = mode === 'timestamp';
   const dr = d.drift;
   const c = slotColor(idx);
   const sl = (S.state && S.state.cal72_slots && S.state.cal72_slots[idx]) || null;
   const slName = sl ? sl.label : ('Slot ' + (idx + 1));
   const epOffset = getSlotEpochIdx(idx);
+  const originSecs = parseUtcSecs(d.points[0].timestamp_utc, Date.now()/1000) - (d.points[0].hours || 0) * 3600;
+  const xOf = p => isTs ? parseUtcSecs(p.timestamp_utc, originSecs + (p.hours || 0) * 3600) : ((p.hours || 0) * 3600);
   const deepMeta = d.points.map((p, k) => {
     const localIdx = p.original_index != null ? p.original_index : k;
     const si = epOffset + localIdx;
@@ -1785,16 +1870,16 @@ function drawDeepPlots(idx) {
     const tsRaw = (p.timestamp_utc || (rawSample && rawSample.timestamp_utc) || '');
     return { ts: tsRaw.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: p.hours / 24, slotIdx: idx, sampleIdx: si, seriesName: slName };
   });
-  const raw = d.points.map(p => [p.hours/24, p.raw_ppm]);
-  const norm = d.points.map(p => [p.hours/24, p.temp_normalized_ppm]);
-  const ltz = d.points.map(p => [p.hours/24, p.ltz_shift_ppm || 0]);
-  const iso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_normalized_ppm]);
+  const raw = d.points.map(p => [xOf(p), p.raw_ppm]);
+  const norm = d.points.map(p => [xOf(p), p.temp_normalized_ppm]);
+  const ltz = d.points.map(p => [xOf(p), p.ltz_shift_ppm || 0]);
+  const iso = d.points.filter(p => p.is_iso_matched).map(p => [xOf(p), p.temp_normalized_ppm]);
   const ciBand = d.points
     .filter(p => p.ols_fitted_ppm != null && p.ols_ci95_band_ppm != null)
-    .map(p => [p.hours/24, p.ols_fitted_ppm - p.ols_ci95_band_ppm, p.ols_fitted_ppm + p.ols_ci95_band_ppm]);
+    .map(p => [xOf(p), p.ols_fitted_ppm - p.ols_ci95_band_ppm, p.ols_fitted_ppm + p.ols_ci95_band_ppm]);
   const olsFit = d.points
     .filter(p => p.ols_fitted_ppm != null)
-    .map(p => [p.hours/24, p.ols_fitted_ppm]);
+    .map(p => [xOf(p), p.ols_fitted_ppm]);
   const y0 = olsFit.length ? olsFit[0][1] : 0.0;
   const s1 = [
     { name: slName + ' Raw', pts: raw, meta: deepMeta, color: '#94a3b8', width: 1.2, dots: raw.length <= 120, openRing: true, ringWidth: 1.4, radius: 3.0 },
@@ -1804,9 +1889,9 @@ function drawDeepPlots(idx) {
     { pts: iso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 2.0, radius: 5.0 }
   ];
   const bands = ciBand.length >= 2 ? [{ pts: ciBand, color: 'rgba(34, 197, 94, 0.14)' }] : [];
-  drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }], bands);
+  drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }], bands, mode);
 
-  // [0,1] <Constant> ppms vs TEMP? (°C) Scatter + Linear Fit
+  // [0,1] <Constant> ppms vs TEMP? (°C) Scatter + Linear Fit (non-time physical axis)
   const scPts = d.points.map(p => [p.temp_c, p.time_detrended_ppm]);
   const scSeries = [{ name: slName + ' Tempco', pts: scPts, meta: deepMeta, color: c, pointsOnly: true, dots: true, radius: 3.4 }];
   if (dr.tempco_ppm_per_c != null && d.temp_trends && d.temp_trends.pk_to_pk_c >= 0.15) {
@@ -1816,10 +1901,10 @@ function drawDeepPlots(idx) {
     const ic = meanY - dr.tempco_ppm_per_c * meanU;
     scSeries.push({ pts: [[t0, ic + dr.tempco_ppm_per_c*(t0 - tref)], [t1, ic + dr.tempco_ppm_per_c*(t1 - tref)]], color: '#22c55e', width: 2.0, dash: [6,4] });
   }
-  drawMultiSeries('cv-deep-tempco', scSeries, 'ppm', [{ y: 0, color: '#64748b' }]);
+  drawMultiSeries('cv-deep-tempco', scSeries, 'ppm', [{ y: 0, color: '#64748b' }], [], 'numeric');
 
   const residPts = [], residMeta = [];
-  d.points.forEach((p, k) => { if (p.ols_residual_ppm != null) { residPts.push([p.hours/24, p.ols_residual_ppm]); residMeta.push(deepMeta[k]); } });
+  d.points.forEach((p, k) => { if (p.ols_residual_ppm != null) { residPts.push([xOf(p), p.ols_residual_ppm]); residMeta.push(deepMeta[k]); } });
   const twoSigma = 2 * (dr.bivariate_residual_rms_ppm || 0);
   const residHLines = [{ y: 0, color: '#64748b', dash: [2, 3] }];
   if (twoSigma > 0) {
@@ -1830,17 +1915,17 @@ function drawDeepPlots(idx) {
   if (ltz.some(p => Math.abs(p[1]) > 1e-6)) {
     residSeries.push({ pts: ltz, color: '#ef4444', width: 1.5 });
   }
-  drawMultiSeries('cv-deep-resid', residSeries, 'ppm', residHLines);
+  drawMultiSeries('cv-deep-resid', residSeries, 'ppm', residHLines, [], mode);
 
-  const tPts = d.points.map(p => [p.hours/24, p.temp_c]);
-  const tIso = d.points.filter(p => p.is_iso_matched).map(p => [p.hours/24, p.temp_c]);
+  const tPts = d.points.map(p => [xOf(p), p.temp_c]);
+  const tIso = d.points.filter(p => p.is_iso_matched).map(p => [xOf(p), p.temp_c]);
   drawMultiSeries('cv-deep-temp', [
     { name: slName + ' TEMP?', pts: tPts, meta: deepMeta, color: '#a855f7', width: 1.7, dots: tPts.length <= 120, radius: 2.4 },
     { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 1.8, radius: 4.2 }
   ], 'C', [
     { y: d.iso_thermal.target_temp_c + d.iso_thermal.tolerance_c, color: '#eab308' },
     { y: d.iso_thermal.target_temp_c - d.iso_thermal.tolerance_c, color: '#eab308' }
-  ]);
+  ], [], mode);
 }
 
 function drawAllanLogLogPlot(idx) {

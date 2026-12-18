@@ -109,6 +109,15 @@ impl OptionsDrawerPanel {
             });
     }
 
+    /// Renders a compact `[ Timestamp | Elapsed ]` time-axis toggle that persists to local state
+    /// and resets plot bounds so all time-series charts re-fit immediately.
+    pub fn show_time_axis_segmented(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let mut mode = app.graph_time_axis_mode;
+        if crate::theme::show_time_axis_mode_segmented(&mut mode, ui, pal) {
+            app.set_graph_time_axis_mode(mode);
+        }
+    }
+
     /// Renders an unambiguous `[ ENG | SCI ]` segmented selector where clicking `"ENG"`
     /// selects Engineering notation (`10³` SI prefixes) and clicking `"SCI"` selects
     /// Scientific notation (`1.234E+01`), clearly showing the active mode.
@@ -304,6 +313,24 @@ impl OptionsDrawerPanel {
                         "(Scientific 10ⁿ)"
                     } else {
                         "(Engineering SI)"
+                    })
+                    .size(11.6)
+                    .color(pal.text_muted),
+                );
+            });
+
+            ui.add_space(5.0);
+
+            // Time-Series X-Axis Mode row
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Time-Series X-Axis:").strong());
+                Self::show_time_axis_segmented(app, ui, pal);
+                ui.label(
+                    RichText::new(match app.graph_time_axis_mode {
+                        pandora_core::GraphTimeAxisMode::Timestamp => "(Record UTC Timestamp)",
+                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                            "(Elapsed Since Epoch)"
+                        }
                     })
                     .size(11.6)
                     .color(pal.text_muted),

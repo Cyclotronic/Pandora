@@ -1062,6 +1062,165 @@ pub fn apply_time_plot_zoom_and_bounds(
     );
 }
 
+/// Applies zoom & preset bounds for any time-series plot honoring `GraphTimeAxisMode`:
+/// in `Timestamp` mode, X bounds are Unix epoch seconds without clamping to `0.0`;
+/// in `ElapsedSinceEpoch` mode, X bounds clamp at `>= 0.0` when data starts at or after epoch `0`.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_time_axis_plot_zoom_and_bounds(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    id_str: &'static str,
+    nonce: u64,
+    mode: pandora_core::GraphTimeAxisMode,
+    fallback_x: (f64, f64),
+    fallback_y: (f64, f64),
+    preset_x: Option<(f64, f64)>,
+    preset_y: Option<(f64, f64)>,
+) {
+    let clamp_non_neg = mode.is_elapsed() && fallback_x.0 >= 0.0;
+    apply_plot_zoom_and_bounds_inner(
+        plot_ui,
+        id_str,
+        nonce,
+        fallback_x,
+        fallback_y,
+        preset_x,
+        preset_y,
+        clamp_non_neg,
+    );
+}
+
+/// Configures a time-series `egui_plot::Plot`'s X-axis label, grid spacer, and tick formatter
+/// consistently for both `GraphTimeAxisMode::Timestamp` (adaptive UTC clock/calendar ticks)
+/// and `GraphTimeAxisMode::ElapsedSinceEpoch` (adaptive engineering units `s`, `min`, `h`, `d`, `mo`).
+pub fn configure_time_axis_plot(
+    plot: egui_plot::Plot<'static>,
+    mode: pandora_core::GraphTimeAxisMode,
+    span_secs: f64,
+    suffix: Option<&str>,
+) -> egui_plot::Plot<'static> {
+    let label = pandora_core::format_time_axis_label(mode, span_secs, suffix);
+    match mode {
+        pandora_core::GraphTimeAxisMode::Timestamp => plot
+            .x_axis_label(label)
+            .x_grid_spacer(|input| {
+                let (ticks, step) =
+                    pandora_core::choose_utc_timestamp_ticks(input.bounds.0, input.bounds.1, 6);
+                ticks
+                    .into_iter()
+                    .map(|value| egui_plot::GridMark {
+                        value,
+                        step_size: step,
+                    })
+                    .collect()
+            })
+            .x_axis_formatter(|mark, range| {
+                let vis_span = (range.end() - range.start()).abs().max(1.0);
+                pandora_core::format_utc_timestamp_tick(mark.value, vis_span)
+            }),
+        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => plot
+            .x_axis_label(label)
+            .x_grid_spacer(|input| {
+                let (ticks, step, _, _) =
+                    pandora_core::choose_elapsed_ticks(input.bounds.0, input.bounds.1, 7);
+                ticks
+                    .into_iter()
+                    .map(|value| egui_plot::GridMark {
+                        value,
+                        step_size: step,
+                    })
+                    .collect()
+            })
+            .x_axis_formatter(|mark, range| {
+                let vis_span = (range.end() - range.start()).abs().max(1.0);
+                pandora_core::format_elapsed_tick(mark.value, vis_span)
+            }),
+    }
+}
+
+/// Renders a compact segmented `[ Elapsed | Timestamp ]` toggle for switching all time-series
+/// graph X-axes between elapsed time since active epoch (default) and record UTC timestamps.
+/// Returns `true` if the operator changed the mode.
+pub fn show_time_axis_mode_segmented(
+    mode: &mut pandora_core::GraphTimeAxisMode,
+    ui: &mut egui::Ui,
+    pal: &Palette,
+) -> bool {
+    let mut changed = false;
+    let is_ts = mode.is_timestamp();
+    egui::Frame::NONE
+        .fill(if pal.is_dark {
+            Color32::from_rgb(18, 24, 36)
+        } else {
+            Color32::from_rgb(226, 232, 240)
+        })
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(3, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let el_btn = egui::Button::new(
+                    egui::RichText::new(if !is_ts { "● Elapsed" } else { "Elapsed" })
+                        .size(11.5)
+                        .strong()
+                        .color(if !is_ts {
+                            Color32::WHITE
+                        } else {
+                            pal.text_secondary
+                        }),
+                )
+                .fill(if !is_ts {
+                    Color32::from_rgb(2, 132, 199)
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if !is_ts {
+                    Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248))
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(CornerRadius::same(4));
+                let el_r = ui.add(el_btn).on_hover_text(
+                    "Plot time-series X-axis as elapsed time since active epoch origin (default; s / min / h / d / mo)",
+                );
+                if el_r.clicked() && is_ts {
+                    *mode = pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch;
+                    changed = true;
+                }
+
+                let ts_btn = egui::Button::new(
+                    egui::RichText::new(if is_ts { "● Timestamp" } else { "Timestamp" })
+                        .size(11.5)
+                        .strong()
+                        .color(if is_ts {
+                            Color32::WHITE
+                        } else {
+                            pal.text_secondary
+                        }),
+                )
+                .fill(if is_ts {
+                    Color32::from_rgb(2, 132, 199)
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if is_ts {
+                    Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248))
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(CornerRadius::same(4));
+                let ts_r = ui.add(ts_btn).on_hover_text(
+                    "Plot time-series X-axis by each record's absolute UTC timestamp",
+                );
+                if ts_r.clicked() && !is_ts {
+                    *mode = pandora_core::GraphTimeAxisMode::Timestamp;
+                    changed = true;
+                }
+            });
+        });
+    changed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_plot_zoom_and_bounds_inner(
     plot_ui: &mut egui_plot::PlotUi<'_>,

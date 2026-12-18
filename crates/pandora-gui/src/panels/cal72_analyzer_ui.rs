@@ -17,12 +17,12 @@ use crate::panels::cal72_monitor::{
     load_y_mode_state, resolve_cal72_context_target, save_y_mode_state, Cal72MonitorPanel,
 };
 use crate::theme::{
-    apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
-    begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
-    draw_upright_y_axis_label, handle_graph_point_context_menu, interactive_plot,
-    mark_scroll_content_origin, remaining_viewport_height, show_snapped_hover_tooltip,
-    snap_plot_cursor, time_gradient_color, with_subtle_plot_grid, GraphPointContextAction,
-    LegendGlyph, Palette, SnapSeries,
+    apply_plot_zoom_and_preset_bounds, apply_time_axis_plot_zoom_and_bounds,
+    begin_plot_safe_scroll_area, card_frame, configure_time_axis_plot, decimate_minmax_pts,
+    draw_external_legend, draw_pill, draw_upright_y_axis_label, handle_graph_point_context_menu,
+    interactive_plot, mark_scroll_content_origin, remaining_viewport_height,
+    show_snapped_hover_tooltip, snap_plot_cursor, time_gradient_color, with_subtle_plot_grid,
+    GraphPointContextAction, LegendGlyph, Palette, SnapSeries,
 };
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -178,9 +178,14 @@ impl Cal72AnalyzerPanel {
     }
 
     fn active_preset_bounds(app: &Cal5700App) -> PresetBoundsPair {
-        let px = app
-            .cal72_custom_x_enabled
-            .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
+        let px = if app.graph_time_axis_mode.is_elapsed() && app.cal72_custom_x_enabled {
+            Some((
+                app.cal72_custom_x_min * 86_400.0,
+                app.cal72_custom_x_max * 86_400.0,
+            ))
+        } else {
+            None
+        };
         let py = if app.cal72_custom_y_enabled {
             Some((app.cal72_custom_y_min, app.cal72_custom_y_max))
         } else {
@@ -800,6 +805,10 @@ impl Cal72AnalyzerPanel {
                     y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
+                ui.separator();
+                crate::panels::options_drawer::OptionsDrawerPanel::show_time_axis_segmented(
+                    app, ui, pal,
+                );
                 if app
                     .cal72_slots
                     .get(slot_idx)
@@ -1020,19 +1029,45 @@ impl Cal72AnalyzerPanel {
             Color32::from_rgb(180, 83, 9)
         };
         let unit_col = Cal72MonitorPanel::slot_color(slot_idx, pal.is_dark);
+        let time_mode = app.graph_time_axis_mode;
+        let nonce = nonce ^ ((time_mode.is_elapsed() as u64) << 40);
+        let origin_unix = deep
+            .points
+            .first()
+            .map(|p| {
+                pandora_core::datetime_to_unix_secs(p.timestamp_utc) - (p.hours * 3_600.0).max(0.0)
+            })
+            .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
+        let pt_x = move |p: &pandora_core::WindowedPoint| -> f64 {
+            if time_mode.is_timestamp() {
+                pandora_core::datetime_to_unix_secs(p.timestamp_utc)
+            } else {
+                (p.hours * 3_600.0).max(0.0)
+            }
+        };
 
         let x0 = deep
             .points
             .first()
-            .map(|p| (p.hours / 24.0).max(0.0))
-            .unwrap_or(0.0);
+            .map(&pt_x)
+            .unwrap_or(if time_mode.is_timestamp() {
+                origin_unix
+            } else {
+                0.0
+            });
         let x1 = deep
             .points
             .last()
-            .map(|p| (p.hours / 24.0).max(0.0))
-            .unwrap_or(1.0)
-            .max(x0 + 0.05);
-        let x1_padded = x1 + (x1 - x0).max(0.05) * 0.02;
+            .map(&pt_x)
+            .unwrap_or(x0 + 3_600.0)
+            .max(x0 + 60.0);
+        let x_span_secs = (x1 - x0).max(60.0);
+        let x_pad = (x_span_secs * 0.02).max(1.0);
+        let fallback_x = if time_mode.is_elapsed() {
+            (0.0, (x1 + x_pad).max(60.0))
+        } else {
+            (x0 - x_pad * 0.5, x1 + x_pad)
+        };
 
         let y_mode = load_y_mode_state(ui.ctx());
         let unit_suffix = constant_unit_suffix(&deep.active_constant_key);
@@ -1117,18 +1152,17 @@ impl Cal72AnalyzerPanel {
         let row_plot_h = ((visible - chrome) * 0.5).clamp(floor, 340.0);
         let side_plot_h = 265.0;
 
-        let cursor_id = egui::Id::new(("study_time_cursor", slot_idx));
-        let cursor_day = ui.ctx().data(|d| d.get_temp::<f64>(cursor_id));
+        let cursor_id = egui::Id::new(("study_time_cursor", slot_idx, time_mode.is_elapsed()));
+        let cursor_pos_x = ui.ctx().data(|d| d.get_temp::<f64>(cursor_id));
         let day_of = |hours: f64| (hours / 24.0).max(0.0);
-        let at_cursor = match cursor_day {
-            Some(x) => deep.points.iter().min_by(|a, b| {
-                (day_of(a.hours) - x)
-                    .abs()
-                    .total_cmp(&(day_of(b.hours) - x).abs())
-            }),
+        let at_cursor = match cursor_pos_x {
+            Some(x) => deep
+                .points
+                .iter()
+                .min_by(|a, b| (pt_x(a) - x).abs().total_cmp(&(pt_x(b) - x).abs())),
             None => deep.points.last(),
         };
-        let cursor_x = at_cursor.map(|p| day_of(p.hours));
+        let cursor_x = at_cursor.map(&pt_x);
         match at_cursor {
             Some(p) => {
                 ui.horizontal_wrapped(|ui| {
@@ -1159,7 +1193,7 @@ impl Cal72AnalyzerPanel {
             }
             if plot_ui.response().hovered() {
                 if let Some(pos) = plot_ui.pointer_coordinate() {
-                    if cursor_day != Some(pos.x) {
+                    if cursor_pos_x != Some(pos.x) {
                         plot_ui.ctx().data_mut(|d| d.insert_temp(cursor_id, pos.x));
                         plot_ui.ctx().request_repaint();
                     }
@@ -1233,7 +1267,7 @@ impl Cal72AnalyzerPanel {
                             } else {
                                 p.raw_ppm
                             };
-                            [(p.hours / 24.0).max(0.0), y]
+                            [pt_x(p), y]
                         })
                         .collect();
                     let corr_pts: Vec<[f64; 2]> = deep
@@ -1245,13 +1279,13 @@ impl Cal72AnalyzerPanel {
                             } else {
                                 p.temp_normalized_ppm
                             };
-                            [(p.hours / 24.0).max(0.0), y]
+                            [pt_x(p), y]
                         })
                         .collect();
                     let ltz_pts: Vec<[f64; 2]> = if show_ltz_on_tl {
                         deep.points
                             .iter()
-                            .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.ltz_shift_ppm?]))
+                            .filter_map(|p| Some([pt_x(p), p.ltz_shift_ppm?]))
                             .collect()
                     } else {
                         Vec::new()
@@ -1266,7 +1300,7 @@ impl Cal72AnalyzerPanel {
                             } else {
                                 p.temp_normalized_ppm
                             };
-                            [(p.hours / 24.0).max(0.0), y]
+                            [pt_x(p), y]
                         })
                         .collect();
 
@@ -1284,20 +1318,27 @@ impl Cal72AnalyzerPanel {
                     };
                     draw_upright_y_axis_label(ui, pal, &tl_y_lbl);
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                        let mut plt = interactive_plot("xdevs_2x2_tl_stability", nonce)
-                            .height(row_plot_h)
-                            .grid_spacing(18.0..=42.0)
-                            .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
-                            .link_axis(x_link, [true, false]);
+                        let mut plt = configure_time_axis_plot(
+                            interactive_plot("xdevs_2x2_tl_stability", nonce)
+                                .height(row_plot_h)
+                                .grid_spacing(18.0..=42.0)
+                                .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
+                                .link_axis(x_link, [true, false]),
+                            time_mode,
+                            x_span_secs,
+                            None,
+                        )
+                        .x_axis_label("");
                         if y_mode.absolute_mode {
                             plt = plt.y_axis_formatter(format_abs_y_tick);
                         }
                         plt.show(ui, |plot_ui| {
-                            apply_time_plot_zoom_and_bounds(
+                            apply_time_axis_plot_zoom_and_bounds(
                                 plot_ui,
                                 "xdevs_2x2_tl_stability",
                                 nonce,
-                                (x0, x1_padded),
+                                time_mode,
+                                fallback_x,
                                 fallback_y,
                                 preset_x,
                                 tl_preset_y,
@@ -1311,7 +1352,7 @@ impl Cal72AnalyzerPanel {
 
                             if show_sn18a_cone && x1 > x0 {
                                 let y0 = corr_pts.first().map(|p| p[1]).unwrap_or(baseline_y);
-                                let bound_ppm = drift_limit_ppm_day * (x1 - x0);
+                                let bound_ppm = drift_limit_ppm_day * ((x1 - x0) / 86_400.0);
                                 let bound = if y_mode.absolute_mode {
                                     c0_base.abs() * (bound_ppm * 1e-6)
                                 } else {
@@ -1468,7 +1509,7 @@ impl Cal72AnalyzerPanel {
                             resolve_cal72_context_target(
                                 slots_ref,
                                 snap,
-                                true,
+                                time_mode,
                                 false,
                                 Some(slot_idx),
                             )
@@ -1477,6 +1518,13 @@ impl Cal72AnalyzerPanel {
                         *pending_ctx.borrow_mut() = Some(act);
                     }
                     show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
+                        let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                            time_mode,
+                            x,
+                            origin_unix,
+                        );
+                        let ts_s = pandora_core::format_utc_timestamp_full(ts_u);
+                        let el_txt = pandora_core::format_elapsed_engineering(el_s);
                         if y_mode.absolute_mode {
                             let delta_ppm = if c0_base.abs() > 1e-15 {
                                 ((y - c0_base) / c0_base) * 1e6
@@ -1484,12 +1532,11 @@ impl Cal72AnalyzerPanel {
                                 0.0
                             };
                             format!(
-                                "Day {x:.3} d ({:.1} h)\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
-                                x * 24.0,
+                                "{ts_s} (Elapsed {el_txt})\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
                                 format_abs_value_with_unit(y, unit_suffix)
                             )
                         } else {
-                            format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0)
+                            format!("{ts_s} (Elapsed {el_txt})\nΔ = {y:+.4} ppm")
                         }
                     });
                 });
@@ -1667,7 +1714,7 @@ impl Cal72AnalyzerPanel {
                             resolve_cal72_context_target(
                                 slots_ref,
                                 snap,
-                                true,
+                                time_mode,
                                 true,
                                 Some(slot_idx),
                             )
@@ -1724,85 +1771,87 @@ impl Cal72AnalyzerPanel {
                         bl_leg.iter().map(|(g, s)| (*g, s.as_str())).collect();
                     draw_external_legend(ui, pal, &bl_refs);
 
-                    let temp_pts: Vec<[f64; 2]> = deep
-                        .points
-                        .iter()
-                        .map(|p| [(p.hours / 24.0).max(0.0), p.temp_c])
-                        .collect();
+                    let temp_pts: Vec<[f64; 2]> =
+                        deep.points.iter().map(|p| [pt_x(p), p.temp_c]).collect();
                     let t176_pts: Vec<[f64; 2]> = deep
                         .points
                         .iter()
-                        .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.acal_temp_176_c?]))
+                        .filter_map(|p| Some([pt_x(p), p.acal_temp_176_c?]))
                         .collect();
 
                     draw_upright_y_axis_label(ui, pal, "TEMP? (°C)");
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                        interactive_plot("xdevs_2x2_bl_temp", nonce)
-                            .height(row_plot_h)
-                            .grid_spacing(18.0..=42.0)
-                            .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
-                            .link_axis(x_link, [true, false])
-                            .x_axis_label("Elapsed Time (Days)")
-                            .show(ui, |plot_ui| {
-                                apply_time_plot_zoom_and_bounds(
-                                    plot_ui,
-                                    "xdevs_2x2_bl_temp",
-                                    nonce,
-                                    (x0, x1_padded),
-                                    (
-                                        (tt.min_c - 0.5).min(tt.modal_c - 0.8),
-                                        (tt.max_c + 0.5).max(tt.modal_c + 0.8),
-                                    ),
-                                    preset_x,
-                                    None,
+                        configure_time_axis_plot(
+                            interactive_plot("xdevs_2x2_bl_temp", nonce)
+                                .height(row_plot_h)
+                                .grid_spacing(18.0..=42.0)
+                                .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
+                                .link_axis(x_link, [true, false]),
+                            time_mode,
+                            x_span_secs,
+                            None,
+                        )
+                        .show(ui, |plot_ui| {
+                            apply_time_axis_plot_zoom_and_bounds(
+                                plot_ui,
+                                "xdevs_2x2_bl_temp",
+                                nonce,
+                                time_mode,
+                                fallback_x,
+                                (
+                                    (tt.min_c - 0.5).min(tt.modal_c - 0.8),
+                                    (tt.max_c + 0.5).max(tt.modal_c + 0.8),
+                                ),
+                                preset_x,
+                                None,
+                            );
+                            if !temp_pts.is_empty() {
+                                plot_ui.hline(
+                                    HLine::new(tt.modal_c)
+                                        .color(purple_temp.gamma_multiply(0.75))
+                                        .style(LineStyle::Dotted { spacing: 4.5 }),
                                 );
-                                if !temp_pts.is_empty() {
-                                    plot_ui.hline(
-                                        HLine::new(tt.modal_c)
-                                            .color(purple_temp.gamma_multiply(0.75))
-                                            .style(LineStyle::Dotted { spacing: 4.5 }),
-                                    );
-                                    plot_ui.line(
-                                        Line::new(decimate_minmax_pts(&temp_pts, 400))
-                                            .name("TEMP?")
-                                            .color(purple_temp.gamma_multiply(0.60))
-                                            .width(1.3_f32),
-                                    );
-                                    let stride = (temp_pts.len() / 160).max(1);
-                                    let cross_pts: Vec<[f64; 2]> =
-                                        temp_pts.iter().step_by(stride).copied().collect();
-                                    plot_ui.points(
-                                        Points::new(cross_pts)
-                                            .name("TEMP? (°C)")
-                                            .color(purple_temp)
-                                            .radius(4.2_f32)
-                                            .shape(MarkerShape::Cross),
-                                    );
-                                }
-                                if !t176_pts.is_empty() {
-                                    plot_ui.line(
-                                        Line::new(decimate_minmax_pts(&t176_pts, 400))
-                                            .name(acal_temp_short)
-                                            .color(pal.pass)
-                                            .width(1.6_f32),
-                                    );
-                                }
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(&temp_pts, 400))
+                                        .name("TEMP?")
+                                        .color(purple_temp.gamma_multiply(0.60))
+                                        .width(1.3_f32),
+                                );
+                                let stride = (temp_pts.len() / 160).max(1);
+                                let cross_pts: Vec<[f64; 2]> =
+                                    temp_pts.iter().step_by(stride).copied().collect();
+                                plot_ui.points(
+                                    Points::new(cross_pts)
+                                        .name("TEMP? (°C)")
+                                        .color(purple_temp)
+                                        .radius(4.2_f32)
+                                        .shape(MarkerShape::Cross),
+                                );
+                            }
+                            if !t176_pts.is_empty() {
+                                plot_ui.line(
+                                    Line::new(decimate_minmax_pts(&t176_pts, 400))
+                                        .name(acal_temp_short)
+                                        .color(pal.pass)
+                                        .width(1.6_f32),
+                                );
+                            }
 
-                                let mut snap_list = vec![SnapSeries {
-                                    name: "TEMP? (°C)",
-                                    points: &temp_pts,
-                                    color: purple_temp,
-                                }];
-                                if !t176_pts.is_empty() {
-                                    snap_list.push(SnapSeries {
-                                        name: acal_temp_lbl,
-                                        points: &t176_pts,
-                                        color: pal.pass,
-                                    });
-                                }
-                                time_cursor(plot_ui);
-                                snap_plot_cursor(plot_ui, pal, &snap_list)
-                            })
+                            let mut snap_list = vec![SnapSeries {
+                                name: "TEMP? (°C)",
+                                points: &temp_pts,
+                                color: purple_temp,
+                            }];
+                            if !t176_pts.is_empty() {
+                                snap_list.push(SnapSeries {
+                                    name: acal_temp_lbl,
+                                    points: &t176_pts,
+                                    color: pal.pass,
+                                });
+                            }
+                            time_cursor(plot_ui);
+                            snap_plot_cursor(plot_ui, pal, &snap_list)
+                        })
                     });
                     if let Some(act) = handle_graph_point_context_menu(
                         &plot_resp.response,
@@ -1812,7 +1861,7 @@ impl Cal72AnalyzerPanel {
                             resolve_cal72_context_target(
                                 slots_ref,
                                 snap,
-                                true,
+                                time_mode,
                                 false,
                                 Some(slot_idx),
                             )
@@ -1821,7 +1870,16 @@ impl Cal72AnalyzerPanel {
                         *pending_ctx.borrow_mut() = Some(act);
                     }
                     show_snapped_hover_tooltip(plot_resp.response, pal, plot_resp.inner, |x, y| {
-                        format!("Day {x:.3} d ({:.1} h)\nTEMP? = {y:.2} °C", x * 24.0)
+                        let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                            time_mode,
+                            x,
+                            origin_unix,
+                        );
+                        format!(
+                            "{} (Elapsed {})\nTEMP? = {y:.2} °C",
+                            pandora_core::format_utc_timestamp_full(ts_u),
+                            pandora_core::format_elapsed_engineering(el_s)
+                        )
                     });
                 });
         };
@@ -1881,14 +1939,12 @@ impl Cal72AnalyzerPanel {
                             let ltz_pts: Vec<[f64; 2]> = deep
                                 .points
                                 .iter()
-                                .filter_map(|p| Some([(p.hours / 24.0).max(0.0), p.ltz_shift_ppm?]))
+                                .filter_map(|p| Some([pt_x(p), p.ltz_shift_ppm?]))
                                 .collect();
                             let r40_pts: Vec<[f64; 2]> = deep
                                 .points
                                 .iter()
-                                .filter_map(|p| {
-                                    Some([(p.hours / 24.0).max(0.0), p.r40k_shift_ppm?])
-                                })
+                                .filter_map(|p| Some([pt_x(p), p.r40k_shift_ppm?]))
                                 .collect();
                             let mut ry0 = -0.2_f64;
                             let mut ry1 = 0.2_f64;
@@ -1902,18 +1958,23 @@ impl Cal72AnalyzerPanel {
 
                             draw_upright_y_axis_label(ui, pal, "Ref Relative Change (ppm)");
                             let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                                interactive_plot("xdevs_2x2_br_refs", nonce)
-                                    .height(side_plot_h)
-                                    .grid_spacing(18.0..=42.0)
-                                    .y_axis_min_width(52.0)
-                                    .link_axis(x_link, [true, false])
-                                    .x_axis_label("Elapsed Time (Days)")
+                                configure_time_axis_plot(
+                                    interactive_plot("xdevs_2x2_br_refs", nonce)
+                                        .height(side_plot_h)
+                                        .grid_spacing(18.0..=42.0)
+                                        .y_axis_min_width(52.0)
+                                        .link_axis(x_link, [true, false]),
+                                    time_mode,
+                                    x_span_secs,
+                                    None,
+                                )
                                     .show(ui, |plot_ui| {
-                                        apply_time_plot_zoom_and_bounds(
+                                        apply_time_axis_plot_zoom_and_bounds(
                                             plot_ui,
                                             "xdevs_2x2_br_refs",
                                             nonce,
-                                            (x0, x1_padded),
+                                            time_mode,
+                                            fallback_x,
                                             (ry0 - rpad, ry1 + rpad),
                                             preset_x,
                                             preset_y,
@@ -1984,7 +2045,7 @@ impl Cal72AnalyzerPanel {
                                     resolve_cal72_context_target(
                                         slots_ref,
                                         snap,
-                                        true,
+                                        time_mode,
                                         false,
                                         Some(slot_idx),
                                     )
@@ -1996,7 +2057,18 @@ impl Cal72AnalyzerPanel {
                                 plot_resp.response,
                                 pal,
                                 plot_resp.inner,
-                                |x, y| format!("Day {x:.3} d ({:.1} h)\nΔ = {y:+.4} ppm", x * 24.0),
+                                |x, y| {
+                                    let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                                        time_mode,
+                                        x,
+                                        origin_unix,
+                                    );
+                                    format!(
+                                        "{} (Elapsed {})\nΔ = {y:+.4} ppm",
+                                        pandora_core::format_utc_timestamp_full(ts_u),
+                                        pandora_core::format_elapsed_engineering(el_s)
+                                    )
+                                },
                             );
                         }
                         1 => {
@@ -2036,7 +2108,7 @@ impl Cal72AnalyzerPanel {
                             let res_pts: Vec<[f64; 2]> = deep
                                 .points
                                 .iter()
-                                .map(|p| [(p.hours / 24.0).max(0.0), p.ols_residual_ppm])
+                                .map(|p| [pt_x(p), p.ols_residual_ppm])
                                 .collect();
                             let max_abs_r =
                                 res_pts.iter().map(|p| p[1].abs()).fold(0.0_f64, f64::max);
@@ -2044,18 +2116,23 @@ impl Cal72AnalyzerPanel {
 
                             draw_upright_y_axis_label(ui, pal, "Residual (ppm)");
                             let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                                interactive_plot("xdevs_2x2_br_resid", nonce)
-                                    .height(side_plot_h)
-                                    .grid_spacing(18.0..=42.0)
-                                    .y_axis_min_width(52.0)
-                                    .link_axis(x_link, [true, false])
-                                    .x_axis_label("Elapsed Time (Days)")
+                                configure_time_axis_plot(
+                                    interactive_plot("xdevs_2x2_br_resid", nonce)
+                                        .height(side_plot_h)
+                                        .grid_spacing(18.0..=42.0)
+                                        .y_axis_min_width(52.0)
+                                        .link_axis(x_link, [true, false]),
+                                    time_mode,
+                                    x_span_secs,
+                                    None,
+                                )
                                     .show(ui, |plot_ui| {
-                                        apply_time_plot_zoom_and_bounds(
+                                        apply_time_axis_plot_zoom_and_bounds(
                                             plot_ui,
                                             "xdevs_2x2_br_resid",
                                             nonce,
-                                            (x0, x1_padded),
+                                            time_mode,
+                                            fallback_x,
                                             (-bound_r, bound_r),
                                             preset_x,
                                             preset_y,
@@ -2107,7 +2184,7 @@ impl Cal72AnalyzerPanel {
                                     resolve_cal72_context_target(
                                         slots_ref,
                                         snap,
-                                        true,
+                                        time_mode,
                                         false,
                                         Some(slot_idx),
                                     )
@@ -2120,9 +2197,15 @@ impl Cal72AnalyzerPanel {
                                 pal,
                                 plot_resp.inner,
                                 |x, y| {
+                                    let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                                        time_mode,
+                                        x,
+                                        origin_unix,
+                                    );
                                     format!(
-                                        "Day {x:.3} d ({:.1} h)\nResidual = {y:+.4} ppm",
-                                        x * 24.0
+                                        "{} (Elapsed {})\nResidual = {y:+.4} ppm",
+                                        pandora_core::format_utc_timestamp_full(ts_u),
+                                        pandora_core::format_elapsed_engineering(el_s)
                                     )
                                 },
                             );
@@ -2479,7 +2562,13 @@ impl Cal72AnalyzerPanel {
                 pal,
                 hys_resp.inner.as_ref(),
                 |snap| {
-                    resolve_cal72_context_target(&app.cal72_slots, snap, true, true, Some(slot_idx))
+                    resolve_cal72_context_target(
+                        &app.cal72_slots,
+                        snap,
+                        app.graph_time_axis_mode,
+                        true,
+                        Some(slot_idx),
+                    )
                 },
             );
             apply_graph_point_action(app, hys_ctx_action);
@@ -2724,8 +2813,23 @@ impl Cal72AnalyzerPanel {
         let const_short = constant_short_title(&deep.active_constant_key);
         let pr = &deep.projections;
         let thermal_guard = pr.lab_temp_guard_c * pr.used_tempco_ppm_per_c.abs();
-        let nonce = app.cal72_plot_bounds_nonce;
+        let time_mode = app.graph_time_axis_mode;
+        let nonce = app.cal72_plot_bounds_nonce ^ ((time_mode.is_elapsed() as u64) << 40);
         let (preset_x, preset_y) = Self::active_preset_bounds(app);
+        let origin_unix = deep
+            .points
+            .first()
+            .map(|p| {
+                pandora_core::datetime_to_unix_secs(p.timestamp_utc) - (p.hours * 3_600.0).max(0.0)
+            })
+            .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
+        let pt_x = |p: &pandora_core::WindowedPoint| -> f64 {
+            if time_mode.is_timestamp() {
+                pandora_core::datetime_to_unix_secs(p.timestamp_utc)
+            } else {
+                (p.hours * 3_600.0).max(0.0)
+            }
+        };
 
         ui.label(
             RichText::new(format!(
@@ -2752,13 +2856,17 @@ impl Cal72AnalyzerPanel {
         let hist_pts: Vec<[f64; 2]> = deep
             .points
             .iter()
-            .map(|p| [(p.hours / 24.0).max(0.0), p.temp_normalized_ppm])
+            .map(|p| [pt_x(p), p.temp_normalized_ppm])
             .collect();
-        let t_now_d = deep
+        let t_now_x = deep
             .points
             .last()
-            .map(|p| (p.hours / 24.0).max(0.0))
-            .unwrap_or(0.0);
+            .map(pt_x)
+            .unwrap_or(if time_mode.is_timestamp() {
+                origin_unix
+            } else {
+                0.0
+            });
         let y_now = deep
             .points
             .last()
@@ -2788,7 +2896,7 @@ impl Cal72AnalyzerPanel {
         }
         for s in 0..=20 {
             let dt = proj_span_d * (s as f64 / 20.0);
-            let x = t_now_d + dt;
+            let x = t_now_x + dt * 86_400.0;
             let ym = y_now + pr.used_drift_ppm_per_day * dt;
             let stat_b =
                 ((pr.used_ci95_ppm_per_day * dt).powi(2) + obs_scatter * obs_scatter).sqrt();
@@ -2811,86 +2919,106 @@ impl Cal72AnalyzerPanel {
         let avail_h = remaining_viewport_height(ui).max(ui.available_height());
         let proj_plot_h = (avail_h - 235.0).max(300.0);
 
+        let proj_x0 = hist_pts.first().map(|p| p[0]).unwrap_or(t_now_x);
+        let proj_x1 = t_now_x + proj_span_d * 86_400.0;
+        let proj_span_secs = (proj_x1 - proj_x0).max(86_400.0);
+        let proj_pad_x = proj_span_secs * 0.02;
+        let proj_fallback_x = if time_mode.is_elapsed() {
+            (0.0, proj_x1 + proj_pad_x)
+        } else {
+            (proj_x0 - proj_pad_x * 0.5, proj_x1 + proj_pad_x)
+        };
+
         draw_upright_y_axis_label(ui, pal, "Projected Δ ppm");
         let proj_resp = with_subtle_plot_grid(ui, pal, |ui| {
-            interactive_plot("deep_projection_cone_plot", nonce)
-                .grid_spacing(18.0..=44.0)
-                .y_axis_min_width(50.0)
-                .height(proj_plot_h)
-                .x_axis_label("Elapsed Time (Days: Historical + 30-Day Forward Forecast)")
-                .show(ui, |plot_ui| {
-                    apply_time_plot_zoom_and_bounds(
-                        plot_ui,
-                        "deep_projection_cone_plot",
-                        nonce,
-                        (0.0, (t_now_d + proj_span_d) * 1.02),
-                        (proj_min_y - proj_pad_y, proj_max_y + proj_pad_y),
-                        preset_x,
-                        preset_y,
-                    );
-                    plot_ui.hline(
-                        HLine::new(2.60)
-                            .color(pal.bad.gamma_multiply(0.75))
-                            .style(LineStyle::Dotted { spacing: 5.0 }),
-                    );
-                    plot_ui.hline(
-                        HLine::new(-2.60)
-                            .color(pal.bad.gamma_multiply(0.75))
-                            .style(LineStyle::Dotted { spacing: 5.0 }),
-                    );
-                    plot_ui.vline(
-                        VLine::new(t_now_d)
-                            .color(pal.border_strong)
-                            .style(LineStyle::Dashed { length: 4.0 }),
-                    );
-                    plot_ui.polygon(
-                        Polygon::new(PlotPoints::from(outer_poly))
-                            .fill_color(pal.weak.gamma_multiply(if pal.is_dark {
-                                0.14
-                            } else {
-                                0.12
-                            }))
-                            .stroke(egui::Stroke::new(1.0_f32, pal.weak.gamma_multiply(0.65))),
-                    );
-                    plot_ui.polygon(
-                        Polygon::new(PlotPoints::from(inner_poly))
-                            .fill_color(col.gamma_multiply(if pal.is_dark { 0.22 } else { 0.18 }))
-                            .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.65))),
-                    );
-                    if !hist_pts.is_empty() {
-                        plot_ui.line(
-                            Line::new(decimate_minmax_pts(&hist_pts, 400))
-                                .color(col)
-                                .width(2.2_f32),
-                        );
-                    }
+            configure_time_axis_plot(
+                interactive_plot("deep_projection_cone_plot", nonce)
+                    .grid_spacing(18.0..=44.0)
+                    .y_axis_min_width(50.0)
+                    .height(proj_plot_h),
+                time_mode,
+                proj_span_secs,
+                Some("Historical + 30-Day Forward Forecast"),
+            )
+            .show(ui, |plot_ui| {
+                apply_time_axis_plot_zoom_and_bounds(
+                    plot_ui,
+                    "deep_projection_cone_plot",
+                    nonce,
+                    time_mode,
+                    proj_fallback_x,
+                    (proj_min_y - proj_pad_y, proj_max_y + proj_pad_y),
+                    preset_x,
+                    preset_y,
+                );
+                plot_ui.hline(
+                    HLine::new(2.60)
+                        .color(pal.bad.gamma_multiply(0.75))
+                        .style(LineStyle::Dotted { spacing: 5.0 }),
+                );
+                plot_ui.hline(
+                    HLine::new(-2.60)
+                        .color(pal.bad.gamma_multiply(0.75))
+                        .style(LineStyle::Dotted { spacing: 5.0 }),
+                );
+                plot_ui.vline(
+                    VLine::new(t_now_x)
+                        .color(pal.border_strong)
+                        .style(LineStyle::Dashed { length: 4.0 }),
+                );
+                plot_ui.polygon(
+                    Polygon::new(PlotPoints::from(outer_poly))
+                        .fill_color(
+                            pal.weak
+                                .gamma_multiply(if pal.is_dark { 0.14 } else { 0.12 }),
+                        )
+                        .stroke(egui::Stroke::new(1.0_f32, pal.weak.gamma_multiply(0.65))),
+                );
+                plot_ui.polygon(
+                    Polygon::new(PlotPoints::from(inner_poly))
+                        .fill_color(col.gamma_multiply(if pal.is_dark { 0.22 } else { 0.18 }))
+                        .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.65))),
+                );
+                if !hist_pts.is_empty() {
                     plot_ui.line(
-                        Line::new(mean_ray.clone())
+                        Line::new(decimate_minmax_pts(&hist_pts, 400))
                             .color(col)
-                            .width(2.0_f32)
-                            .style(LineStyle::Dashed { length: 6.0 }),
+                            .width(2.2_f32),
                     );
+                }
+                plot_ui.line(
+                    Line::new(mean_ray.clone())
+                        .color(col)
+                        .width(2.0_f32)
+                        .style(LineStyle::Dashed { length: 6.0 }),
+                );
 
-                    snap_plot_cursor(
-                        plot_ui,
-                        pal,
-                        &[
-                            SnapSeries {
-                                name: "Observed Temp-Corrected",
-                                points: &hist_pts,
-                                color: col,
-                            },
-                            SnapSeries {
-                                name: "30-Day Forecast Trajectory",
-                                points: &mean_ray,
-                                color: col,
-                            },
-                        ],
-                    )
-                })
+                snap_plot_cursor(
+                    plot_ui,
+                    pal,
+                    &[
+                        SnapSeries {
+                            name: "Observed Temp-Corrected",
+                            points: &hist_pts,
+                            color: col,
+                        },
+                        SnapSeries {
+                            name: "30-Day Forecast Trajectory",
+                            points: &mean_ray,
+                            color: col,
+                        },
+                    ],
+                )
+            })
         });
         show_snapped_hover_tooltip(proj_resp.response, pal, proj_resp.inner, |x, y| {
-            format!("Day {x:.2} d\nΔ = {y:+.4} ppm")
+            let (ts_u, el_s) =
+                pandora_core::plot_x_to_timestamp_and_elapsed(time_mode, x, origin_unix);
+            format!(
+                "{} (Elapsed {})\nΔ = {y:+.4} ppm",
+                pandora_core::format_utc_timestamp_full(ts_u),
+                pandora_core::format_elapsed_engineering(el_s)
+            )
         });
 
         ui.add_space(7.0);
@@ -3274,93 +3402,146 @@ impl Cal72AnalyzerPanel {
             ];
             draw_external_legend(&mut cols[1], pal, &step_leg);
 
+            let time_mode = app.graph_time_axis_mode;
+            let step_nonce = nonce ^ ((time_mode.is_elapsed() as u64) << 40);
+            let origin_unix = deep
+                .points
+                .first()
+                .map(|p| {
+                    pandora_core::datetime_to_unix_secs(p.timestamp_utc)
+                        - (p.hours * 3_600.0).max(0.0)
+                })
+                .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
             let step_pts: Vec<[f64; 2]> = st
                 .detrended_step_innovations
                 .iter()
-                .map(|&(h, inv)| [(h / 24.0).max(0.0), inv])
+                .map(|&(h, inv)| {
+                    [
+                        pandora_core::elapsed_days_to_plot_x(
+                            time_mode,
+                            (h / 24.0).max(0.0),
+                            origin_unix,
+                        ),
+                        inv,
+                    ]
+                })
                 .collect();
             let flagged_pts: Vec<[f64; 2]> = st
                 .step_jumps
                 .iter()
-                .map(|j| [(j.elapsed_hours / 24.0).max(0.0), j.temp_adjusted_step_ppm])
+                .map(|j| {
+                    [
+                        pandora_core::elapsed_days_to_plot_x(
+                            time_mode,
+                            (j.elapsed_hours / 24.0).max(0.0),
+                            origin_unix,
+                        ),
+                        j.temp_adjusted_step_ppm,
+                    ]
+                })
                 .collect();
-            let x_max_s = step_pts.last().map(|p| p[0]).unwrap_or(1.0).max(0.1) * 1.02;
+            let x_min_s = step_pts
+                .first()
+                .map(|p| p[0])
+                .unwrap_or(if time_mode.is_timestamp() {
+                    origin_unix
+                } else {
+                    0.0
+                });
+            let x_max_s = step_pts.last().map(|p| p[0]).unwrap_or(x_min_s + 3_600.0);
+            let step_span_secs = (x_max_s - x_min_s).max(60.0);
+            let step_pad_x = (step_span_secs * 0.02).max(1.0);
+            let step_fallback_x = if time_mode.is_elapsed() {
+                (0.0, (x_max_s + step_pad_x).max(60.0))
+            } else {
+                (x_min_s - step_pad_x * 0.5, x_max_s + step_pad_x)
+            };
             let y_lim_s = max_abs_inv.max(thresh_val * 0.5).max(0.1) * 1.2;
 
             draw_upright_y_axis_label(&mut cols[1], pal, "Detrended Step Δ ppm");
             let step_resp = with_subtle_plot_grid(&mut cols[1], pal, |ui| {
-                interactive_plot("deep_step_diff_plot", nonce)
-                    .grid_spacing(18.0..=44.0)
-                    .y_axis_min_width(52.0)
-                    .height(tab4_plot_h)
-                    .x_axis_label("Elapsed Time (Days)")
-                    .show(ui, |plot_ui| {
-                        apply_time_plot_zoom_and_bounds(
-                            plot_ui,
-                            "deep_step_diff_plot",
-                            nonce,
-                            (0.0, x_max_s),
-                            (-y_lim_s, y_lim_s),
-                            preset_x,
-                            preset_y,
-                        );
-                        plot_ui.hline(
-                            HLine::new(0.0)
-                                .color(pal.border_strong)
-                                .style(LineStyle::Dashed { length: 4.0 }),
-                        );
-                        if draw_thresh_lines {
-                            if let Some(th) = st.step_threshold_ppm {
-                                plot_ui.hline(
-                                    HLine::new(th)
-                                        .color(pal.bad)
-                                        .style(LineStyle::Dashed { length: 6.0 }),
-                                );
-                                plot_ui.hline(
-                                    HLine::new(-th)
-                                        .color(pal.bad)
-                                        .style(LineStyle::Dashed { length: 6.0 }),
-                                );
-                            }
-                        }
-                        if !step_pts.is_empty() {
-                            plot_ui.line(
-                                Line::new(decimate_minmax_pts(&step_pts, 450))
-                                    .color(col)
-                                    .width(1.5_f32),
-                            );
-                            if step_pts.len() <= 140 {
-                                plot_ui.points(
-                                    Points::new(step_pts.clone()).color(col).radius(3.0_f32),
-                                );
-                            }
-                        }
-                        if !flagged_pts.is_empty() {
-                            plot_ui.points(
-                                Points::new(flagged_pts.clone())
+                configure_time_axis_plot(
+                    interactive_plot("deep_step_diff_plot", step_nonce)
+                        .grid_spacing(18.0..=44.0)
+                        .y_axis_min_width(52.0)
+                        .height(tab4_plot_h),
+                    time_mode,
+                    step_span_secs,
+                    None,
+                )
+                .show(ui, |plot_ui| {
+                    apply_time_axis_plot_zoom_and_bounds(
+                        plot_ui,
+                        "deep_step_diff_plot",
+                        step_nonce,
+                        time_mode,
+                        step_fallback_x,
+                        (-y_lim_s, y_lim_s),
+                        preset_x,
+                        preset_y,
+                    );
+                    plot_ui.hline(
+                        HLine::new(0.0)
+                            .color(pal.border_strong)
+                            .style(LineStyle::Dashed { length: 4.0 }),
+                    );
+                    if draw_thresh_lines {
+                        if let Some(th) = st.step_threshold_ppm {
+                            plot_ui.hline(
+                                HLine::new(th)
                                     .color(pal.bad)
-                                    .radius(6.2_f32)
-                                    .shape(MarkerShape::Diamond),
+                                    .style(LineStyle::Dashed { length: 6.0 }),
+                            );
+                            plot_ui.hline(
+                                HLine::new(-th)
+                                    .color(pal.bad)
+                                    .style(LineStyle::Dashed { length: 6.0 }),
                             );
                         }
-
-                        let mut snap_list = vec![SnapSeries {
-                            name: "Detrended Step Innovation",
-                            points: &step_pts,
-                            color: col,
-                        }];
-                        if !flagged_pts.is_empty() {
-                            snap_list.push(SnapSeries {
-                                name: "Persistent Step Jump",
-                                points: &flagged_pts,
-                                color: pal.bad,
-                            });
+                    }
+                    if !step_pts.is_empty() {
+                        plot_ui.line(
+                            Line::new(decimate_minmax_pts(&step_pts, 450))
+                                .color(col)
+                                .width(1.5_f32),
+                        );
+                        if step_pts.len() <= 140 {
+                            plot_ui
+                                .points(Points::new(step_pts.clone()).color(col).radius(3.0_f32));
                         }
-                        snap_plot_cursor(plot_ui, pal, &snap_list)
-                    })
+                    }
+                    if !flagged_pts.is_empty() {
+                        plot_ui.points(
+                            Points::new(flagged_pts.clone())
+                                .color(pal.bad)
+                                .radius(6.2_f32)
+                                .shape(MarkerShape::Diamond),
+                        );
+                    }
+
+                    let mut snap_list = vec![SnapSeries {
+                        name: "Detrended Step Innovation",
+                        points: &step_pts,
+                        color: col,
+                    }];
+                    if !flagged_pts.is_empty() {
+                        snap_list.push(SnapSeries {
+                            name: "Persistent Step Jump",
+                            points: &flagged_pts,
+                            color: pal.bad,
+                        });
+                    }
+                    snap_plot_cursor(plot_ui, pal, &snap_list)
+                })
             });
             show_snapped_hover_tooltip(step_resp.response, pal, step_resp.inner, |x, y| {
-                format!("Day {x:.3} d ({:.1} h)\nStep Δ = {y:+.4} ppm", x * 24.0)
+                let (ts_u, el_s) =
+                    pandora_core::plot_x_to_timestamp_and_elapsed(time_mode, x, origin_unix);
+                format!(
+                    "{} (Elapsed {})\nStep Δ = {y:+.4} ppm",
+                    pandora_core::format_utc_timestamp_full(ts_u),
+                    pandora_core::format_elapsed_engineering(el_s)
+                )
             });
         });
 

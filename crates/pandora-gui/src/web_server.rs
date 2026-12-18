@@ -208,6 +208,7 @@ pub struct SharedWebSnapshot {
     pub cal72_last_cycle_utc: Option<DateTime<Utc>>,
     pub cal72_next_due_utc: Option<DateTime<Utc>>,
     pub cal72_slots: Vec<WebSlotView>,
+    pub graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     pub config_export_json: String,
     pub cached_update_check: Option<(Instant, Result<UpdateCheckReport, String>)>,
     /// Monotonic control-command sequence. Starts at 1, advances on every accepted control
@@ -280,6 +281,7 @@ impl SharedWebSnapshot {
             cal72_last_cycle_utc: None,
             cal72_next_due_utc: None,
             cal72_slots,
+            graph_time_axis_mode: pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
             config_export_json: "{}".into(),
             cached_update_check: None,
             control_seq: 1,
@@ -792,6 +794,7 @@ pub fn run_headless_web_daemon_until_stop(
             guard.run_config.datron_opt_60_current_10a = snap.datron_opt_60_current_10a;
             guard.run_config.datron_opt_70_wideband = snap.datron_opt_70_wideband;
             guard.run_config.meter_has_opt002 = snap.meter_has_opt002;
+            guard.graph_time_axis_mode = snap.graph_time_axis_mode;
             if let Some(ref c72) = snap.cal72_monitor {
                 guard.cal72_config = c72.clone();
             } else {
@@ -905,6 +908,7 @@ struct ApiStateResponse<'a> {
     cal72_status_text: &'a str,
     cal72_next_due_secs: Option<i64>,
     cal72_interval_minutes: u32,
+    graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     cal72_slots: Vec<ApiSlotResponse<'a>>,
 }
 
@@ -1341,6 +1345,7 @@ fn handle_http_connection(
                 cal72_status_text: &g.cal72_status_text,
                 cal72_next_due_secs: next_secs,
                 cal72_interval_minutes: g.cal72_config.interval_minutes,
+                graph_time_axis_mode: g.graph_time_axis_mode,
                 cal72_slots,
             };
             let js = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());

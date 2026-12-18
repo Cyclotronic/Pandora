@@ -7,7 +7,10 @@
 //! - Individual per-meter + combined summary PDF, Sandia Suncal, and CSV report exports.
 
 use crate::app::Cal5700App;
-use crate::theme::{card_frame, draw_pill, interactive_plot, with_subtle_plot_grid, Palette};
+use crate::theme::{
+    card_frame, configure_time_axis_plot, draw_pill, interactive_plot, with_subtle_plot_grid,
+    Palette,
+};
 use egui::{Color32, CornerRadius, CursorIcon, Frame, Margin, RichText, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{
@@ -16,10 +19,9 @@ use egui_plot::{
 };
 use pandora_core::{
     compute_datalog_stats, compute_datalog_tempco, datalog_line_segments, datalog_ppm_deviation,
-    datalog_time_axis_unit, export_datalog_csv, export_datalog_pdf_reports_with_bounds,
-    export_datalog_suncal_reports, DatalogAcvMode, DatalogFunction, DatalogInputImpedance,
-    DatalogMeterConfig, DatalogSample, DatalogSessionConfig, DatalogSummaryChartBounds,
-    EngineCommand,
+    export_datalog_csv, export_datalog_pdf_reports_with_bounds, export_datalog_suncal_reports,
+    DatalogAcvMode, DatalogFunction, DatalogInputImpedance, DatalogMeterConfig, DatalogSample,
+    DatalogSessionConfig, DatalogSummaryChartBounds, EngineCommand,
 };
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -142,15 +144,30 @@ impl Default for Datalogger3458aState {
 }
 
 impl Datalogger3458aState {
-    pub fn summary_bounds_override(&self) -> Option<DatalogSummaryChartBounds> {
-        if !self.summary_force_x && !self.summary_force_y {
-            return None;
-        }
+    pub fn summary_bounds_override(
+        &self,
+        time_axis_mode: pandora_core::GraphTimeAxisMode,
+        origin_unix_secs: f64,
+    ) -> Option<DatalogSummaryChartBounds> {
+        let (x_min, x_max) = if self.summary_force_x {
+            match time_axis_mode {
+                pandora_core::GraphTimeAxisMode::Timestamp => (
+                    Some(origin_unix_secs + self.summary_x_min),
+                    Some(origin_unix_secs + self.summary_x_max),
+                ),
+                pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                    (Some(self.summary_x_min), Some(self.summary_x_max))
+                }
+            }
+        } else {
+            (None, None)
+        };
         Some(DatalogSummaryChartBounds {
-            x_min: self.summary_force_x.then_some(self.summary_x_min),
-            x_max: self.summary_force_x.then_some(self.summary_x_max),
+            x_min,
+            x_max,
             y_min: self.summary_force_y.then_some(self.summary_y_min),
             y_max: self.summary_force_y.then_some(self.summary_y_max),
+            time_axis_mode,
         })
     }
 }
@@ -320,7 +337,22 @@ impl Datalogger3458aPanel {
                     .clicked()
                 {
                     let payload = Self::collect_export_payload(app);
-                    let bounds = app.datalogger_3458a.summary_bounds_override();
+                    let origin_unix = payload
+                        .iter()
+                        .flat_map(|(_, s)| s.first())
+                        .map(|s| {
+                            pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                                - s.elapsed_secs.max(0.0)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    let origin_unix = if origin_unix.is_finite() {
+                        origin_unix
+                    } else {
+                        pandora_core::datetime_to_unix_secs(chrono::Utc::now())
+                    };
+                    let bounds = app
+                        .datalogger_3458a
+                        .summary_bounds_override(app.graph_time_axis_mode, origin_unix);
                     let dir = std::path::PathBuf::from(app.cal72_log_dir_text.trim());
                     let tx = app.datalogger_3458a.export_tx.clone();
                     app.datalogger_3458a.export_busy = true;
@@ -713,6 +745,10 @@ impl Datalogger3458aPanel {
                         .fixed_decimals(0)
                         .suffix(" px"),
                 );
+                ui.separator();
+                crate::panels::options_drawer::OptionsDrawerPanel::show_time_axis_segmented(
+                    app, ui, pal,
+                );
             });
 
             // Manual Vertical (Y) and Horizontal Time (X) Scale Controls
@@ -783,7 +819,6 @@ impl Datalogger3458aPanel {
             } else {
                 60.0
             };
-            let (sum_t_unit, sum_t_div) = datalog_time_axis_unit(sum_span_s);
             let mut sum_y_axes = vec![AxisHints::new_y()
                 .label("Measured Value (All Active Meters)")
                 .placement(HPlacement::Left)];
@@ -801,16 +836,39 @@ impl Datalogger3458aPanel {
                 );
             }
 
+            let time_mode = app.graph_time_axis_mode;
+            let dl_nonce = app.cal72_plot_bounds_nonce ^ ((time_mode.is_elapsed() as u64) << 40);
+            let global_origin_unix = active_series
+                .iter()
+                .flat_map(|(_, _, s)| s.first())
+                .map(|s| {
+                    pandora_core::datetime_to_unix_secs(s.timestamp_utc) - s.elapsed_secs.max(0.0)
+                })
+                .fold(f64::INFINITY, f64::min);
+            let global_origin_unix = if global_origin_unix.is_finite() {
+                global_origin_unix
+            } else {
+                pandora_core::datetime_to_unix_secs(chrono::Utc::now())
+            };
+            let dl_sample_x = |s: &DatalogSample| -> f64 {
+                match time_mode {
+                    pandora_core::GraphTimeAxisMode::Timestamp => {
+                        pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                    }
+                    pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => s.elapsed_secs,
+                }
+            };
             let sum_h = app.datalogger_3458a.summary_chart_height;
             with_subtle_plot_grid(ui, pal, |ui| {
-                let mut plot = interactive_plot("datalog_combined_summary_plot", 0)
-                    .height(sum_h)
-                    .x_axis_label(format!("Elapsed Time ({sum_t_unit})"))
-                    .x_axis_formatter(move |mark, _range| {
-                        format!("{:.1} {sum_t_unit}", mark.value / sum_t_div)
-                    })
-                    .custom_y_axes(sum_y_axes)
-                    .legend(Legend::default());
+                let mut plot = configure_time_axis_plot(
+                    interactive_plot("datalog_combined_summary_plot", dl_nonce)
+                        .height(sum_h)
+                        .custom_y_axes(sum_y_axes)
+                        .legend(Legend::default()),
+                    time_mode,
+                    sum_span_s,
+                    None,
+                );
                 if app.datalogger_3458a.summary_force_x || app.datalogger_3458a.summary_force_y {
                     plot = plot.allow_boxed_zoom(false);
                 }
@@ -818,7 +876,7 @@ impl Datalogger3458aPanel {
                     for (idx, cfg, samples) in &active_series {
                         let color = METER_COLORS[*idx % METER_COLORS.len()];
                         let pts: Vec<[f64; 2]> =
-                            samples.iter().map(|s| [s.elapsed_secs, s.value]).collect();
+                            samples.iter().map(|s| [dl_sample_x(s), s.value]).collect();
                         for seg in datalog_line_segments(samples) {
                             plot_ui.line(
                                 Line::new(PlotPoints::new(pts[seg].to_vec()))
@@ -834,15 +892,39 @@ impl Datalogger3458aPanel {
                     {
                         let cur = plot_ui.plot_bounds();
                         let pad = ((auto_y_max - auto_y_min) * 0.08).max(1e-9);
+                        let (auto_x0, auto_x1) = match time_mode {
+                            pandora_core::GraphTimeAxisMode::Timestamp => (
+                                global_origin_unix + auto_t_min,
+                                global_origin_unix + auto_t_max,
+                            ),
+                            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                (auto_t_min, auto_t_max)
+                            }
+                        };
                         let x0 = if app.datalogger_3458a.summary_force_x {
-                            app.datalogger_3458a.summary_x_min
+                            match time_mode {
+                                pandora_core::GraphTimeAxisMode::Timestamp => {
+                                    global_origin_unix + app.datalogger_3458a.summary_x_min
+                                }
+                                pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                    app.datalogger_3458a.summary_x_min
+                                }
+                            }
                         } else {
-                            cur.min()[0].min(auto_t_min)
+                            cur.min()[0].min(auto_x0)
                         };
                         let x1 = if app.datalogger_3458a.summary_force_x {
-                            app.datalogger_3458a.summary_x_max.max(x0 + 1e-3)
+                            let raw_x1 = match time_mode {
+                                pandora_core::GraphTimeAxisMode::Timestamp => {
+                                    global_origin_unix + app.datalogger_3458a.summary_x_max
+                                }
+                                pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                    app.datalogger_3458a.summary_x_max
+                                }
+                            };
+                            raw_x1.max(x0 + 1e-3)
                         } else {
-                            cur.max()[0].max(auto_t_max)
+                            cur.max()[0].max(auto_x1)
                         };
                         let y0 = if app.datalogger_3458a.summary_force_y {
                             app.datalogger_3458a.summary_y_min
@@ -926,7 +1008,6 @@ impl Datalogger3458aPanel {
                     .map(|s| s.elapsed_secs)
                     .unwrap_or(60.0)
                     .max(t0_all + 1.0);
-                let (t_unit, t_div) = datalog_time_axis_unit(t1_all - t0_all);
 
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -975,24 +1056,37 @@ impl Datalogger3458aPanel {
                     );
                 }
 
+                let time_mode = app.graph_time_axis_mode;
+                let dl_nonce =
+                    app.cal72_plot_bounds_nonce ^ ((time_mode.is_elapsed() as u64) << 40);
+                let sample_x = |s: &DatalogSample| -> f64 {
+                    match time_mode {
+                        pandora_core::GraphTimeAxisMode::Timestamp => {
+                            pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                        }
+                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => s.elapsed_secs,
+                    }
+                };
+                let t_span_all = (t1_all - t0_all).max(1.0);
                 ui.columns(2, |cols| {
-                    // Left: Time Series with engineering time axis + right-side ppm axis
+                    // Left: Time Series with shared Timestamp/Elapsed axis + right-side ppm axis
                     with_subtle_plot_grid(&mut cols[0], pal, |ui| {
-                        interactive_plot("datalog_ts_plot", 0)
-                            .height(chart_h)
-                            .x_axis_label(format!("Elapsed Time ({t_unit})"))
-                            .x_axis_formatter(move |mark, _range| {
-                                format!("{:.1} {t_unit}", mark.value / t_div)
-                            })
-                            .custom_y_axes(ts_y_axes)
-                            .legend(Legend::default())
+                        configure_time_axis_plot(
+                            interactive_plot("datalog_ts_plot", dl_nonce)
+                                .height(chart_h)
+                                .custom_y_axes(ts_y_axes)
+                                .legend(Legend::default()),
+                            time_mode,
+                            t_span_all,
+                            None,
+                        )
                             .show(ui, |plot_ui| {
                                 if !samples.is_empty() {
-                                    let t0 = samples.first().map(|s| s.elapsed_secs).unwrap_or(0.0);
+                                    let t0 = samples.first().map(&sample_x).unwrap_or(0.0);
                                     let t1 = samples
                                         .last()
-                                        .map(|s| s.elapsed_secs)
-                                        .unwrap_or(1.0)
+                                        .map(&sample_x)
+                                        .unwrap_or(t0 + 1.0)
                                         .max(t0 + 1.0);
                                     if stats.std_dev > 0.0 {
                                         let band = Polygon::new(PlotPoints::new(vec![
@@ -1015,7 +1109,7 @@ impl Datalogger3458aPanel {
                                             .style(LineStyle::dashed_dense()),
                                     );
                                     let pts: Vec<[f64; 2]> =
-                                        samples.iter().map(|s| [s.elapsed_secs, s.value]).collect();
+                                        samples.iter().map(|s| [sample_x(s), s.value]).collect();
                                     for seg in datalog_line_segments(&samples) {
                                         plot_ui.line(
                                             Line::new(PlotPoints::new(pts[seg].to_vec()))
@@ -1034,7 +1128,7 @@ impl Datalogger3458aPanel {
                                     for s in &samples {
                                         if s.resumed_after_acal {
                                             plot_ui.vline(
-                                                VLine::new(s.elapsed_secs)
+                                                VLine::new(sample_x(s))
                                                     .name("Resumed after ACAL")
                                                     .color(pal.weak)
                                                     .style(LineStyle::dashed_loose()),
@@ -1162,22 +1256,23 @@ impl Datalogger3458aPanel {
                     ui.columns(2, |cols| {
                         // Left: Time-aligned THP Environment chart (T, RH, P)
                         with_subtle_plot_grid(&mut cols[0], pal, |ui| {
-                            interactive_plot("datalog_env_plot", 0)
-                                .height(env_h)
-                                .x_axis_label(format!("Elapsed Time ({t_unit})"))
-                                .x_axis_formatter(move |mark, _range| {
-                                    format!("{:.1} {t_unit}", mark.value / t_div)
-                                })
-                                .y_axis_label("Temp (°C) / RH (%)")
-                                .legend(Legend::default())
+                            configure_time_axis_plot(
+                                interactive_plot("datalog_env_plot", dl_nonce)
+                                    .height(env_h)
+                                    .y_axis_label("Temp (°C) / RH (%)")
+                                    .legend(Legend::default()),
+                                time_mode,
+                                t_span_all,
+                                None,
+                            )
                                 .show(ui, |plot_ui| {
                                     let t_pts: Vec<[f64; 2]> = samples
                                         .iter()
-                                        .filter_map(|s| s.env_temp_c.map(|v| [s.elapsed_secs, v]))
+                                        .filter_map(|s| s.env_temp_c.map(|v| [sample_x(s), v]))
                                         .collect();
                                     let rh_pts: Vec<[f64; 2]> = samples
                                         .iter()
-                                        .filter_map(|s| s.env_rh_pct.map(|v| [s.elapsed_secs, v]))
+                                        .filter_map(|s| s.env_rh_pct.map(|v| [sample_x(s), v]))
                                         .collect();
                                     if !t_pts.is_empty() {
                                         plot_ui.line(

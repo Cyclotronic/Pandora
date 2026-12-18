@@ -7,12 +7,12 @@ use crate::app::{Cal5700App, Cal72SlotUiState, DriftLabSubView, EndpointFormStat
 use crate::grid::{Cell, Grid};
 use crate::panels::cal72_analyzer_ui::Cal72AnalyzerPanel;
 use crate::theme::{
-    apply_plot_zoom_and_preset_bounds, apply_time_plot_zoom_and_bounds,
-    begin_plot_safe_scroll_area, card_frame, decimate_minmax_pts, draw_external_legend, draw_pill,
-    draw_upright_y_axis_label, handle_graph_point_context_menu, interactive_plot,
-    mark_scroll_content_origin, remaining_viewport_height, show_snapped_hover_tooltip,
-    snap_plot_cursor, with_subtle_plot_grid, GraphPointContextAction, GraphPointContextTarget,
-    LegendGlyph, Palette, SnapSeries, SnappedDatapoint,
+    apply_plot_zoom_and_preset_bounds, apply_time_axis_plot_zoom_and_bounds,
+    begin_plot_safe_scroll_area, card_frame, configure_time_axis_plot, decimate_minmax_pts,
+    draw_external_legend, draw_pill, draw_upright_y_axis_label, handle_graph_point_context_menu,
+    interactive_plot, mark_scroll_content_origin, remaining_viewport_height,
+    show_snapped_hover_tooltip, snap_plot_cursor, with_subtle_plot_grid, GraphPointContextAction,
+    GraphPointContextTarget, LegendGlyph, Palette, SnapSeries, SnappedDatapoint,
 };
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -28,11 +28,11 @@ use std::ops::RangeInclusive;
 
 pub struct Cal72MonitorPanel;
 
-/// Resolves a snapped 3458A plot point to its exact `(slot_idx, sample_idx)` and UTC timestamp (#591).
+/// Resolves a snapped 3458A plot point to its exact `(slot_idx, sample_idx)` and UTC timestamp.
 pub(crate) fn resolve_cal72_context_target(
     slots: &[Cal72SlotUiState],
     snap: &SnappedDatapoint,
-    x_is_days: bool,
+    time_mode: pandora_core::GraphTimeAxisMode,
     x_is_temp: bool,
     fixed_slot: Option<usize>,
 ) -> Option<GraphPointContextTarget> {
@@ -61,14 +61,13 @@ pub(crate) fn resolve_cal72_context_target(
     let slot = &slots[slot_idx];
     let origin_idx = slot.effective_epoch_idx();
     let origin_t0 = slot.samples.get(origin_idx).map(|s| s.timestamp_utc);
-    let target_hours = if x_is_days { snap.x * 24.0 } else { snap.x };
-    let rel_hours = |s: &pandora_core::Cal72Sample| -> f64 {
+    let rel_secs = |s: &pandora_core::Cal72Sample| -> f64 {
         if let Some(t0) = origin_t0 {
             if origin_idx > 0 {
-                return ((s.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0).max(0.0);
+                return ((s.timestamp_utc - t0).num_milliseconds() as f64 / 1_000.0).max(0.0);
             }
         }
-        s.elapsed_hours
+        (s.elapsed_hours * 3_600.0).max(0.0)
     };
     let (local_idx, sample) =
         slot.samples[origin_idx..]
@@ -77,13 +76,17 @@ pub(crate) fn resolve_cal72_context_target(
             .min_by(|(_, a), (_, b)| {
                 let da = if x_is_temp {
                     (a.temp_c - snap.x).abs()
+                } else if time_mode.is_timestamp() {
+                    (pandora_core::datetime_to_unix_secs(a.timestamp_utc) - snap.x).abs()
                 } else {
-                    (rel_hours(a) - target_hours).abs()
+                    (rel_secs(a) - snap.x).abs()
                 };
                 let db = if x_is_temp {
                     (b.temp_c - snap.x).abs()
+                } else if time_mode.is_timestamp() {
+                    (pandora_core::datetime_to_unix_secs(b.timestamp_utc) - snap.x).abs()
                 } else {
-                    (rel_hours(b) - target_hours).abs()
+                    (rel_secs(b) - snap.x).abs()
                 };
                 da.total_cmp(&db)
             })?;
@@ -96,7 +99,7 @@ pub(crate) fn resolve_cal72_context_target(
             .timestamp_utc
             .format("%Y-%m-%d %H:%M:%S UTC")
             .to_string(),
-        elapsed_label: format!("Day {:.3}", rel_hours(sample) / 24.0),
+        elapsed_label: pandora_core::format_elapsed_engineering(rel_secs(sample)),
         slot_idx,
         sample_idx,
         has_custom_epoch: slot.has_custom_epoch(),
@@ -1712,13 +1715,18 @@ impl Cal72MonitorPanel {
                 if ui
                     .small_button("Reset Zoom")
                     .on_hover_text(
-                        "Wheel: Y-Axis Zoom • Shift+Wheel: X-Axis Zoom • Drag: Pan (t >= 0) • Right-Drag: Box Zoom",
+                        "Wheel: Y-Axis Zoom • Shift+Wheel: X-Axis Zoom • Drag: Pan • Right-Drag: Box Zoom",
                     )
                     .clicked()
                 {
                     y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
+
+                ui.separator();
+                crate::panels::options_drawer::OptionsDrawerPanel::show_time_axis_segmented(
+                    app, ui, pal,
+                );
 
                 let active_epochs: Vec<String> = app
                     .cal72_slots
@@ -1774,27 +1782,54 @@ impl Cal72MonitorPanel {
             }
 
             ui.add_space(5.0);
-            let nonce = app.cal72_plot_bounds_nonce;
+            let time_mode = app.graph_time_axis_mode;
+            let nonce = app.cal72_plot_bounds_nonce ^ ((time_mode.is_elapsed() as u64) << 40);
             let time_link = egui::Id::new(("cal72_linked_time_x", nonce));
-            let x_scale = if app.cal72_plot_x_days { 1.0 / 24.0 } else { 1.0 };
-            let x_label = if app.cal72_plot_x_days {
-                "Elapsed Time (Days)"
-            } else {
-                "Elapsed Time (Hours)"
-            };
-
-            let max_x = app
+            let global_origin_unix = app
                 .cal72_slots
                 .iter()
                 .filter(|s| s.visible_on_plot)
-                .flat_map(|s| {
+                .filter_map(|s| {
                     s.epoch_samples()
-                        .iter()
-                        .map(|p| (p.elapsed_hours * x_scale).max(0.0))
+                        .first()
+                        .map(|p| pandora_core::datetime_to_unix_secs(p.timestamp_utc))
                 })
-                .fold(0.0_f64, f64::max)
-                .max(0.1);
-            let max_x_padded = max_x * 1.02;
+                .fold(f64::INFINITY, f64::min);
+            let global_origin_unix = if global_origin_unix.is_finite() {
+                global_origin_unix
+            } else {
+                pandora_core::datetime_to_unix_secs(chrono::Utc::now())
+            };
+
+            let mut x_min = f64::INFINITY;
+            let mut x_max = f64::NEG_INFINITY;
+            for s in app.cal72_slots.iter().filter(|s| s.visible_on_plot) {
+                for p in s.epoch_samples() {
+                    let x = if time_mode.is_timestamp() {
+                        pandora_core::datetime_to_unix_secs(p.timestamp_utc)
+                    } else {
+                        (p.elapsed_hours * 3_600.0).max(0.0)
+                    };
+                    x_min = x_min.min(x);
+                    x_max = x_max.max(x);
+                }
+            }
+            if !x_min.is_finite() || !x_max.is_finite() {
+                if time_mode.is_timestamp() {
+                    x_min = global_origin_unix;
+                    x_max = global_origin_unix + 3_600.0;
+                } else {
+                    x_min = 0.0;
+                    x_max = 3_600.0;
+                }
+            }
+            let x_span_secs = (x_max - x_min).max(60.0);
+            let x_pad = (x_span_secs * 0.02).max(1.0);
+            let fallback_x = if time_mode.is_elapsed() {
+                (0.0, (x_max + x_pad).max(60.0))
+            } else {
+                (x_min - x_pad * 0.5, x_max + x_pad)
+            };
 
             let is_cal72_key = app
                 .cal72_monitor_constant_key
@@ -2016,11 +2051,16 @@ impl Cal72MonitorPanel {
             } else {
                 None
             };
-            let preset_x = app
-                .cal72_custom_x_enabled
-                .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
-
-            let x_unit_lbl = if app.cal72_plot_x_days { "d" } else { "h" };
+            let preset_x = if time_mode.is_elapsed() && app.cal72_custom_x_enabled {
+                let mult = if app.cal72_plot_x_days {
+                    86_400.0
+                } else {
+                    3_600.0
+                };
+                Some((app.cal72_custom_x_min * mult, app.cal72_custom_x_max * mult))
+            } else {
+                None
+            };
 
             let mut stack1_traces: Vec<(String, Vec<[f64; 2]>, Color32, bool)> = Vec::new();
             let mut stack1_annotated_pts: Vec<([f64; 2], Color32)> = Vec::new();
@@ -2029,6 +2069,10 @@ impl Cal72MonitorPanel {
                     continue;
                 }
                 let eff_samples = slot.epoch_samples();
+                let slot_origin_unix = eff_samples
+                    .first()
+                    .map(|p| pandora_core::datetime_to_unix_secs(p.timestamp_utc))
+                    .unwrap_or(global_origin_unix);
                 let Some(c0) = eff_samples
                     .iter()
                     .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
@@ -2046,7 +2090,12 @@ impl Cal72MonitorPanel {
                         } else {
                             ((cv - c0) / c0) * 1e6
                         };
-                        let pt = [(s.elapsed_hours * x_scale).max(0.0), y];
+                        let x = if time_mode.is_timestamp() {
+                            pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                        } else {
+                            (s.elapsed_hours * 3_600.0).max(0.0)
+                        };
+                        let pt = [x, y];
                         if s.annotation
                             .as_deref()
                             .is_some_and(|a| !a.trim().is_empty())
@@ -2072,7 +2121,12 @@ impl Cal72MonitorPanel {
                             } else {
                                 c_ppm
                             };
-                            [(eh * x_scale).max(0.0), y]
+                            let x = if time_mode.is_timestamp() {
+                                slot_origin_unix + eh * 3_600.0
+                            } else {
+                                (eh * 3_600.0).max(0.0)
+                            };
+                            [x, y]
                         })
                         .collect();
                     stack1_traces.push((format!("{} Temp-Norm", slot.label), comp_pts, col, true));
@@ -2090,20 +2144,27 @@ impl Cal72MonitorPanel {
             };
             draw_upright_y_axis_label(ui, pal, &y1_label);
             let drift_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                let mut plt = interactive_plot("cal72_stack_drift", nonce)
-                    .height(h_drift)
-                    .grid_spacing(18.0..=42.0)
-                    .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
-                    .link_axis(time_link, [true, false]);
+                let mut plt = configure_time_axis_plot(
+                    interactive_plot("cal72_stack_drift", nonce)
+                        .height(h_drift)
+                        .grid_spacing(18.0..=42.0)
+                        .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
+                        .link_axis(time_link, [true, false]),
+                    time_mode,
+                    x_span_secs,
+                    None,
+                )
+                .x_axis_label("");
                 if y_mode.absolute_mode {
                     plt = plt.y_axis_formatter(format_abs_y_tick);
                 }
                 plt.show(ui, |plot_ui| {
-                        apply_time_plot_zoom_and_bounds(
+                        apply_time_axis_plot_zoom_and_bounds(
                             plot_ui,
                             "cal72_stack_drift",
                             nonce,
-                            (0.0, max_x_padded),
+                            time_mode,
+                            fallback_x,
                             (min_y_obs - y_pad_obs, max_y_obs + y_pad_obs),
                             preset_x,
                             preset_y,
@@ -2114,12 +2175,14 @@ impl Cal72MonitorPanel {
                                 .color(pal.border_strong)
                                 .style(LineStyle::Dashed { length: 4.0 }),
                         );
-                        if app.cal72_show_sn18a_cone && max_x > 0.0 {
-                            let max_days = if app.cal72_plot_x_days {
-                                max_x
-                            } else {
-                                max_x / 24.0
-                            };
+                        let cone_x0 = if time_mode.is_timestamp() {
+                            global_origin_unix
+                        } else {
+                            0.0
+                        };
+                        let cone_x1 = x_max.max(cone_x0);
+                        if app.cal72_show_sn18a_cone && cone_x1 > cone_x0 {
+                            let max_days = (cone_x1 - cone_x0) / 86_400.0;
                             let bound_ppm = app.cal72_drift_limit_ppm_day * max_days;
                             let bound_y = if y_mode.absolute_mode {
                                 ref_c0.abs() * (bound_ppm * 1e-6)
@@ -2128,9 +2191,9 @@ impl Cal72MonitorPanel {
                             };
                             plot_ui.polygon(
                                 Polygon::new(PlotPoints::from(vec![
-                                    [0.0, baseline_y],
-                                    [max_x, baseline_y + bound_y],
-                                    [max_x, baseline_y - bound_y],
+                                    [cone_x0, baseline_y],
+                                    [cone_x1, baseline_y + bound_y],
+                                    [cone_x1, baseline_y - bound_y],
                                 ]))
                                 .fill_color(
                                     pal.bad.gamma_multiply(if pal.is_dark { 0.09 } else { 0.07 }),
@@ -2138,13 +2201,13 @@ impl Cal72MonitorPanel {
                                 .stroke(egui::Stroke::NONE),
                             );
                             plot_ui.line(
-                                Line::new(vec![[0.0, baseline_y], [max_x, baseline_y + bound_y]])
+                                Line::new(vec![[cone_x0, baseline_y], [cone_x1, baseline_y + bound_y]])
                                     .color(pal.bad)
                                     .width(1.3_f32)
                                     .style(LineStyle::Dotted { spacing: 5.0 }),
                             );
                             plot_ui.line(
-                                Line::new(vec![[0.0, baseline_y], [max_x, baseline_y - bound_y]])
+                                Line::new(vec![[cone_x0, baseline_y], [cone_x1, baseline_y - bound_y]])
                                     .color(pal.bad)
                                     .width(1.3_f32)
                                     .style(LineStyle::Dotted { spacing: 5.0 }),
@@ -2251,7 +2314,7 @@ impl Cal72MonitorPanel {
                     resolve_cal72_context_target(
                         &app.cal72_slots,
                         snap,
-                        app.cal72_plot_x_days,
+                        time_mode,
                         false,
                         None,
                     )
@@ -2262,7 +2325,7 @@ impl Cal72MonitorPanel {
                 let target = resolve_cal72_context_target(
                     &app.cal72_slots,
                     snap,
-                    app.cal72_plot_x_days,
+                    time_mode,
                     false,
                     None,
                 )?;
@@ -2277,6 +2340,13 @@ impl Cal72MonitorPanel {
                     .map(str::to_string)
             });
             show_snapped_hover_tooltip(drift_resp.response, pal, drift_resp.inner, |x, y| {
+                let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                    time_mode,
+                    x,
+                    global_origin_unix,
+                );
+                let ts_s = pandora_core::format_utc_timestamp_full(ts_u);
+                let el_txt = pandora_core::format_elapsed_engineering(el_s);
                 let mut tip = if y_mode.absolute_mode {
                     let delta_ppm = if ref_c0.abs() > 1e-15 {
                         ((y - ref_c0) / ref_c0) * 1e6
@@ -2284,11 +2354,11 @@ impl Cal72MonitorPanel {
                         0.0
                     };
                     format!(
-                        "Elapsed = {x:.3} {x_unit_lbl}\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
+                        "{ts_s} (Elapsed {el_txt})\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
                         format_abs_value_with_unit(y, unit_suffix)
                     )
                 } else {
-                    format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                    format!("{ts_s} (Elapsed {el_txt})\nΔ = {y:+.4} ppm")
                 };
                 if let Some(ref ann) = hovered_ann {
                     tip.push_str(&format!("\nNote: {ann}"));
@@ -2318,7 +2388,14 @@ impl Cal72MonitorPanel {
                 let eff_samples = slot.epoch_samples();
                 let t_pts: Vec<[f64; 2]> = eff_samples
                     .iter()
-                    .map(|s| [(s.elapsed_hours * x_scale).max(0.0), s.temp_c])
+                    .map(|s| {
+                        let x = if time_mode.is_timestamp() {
+                            pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                        } else {
+                            (s.elapsed_hours * 3_600.0).max(0.0)
+                        };
+                        [x, s.temp_c]
+                    })
                     .collect();
                 stack2_traces.push((
                     format!("{} TEMP?", slot.label),
@@ -2331,20 +2408,26 @@ impl Cal72MonitorPanel {
 
             draw_upright_y_axis_label(ui, pal, "°C");
             let temp_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                let mut plt = interactive_plot("cal72_stack_temp", nonce)
-                    .height(h_temp)
-                    .grid_spacing(18.0..=40.0)
-                    .y_axis_min_width(54.0)
-                    .link_axis(time_link, [true, false]);
-                if !any_noise_data && !any_thp_data {
-                    plt = plt.x_axis_label(x_label);
+                let mut plt = configure_time_axis_plot(
+                    interactive_plot("cal72_stack_temp", nonce)
+                        .height(h_temp)
+                        .grid_spacing(18.0..=40.0)
+                        .y_axis_min_width(54.0)
+                        .link_axis(time_link, [true, false]),
+                    time_mode,
+                    x_span_secs,
+                    None,
+                );
+                if any_noise_data || any_thp_data {
+                    plt = plt.x_axis_label("");
                 }
                 plt.show(ui, |plot_ui| {
-                    apply_time_plot_zoom_and_bounds(
+                    apply_time_axis_plot_zoom_and_bounds(
                         plot_ui,
                         "cal72_stack_temp",
                         nonce,
-                        (0.0, max_x_padded),
+                        time_mode,
+                        fallback_x,
                         (min_temp_obs - temp_pad_obs, max_temp_obs + temp_pad_obs),
                         preset_x,
                         None,
@@ -2422,7 +2505,7 @@ impl Cal72MonitorPanel {
                     resolve_cal72_context_target(
                         &app.cal72_slots,
                         snap,
-                        app.cal72_plot_x_days,
+                        time_mode,
                         false,
                         None,
                     )
@@ -2430,7 +2513,16 @@ impl Cal72MonitorPanel {
             );
             apply_graph_point_action(app, temp_ctx_action);
             show_snapped_hover_tooltip(temp_resp.response, pal, temp_resp.inner, |x, y| {
-                format!("Elapsed = {x:.3} {x_unit_lbl}\nTEMP? = {y:.2} °C")
+                let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                    time_mode,
+                    x,
+                    global_origin_unix,
+                );
+                format!(
+                    "{} (Elapsed {})\nTEMP? = {y:.2} °C",
+                    pandora_core::format_utc_timestamp_full(ts_u),
+                    pandora_core::format_elapsed_engineering(el_s)
+                )
             });
             let empty_note_drawn = stack1_traces.is_empty() && stack2_traces.is_empty();
             ui.ctx().data_mut(|d| {
@@ -2490,7 +2582,12 @@ impl Cal72MonitorPanel {
                             }
                             min_thp = min_thp.min(y);
                             max_thp = max_thp.max(y);
-                            Some([(s.elapsed_hours * x_scale).max(0.0), y])
+                            let x = if time_mode.is_timestamp() {
+                                pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                            } else {
+                                (s.elapsed_hours * 3_600.0).max(0.0)
+                            };
+                            Some([x, y])
                         })
                         .collect();
                     if !pts.is_empty() {
@@ -2506,20 +2603,26 @@ impl Cal72MonitorPanel {
 
                 draw_upright_y_axis_label(ui, pal, thp_y_lbl);
                 let thp_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                    let mut plt = interactive_plot("cal72_stack_thp", nonce)
-                        .height(h_thp)
-                        .grid_spacing(18.0..=40.0)
-                        .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
-                        .link_axis(time_link, [true, false]);
-                    if !any_noise_data {
-                        plt = plt.x_axis_label(x_label);
+                    let mut plt = configure_time_axis_plot(
+                        interactive_plot("cal72_stack_thp", nonce)
+                            .height(h_thp)
+                            .grid_spacing(18.0..=40.0)
+                            .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 54.0 })
+                            .link_axis(time_link, [true, false]),
+                        time_mode,
+                        x_span_secs,
+                        None,
+                    );
+                    if any_noise_data {
+                        plt = plt.x_axis_label("");
                     }
                     plt.show(ui, |plot_ui| {
-                        apply_time_plot_zoom_and_bounds(
+                        apply_time_axis_plot_zoom_and_bounds(
                             plot_ui,
                             "cal72_stack_thp",
                             nonce,
-                            (0.0, max_x_padded),
+                            time_mode,
+                            fallback_x,
                             (min_thp - thp_pad, max_thp + thp_pad),
                             preset_x,
                             None,
@@ -2559,7 +2662,7 @@ impl Cal72MonitorPanel {
                         resolve_cal72_context_target(
                             &app.cal72_slots,
                             snap,
-                            app.cal72_plot_x_days,
+                            time_mode,
                             false,
                             None,
                         )
@@ -2567,7 +2670,16 @@ impl Cal72MonitorPanel {
                 );
                 apply_graph_point_action(app, thp_ctx_action);
                 show_snapped_hover_tooltip(thp_resp.response, pal, thp_resp.inner, |x, y| {
-                    format!("Elapsed = {x:.3} {x_unit_lbl}\nLab {thp_y_lbl} = {y:.2} {thp_y_lbl}")
+                    let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                        time_mode,
+                        x,
+                        global_origin_unix,
+                    );
+                    format!(
+                        "{} (Elapsed {})\nLab {thp_y_lbl} = {y:.2} {thp_y_lbl}",
+                        pandora_core::format_utc_timestamp_full(ts_u),
+                        pandora_core::format_elapsed_engineering(el_s)
+                    )
                 });
             }
 
@@ -2624,7 +2736,12 @@ impl Cal72MonitorPanel {
                             };
                             min_n_y = min_n_y.min(y);
                             max_n_y = max_n_y.max(y);
-                            Some([(s.elapsed_hours * x_scale).max(0.0), y])
+                            let x = if time_mode.is_timestamp() {
+                                pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                            } else {
+                                (s.elapsed_hours * 3_600.0).max(0.0)
+                            };
+                            Some([x, y])
                         })
                         .collect();
                     if !pts.is_empty() {
@@ -2635,18 +2752,23 @@ impl Cal72MonitorPanel {
 
                 draw_upright_y_axis_label(ui, pal, y3_lbl);
                 let noise_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                    interactive_plot("cal72_stack_noise", nonce)
-                        .height(h_noise)
-                        .grid_spacing(18.0..=40.0)
-                        .y_axis_min_width(54.0)
-                        .link_axis(time_link, [true, false])
-                        .x_axis_label(x_label)
+                    configure_time_axis_plot(
+                        interactive_plot("cal72_stack_noise", nonce)
+                            .height(h_noise)
+                            .grid_spacing(18.0..=40.0)
+                            .y_axis_min_width(54.0)
+                            .link_axis(time_link, [true, false]),
+                        time_mode,
+                        x_span_secs,
+                        None,
+                    )
                         .show(ui, |plot_ui| {
-                            apply_time_plot_zoom_and_bounds(
+                            apply_time_axis_plot_zoom_and_bounds(
                                 plot_ui,
                                 "cal72_stack_noise",
                                 nonce,
-                                (0.0, max_x_padded),
+                                time_mode,
+                                fallback_x,
                                 (min_n_y - n_pad, max_n_y + n_pad),
                                 preset_x,
                                 None,
@@ -2707,7 +2829,7 @@ impl Cal72MonitorPanel {
                         resolve_cal72_context_target(
                             &app.cal72_slots,
                             snap,
-                            app.cal72_plot_x_days,
+                            time_mode,
                             false,
                             None,
                         )
@@ -2715,7 +2837,16 @@ impl Cal72MonitorPanel {
                 );
                 apply_graph_point_action(app, noise_ctx_action);
                 show_snapped_hover_tooltip(noise_resp.response, pal, noise_resp.inner, |x, y| {
-                    format!("Elapsed = {x:.3} {x_unit_lbl}\n{y3_lbl} = {y:.4}")
+                    let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                        time_mode,
+                        x,
+                        global_origin_unix,
+                    );
+                    format!(
+                        "{} (Elapsed {})\n{y3_lbl} = {y:.4}",
+                        pandora_core::format_utc_timestamp_full(ts_u),
+                        pandora_core::format_elapsed_engineering(el_s)
+                    )
                 });
             }
 
@@ -2825,7 +2956,7 @@ impl Cal72MonitorPanel {
                         resolve_cal72_context_target(
                             &app.cal72_slots,
                             snap,
-                            app.cal72_plot_x_days,
+                            time_mode,
                             true,
                             None,
                         )
@@ -3218,24 +3349,21 @@ impl Cal72MonitorPanel {
     }
 
     fn show_per_unit_stacked_cards(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
-        let nonce = app.cal72_plot_bounds_nonce;
+        let time_mode = app.graph_time_axis_mode;
+        let nonce = app.cal72_plot_bounds_nonce ^ ((time_mode.is_elapsed() as u64) << 40);
         let time_link = egui::Id::new(("cal72_per_unit_linked_x", nonce));
-        let x_scale = if app.cal72_plot_x_days {
-            1.0 / 24.0
-        } else {
-            1.0
-        };
-        let x_lbl = if app.cal72_plot_x_days {
-            "Elapsed Time (Days)"
-        } else {
-            "Elapsed Time (Hours)"
-        };
         let y_mode = load_y_mode_state(ui.ctx());
         let unit_suffix = constant_unit_suffix(&app.cal72_monitor_constant_key);
-        let x_unit_lbl = if app.cal72_plot_x_days { "d" } else { "h" };
-        let preset_x = app
-            .cal72_custom_x_enabled
-            .then_some((app.cal72_custom_x_min, app.cal72_custom_x_max));
+        let preset_x = if time_mode.is_elapsed() && app.cal72_custom_x_enabled {
+            let mult = if app.cal72_plot_x_days {
+                86_400.0
+            } else {
+                3_600.0
+            };
+            Some((app.cal72_custom_x_min * mult, app.cal72_custom_x_max * mult))
+        } else {
+            None
+        };
         let mut open_idx: Option<usize> = None;
         let mut pending_card_ctx_action: Option<GraphPointContextAction> = None;
 
@@ -3314,6 +3442,10 @@ impl Cal72MonitorPanel {
                     });
 
                     let eff_samples = slot.epoch_samples();
+                    let slot_origin_unix = eff_samples
+                        .first()
+                        .map(|p| pandora_core::datetime_to_unix_secs(p.timestamp_utc))
+                        .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
                     let c0 = eff_samples
                         .iter()
                         .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
@@ -3328,7 +3460,12 @@ impl Cal72MonitorPanel {
                             } else {
                                 ((cv - c0) / c0) * 1e6
                             };
-                            Some([(s.elapsed_hours * x_scale).max(0.0), y])
+                            let x = if time_mode.is_timestamp() {
+                                pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+                            } else {
+                                (s.elapsed_hours * 3_600.0).max(0.0)
+                            };
+                            Some([x, y])
                         })
                         .collect();
                     let comp_pts: Vec<[f64; 2]> =
@@ -3344,13 +3481,30 @@ impl Cal72MonitorPanel {
                                     } else {
                                         cp
                                     };
-                                    [(eh * x_scale).max(0.0), y]
+                                    let x = if time_mode.is_timestamp() {
+                                        slot_origin_unix + eh * 3_600.0
+                                    } else {
+                                        (eh * 3_600.0).max(0.0)
+                                    };
+                                    [x, y]
                                 })
                                 .collect()
                         } else {
                             Vec::new()
                         };
-                    let max_x = raw_pts.last().map(|p| p[0]).unwrap_or(0.0).max(0.1);
+                    let card_x_min = raw_pts.first().map(|p| p[0]).unwrap_or(if time_mode.is_timestamp() {
+                        slot_origin_unix
+                    } else {
+                        0.0
+                    });
+                    let card_x_max = raw_pts.last().map(|p| p[0]).unwrap_or(card_x_min + 3_600.0);
+                    let card_span_secs = (card_x_max - card_x_min).max(60.0);
+                    let card_x_pad = (card_span_secs * 0.02).max(1.0);
+                    let card_fallback_x = if time_mode.is_elapsed() {
+                        (0.0, (card_x_max + card_x_pad).max(60.0))
+                    } else {
+                        (card_x_min - card_x_pad * 0.5, card_x_max + card_x_pad)
+                    };
                     let mut min_card_y = f64::INFINITY;
                     let mut max_card_y = f64::NEG_INFINITY;
                     for p in raw_pts.iter().chain(comp_pts.iter()) {
@@ -3419,21 +3573,26 @@ impl Cal72MonitorPanel {
 
                     draw_upright_y_axis_label(ui, pal, &card_y_lbl);
                     let card_resp = with_subtle_plot_grid(ui, pal, |ui| {
-                        let mut plt = interactive_plot(pid, nonce)
-                            .height(per_card_plot_h)
-                            .grid_spacing(18.0..=38.0)
-                            .y_axis_min_width(if y_mode.absolute_mode { 74.0 } else { 52.0 })
-                            .link_axis(time_link, [true, false])
-                            .x_axis_label(x_lbl);
+                        let mut plt = configure_time_axis_plot(
+                            interactive_plot(pid, nonce)
+                                .height(per_card_plot_h)
+                                .grid_spacing(18.0..=38.0)
+                                .y_axis_min_width(if y_mode.absolute_mode { 74.0 } else { 52.0 })
+                                .link_axis(time_link, [true, false]),
+                            time_mode,
+                            card_span_secs,
+                            None,
+                        );
                         if y_mode.absolute_mode {
                             plt = plt.y_axis_formatter(format_abs_y_tick);
                         }
                         plt.show(ui, |plot_ui| {
-                                apply_time_plot_zoom_and_bounds(
+                                apply_time_axis_plot_zoom_and_bounds(
                                     plot_ui,
                                     pid,
                                     nonce,
-                                    (0.0, max_x * 1.02),
+                                    time_mode,
+                                    card_fallback_x,
                                     (min_card_y - card_pad_y, max_card_y + card_pad_y),
                                     preset_x,
                                     card_preset_y,
@@ -3444,11 +3603,13 @@ impl Cal72MonitorPanel {
                                         .color(pal.border_strong)
                                         .style(LineStyle::Dashed { length: 4.0 }),
                                 );
-                                let max_d = if app.cal72_plot_x_days {
-                                    max_x
+                                let cone_x0 = if time_mode.is_timestamp() {
+                                    slot_origin_unix
                                 } else {
-                                    max_x / 24.0
+                                    0.0
                                 };
+                                let cone_x1 = card_x_max.max(cone_x0);
+                                let max_d = (cone_x1 - cone_x0) / 86_400.0;
                                 let bound_ppm = app.cal72_drift_limit_ppm_day * max_d;
                                 let bound_y = if y_mode.absolute_mode {
                                     c0.abs() * (bound_ppm * 1e-6)
@@ -3456,26 +3617,26 @@ impl Cal72MonitorPanel {
                                     bound_ppm
                                 };
                                 if app.cal72_show_sn18a_cone
-                                    && max_x > 0.0
+                                    && cone_x1 > cone_x0
                                     && max_abs_y >= 0.25 * bound_ppm
                                 {
                                     plot_ui.polygon(
                                         Polygon::new(PlotPoints::from(vec![
-                                            [0.0, baseline_y],
-                                            [max_x, baseline_y + bound_y],
-                                            [max_x, baseline_y - bound_y],
+                                            [cone_x0, baseline_y],
+                                            [cone_x1, baseline_y + bound_y],
+                                            [cone_x1, baseline_y - bound_y],
                                         ]))
                                         .fill_color(pal.bad.gamma_multiply(0.07))
                                         .stroke(egui::Stroke::NONE),
                                     );
                                     plot_ui.line(
-                                        Line::new(vec![[0.0, baseline_y], [max_x, baseline_y + bound_y]])
+                                        Line::new(vec![[cone_x0, baseline_y], [cone_x1, baseline_y + bound_y]])
                                             .color(pal.bad.gamma_multiply(0.75))
                                             .width(1.1_f32)
                                             .style(LineStyle::Dotted { spacing: 5.0 }),
                                     );
                                     plot_ui.line(
-                                        Line::new(vec![[0.0, baseline_y], [max_x, baseline_y - bound_y]])
+                                        Line::new(vec![[cone_x0, baseline_y], [cone_x1, baseline_y - bound_y]])
                                             .color(pal.bad.gamma_multiply(0.75))
                                             .width(1.1_f32)
                                             .style(LineStyle::Dotted { spacing: 5.0 }),
@@ -3536,7 +3697,7 @@ impl Cal72MonitorPanel {
                             resolve_cal72_context_target(
                                 &app.cal72_slots,
                                 snap,
-                                app.cal72_plot_x_days,
+                                time_mode,
                                 false,
                                 Some(i),
                             )
@@ -3546,6 +3707,13 @@ impl Cal72MonitorPanel {
                         pending_card_ctx_action = card_ctx_action;
                     }
                     show_snapped_hover_tooltip(card_resp.response, pal, card_resp.inner, |x, y| {
+                        let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                            time_mode,
+                            x,
+                            slot_origin_unix,
+                        );
+                        let ts_s = pandora_core::format_utc_timestamp_full(ts_u);
+                        let el_txt = pandora_core::format_elapsed_engineering(el_s);
                         if y_mode.absolute_mode {
                             let delta_ppm = if c0.abs() > 1e-15 {
                                 ((y - c0) / c0) * 1e6
@@ -3553,11 +3721,11 @@ impl Cal72MonitorPanel {
                                 0.0
                             };
                             format!(
-                                "Elapsed = {x:.3} {x_unit_lbl}\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
+                                "{ts_s} (Elapsed {el_txt})\nValue = {}\nΔ = {delta_ppm:+.4} ppm",
                                 format_abs_value_with_unit(y, unit_suffix)
                             )
                         } else {
-                            format!("Elapsed = {x:.3} {x_unit_lbl}\nΔ = {y:+.4} ppm")
+                            format!("{ts_s} (Elapsed {el_txt})\nΔ = {y:+.4} ppm")
                         }
                     });
                 });

@@ -2153,13 +2153,60 @@ pub fn write_calcheck_pdf_report(
             rgb(0.08, 0.65, 0.72),
         ];
         let n_ts = timestamps.len().max(1);
+        let parsed_ts: Vec<Option<f64>> = timestamps
+            .iter()
+            .map(|t| crate::parse_timestamp_to_unix_secs(t))
+            .collect();
+        let all_ts_valid = parsed_ts.iter().all(|o| o.is_some());
+        let (ts_min, ts_max) = if all_ts_valid && !parsed_ts.is_empty() {
+            let mn = parsed_ts
+                .iter()
+                .flatten()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let mx = parsed_ts
+                .iter()
+                .flatten()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            (mn, mx)
+        } else {
+            (0.0, 0.0)
+        };
+        let ts_span = (ts_max - ts_min).max(1.0);
         let map_x = |ti: usize| -> f32 {
+            if all_ts_valid && (ts_max - ts_min) > 1e-3 {
+                if let Some(t) = parsed_ts.get(ti).copied().flatten() {
+                    let frac = ((t - ts_min) / ts_span).clamp(0.0, 1.0) as f32;
+                    return x_left + 8.0 + frac * (pw - 16.0);
+                }
+            }
             if n_ts <= 1 {
                 x_left + pw * 0.5
             } else {
                 x_left + 8.0 + (ti as f32 / (n_ts - 1) as f32) * (pw - 16.0)
             }
         };
+
+        // Draw adaptive UTC timestamp tick labels along bottom X-axis
+        if all_ts_valid && (ts_max - ts_min) > 1e-3 {
+            let (ticks, _) = crate::choose_utc_timestamp_ticks(ts_min, ts_max, 5);
+            let mut last_r = f32::NEG_INFINITY;
+            for t in ticks {
+                let frac = ((t - ts_min) / ts_span).clamp(0.0, 1.0) as f32;
+                let gx = x_left + 8.0 + frac * (pw - 16.0);
+                let lbl = crate::format_utc_timestamp_tick(t, ts_span);
+                let est_w = (lbl.len() as f32) * 1.15;
+                let lx = (gx - est_w * 0.5).clamp(x_left, (x_right - est_w).max(x_left));
+                if lx >= last_r + 2.5 {
+                    l.set_fill_color(rgb(0.25, 0.28, 0.32));
+                    l.use_text(lbl, 5.6, Mm(lx), Mm(y_bot - 3.8), &font_mono);
+                    last_r = lx + est_w;
+                }
+            }
+            l.set_fill_color(rgb(0.42, 0.46, 0.52));
+            l.use_text("UTC", 5.4, Mm(x_right - 8.0), Mm(y_bot - 6.2), &font_mono);
+        }
 
         for (s_idx, (_name, pts)) in series_map.iter().take(12).enumerate() {
             let col = palette[s_idx % palette.len()].clone();

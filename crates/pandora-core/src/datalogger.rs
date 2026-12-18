@@ -399,13 +399,22 @@ pub struct DatalogTempcoAnalysis {
     pub baseline_median_first4: f64,
 }
 
-/// Optional manual axis overrides for the combined multi-meter summary chart.
+/// Optional manual axis overrides and time-axis mode for datalogger PDF charts.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DatalogSummaryChartBounds {
     pub x_min: Option<f64>,
     pub x_max: Option<f64>,
     pub y_min: Option<f64>,
     pub y_max: Option<f64>,
+    pub time_axis_mode: crate::GraphTimeAxisMode,
+}
+
+#[inline]
+fn datalog_sample_x(s: &DatalogSample, mode: crate::GraphTimeAxisMode) -> f64 {
+    match mode {
+        crate::GraphTimeAxisMode::Timestamp => crate::datetime_to_unix_secs(s.timestamp_utc),
+        crate::GraphTimeAxisMode::ElapsedSinceEpoch => s.elapsed_secs,
+    }
 }
 
 /// Selects an engineering time unit (`s`, `min`, `h`, `d`, `mo`) and its divisor in seconds
@@ -884,36 +893,77 @@ fn draw_pdf_time_ticks(
     plot_h: f32,
     t_min: f64,
     t_max: f64,
+    mode: crate::GraphTimeAxisMode,
 ) {
-    let max_ticks = ((plot_w / 24.0).floor() as usize).clamp(3, 8);
-    let (ticks, unit, div, step_u) = choose_datalog_time_ticks(t_min, t_max, max_ticks);
     let t_span = (t_max - t_min).max(1e-6);
     let mut last_label_right = f32::NEG_INFINITY;
 
-    for t in ticks {
-        let fx = ((t - t_min) / t_span).clamp(0.0, 1.0) as f32;
-        let gx = plot_x + fx * plot_w;
-        // Subtle vertical gridline
-        draw_pdf_polyline(
-            layer,
-            &[(gx, plot_y), (gx, plot_y + plot_h)],
-            (0.90, 0.92, 0.94),
-            0.25,
-        );
-        // Bottom tick mark
-        draw_pdf_polyline(
-            layer,
-            &[(gx, plot_y), (gx, plot_y - 1.4)],
-            (0.35, 0.40, 0.48),
-            0.45,
-        );
-        let lbl = format_datalog_time_tick(t, unit, div, step_u);
-        let est_w = (lbl.len() as f32) * 1.15;
-        let lx = (gx - est_w * 0.5).clamp(plot_x, (plot_x + plot_w - est_w).max(plot_x));
-        if lx >= last_label_right + 2.5 {
-            set_pdf_ink(layer, PDF_INK_DARK);
-            layer.use_text(lbl, 5.6, Mm(lx), Mm(plot_y - 3.9), font);
-            last_label_right = lx + est_w;
+    match mode {
+        crate::GraphTimeAxisMode::Timestamp => {
+            let max_ticks = ((plot_w / 32.0).floor() as usize).clamp(3, 6);
+            let (ticks, _) = crate::choose_utc_timestamp_ticks(t_min, t_max, max_ticks);
+            for t in ticks {
+                let fx = ((t - t_min) / t_span).clamp(0.0, 1.0) as f32;
+                let gx = plot_x + fx * plot_w;
+                draw_pdf_polyline(
+                    layer,
+                    &[(gx, plot_y), (gx, plot_y + plot_h)],
+                    (0.90, 0.92, 0.94),
+                    0.25,
+                );
+                draw_pdf_polyline(
+                    layer,
+                    &[(gx, plot_y), (gx, plot_y - 1.4)],
+                    (0.35, 0.40, 0.48),
+                    0.45,
+                );
+                let lbl = crate::format_utc_timestamp_tick(t, t_span);
+                let est_w = (lbl.len() as f32) * 1.15;
+                let lx = (gx - est_w * 0.5).clamp(plot_x, (plot_x + plot_w - est_w).max(plot_x));
+                if lx >= last_label_right + 2.5 {
+                    set_pdf_ink(layer, PDF_INK_DARK);
+                    layer.use_text(lbl, 5.4, Mm(lx), Mm(plot_y - 3.9), font);
+                    last_label_right = lx + est_w;
+                }
+            }
+            set_pdf_ink(layer, PDF_INK_MUTED);
+            layer.use_text(
+                "UTC",
+                5.2,
+                Mm((plot_x + plot_w - 6.0).max(plot_x)),
+                Mm(plot_y - 6.4),
+                font,
+            );
+        }
+        crate::GraphTimeAxisMode::ElapsedSinceEpoch => {
+            let max_ticks = ((plot_w / 24.0).floor() as usize).clamp(3, 8);
+            let (ticks, unit, div, step_u) = choose_datalog_time_ticks(t_min, t_max, max_ticks);
+            for t in ticks {
+                let fx = ((t - t_min) / t_span).clamp(0.0, 1.0) as f32;
+                let gx = plot_x + fx * plot_w;
+                // Subtle vertical gridline
+                draw_pdf_polyline(
+                    layer,
+                    &[(gx, plot_y), (gx, plot_y + plot_h)],
+                    (0.90, 0.92, 0.94),
+                    0.25,
+                );
+                // Bottom tick mark
+                draw_pdf_polyline(
+                    layer,
+                    &[(gx, plot_y), (gx, plot_y - 1.4)],
+                    (0.35, 0.40, 0.48),
+                    0.45,
+                );
+                let lbl = format_datalog_time_tick(t, unit, div, step_u);
+                let est_w = (lbl.len() as f32) * 1.15;
+                let lx = (gx - est_w * 0.5).clamp(plot_x, (plot_x + plot_w - est_w).max(plot_x));
+                if lx >= last_label_right + 2.5 {
+                    set_pdf_ink(layer, PDF_INK_DARK);
+                    layer.use_text(lbl, 5.6, Mm(lx), Mm(plot_y - 3.9), font);
+                    last_label_right = lx + est_w;
+                }
+            }
         }
     }
 }
@@ -930,6 +980,7 @@ fn draw_pdf_timeseries_chart(
     samples: &[DatalogSample],
     stats: &DatalogMeterStats,
     unit: &str,
+    mode: crate::GraphTimeAxisMode,
 ) {
     draw_pdf_rect(
         layer,
@@ -961,10 +1012,13 @@ fn draw_pdf_timeseries_chart(
     let plot_w = (w_mm - 22.0 - right_margin).max(16.0);
     let plot_h = (h_mm - 16.5).max(10.0);
 
-    let t_min = samples.first().map(|s| s.elapsed_secs).unwrap_or(0.0);
+    let t_min = samples
+        .first()
+        .map(|s| datalog_sample_x(s, mode))
+        .unwrap_or(0.0);
     let t_max = samples
         .last()
-        .map(|s| s.elapsed_secs)
+        .map(|s| datalog_sample_x(s, mode))
         .unwrap_or(1.0)
         .max(t_min + 1e-6);
     let y_pad = (stats.pk_pk * 0.18).max(stats.std_dev * 1.5).max(1e-12);
@@ -974,7 +1028,9 @@ fn draw_pdf_timeseries_chart(
     let ppm_span = datalog_relative_ppm(y_span, stats.baseline_median_first4).unwrap_or(10.0);
 
     // Time ticks + vertical grid
-    draw_pdf_time_ticks(layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max);
+    draw_pdf_time_ticks(
+        layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max, mode,
+    );
 
     if has_ppm {
         set_pdf_ink(layer, PDF_INK_MUTED);
@@ -1046,7 +1102,8 @@ fn draw_pdf_timeseries_chart(
             .iter()
             .step_by(stride)
             .map(|s| {
-                let fx = ((s.elapsed_secs - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
+                let fx =
+                    ((datalog_sample_x(s, mode) - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
                 let fy = ((s.value - y_lo) / y_span).clamp(0.0, 1.0) as f32;
                 (plot_x + fx * plot_w, plot_y + fy * plot_h)
             })
@@ -1118,6 +1175,8 @@ fn draw_pdf_combined_overlay_chart(
         font,
     );
 
+    let b = bounds.unwrap_or_default();
+    let mode = b.time_axis_mode;
     let mut auto_t_min = f64::INFINITY;
     let mut auto_t_max = f64::NEG_INFINITY;
     let mut auto_y_min = f64::INFINITY;
@@ -1125,9 +1184,10 @@ fn draw_pdf_combined_overlay_chart(
     let mut first_four_global = Vec::new();
     for (_, samples) in meters {
         for s in samples {
-            if s.elapsed_secs.is_finite() && s.value.is_finite() {
-                auto_t_min = auto_t_min.min(s.elapsed_secs);
-                auto_t_max = auto_t_max.max(s.elapsed_secs);
+            let sx = datalog_sample_x(s, mode);
+            if sx.is_finite() && s.value.is_finite() {
+                auto_t_min = auto_t_min.min(sx);
+                auto_t_max = auto_t_max.max(sx);
                 auto_y_min = auto_y_min.min(s.value);
                 auto_y_max = auto_y_max.max(s.value);
             }
@@ -1153,7 +1213,6 @@ fn draw_pdf_combined_overlay_chart(
         return;
     }
 
-    let b = bounds.unwrap_or_default();
     let t_min = b.x_min.unwrap_or(auto_t_min);
     let t_max = b.x_max.unwrap_or(auto_t_max).max(t_min + 1e-6);
     let auto_span = (auto_y_max - auto_y_min).max(1e-12);
@@ -1191,7 +1250,9 @@ fn draw_pdf_combined_overlay_chart(
         }
     }
 
-    draw_pdf_time_ticks(layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max);
+    draw_pdf_time_ticks(
+        layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max, mode,
+    );
 
     if has_ppm {
         set_pdf_ink(layer, PDF_INK_MUTED);
@@ -1236,9 +1297,13 @@ fn draw_pdf_combined_overlay_chart(
             let pts: Vec<(f32, f32)> = slice
                 .iter()
                 .step_by(stride)
-                .filter(|s| s.elapsed_secs >= t_min && s.elapsed_secs <= t_max)
+                .filter(|s| {
+                    let sx = datalog_sample_x(s, mode);
+                    sx >= t_min && sx <= t_max
+                })
                 .map(|s| {
-                    let fx = ((s.elapsed_secs - t_min) / (t_max - t_min)).clamp(0.0, 1.0) as f32;
+                    let fx = ((datalog_sample_x(s, mode) - t_min) / (t_max - t_min)).clamp(0.0, 1.0)
+                        as f32;
                     let fy = ((s.value - y_lo) / y_span).clamp(0.0, 1.0) as f32;
                     (plot_x + fx * plot_w, plot_y + fy * plot_h)
                 })
@@ -1282,6 +1347,7 @@ fn draw_pdf_env_chart(
     w_mm: f32,
     h_mm: f32,
     samples: &[DatalogSample],
+    mode: crate::GraphTimeAxisMode,
 ) {
     draw_pdf_rect(
         layer,
@@ -1306,7 +1372,7 @@ fn draw_pdf_env_chart(
         .filter_map(|s| {
             s.env_temp_c
                 .filter(|v| v.is_finite())
-                .map(|v| (s.elapsed_secs, v))
+                .map(|v| (datalog_sample_x(s, mode), v))
         })
         .collect();
     let rh_pts: Vec<(f64, f64)> = samples
@@ -1314,7 +1380,7 @@ fn draw_pdf_env_chart(
         .filter_map(|s| {
             s.env_rh_pct
                 .filter(|v| v.is_finite())
-                .map(|v| (s.elapsed_secs, v))
+                .map(|v| (datalog_sample_x(s, mode), v))
         })
         .collect();
     let p_vals: Vec<f64> = samples
@@ -1338,13 +1404,18 @@ fn draw_pdf_env_chart(
     let plot_w = (w_mm - 38.0).max(16.0);
     let plot_h = (h_mm - 16.5).max(10.0);
 
-    let t_min = samples.first().map(|s| s.elapsed_secs).unwrap_or(0.0);
+    let t_min = samples
+        .first()
+        .map(|s| datalog_sample_x(s, mode))
+        .unwrap_or(0.0);
     let t_max = samples
         .last()
-        .map(|s| s.elapsed_secs)
+        .map(|s| datalog_sample_x(s, mode))
         .unwrap_or(1.0)
         .max(t_min + 1e-6);
-    draw_pdf_time_ticks(layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max);
+    draw_pdf_time_ticks(
+        layer, font, plot_x, plot_y, plot_w, plot_h, t_min, t_max, mode,
+    );
 
     let (t_lo, t_hi) = if !temp_pts.is_empty() {
         let mn = temp_pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
@@ -1727,6 +1798,7 @@ fn write_single_meter_pdf(
     path: &Path,
     cfg: &DatalogMeterConfig,
     samples: &[DatalogSample],
+    mode: crate::GraphTimeAxisMode,
 ) -> Result<(), String> {
     let stats = compute_datalog_stats(samples);
     let unit = cfg.function.ascii_unit();
@@ -1879,6 +1951,7 @@ fn write_single_meter_pdf(
         samples,
         &stats,
         unit,
+        mode,
     );
     draw_pdf_gum_chart(
         &layer,
@@ -1929,7 +2002,7 @@ fn write_single_meter_pdf(
             Mm(196.2),
             &font,
         );
-        draw_pdf_env_chart(&layer2, &font, 10.0, 106.0, 277.0, 80.0, samples);
+        draw_pdf_env_chart(&layer2, &font, 10.0, 106.0, 277.0, 80.0, samples, mode);
         draw_pdf_tempco_chart(
             &layer2,
             &font,
@@ -2129,6 +2202,7 @@ fn write_combined_summary_pdf(
                 samples,
                 &st,
                 cfg.function.ascii_unit(),
+                bounds.unwrap_or_default().time_axis_mode,
             );
         }
 
@@ -2171,7 +2245,16 @@ fn write_combined_summary_pdf(
             &font,
         );
 
-        draw_pdf_env_chart(&env_layer, &font, 10.0, 110.0, 277.0, 76.0, ref_samples);
+        draw_pdf_env_chart(
+            &env_layer,
+            &font,
+            10.0,
+            110.0,
+            277.0,
+            76.0,
+            ref_samples,
+            bounds.unwrap_or_default().time_axis_mode,
+        );
         draw_pdf_tempco_chart(
             &env_layer,
             &font,
@@ -2263,11 +2346,12 @@ pub fn export_datalog_pdf_reports_with_bounds(
         .map_err(|e| format!("Create directory {}: {e}", resolved.display()))?;
     let ts = Utc::now().format("%Y%m%d_%H%M%S").to_string();
 
+    let mode = summary_bounds.unwrap_or_default().time_axis_mode;
     let mut individual_pdfs = Vec::with_capacity(meters.len());
     for (cfg, samples) in meters {
         let fname = format!("datalog_{}_{ts}.pdf", sanitize_filename_part(&cfg.slot_id));
         let path = resolved.join(fname);
-        write_single_meter_pdf(&path, cfg, samples)?;
+        write_single_meter_pdf(&path, cfg, samples, mode)?;
         individual_pdfs.push((cfg.label.clone(), path));
     }
 
@@ -3109,6 +3193,7 @@ mod tests {
                 x_max: Some(90.0),
                 y_min: None,
                 y_max: None,
+                time_axis_mode: crate::GraphTimeAxisMode::ElapsedSinceEpoch,
             }),
         )
         .expect("6-meter PDF export");
@@ -3140,6 +3225,72 @@ mod tests {
         assert_eq!(lines.len(), 11, "1 header + 10 aligned timestamps");
         assert!(lines[0].contains("3458A-1 (DCV V),3458A-2 (DCV V)"));
         assert!(lines[0].contains("3458A-6 (DCV V),env_temp_c,env_rh_pct,env_pressure_hpa"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn datalogger_pdf_renders_both_timestamp_and_elapsed_modes() {
+        let tmp = std::env::temp_dir().join("pandora_datalog_time_axis_modes_pdf_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let cfg = DatalogMeterConfig::default_for_slot(
+            "m1",
+            "3458A-1",
+            pandora_transport::EndpointConfig::Simulated {
+                profile: "hp3458a".to_string(),
+                pad: 22,
+            },
+            true,
+        );
+        let samples: Vec<DatalogSample> = (0..12)
+            .map(|k| DatalogSample {
+                timestamp_utc: t0 + chrono::Duration::seconds((k as i64) * 300),
+                elapsed_secs: (k as f64) * 300.0,
+                slot_id: "m1".to_string(),
+                value: 10.000_000 + (k as f64) * 1.0e-7,
+                unit: "V".to_string(),
+                function_label: "DCV".to_string(),
+                env_temp_c: Some(23.1 + (k as f64) * 0.02),
+                env_rh_pct: Some(45.0),
+                env_pressure_hpa: Some(1013.2),
+                resumed_after_acal: false,
+                gap_before_s: None,
+                failed_reads_before: None,
+            })
+            .collect();
+        let payload = vec![(cfg, samples)];
+
+        // 1. Default ElapsedSinceEpoch mode
+        let el_dir = tmp.join("elapsed");
+        let el_pdfs = export_datalog_pdf_reports(&el_dir, &payload).expect("Elapsed PDF export");
+        assert_eq!(el_pdfs.individual_pdfs.len(), 1);
+        let el_bytes = std::fs::read(&el_pdfs.combined_pdf).unwrap();
+        assert!(el_bytes.starts_with(b"%PDF-"));
+        assert!(el_bytes.len() > 4000);
+
+        // 2. Explicit Timestamp (UTC) mode
+        let ts_dir = tmp.join("timestamp");
+        let ts_pdfs = export_datalog_pdf_reports_with_bounds(
+            &ts_dir,
+            &payload,
+            Some(DatalogSummaryChartBounds {
+                time_axis_mode: crate::GraphTimeAxisMode::Timestamp,
+                ..Default::default()
+            }),
+        )
+        .expect("Timestamp PDF export");
+        assert_eq!(ts_pdfs.individual_pdfs.len(), 1);
+        let ts_bytes = std::fs::read(&ts_pdfs.combined_pdf).unwrap();
+        assert!(ts_bytes.starts_with(b"%PDF-"));
+        assert!(ts_bytes.len() > 4000);
+
+        // Verify the rendered PDFs actually differ (UTC timestamp ticks vs elapsed engineering ticks)
+        assert_ne!(ts_bytes, el_bytes);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

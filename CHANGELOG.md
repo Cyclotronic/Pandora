@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.55] - 2026-12-18
+
+### Added
+- **Selectable Record UTC Timestamp & Elapsed-Since-Epoch X-Axis Mode Across All Time-Series Graphs (`pandora-core`, `pandora-gui`)**:
+  - Added a shared `GraphTimeAxisMode` enum (`ElapsedSinceEpoch` default to preserve existing elapsed-time bench graph behavior, with `Timestamp` as a persisted option) in `pandora_core::time_axis`, persisted in `.local.json` settings (`LastSessionSnapshot.graph_time_axis_mode`) and accessible from both the `Options` drawer and compact `[ Elapsed | Timestamp ]` toolbar toggles directly on time-series graph panels.
+  - Wired both `ElapsedSinceEpoch` (adaptive engineering units `s`, `min`, `h`, `d`, `mo` relative to session start or custom right-click `Set as Epoch` origin) and `Timestamp` (adaptive, non-overlapping UTC tick labels `HH:MM:SS`, `MM-DD HH:MM`, `YYYY-MM-DD` with explicit UTC axis label) consistently across the desktop GUI, embedded web dashboard, and vector PDF exports:
+    - **`Pandora-3458A` Stability Monitor**: Stacked CAL? 72 drift, internal `TEMP?`, Lab THP environmental overlay, ADC noise/linearity, and per-unit cards.
+    - **`Pandora-3458A` Unit Deep Analyzers**: Stability, `TEMP?`, Reference/Constants (`CAL? 2,1` / `CAL? 1,1`), OLS Residuals, Detrended Step Innovations, and 30-Day Forward Forecast (extending smoothly into future UTC dates in Timestamp mode).
+    - **`Pandora-3458A` Datalogger (GUI & Vector PDF Reports)**: Combined Summary, Per-Meter, and Environmental (T/RH/P) time-series charts, with manual `T Min` / `T Max` / `Auto-Fit` controls working in both modes.
+    - **`Pandora-57xx` / `Pandora-Datron` / `Pandora-PPA` & Embedded Web Dashboard**: Live strip chart time mode, CALCHECK PDF history chart, and all web dashboard time-series canvases (`cv-stack-*`, `cv-deep-drift`, `cv-deep-temp`, `cv-deep-resid`).
+  - Preserved all plot interactions (left-click jump to Raw Log row, right-click `Set as Epoch` / `Reset Epoch`, hover tooltips displaying both exact UTC timestamp and elapsed time, zoom/pan) and kept all drift, regression, and forecast math invariant to the display mode; non-time physical plots (Tempco °C scatter, TEMP? histogram, Allan deviation τ, Test Point #, Frequency Hz, Linearity %FS, I-V sweeps) remain on their natural physical X-axes.
+  - Updated `DESIGN.md` and `docs/SETTINGS-AND-LIMITS.md` and added unit tests covering default `ElapsedSinceEpoch` mode, `.local.json` persistence round-trip, adaptive UTC tick formatting, default/custom epoch origins, and PDF vector chart rendering in both modes.
+
 ## [0.6.54] - 2026-12-18
 
 ### Changed

@@ -415,6 +415,7 @@ pub struct Cal5700App {
     pub fullscreen_sync_frames_skip: u8,
     pub ui_zoom: f32,
     pub raw_scientific_readout: bool,
+    pub graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     pub style_dirty: bool,
     pub top_area: TopFunctionalArea,
     pub active_workspace: WorkspaceTab,
@@ -532,6 +533,7 @@ pub struct Cal5700App {
     pub plot_tab: usize,
     pub plot_y_ppm: bool,
     pub plot_x_elapsed: bool,
+    pub live_burst_origin_utc: Option<DateTime<Utc>>,
     pub show_spec_lines: bool,
     pub show_sigma_band: bool,
     pub show_drift_line: bool,
@@ -1048,6 +1050,7 @@ impl Cal5700App {
             fullscreen_sync_frames_skip: 0,
             ui_zoom: 1.0,
             raw_scientific_readout: false,
+            graph_time_axis_mode: pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
             style_dirty: true,
             top_area,
             active_workspace: if start_in_sim {
@@ -1141,6 +1144,7 @@ impl Cal5700App {
             plot_tab: PlotsPanel::OVERVIEW,
             plot_y_ppm: true,
             plot_x_elapsed: false,
+            live_burst_origin_utc: None,
             show_spec_lines: true,
             show_sigma_band: true,
             show_drift_line: true,
@@ -1766,6 +1770,7 @@ impl Cal5700App {
             start_fullscreen: self.start_fullscreen,
             ui_zoom: self.ui_zoom,
             raw_scientific_readout: self.raw_scientific_readout,
+            graph_time_axis_mode: self.graph_time_axis_mode,
             left_panel_collapsed: self.left_panel_collapsed,
             cal72_recent_readings_count: self.cal72_recent_readings_count.clamp(1, 500),
             cal72_recent_table_open: self.cal72_recent_table_open,
@@ -1868,6 +1873,7 @@ impl Cal5700App {
         g.security = self.web_security.clone();
         g.run_config = self.config.clone();
         g.cal72_config = c72_cfg;
+        g.graph_time_axis_mode = self.graph_time_axis_mode;
         g.config_export_json = export_json;
     }
 
@@ -1883,6 +1889,7 @@ impl Cal5700App {
             self.start_fullscreen = snap.start_fullscreen;
             self.ui_zoom = snap.ui_zoom.clamp(0.75, 2.25);
             self.raw_scientific_readout = snap.raw_scientific_readout;
+            self.graph_time_axis_mode = snap.graph_time_axis_mode;
             self.left_panel_collapsed = snap.left_panel_collapsed;
             self.cal72_recent_readings_count = snap.cal72_recent_readings_count.clamp(1, 500);
             self.cal72_recent_table_open = snap.cal72_recent_table_open;
@@ -2300,6 +2307,19 @@ impl Cal5700App {
             }
         }
         received_any
+    }
+
+    /// Switches the global time-series X-axis mode (`Timestamp` vs `ElapsedSinceEpoch`),
+    /// invalidates cached plot bounds so every chart re-fits immediately, syncs the web
+    /// dashboard state, and persists the preference to `.local.json`.
+    pub fn set_graph_time_axis_mode(&mut self, mode: pandora_core::GraphTimeAxisMode) {
+        if self.graph_time_axis_mode == mode {
+            return;
+        }
+        self.graph_time_axis_mode = mode;
+        self.cal72_plot_bounds_nonce = self.cal72_plot_bounds_nonce.wrapping_add(1);
+        self.datalogger_3458a.summary_force_x = false;
+        self.persist_local_state();
     }
 
     pub fn persist_local_state(&mut self) {
@@ -6096,12 +6116,17 @@ impl Cal5700App {
                     self.active_point_label = sample.point_label.clone();
                     self.live_pre_samples.clear();
                     self.live_post_samples.clear();
+                    self.live_burst_origin_utc = Some(chrono::Utc::now());
+                }
+                if self.live_burst_origin_utc.is_none() {
+                    self.live_burst_origin_utc = Some(chrono::Utc::now());
                 }
                 match sample.stage {
                     SampleStage::Pre | SampleStage::Settling => {
                         if sample.sample_index == 0 {
                             self.live_pre_samples.clear();
                             self.live_post_samples.clear();
+                            self.live_burst_origin_utc = Some(chrono::Utc::now());
                         }
                         self.live_pre_samples.push(sample);
                     }
@@ -9347,6 +9372,57 @@ mod tests {
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .contains("last_session"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn graph_time_axis_mode_defaults_to_elapsed_and_persists_roundtrip() {
+        let dir = std::env::temp_dir().join("pandora_time_axis_persist_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Pandora-3458A.local.json");
+
+        // 1. Fresh app defaults to GraphTimeAxisMode::ElapsedSinceEpoch
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
+        assert_eq!(
+            app.graph_time_axis_mode,
+            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch
+        );
+        app.enable_local_persistence(path.clone(), true, false);
+
+        // 2. Switching to Timestamp bumps plot nonce, syncs web state, and persists
+        let nonce_before = app.cal72_plot_bounds_nonce;
+        app.set_graph_time_axis_mode(pandora_core::GraphTimeAxisMode::Timestamp);
+        assert_eq!(
+            app.graph_time_axis_mode,
+            pandora_core::GraphTimeAxisMode::Timestamp
+        );
+        assert_ne!(app.cal72_plot_bounds_nonce, nonce_before);
+        assert_eq!(
+            app.shared_web.read().unwrap().graph_time_axis_mode,
+            pandora_core::GraphTimeAxisMode::Timestamp
+        );
+
+        // 3. Reloading into a fresh app restores Timestamp
+        let (channels2, _cmd_rx2, _ev_tx2) = EngineChannels::dummy();
+        let mut app2 = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels2, true);
+        app2.enable_local_persistence(path.clone(), true, false);
+        assert_eq!(
+            app2.graph_time_axis_mode,
+            pandora_core::GraphTimeAxisMode::Timestamp
+        );
+
+        // 4. Switching back to ElapsedSinceEpoch persists ElapsedSinceEpoch
+        app2.set_graph_time_axis_mode(pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch);
+        let (channels3, _cmd_rx3, _ev_tx3) = EngineChannels::dummy();
+        let mut app3 = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels3, true);
+        app3.enable_local_persistence(path.clone(), true, false);
+        assert_eq!(
+            app3.graph_time_axis_mode,
+            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
