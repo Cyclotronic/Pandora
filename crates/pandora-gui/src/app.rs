@@ -2182,13 +2182,20 @@ impl Cal5700App {
         self.profiles_path = Some(path);
         self.apply_loaded_store(store, force_sim, reload_engine_cal72);
 
-        // Enable the process-wide always-on flight log next to the executable: one file per
-        // session, named after the session start, never overwriting an earlier session. A folder
-        // that cannot be written is reported through the storage-fault state (polled each frame).
+        // Enable the process-wide always-on 100 MiB rotating flight log and activity/fault log
+        // next to the executable: one file per session, named after the session start, never
+        // overwriting or deleting earlier sessions or rotated segments. A folder that cannot be
+        // written is reported through the storage-fault state (polled each frame).
+        let session_started = Utc::now();
         BusMonitor::start_flight_log_session(
             Path::new("diagnostics"),
             self.flavor.bin_name(),
-            Utc::now(),
+            session_started,
+        );
+        pandora_transport::start_activity_log_session(
+            Path::new("diagnostics"),
+            self.flavor.bin_name(),
+            session_started,
         );
     }
 
@@ -2276,11 +2283,7 @@ impl Cal5700App {
                 let msg = format!("Failed to save local settings to {}: {err}", path.display());
                 self.engine_storage_faults
                     .insert("Settings save".to_string(), msg.clone());
-                self.activity_log
-                    .push_back((Utc::now(), LogLevel::Error, msg));
-                while self.activity_log.len() > 2_000 {
-                    self.activity_log.pop_front();
-                }
+                self.push_log(LogLevel::Error, msg);
             }
         }
     }
@@ -3318,7 +3321,11 @@ impl Cal5700App {
     pub fn poll_bus_storage_faults(&mut self) {
         for fault in pandora_transport::storage_faults_since(self.storage_fault_seen) {
             self.storage_fault_seen = self.storage_fault_seen.max(fault.seq);
-            self.push_log(LogLevel::Error, fault.message);
+            if fault.source.starts_with("Activity log") {
+                self.record_activity_log_entry(Utc::now(), LogLevel::Error, fault.message, false);
+            } else {
+                self.push_log(LogLevel::Error, fault.message);
+            }
         }
         self.bus_storage_faults = pandora_transport::storage_fault_snapshot();
     }
@@ -3338,12 +3345,13 @@ impl Cal5700App {
         }
     }
 
-    /// Maximum in-memory bus events and activity log entries retained in the GUI window state.
-    /// Full unbounded bus history is preserved on disk in the session journal / flight log.
-    pub const MAX_UI_BUS_EVENTS: usize = 4_000;
-    pub const MAX_UI_ACTIVITY_LOG: usize = 2_000;
-
-    pub fn push_log(&mut self, level: LogLevel, msg: String) {
+    fn record_activity_log_entry(
+        &mut self,
+        timestamp: DateTime<Utc>,
+        level: LogLevel,
+        msg: String,
+        persist_to_disk: bool,
+    ) {
         if matches!(level, LogLevel::Success | LogLevel::Warn | LogLevel::Error) {
             self.header_toast = Some(HeaderToast {
                 message: msg.clone(),
@@ -3352,10 +3360,14 @@ impl Cal5700App {
                 dismissed: false,
             });
         }
-        self.activity_log.push_front((Utc::now(), level, msg));
-        while self.activity_log.len() > Self::MAX_UI_ACTIVITY_LOG {
-            self.activity_log.pop_back();
+        if persist_to_disk {
+            pandora_transport::append_activity_log_entry(timestamp, &format!("{level:?}"), &msg);
         }
+        self.activity_log.push_front((timestamp, level, msg));
+    }
+
+    pub fn push_log(&mut self, level: LogLevel, msg: String) {
+        self.record_activity_log_entry(Utc::now(), level, msg, true);
     }
 
     /// Populates realistic metrology data for `--smoke` and `--capture-screenshots`.
@@ -5970,9 +5982,6 @@ impl Cal5700App {
             EngineEvent::Bus(ev) => {
                 if !self.gpib_paused {
                     self.bus_events.push_front(ev);
-                    while self.bus_events.len() > Self::MAX_UI_BUS_EVENTS {
-                        self.bus_events.pop_back();
-                    }
                 }
             }
             EngineEvent::Log {
@@ -5980,18 +5989,7 @@ impl Cal5700App {
                 level,
                 message,
             } => {
-                if matches!(level, LogLevel::Success | LogLevel::Warn | LogLevel::Error) {
-                    self.header_toast = Some(HeaderToast {
-                        message: message.clone(),
-                        level,
-                        created_at: std::time::Instant::now(),
-                        dismissed: false,
-                    });
-                }
-                self.activity_log.push_front((timestamp, level, message));
-                while self.activity_log.len() > Self::MAX_UI_ACTIVITY_LOG {
-                    self.activity_log.pop_back();
-                }
+                self.record_activity_log_entry(timestamp, level, message, true);
             }
             EngineEvent::CalibratorState(s) => {
                 if s.state_certainty == HardwareStateCertainty::Verified {
@@ -6565,17 +6563,7 @@ impl Cal5700App {
                 // NEVER into `calibrator_state.last_fault`.
                 self.detector_5790a_last_fault = Some(message.clone());
                 self.active_meter_bezel_5790a = true;
-                self.header_toast = Some(HeaderToast {
-                    message: format!("5790A: {message}"),
-                    level: LogLevel::Error,
-                    created_at: std::time::Instant::now(),
-                    dismissed: false,
-                });
-                self.activity_log.push_front((
-                    Utc::now(),
-                    LogLevel::Error,
-                    format!("5790A: {message}"),
-                ));
+                self.push_log(LogLevel::Error, format!("5790A: {message}"));
             }
         }
     }
@@ -8950,11 +8938,11 @@ mod tests {
     }
 
     #[test]
-    fn app_caps_in_memory_bus_events_and_activity_log_keeping_newest() {
+    fn app_retains_uncapped_bus_events_and_activity_log() {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
 
-        let total_bus = Cal5700App::MAX_UI_BUS_EVENTS + 1200;
+        let total_bus = 5_200usize;
         for i in 0..total_bus {
             app.handle_event(EngineEvent::Bus(BusEvent {
                 seq: i as u64,
@@ -8968,41 +8956,32 @@ mod tests {
                 elapsed_us: 5,
             }));
         }
-        assert_eq!(app.bus_events.len(), Cal5700App::MAX_UI_BUS_EVENTS);
-        assert_eq!(
-            app.bus_events.back().unwrap().payload,
-            format!("*IDN? {}", total_bus - Cal5700App::MAX_UI_BUS_EVENTS)
-        );
+        assert_eq!(app.bus_events.len(), total_bus);
+        assert_eq!(app.bus_events.back().unwrap().payload, "*IDN? 0");
         assert_eq!(
             app.bus_events.front().unwrap().payload,
             format!("*IDN? {}", total_bus - 1)
         );
 
-        let total_logs = Cal5700App::MAX_UI_ACTIVITY_LOG + 500;
+        let total_logs = 2_500usize;
         for i in 0..total_logs {
             app.push_log(LogLevel::Info, format!("Log entry {i}"));
         }
-        assert_eq!(app.activity_log.len(), Cal5700App::MAX_UI_ACTIVITY_LOG);
-        assert_eq!(
-            app.activity_log.back().unwrap().2,
-            format!("Log entry {}", total_logs - Cal5700App::MAX_UI_ACTIVITY_LOG)
-        );
+        assert_eq!(app.activity_log.len(), total_logs);
+        assert_eq!(app.activity_log.back().unwrap().2, "Log entry 0");
         assert_eq!(
             app.activity_log.front().unwrap().2,
             format!("Log entry {}", total_logs - 1)
         );
 
-        let dir = std::env::temp_dir().join(format!("pandora-capped-trace-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("pandora-uncapped-trace-{}", std::process::id()));
         app.output_dir_text = dir.display().to_string();
         let diagnostic = app.save_diagnostic_log_file().unwrap();
         let bundle = app.last_debug_bundle.as_ref().unwrap();
         let events = BusMonitor::load_recorded_events(&bundle.json_path).unwrap();
-        assert_eq!(events.len(), Cal5700App::MAX_UI_BUS_EVENTS);
-        let first_kept = (total_bus - Cal5700App::MAX_UI_BUS_EVENTS) as u64;
-        assert!(events
-            .iter()
-            .enumerate()
-            .all(|(i, e)| e.seq == first_kept + i as u64));
+        assert_eq!(events.len(), total_bus);
+        assert!(events.iter().enumerate().all(|(i, e)| e.seq == i as u64));
         for text in [
             std::fs::read_to_string(diagnostic).unwrap(),
             std::fs::read_to_string(&bundle.log_path).unwrap(),
@@ -9015,12 +8994,9 @@ mod tests {
                         .map(|(_, v)| v.split_whitespace().next().unwrap())
                 })
                 .collect();
-            assert_eq!(frames.len(), Cal5700App::MAX_UI_BUS_EVENTS);
-            assert_eq!(frames[0], first_kept.to_string());
-            assert_eq!(
-                frames[Cal5700App::MAX_UI_BUS_EVENTS - 1],
-                (total_bus - 1).to_string()
-            );
+            assert_eq!(frames.len(), total_bus);
+            assert_eq!(frames[0], "0");
+            assert_eq!(frames[total_bus - 1], (total_bus - 1).to_string());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

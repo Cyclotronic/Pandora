@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.53] - 2026-12-17
+
+### Changed
+- **Uncapped Log Retention Across All Apps & Layers (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Removed all arbitrary in-memory entry-count caps on bus traces and activity/fault logs across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-PPA`, the embedded web server, and the MCP server (`MAX_IN_MEMORY_BUS_EVENTS`, `MAX_UI_BUS_EVENTS`, `MAX_UI_ACTIVITY_LOG`, `MAX_PPA_BUS_EVENTS`, `MAX_WEB_BUS_EVENTS`, `MAX_WEB_ACTIVITY_LOG`, `persist_local_state` trim, and hardcoded MCP `bus_events`/`activity_log` caps and `pandora_get_bus_events` 250-entry ceiling), preserving full session history while keeping UI log tables virtualized (`body.rows` / `show_rows`) and adding `offset` pagination to `pandora_get_bus_events`.
+- **100 MiB Line-Boundary Log Rotation With No Deletion (`pandora-transport::rotating_log`, `pandora-core::record_journal`)**:
+  - Added a shared `RotatingLineWriter` (`DEFAULT_LOG_ROTATION_BYTES = 100 * 1024 * 1024`) that rolls over cleanly on line boundaries into deterministic sequential segments (`<base>.<ext>`, `<base>.part0002.<ext>`, `<base>.part0003.<ext>`, ...) with no file-count cap, no overwrites, and no deletion of rotated segments, preserving storage-fault reporting and recovery.
+  - Wired 100 MiB line-boundary rotation across all continuous on-disk logs: per-session `.jsonl` flight logs, optional bus session journals (`BusMonitor::journal_path`), session recordings, per-run record journals (`pandora_records_<run_id>.jsonl`), and new always-on per-session Activity & Fault Logs (`<app>_activity_<timestamp>.log` in `diagnostics/`) across all four applications (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`).
+  - Updated `BusMonitor::load_recorded_events`, `load_activity_log_lines`, `record_upgrade::upgrade_journal_path`, and `--upgrade-records` to read and replay multi-segment rotated logs seamlessly in chronological order.
+  - Updated `DESIGN.md`, `docs/RECORD-JOURNAL.md`, and `docs/SETTINGS-AND-LIMITS.md` and replaced cap-enforcement tests with uncapped retention and line-boundary rotation unit tests.
+
 ## [0.6.52] - 2026-12-17
 
 ### Fixed

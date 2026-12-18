@@ -442,124 +442,131 @@ impl CharacterizationApp {
     }
 
     fn drain_events(&mut self) {
+        let mut batch = Vec::new();
         while let Ok(ev) = self.channels.ev_rx.try_recv() {
-            match ev {
-                ViTracerEvent::RunStarted { run_id, .. } => {
-                    self.running = true;
-                    self.last_error = None;
-                    self.live_traces.clear();
-                    self.status_banner = format!("SWEEPING (Run #{run_id})...");
-                }
-                ViTracerEvent::TraceStarted {
+            batch.push(ev);
+        }
+        for ev in batch {
+            self.handle_event(ev);
+        }
+    }
+
+    fn handle_event(&mut self, ev: ViTracerEvent) {
+        match ev {
+            ViTracerEvent::RunStarted { run_id, .. } => {
+                self.running = true;
+                self.last_error = None;
+                self.live_traces.clear();
+                self.status_banner = format!("SWEEPING (Run #{run_id})...");
+            }
+            ViTracerEvent::TraceStarted {
+                trace_idx,
+                step_value,
+                label,
+                ..
+            } => {
+                self.live_traces.push(ViCurveTrace {
                     trace_idx,
                     step_value,
                     label,
-                    ..
-                } => {
-                    self.live_traces.push(ViCurveTrace {
-                        trace_idx,
-                        step_value,
-                        label,
-                        points: Vec::new(),
-                    });
+                    points: Vec::new(),
+                });
+            }
+            ViTracerEvent::SampleMeasured(pt) => {
+                if let Some(tr) = self.live_traces.get_mut(pt.trace_idx) {
+                    tr.points.push(pt.clone());
                 }
-                ViTracerEvent::SampleMeasured(pt) => {
-                    if let Some(tr) = self.live_traces.get_mut(pt.trace_idx) {
-                        tr.points.push(pt.clone());
-                    }
-                    self.last_sample = Some(pt);
-                }
-                ViTracerEvent::RunFinished {
-                    run_id,
-                    family,
-                    aborted,
-                } => {
-                    self.running = false;
-                    self.live_traces = family.traces.clone();
-                    self.status_banner = if aborted {
-                        format!("ABORTED (Run #{run_id}) — All SMU outputs OFF.")
-                    } else {
-                        format!(
-                            "COMPLETE (Run #{run_id}) — {} pts across {} trace(s); outputs OFF.",
-                            family.extracted.total_points,
-                            family.traces.len()
-                        )
-                    };
-                    self.active_family = Some(family);
-                }
-                ViTracerEvent::IdentityResult { idn, hp4142_slots } => {
-                    if self.config.family == SmuFamily::Keithley2400 {
-                        if let Some(m) = Keithley2400Model::detect_from_idn(&idn) {
-                            if let Some(u) = self.config.k2400_series.units.first_mut() {
-                                u.model = m;
-                            }
-                        }
-                    } else if self.config.family == SmuFamily::Keithley2600Series {
-                        if let Some(m) = Keithley2600Model::detect_from_idn(&idn) {
-                            if let Some(n) = self.config.k2600_series.nodes.first_mut() {
-                                n.model = m;
-                            }
+                self.last_sample = Some(pt);
+            }
+            ViTracerEvent::RunFinished {
+                run_id,
+                family,
+                aborted,
+            } => {
+                self.running = false;
+                self.live_traces = family.traces.clone();
+                self.status_banner = if aborted {
+                    format!("ABORTED (Run #{run_id}) — All SMU outputs OFF.")
+                } else {
+                    format!(
+                        "COMPLETE (Run #{run_id}) — {} pts across {} trace(s); outputs OFF.",
+                        family.extracted.total_points,
+                        family.traces.len()
+                    )
+                };
+                self.active_family = Some(family);
+            }
+            ViTracerEvent::IdentityResult { idn, hp4142_slots } => {
+                if self.config.family == SmuFamily::Keithley2400 {
+                    if let Some(m) = Keithley2400Model::detect_from_idn(&idn) {
+                        if let Some(u) = self.config.k2400_series.units.first_mut() {
+                            u.model = m;
                         }
                     }
-                    self.last_idn = idn;
-                    if let Some(slots) = hp4142_slots {
-                        self.config.hp4142_slots = slots;
-                    }
-                    self.multi_vi.sync_with_instrument(&self.config);
-                    self.status_banner = "Instrument identity verified.".to_string();
-                }
-                ViTracerEvent::ManualBusResult {
-                    op,
-                    target,
-                    reply,
-                    elapsed_ms,
-                } => match reply {
-                    Ok(txt) => {
-                        self.manual_last_reply =
-                            Some((true, format!("[{op} -> {target} in {elapsed_ms} ms] {txt}")));
-                    }
-                    Err(e) => {
-                        self.manual_last_reply = Some((
-                            false,
-                            format!("[{op} -> {target} FAILED in {elapsed_ms} ms] {e}"),
-                        ));
-                    }
-                },
-                ViTracerEvent::GpibScanProgress { pad, hit, .. } => {
-                    self.scan_progress_pad = pad;
-                    if let Some(h) = hit {
-                        self.scan_hits.push(h);
+                } else if self.config.family == SmuFamily::Keithley2600Series {
+                    if let Some(m) = Keithley2600Model::detect_from_idn(&idn) {
+                        if let Some(n) = self.config.k2600_series.nodes.first_mut() {
+                            n.model = m;
+                        }
                     }
                 }
-                ViTracerEvent::GpibScanFinished {
-                    total_hits,
-                    cancelled,
-                } => {
-                    self.scan_running = false;
-                    self.status_banner = if cancelled {
-                        format!("GPIB bus scan cancelled ({total_hits} instrument(s) found).")
-                    } else {
-                        format!("GPIB bus scan complete — {total_hits} instrument(s) found.")
-                    };
+                self.last_idn = idn;
+                if let Some(slots) = hp4142_slots {
+                    self.config.hp4142_slots = slots;
                 }
-                ViTracerEvent::HardwareState(cert) => {
-                    self.state_certainty = cert;
+                self.multi_vi.sync_with_instrument(&self.config);
+                self.status_banner = "Instrument identity verified.".to_string();
+            }
+            ViTracerEvent::ManualBusResult {
+                op,
+                target,
+                reply,
+                elapsed_ms,
+            } => match reply {
+                Ok(txt) => {
+                    self.manual_last_reply =
+                        Some((true, format!("[{op} -> {target} in {elapsed_ms} ms] {txt}")));
                 }
-                ViTracerEvent::Bus(ev) => {
-                    const MAX_PPA_BUS_EVENTS: usize = 5_000;
-                    self.bus_events.push_back(ev);
-                    while self.bus_events.len() > MAX_PPA_BUS_EVENTS {
-                        self.bus_events.pop_front();
-                    }
+                Err(e) => {
+                    self.manual_last_reply = Some((
+                        false,
+                        format!("[{op} -> {target} FAILED in {elapsed_ms} ms] {e}"),
+                    ));
                 }
-                ViTracerEvent::StatusMessage(msg) => {
-                    self.status_banner = msg;
+            },
+            ViTracerEvent::GpibScanProgress { pad, hit, .. } => {
+                self.scan_progress_pad = pad;
+                if let Some(h) = hit {
+                    self.scan_hits.push(h);
                 }
-                ViTracerEvent::Error(err) => {
-                    self.running = false;
-                    self.last_error = Some(err.clone());
-                    self.status_banner = format!("FAULT: {err}");
-                }
+            }
+            ViTracerEvent::GpibScanFinished {
+                total_hits,
+                cancelled,
+            } => {
+                self.scan_running = false;
+                self.status_banner = if cancelled {
+                    format!("GPIB bus scan cancelled ({total_hits} instrument(s) found).")
+                } else {
+                    format!("GPIB bus scan complete — {total_hits} instrument(s) found.")
+                };
+            }
+            ViTracerEvent::HardwareState(cert) => {
+                self.state_certainty = cert;
+            }
+            ViTracerEvent::Bus(ev) => {
+                pandora_transport::BusMonitor::record_global_flight_event(&ev);
+                self.bus_events.push_back(ev);
+            }
+            ViTracerEvent::StatusMessage(msg) => {
+                pandora_transport::append_activity_log_entry(chrono::Utc::now(), "Info", &msg);
+                self.status_banner = msg;
+            }
+            ViTracerEvent::Error(err) => {
+                pandora_transport::append_activity_log_entry(chrono::Utc::now(), "Error", &err);
+                self.running = false;
+                self.last_error = Some(err.clone());
+                self.status_banner = format!("FAULT: {err}");
             }
         }
     }
@@ -2808,6 +2815,19 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Start per-session 100 MiB rotating flight and activity logs next to the executable.
+    let started = chrono::Utc::now();
+    pandora_transport::BusMonitor::start_flight_log_session(
+        std::path::Path::new("diagnostics"),
+        "Pandora-PPA",
+        started,
+    );
+    pandora_transport::start_activity_log_session(
+        std::path::Path::new("diagnostics"),
+        "Pandora-PPA",
+        started,
+    );
+
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(characterization_window_title())
@@ -2821,4 +2841,31 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
         native_options,
         Box::new(|_cc| Ok(Box::new(CharacterizationApp::new(false)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ppa_retains_uncapped_bus_events() {
+        let mut app = CharacterizationApp::new(true);
+        let total = 5_500usize;
+        for i in 0..total {
+            app.handle_event(ViTracerEvent::Bus(BusEvent {
+                seq: i as u64,
+                timestamp: chrono::Utc::now(),
+                backend: "sim".to_string(),
+                target: "K2602".to_string(),
+                direction: pandora_transport::BusDirection::Tx,
+                payload: format!("*IDN? {i}"),
+                eoi: true,
+                stb: None,
+                elapsed_us: 10,
+            }));
+        }
+        assert_eq!(app.bus_events.len(), total);
+        assert_eq!(app.bus_events.front().unwrap().seq, 0);
+        assert_eq!(app.bus_events.back().unwrap().seq, (total - 1) as u64);
+    }
 }

@@ -24,7 +24,7 @@ A journal that cannot be written is a storage error, and a result that cannot be
 
 Fix the folder or the disk, then press Resume. The program retries the write, oldest point first, and the run only carries on once everything taken so far is in the file. If the write still fails, the Error entry appears again and the run stays paused. If the run ends (for example it is aborted) while the journal still cannot be written, the activity log says how many points are not in the journal; they are still in the results table and in the saved results files.
 
-There is no limit on the number of lines, and the readings stored with each point are the same ones that appear in the saved results.
+There is no limit on the number of lines, and the readings stored with each point are the same ones that appear in the saved results. When a journal grows past `100 MiB` (`100 * 1024 * 1024` bytes), it rolls over cleanly on a line boundary to sequential sibling segments (`pandora_records_<run id>.part0002.jsonl`, `pandora_records_<run id>.part0003.jsonl`, ...) with **no file-count cap and no deletion** of earlier segments; a single JSON line is never split across segments.
 
 ## What is in it
 
@@ -56,4 +56,4 @@ The last line, written when the run ends for any reason. `aborted` is `true` whe
 
 ## Reading it
 
-Any JSON Lines reader works. Read the version from the `run_start` line (`schema_version`, or `schema` in a version 1 file); a script that handles version 3 should refuse a file with a higher version rather than guess at it. To list the points of a run, read the file line by line and keep the lines whose `kind` is `point`. Reruns of the same point in one session each have their own journal file, and the `run_id` tells them apart.
+Any JSON Lines reader works. If a long run rotated into multiple segments (`.part0002.jsonl`, `.part0003.jsonl`, ...), read the base file followed by its `.partNNNN.jsonl` segments in ascending numeric order (Pandora's `record_upgrade::upgrade_journal_path` and `--upgrade-records` do this automatically). Read the version from the `run_start` line (`schema_version`, or `schema` in a version 1 file); a script that handles version 3 should refuse a file with a higher version rather than guess at it. To list the points of a run, read the file line by line and keep the lines whose `kind` is `point`. Reruns of the same point in one session each have their own journal file, and the `run_id` tells them apart.

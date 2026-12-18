@@ -160,9 +160,6 @@ impl McpTrackedState {
                 self.discovered_visa = list;
             }
             EngineEvent::Bus(b) => {
-                if self.bus_events.len() >= 250 {
-                    self.bus_events.pop_back();
-                }
                 self.bus_events.push_front(b);
             }
             EngineEvent::Log {
@@ -170,9 +167,6 @@ impl McpTrackedState {
                 level,
                 message,
             } => {
-                if self.activity_log.len() >= 200 {
-                    self.activity_log.pop_back();
-                }
                 self.activity_log.push_front((timestamp, level, message));
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s),
@@ -861,14 +855,19 @@ impl McpEngineSession {
             }
             "pandora_get_bus_events" => {
                 self.drain_events();
+                let g = self.state.lock().map_err(|e| e.to_string())?;
                 let limit = args
                     .get("limit")
                     .and_then(Value::as_u64)
-                    .unwrap_or(50)
-                    .clamp(1, 250) as usize;
-                let g = self.state.lock().map_err(|e| e.to_string())?;
-                let events: Vec<&BusEvent> = g.bus_events.iter().take(limit).collect();
-                Ok(json!({ "bus_events": events }))
+                    .map(|n| (n.max(1)) as usize)
+                    .unwrap_or(50);
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let events: Vec<&BusEvent> = g.bus_events.iter().skip(offset).take(limit).collect();
+                Ok(json!({
+                    "total": g.bus_events.len(),
+                    "offset": offset,
+                    "bus_events": events,
+                }))
             }
             "pandora_start_verification" => {
                 let mut cfg = {
@@ -1320,7 +1319,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 250 }
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "offset": { "type": "integer", "minimum": 0 }
                 }
             }
         }),
@@ -1743,5 +1743,34 @@ mod tests {
         }));
         assert_eq!(escape.unwrap()["result"]["isError"], json!(true));
         let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    #[test]
+    fn mcp_state_retains_uncapped_bus_events_and_activity_log() {
+        let mut state = McpTrackedState::new(CalibratorFamily::Fluke5720A, true);
+        for i in 0..600u64 {
+            state.apply_event(EngineEvent::Bus(BusEvent {
+                seq: i,
+                timestamp: Utc::now(),
+                backend: "sim".to_string(),
+                target: "FL5720A".to_string(),
+                direction: pandora_transport::BusDirection::Tx,
+                payload: format!("*IDN? {i}"),
+                eoi: true,
+                stb: None,
+                elapsed_us: 10,
+            }));
+            state.apply_event(EngineEvent::Log {
+                timestamp: Utc::now(),
+                level: LogLevel::Info,
+                message: format!("Activity #{i}"),
+            });
+        }
+        assert_eq!(state.bus_events.len(), 600);
+        assert_eq!(state.activity_log.len(), 600);
+        assert_eq!(state.bus_events.front().unwrap().seq, 599);
+        assert_eq!(state.bus_events.back().unwrap().seq, 0);
+        assert_eq!(state.activity_log.front().unwrap().2, "Activity #599");
+        assert_eq!(state.activity_log.back().unwrap().2, "Activity #0");
     }
 }

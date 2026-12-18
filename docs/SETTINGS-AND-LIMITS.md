@@ -58,7 +58,7 @@ Where this text and the Source column disagree, the Source column is authoritati
 | ACAL partial driver timeout | constant | seconds | 360 | fixed | safeguard | HP 3458A | not stated | crates/pandora-instruments/src/hp3458a/capabilities.rs:7 |
 | GPIB scan max PAD | scan form | not stated | 30 | GUI 1..=30; `.clamp(1, 30)`; MCP and engine paths clamp to 30 | safeguard | all GPIB endpoints | not stated | crates/pandora-gui/src/app.rs:1093; crates/pandora-gui/src/panels/gpib_monitor.rs:1269; crates/pandora-gui/src/panels/gpib_monitor.rs:1300; crates/pandora-core/src/engine.rs:2685; crates/pandora-core/src/mcp.rs:559; crates/pandora-instruments/src/scanner.rs:83 |
 | GPIB scan probe timeout | scan form | milliseconds | 2000 in the GUI; MCP default 600 | engine `.clamp(150, 2_000)`; MCP `.clamp(150, 5000)`; scanner `Duration.clamp(150 ms, 5 s)` | safeguard | all GPIB endpoints | not stated | crates/pandora-gui/src/panels/gpib_monitor.rs:1306; crates/pandora-core/src/engine.rs:2687; crates/pandora-core/src/mcp.rs:572; crates/pandora-core/src/mcp.rs:573; crates/pandora-instruments/src/scanner.rs:85 |
-| MCP bus-event limit | argument `limit` | events | 50 | `.clamp(1, 250)` | safeguard | all | not stated | crates/pandora-core/src/mcp.rs:845; crates/pandora-core/src/mcp.rs:846 |
+| MCP bus-event page size | arguments `limit`, `offset` | events | `limit = 50`, `offset = 0` | `limit >= 1` (no arbitrary upper cap; in-memory bus and activity logs are uncapped) | preference | all | paginated reads over uncapped session bus history | crates/pandora-core/src/mcp.rs:864 |
 
 ## 2. Run and settling
 
@@ -261,6 +261,7 @@ Gate constants cite HP 3458A datasheet 5965-4971E and User's Guide 03458-90014 i
 | Dark theme | `LastSessionSnapshot.dark_theme` | boolean | true | not applicable | preference | GUI | not stated | crates/pandora-gui/src/presets.rs:242; crates/pandora-gui/src/app.rs:982 |
 | Start fullscreen | `LastSessionSnapshot.start_fullscreen` | boolean | false | not applicable | preference | GUI | not stated | crates/pandora-gui/src/presets.rs:115; crates/pandora-gui/src/app.rs:985 |
 | Settings-file corruption handling | loader | not applicable | factory defaults | a file that fails to parse is preserved as `.json.corrupt` | safeguard | GUI | not stated | crates/pandora-gui/src/presets.rs:371; crates/pandora-gui/src/presets.rs:376 |
+| On-disk log rotation size | `DEFAULT_LOG_ROTATION_BYTES` | bytes | `100 * 1024 * 1024` (100 MiB) | fixed in production; line-boundary rollover into `.part0002`, `.part0003`, ... with no segment cap and no deletion | safeguard | all continuous logs across all four apps (flight logs, bus session journals, activity & fault logs, record journals) | keeps individual log files manageable on long-running metrology benches without ever dropping or deleting records | crates/pandora-transport/src/rotating_log.rs:19 |
 
 ## Fixed range and specification tables
 

@@ -312,17 +312,10 @@ impl SharedWebSnapshot {
         self.control_seq
     }
 
-    /// Maximum in-memory bus events and activity log entries retained in the web server state.
-    pub const MAX_WEB_BUS_EVENTS: usize = 2_000;
-    pub const MAX_WEB_ACTIVITY_LOG: usize = 2_000;
-
     pub fn apply_engine_event(&mut self, ev: &EngineEvent) {
         match ev {
             EngineEvent::Bus(b) => {
                 self.bus_events.push_front(b.clone());
-                while self.bus_events.len() > Self::MAX_WEB_BUS_EVENTS {
-                    self.bus_events.pop_back();
-                }
             }
             EngineEvent::Log {
                 timestamp,
@@ -331,9 +324,6 @@ impl SharedWebSnapshot {
             } => {
                 self.activity_log
                     .push_front((*timestamp, *level, message.clone()));
-                while self.activity_log.len() > Self::MAX_WEB_ACTIVITY_LOG {
-                    self.activity_log.pop_back();
-                }
                 self.activity_log_seq = self.activity_log_seq.wrapping_add(1);
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s.clone()),
@@ -2784,7 +2774,8 @@ mod tests {
     #[test]
     fn shared_web_snapshot_retains_uncapped_bus_and_activity_logs() {
         let mut snapshot = SharedWebSnapshot::new(AppFlavor::Cal57xx, true);
-        for i in 0..150 {
+        let total = 2_500usize;
+        for i in 0..total {
             snapshot.apply_engine_event(&EngineEvent::Bus(BusEvent {
                 seq: i as u64,
                 timestamp: Utc::now(),
@@ -2802,9 +2793,11 @@ mod tests {
                 message: format!("Log msg {i}"),
             });
         }
-        assert_eq!(snapshot.bus_events.len(), 150);
-        assert_eq!(snapshot.activity_log.len(), 150);
-        assert_eq!(snapshot.activity_log_seq, 150);
+        assert_eq!(snapshot.bus_events.len(), total);
+        assert_eq!(snapshot.activity_log.len(), total);
+        assert_eq!(snapshot.activity_log_seq, total as u64);
+        assert_eq!(snapshot.bus_events.back().unwrap().seq, 0);
+        assert_eq!(snapshot.activity_log.back().unwrap().2, "Log msg 0");
     }
 
     #[test]

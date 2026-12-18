@@ -811,3 +811,54 @@ fn record_journal_line_kinds_keep_their_shape() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn record_journal_rotates_on_line_boundaries_and_replays_cleanly() {
+    use pandora_core::protocol::{CaptureStageMode, InstrumentRoles};
+    use pandora_core::record_journal::RecordJournal;
+
+    let dir = scratch_dir("journal_rotate");
+    let run_id = "20261217T233000.000Z-rot0001";
+    let mut journal = RecordJournal::open_with_max_bytes(&dir, run_id, 1024).unwrap();
+    let roles = InstrumentRoles {
+        source: Some("Fluke 5720A".to_string()),
+        reference_meter: Some("HP 3458A".to_string()),
+        ac_transfer_standard: None,
+        environment_sensor: None,
+    };
+    journal
+        .write_run_start(CaptureStageMode::AsFound, &roles, None)
+        .unwrap();
+
+    let total_points = 10usize;
+    let base_record = sample_result();
+    for idx in 0..total_points {
+        let mut rec = base_record.clone();
+        rec.index = idx;
+        rec.run_id = Some(run_id.to_string());
+        rec.point_label = format!("10 V #{idx}");
+        journal.write_point(&rec).unwrap();
+    }
+    journal.write_run_end(false).unwrap();
+
+    let segs = journal.segment_paths();
+    assert!(segs.len() >= 4, "expected rotated segments, got {segs:?}");
+    for seg in &segs {
+        let raw = std::fs::read_to_string(seg).unwrap();
+        assert!(raw.ends_with('\n'));
+        for line in raw.lines() {
+            let _: serde_json::Value = serde_json::from_str(line).unwrap();
+        }
+    }
+
+    let upgraded = pandora_core::record_upgrade::upgrade_journal_path(journal.path()).unwrap();
+    assert_eq!(upgraded.lines.len(), total_points + 2);
+    assert_eq!(upgraded.lines.first().unwrap()["kind"], "run_start");
+    assert_eq!(upgraded.lines.last().unwrap()["kind"], "run_end");
+    assert_eq!(
+        upgraded.lines.last().unwrap()["points_written"],
+        total_points as u64
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

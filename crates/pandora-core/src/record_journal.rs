@@ -14,9 +14,8 @@
 use crate::protocol::{CaptureStageMode, InstrumentRoles, RangePointResult};
 use crate::resolved_plan::ResolvedTestPlan;
 use chrono::{DateTime, Utc};
+use pandora_transport::{RotatingLineWriter, DEFAULT_LOG_ROTATION_BYTES};
 use serde::Serialize;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Version of the line layout written by this module (see [`crate::record_upgrade`]).
@@ -66,32 +65,52 @@ struct RunEndLine<'a> {
 }
 
 /// Writer for the record journal of one run.
+///
+/// Rolls over cleanly on line boundaries at [`DEFAULT_LOG_ROTATION_BYTES`] (100 MiB) into
+/// deterministic sequential segments (`<base>.part0002.jsonl`, `<base>.part0003.jsonl`, ...)
+/// with no retention cap and no deletion of rotated segments.
 #[derive(Debug)]
 pub struct RecordJournal {
-    file: File,
-    path: PathBuf,
+    writer: RotatingLineWriter,
     run_id: String,
     points_written: u64,
 }
 
 impl RecordJournal {
     /// Opens (creating the folder and file when needed) the journal of `run_id` in `dir`, in append
-    /// mode. Returns an error instead of panicking when the folder or file cannot be created.
+    /// mode with the default 100 MiB line-boundary rotation threshold. Returns an error instead of
+    /// panicking when the folder or file cannot be created.
     pub fn open(dir: &Path, run_id: &str) -> std::io::Result<Self> {
+        Self::open_with_max_bytes(dir, run_id, DEFAULT_LOG_ROTATION_BYTES)
+    }
+
+    /// Opens the journal of `run_id` in `dir` with a custom line-boundary rotation threshold
+    /// `max_bytes` (useful for tests; production code uses [`Self::open`] at 100 MiB).
+    pub fn open_with_max_bytes(dir: &Path, run_id: &str, max_bytes: u64) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join(journal_file_name(run_id));
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let writer =
+            RotatingLineWriter::open_with_max_bytes(path, max_bytes)?.with_sync_on_write(true);
         Ok(Self {
-            file,
-            path,
+            writer,
             run_id: run_id.to_string(),
             points_written: 0,
         })
     }
 
-    /// Where this journal is written.
+    /// Base path (segment 1) of this journal.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.writer.base_path()
+    }
+
+    /// Currently active segment path being written to.
+    pub fn active_segment_path(&self) -> &Path {
+        self.writer.active_path()
+    }
+
+    /// All existing on-disk segments of this journal in chronological order.
+    pub fn segment_paths(&self) -> Vec<PathBuf> {
+        self.writer.segment_paths()
     }
 
     /// Number of `point` lines written so far.
@@ -145,15 +164,13 @@ impl RecordJournal {
         })
     }
 
-    /// Serializes one line, writes it with a single call, flushes, and asks the operating system
-    /// to put it on disk (best effort: a failing `sync_data` is not an error).
+    /// Serializes one line, writes it with a single call (rolling over cleanly on line boundaries
+    /// at the configured threshold), flushes, and asks the operating system to put it on disk
+    /// (best effort: a failing `sync_data` is not an error).
     fn write_line<T: Serialize>(&mut self, line: &T) -> std::io::Result<()> {
-        let mut text = serde_json::to_string(line)
+        let text = serde_json::to_string(line)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        text.push('\n');
-        self.file.write_all(text.as_bytes())?;
-        self.file.flush()?;
-        let _ = self.file.sync_data();
+        self.writer.write_line(&text)?;
         Ok(())
     }
 }

@@ -385,6 +385,31 @@ fn journal_line_version(line: &Value) -> Option<u32> {
         .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
+/// Reads a record journal from `path` — automatically concatenating all 100 MiB rotated segments
+/// (`<base>.jsonl`, `<base>.part0002.jsonl`, ...) in chronological order — and upgrades every line.
+pub fn upgrade_journal_path(path: &Path) -> Result<JournalFile, UpgradeError> {
+    let segments = pandora_transport::rotated_segment_paths(path);
+    let files = if segments.is_empty() {
+        vec![path.to_path_buf()]
+    } else {
+        segments
+    };
+    let mut combined = String::new();
+    for seg in files {
+        let bytes = std::fs::read(&seg).map_err(|e| {
+            UpgradeError::Invalid(format!(
+                "Could not read record journal segment {}: {e}",
+                seg.display()
+            ))
+        })?;
+        combined.push_str(&String::from_utf8_lossy(&bytes));
+        if !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+    }
+    upgrade_journal_text(&combined)
+}
+
 /// Reads journal text and upgrades every line to the current version. The version comes from the
 /// `run_start` line. A cut-off last line (a crash) is left out and reported.
 pub fn upgrade_journal_text(text: &str) -> Result<JournalFile, UpgradeError> {
@@ -689,7 +714,7 @@ pub fn upgrade_file(source: &Path) -> UpgradeOutcome {
 
     // Each branch gives (kind, found version, upgraded bytes, note).
     let result: Result<(Kind, u32, Vec<u8>, Option<String>), UpgradeError> = match ext.as_str() {
-        "jsonl" => upgrade_journal_text(&text).and_then(|j| {
+        "jsonl" => upgrade_journal_path(source).and_then(|j| {
             if j.lines.is_empty() {
                 return Err(UpgradeError::Invalid("The journal is empty.".into()));
             }
@@ -788,7 +813,9 @@ pub fn upgrade_path(path: &Path) -> Vec<UpgradeOutcome> {
                 .file_name()
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default();
-            !name.ends_with(".pre-migration") && !is_upgraded_copy_name(&name)
+            !name.ends_with(".pre-migration")
+                && !is_upgraded_copy_name(&name)
+                && !pandora_transport::is_rotated_segment_path(p)
         })
         .map(|p| upgrade_file(p))
         .collect()
