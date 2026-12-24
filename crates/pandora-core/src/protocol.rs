@@ -174,6 +174,8 @@ pub enum PrimaryReferenceDmm {
     Fluke8508a,
     /// Keithley Model 2001 7½-Digit High Performance DMM (with B-firmware 1801 preamp support).
     Keithley2001,
+    /// Keithley Model 2002 8½-Digit High Performance DMM.
+    Keithley2002,
     /// HP / Agilent / Keysight 34420A 7½-Digit NanoVolt / Micro-Ohm Meter.
     Hp34420a,
     /// Keithley Model 182 / 182-M 6½-Digit Sensitive Digital Voltmeter (Nanovoltmeter).
@@ -183,13 +185,14 @@ pub enum PrimaryReferenceDmm {
 }
 
 impl PrimaryReferenceDmm {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Hp3458A,
         Self::Datron1271,
         Self::Datron1281,
         Self::Datron4950,
         Self::Fluke8508a,
         Self::Keithley2001,
+        Self::Keithley2002,
         Self::Hp34420a,
         Self::Keithley182,
         Self::Keithley2182,
@@ -203,6 +206,7 @@ impl PrimaryReferenceDmm {
             Self::Datron4950 => "Datron 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::Keithley2001 => "Keithley 2001",
+            Self::Keithley2002 => "Keithley 2002",
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182 / 2182A",
@@ -217,6 +221,7 @@ impl PrimaryReferenceDmm {
             Self::Datron4950 => "4950",
             Self::Fluke8508a => "8508A",
             Self::Keithley2001 => "2001",
+            Self::Keithley2002 => "2002",
             Self::Hp34420a => "34420A",
             Self::Keithley182 => "K182",
             Self::Keithley2182 => "2182/A",
@@ -1587,6 +1592,18 @@ pub struct RunConfiguration {
     /// Keithley 1801 Nanovolt Preamp filter speed (`Slow`, `Medium`, `Fast`).
     #[serde(default)]
     pub keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed,
+    /// Keithley 2002 integration period in Power Line Cycles (`0.01..=50.0`).
+    #[serde(default = "default_k2001_nplc")]
+    pub keithley2002_nplc: f64,
+    /// Keithley 2002 offset-compensated ohms (`RES`/`FRES` up to `200 kΩ`).
+    #[serde(default)]
+    pub keithley2002_ocomp: bool,
+    /// Keithley 2002 autozero mode (`Normal` vs `Synchronous`).
+    #[serde(default)]
+    pub keithley2002_autozero_type: pandora_instruments::Keithley2002AutozeroType,
+    /// Keithley 2002 line synchronization (`:SYST:LSYN:STAT ON|OFF`).
+    #[serde(default = "default_true")]
+    pub keithley2002_line_sync: bool,
     /// HP / Agilent 34420A active channel / function (CH1/CH2 DCV, Ratio, Diff, 2W/4W/Low-Power/Dry-Circuit Ohms).
     #[serde(default)]
     pub hp34420a_function: pandora_instruments::Hp34420aFunction,
@@ -1661,6 +1678,7 @@ impl RunConfiguration {
                 PrimaryReferenceDmm::Datron4950 => "Reference Meter (Datron 4950)",
                 PrimaryReferenceDmm::Fluke8508a => "Reference Meter (Fluke 8508A)",
                 PrimaryReferenceDmm::Keithley2001 => "Reference Meter (Keithley 2001)",
+                PrimaryReferenceDmm::Keithley2002 => "Reference Meter (Keithley 2002)",
                 PrimaryReferenceDmm::Hp34420a => "Reference Meter (HP 34420A)",
                 PrimaryReferenceDmm::Keithley182 => "Reference Meter (Keithley 182)",
                 PrimaryReferenceDmm::Keithley2182 => "Reference Meter (Keithley 2182/2182A)",
@@ -1799,6 +1817,10 @@ impl Default for RunConfiguration {
             keithley2001_ocomp: false,
             keithley2001_preamp_1801: false,
             keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed::Slow,
+            keithley2002_nplc: 10.0,
+            keithley2002_ocomp: false,
+            keithley2002_autozero_type: pandora_instruments::Keithley2002AutozeroType::Synchronous,
+            keithley2002_line_sync: true,
             hp34420a_function: pandora_instruments::Hp34420aFunction::DcVoltsCh1,
             hp34420a_nplc: 10.0,
             hp34420a_filter_enabled: true,
@@ -2204,6 +2226,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the Keithley 2001.
     #[serde(rename = "simulated_keithley2001")]
     SimulatedKeithley2001,
+    /// Keithley Model 2002 8½-digit multimeter on a real bus connection.
+    #[serde(rename = "keithley2002")]
+    Keithley2002,
+    /// The built-in simulator standing in for the Keithley 2002.
+    #[serde(rename = "simulated_keithley2002")]
+    SimulatedKeithley2002,
     /// HP / Agilent 34420A nanovoltmeter on a real bus connection.
     #[serde(rename = "hp34420a")]
     Hp34420a,
@@ -3127,13 +3155,14 @@ pub enum LinearityRefMeter {
     Datron4950,
     Fluke8508a,
     Keithley2001,
+    Keithley2002,
     Hp34420a,
     Keithley182,
     Keithley2182,
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Datron1271,
@@ -3141,6 +3170,7 @@ impl LinearityRefMeter {
         Self::Datron4950,
         Self::Fluke8508a,
         Self::Keithley2001,
+        Self::Keithley2002,
         Self::Hp34420a,
         Self::Keithley182,
         Self::Keithley2182,
@@ -3155,6 +3185,7 @@ impl LinearityRefMeter {
             Self::Datron4950 => "Datron 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::Keithley2001 => "Keithley 2001",
+            Self::Keithley2002 => "Keithley 2002",
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182/A",
@@ -4399,6 +4430,7 @@ pub enum EngineEvent {
     Datron4950State(pandora_instruments::Datron4950LiveState),
     Fluke8508aState(pandora_instruments::Fluke8508aLiveState),
     Keithley2001State(pandora_instruments::Keithley2001LiveState),
+    Keithley2002State(pandora_instruments::Keithley2002LiveState),
     Hp34420aState(pandora_instruments::Hp34420aLiveState),
     Keithley182State(pandora_instruments::Keithley182LiveState),
     Keithley2182State(pandora_instruments::Keithley2182LiveState),

@@ -2537,6 +2537,11 @@ impl LinearitySweepPanel {
                                     && config.primary_dmm
                                         == pandora_core::PrimaryReferenceDmm::Keithley2001
                             }
+                            LinearityRefMeter::Keithley2002 => {
+                                config.meter_3458a_enabled
+                                    && config.primary_dmm
+                                        == pandora_core::PrimaryReferenceDmm::Keithley2002
+                            }
                             LinearityRefMeter::Hp34420a => {
                                 config.meter_3458a_enabled
                                     && config.primary_dmm

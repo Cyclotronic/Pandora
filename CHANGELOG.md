@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.107] - 2026-12-24
+
+### Added
+- **Keithley Model 2002 8½-Digit Reference DMM Calibration App Integration (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Wired the Keithley Model 2002 driver (`pandora_instruments::keithley2002`), full 2-series range tables (`DCV` `200 mV`–`1000 V`, `ACV` `200 mV`–`750 V`, `DCI`/`ACI` `200 µA`–`2 A`, 2W `OHMS` `20 Ω`–`1 GΩ`, 4W `OHMS` `20 Ω`–`2 MΩ`), and published `SPEC-2002` accuracy specifications (`24 Hours`, `90 Days`, `1 Year`, `2 Years`) into both `Pandora-57xx` and `Pandora-Datron` calibration app flavors as a selectable **Primary Reference DMM (`Keithley 2002`)** and **Linearity / AC Flatness Reference Meter**.
+  - Added deterministic `SimKeithley2002State` simulator backend (`keithley2002` profile, 8½-digit readback, `*OPT?` memory/scanner reporting, `:CAL:PROT:SWIT?` / `:CAL:PROT:LLEV:SWIT?` status), GPIB bus scanner identification (`GpibScannedKind::Keithley2002`), and `:CAL:PROT:LLEV:SWIT?` read-only write-gate allowlisting.
+  - Added **Keithley 2002 8½-Digit DMM Controls** in the Bench Connection panel (NPLC `0.01`–`50`, Offset-Compensated Ohms `OCOMP` up to `200 kΩ`, Line Sync, Normal / Synchronous Autozero mode, and live firmware / `*OPT?` memory status readout) alongside automatic `ReferenceInstrumentKind::Keithley2002` uncertainty-budget linking.
+
 ## [0.6.106] - 2026-12-24
 
 ### Added

@@ -113,13 +113,14 @@ pub use keithley2001::{
     KEITHLEY2001_OHM2W_RANGES, KEITHLEY2001_OHM4W_RANGES,
 };
 pub use keithley2002::{
-    covering_2002_range, format_2002_range_label, Keithley2002AutozeroType, Keithley2002CalStatus,
-    Keithley2002CalStep, Keithley2002Driver, Keithley2002Error, Keithley2002FilterType,
-    Keithley2002Function, Keithley2002Identity, Keithley2002LiveState, Keithley2002MeasureConfig,
+    covering_2002_range, format_2002_range_label, keithley2002_uncertainty_for_value,
+    Keithley2002AutozeroType, Keithley2002CalStatus, Keithley2002CalStep, Keithley2002CalWindow,
+    Keithley2002Driver, Keithley2002Error, Keithley2002FilterType, Keithley2002Function,
+    Keithley2002Identity, Keithley2002LiveState, Keithley2002MeasureConfig,
     Keithley2002MemoryOption, Keithley2002Options, Keithley2002Reading, Keithley2002ScannerOption,
-    Keithley2002SelfTestResult, KEITHLEY2002_ACI_RANGES_A, KEITHLEY2002_ACV_RANGES_V,
-    KEITHLEY2002_DCI_RANGES_A, KEITHLEY2002_DCV_RANGES_V, KEITHLEY2002_OHM2W_RANGES,
-    KEITHLEY2002_OHM4W_RANGES,
+    Keithley2002SelfTestResult, Keithley2002Uncertainty, KEITHLEY2002_ACI_RANGES_A,
+    KEITHLEY2002_ACV_RANGES_V, KEITHLEY2002_DCI_RANGES_A, KEITHLEY2002_DCV_RANGES_V,
+    KEITHLEY2002_OHM2W_RANGES, KEITHLEY2002_OHM4W_RANGES,
 };
 pub use keithley2182::{
     compute_2182_thermal_reversal, covering_2182_range, format_2182_range_label,

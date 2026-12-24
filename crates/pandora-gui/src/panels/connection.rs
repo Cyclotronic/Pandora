@@ -867,6 +867,8 @@ impl ConnectionPanel {
                             == pandora_core::PrimaryReferenceDmm::Fluke8508a;
                         let is_2001 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Keithley2001;
+                        let is_2002 = app.config.primary_dmm
+                            == pandora_core::PrimaryReferenceDmm::Keithley2002;
                         let is_34420a = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Hp34420a;
                         let is_182 = app.config.primary_dmm
@@ -888,6 +890,9 @@ impl ConnectionPanel {
                             }
                             pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                                 pandora_instruments::InstrumentProbeKind::Keithley2001
+                            }
+                            pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                pandora_instruments::InstrumentProbeKind::Keithley2002
                             }
                             pandora_core::PrimaryReferenceDmm::Hp34420a => {
                                 pandora_instruments::InstrumentProbeKind::Hp34420a
@@ -936,6 +941,11 @@ impl ConnectionPanel {
                                         app.config.uncertainty_budget.reference_instrument =
                                             pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2001;
                                     }
+                                    pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                        app.meter_ep_form.sim_profile = "keithley2002".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2002;
+                                    }
                                     pandora_core::PrimaryReferenceDmm::Hp34420a => {
                                         app.meter_ep_form.sim_profile = "hp34420a".to_string();
                                         app.config.uncertainty_budget.reference_instrument =
@@ -974,6 +984,8 @@ impl ConnectionPanel {
                                 "Fluke 8508A (IEEE-488.2 • 8½-Digit Reference DMM, High-Res ACV & Opt 01 Ratio)"
                             } else if is_2001 {
                                 "Keithley Model 2001 (7½-Digit SCPI • B-FW 1801 Preamp)"
+                            } else if is_2002 {
+                                "Keithley Model 2002 (8½-Digit SCPI • OCOMP & Sync Autozero)"
                             } else if is_34420a {
                                 "HP / Agilent 34420A (7½-Digit Nanovolt / Micro-Ohm Meter)"
                             } else if is_182 {
@@ -983,7 +995,7 @@ impl ConnectionPanel {
                             } else {
                                 "HP / Agilent / Keysight 3458A (HPL Protocol)"
                             },
-                            if is_1271 || is_1281 || is_4950 || is_2001 {
+                            if is_1271 || is_1281 || is_4950 || is_2001 || is_2002 {
                                 "e.g. GPIB0::16::INSTR"
                             } else if is_34420a {
                                 "e.g. GPIB0::23::INSTR"
@@ -1007,6 +1019,8 @@ impl ConnectionPanel {
                                     "Enable Fluke 8508A Reference Meter"
                                 } else if is_2001 {
                                     "Enable Keithley 2001 Reference Meter"
+                                } else if is_2002 {
+                                    "Enable Keithley 2002 Reference Meter"
                                 } else if is_34420a {
                                     "Enable HP 34420A Nanovoltmeter"
                                 } else if is_182 {
@@ -1026,6 +1040,8 @@ impl ConnectionPanel {
                                 "e.g. Primary Fluke 8508A-01"
                             } else if is_2001 {
                                 "e.g. Keithley 2001 (B17 + 1801)"
+                            } else if is_2002 {
+                                "e.g. Primary Keithley 2002 (MEM2)"
                             } else if is_34420a {
                                 "e.g. Bench 34420A Nanovoltmeter"
                             } else if is_182 {
@@ -1675,6 +1691,101 @@ impl ConnectionPanel {
                                     });
                                 });
                         }
+                        if is_2002 && app.config.meter_3458a_enabled {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Keithley 2002 8½-Digit DMM Controls")
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("NPLC:");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut app.config.keithley2002_nplc)
+                                                    .range(0.01..=50.0)
+                                                    .speed(0.1)
+                                                    .max_decimals(2),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2002_ocomp,
+                                                "OCOMP (<= 200 kOhm)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2002_line_sync,
+                                                "Line Sync",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Autozero:");
+                                        let az_label = match app.config.keithley2002_autozero_type {
+                                            pandora_instruments::Keithley2002AutozeroType::Normal => {
+                                                "Normal"
+                                            }
+                                            pandora_instruments::Keithley2002AutozeroType::Synchronous => {
+                                                "Synchronous"
+                                            }
+                                        };
+                                        egui::ComboBox::from_id_salt("k2002_az_type")
+                                            .selected_text(az_label)
+                                            .width(120.0)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut app.config.keithley2002_autozero_type,
+                                                        pandora_instruments::Keithley2002AutozeroType::Normal,
+                                                        "Normal",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut app.config.keithley2002_autozero_type,
+                                                        pandora_instruments::Keithley2002AutozeroType::Synchronous,
+                                                        "Synchronous",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                        let info_note = match app.meter_2002_state.as_ref() {
+                                            Some(s) => format!(
+                                                "FW {} • {}",
+                                                s.identity.firmware_display_str(),
+                                                s.options.memory.label()
+                                            ),
+                                            None => "Connect to inspect FW & *OPT? memory/scanner"
+                                                .to_string(),
+                                        };
+                                        ui.label(
+                                            RichText::new(info_note)
+                                                .size(11.0)
+                                                .color(pal.text_muted),
+                                        );
+                                    });
+                                });
+                        }
                         if is_34420a && app.config.meter_3458a_enabled {
                             ui.add_space(4.0);
                             egui::Frame::group(ui.style())
@@ -2195,6 +2306,9 @@ impl ConnectionPanel {
                         }
                         pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                             pandora_instruments::InstrumentProbeKind::Keithley2001
+                        }
+                        pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                            pandora_instruments::InstrumentProbeKind::Keithley2002
                         }
                         pandora_core::PrimaryReferenceDmm::Hp34420a => {
                             pandora_instruments::InstrumentProbeKind::Hp34420a

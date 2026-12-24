@@ -342,6 +342,7 @@ pub struct SimBench {
     pub datron4950: SimDatron4950State,
     pub fluke8508a: SimFluke8508aState,
     pub keithley2001: SimKeithley2001State,
+    pub keithley2002: SimKeithley2002State,
     pub hp34420a: SimHp34420aState,
     pub keithley182: SimKeithley182State,
     pub keithley2182: SimKeithley2182State,
@@ -376,6 +377,7 @@ impl SimBench {
             datron4950: SimDatron4950State::new(seed ^ 0x4950_BBBB_3333_0089),
             fluke8508a: SimFluke8508aState::new(seed ^ 0x8508_AAAA_4444_0071),
             keithley2001: SimKeithley2001State::new(seed ^ 0x2001_EEEE_9999_0037),
+            keithley2002: SimKeithley2002State::new(seed ^ 0x2002_FFFF_8888_0041),
             hp34420a: SimHp34420aState::new(seed ^ 0x3442_0A0A_7777_0043),
             keithley182: SimKeithley182State::new(seed ^ 0x0182_BBBB_6666_0051),
             keithley2182: SimKeithley2182State::new(seed ^ 0x2182_AAAA_5555_0063),
@@ -4436,6 +4438,8 @@ impl SimSession {
                     b.keithley2001.set_b_firmware_with_1801();
                 }
             }
+        } else if sess.is_keithley2002() {
+            // Keithley Model 2002 8½-digit reference DMM simulator — no calibrator override needed.
         } else if sess.is_datron() {
             if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
                 let up = profile.to_uppercase();
@@ -4510,6 +4514,15 @@ impl SimSession {
         self.target_name.to_ascii_uppercase().contains("2001")
     }
 
+    fn is_keithley2002(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            if profile.to_ascii_uppercase().contains("2002") {
+                return true;
+            }
+        }
+        self.target_name.to_ascii_uppercase().contains("2002")
+    }
+
     fn is_hp34420a(&self) -> bool {
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
             if profile.to_ascii_uppercase().contains("34420") {
@@ -4545,6 +4558,7 @@ impl SimSession {
             || self.is_datron4950()
             || self.is_fluke8508a()
             || self.is_keithley2001()
+            || self.is_keithley2002()
             || self.is_hp34420a()
             || self.is_keithley182()
             || self.is_keithley2182()
@@ -4581,6 +4595,7 @@ impl SimSession {
             || self.is_datron4950()
             || self.is_fluke8508a()
             || self.is_keithley2001()
+            || self.is_keithley2002()
             || self.is_hp34420a()
             || self.is_keithley182()
             || self.is_keithley2182()
@@ -4777,6 +4792,15 @@ impl GpibSession for SimSession {
                     (None, 0.0)
                 };
                 b.keithley2001.process_commands(cmd, src_val, src_freq);
+            } else if self.is_keithley2002() {
+                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                    (Some(cv), b.calibrator.freq_hz)
+                } else if let Some(dv) = b.datron.terminal_output() {
+                    (Some(dv), b.datron.freq_hz)
+                } else {
+                    (None, 0.0)
+                };
+                b.keithley2002.process_commands(cmd, src_val, src_freq);
             } else if self.is_hp34420a() {
                 let src_val = b
                     .calibrator
@@ -4860,6 +4884,8 @@ impl GpibSession for SimSession {
                 b.fluke8508a.tx_queue.pop_front()
             } else if self.is_keithley2001() {
                 b.keithley2001.tx_queue.pop_front()
+            } else if self.is_keithley2002() {
+                b.keithley2002.tx_queue.pop_front()
             } else if self.is_hp34420a() {
                 b.hp34420a.tx_queue.pop_front()
             } else if self.is_keithley182() {
@@ -4946,6 +4972,12 @@ impl GpibSession for SimSession {
                 } else {
                     0x90
                 }
+            } else if self.is_keithley2002() {
+                if b.keithley2002.tx_queue.is_empty() {
+                    0x80
+                } else {
+                    0x90
+                }
             } else if self.is_hp34420a() {
                 if b.hp34420a.tx_queue.is_empty() {
                     0x80
@@ -5009,6 +5041,8 @@ impl GpibSession for SimSession {
                 b.fluke8508a.tx_queue.clear();
             } else if self.is_keithley2001() {
                 b.keithley2001.tx_queue.clear();
+            } else if self.is_keithley2002() {
+                b.keithley2002.tx_queue.clear();
             } else if self.is_hp34420a() {
                 b.hp34420a.tx_queue.clear();
             } else if self.is_keithley182() {
@@ -5939,6 +5973,123 @@ impl SimDatron1271State {
                     }
                 }
                 self.acv_hires = self.active_function == "ACV" && self.resolution >= 6;
+            }
+        }
+    }
+}
+
+pub struct SimKeithley2002State {
+    pub firmware_main: String,
+    pub firmware_disp: String,
+    pub opt_string: String,
+    pub active_function: String,
+    pub range_val: f64,
+    pub nplc: f64,
+    pub cal_unlocked: bool,
+    pub low_level_cal_unlocked: bool,
+    pub errors: VecDeque<(i32, String)>,
+    pub rng: SimRng,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl SimKeithley2002State {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            firmware_main: "A09".to_string(),
+            firmware_disp: "A02".to_string(),
+            opt_string: "MEM2, 0".to_string(),
+            active_function: "VOLT:DC".to_string(),
+            range_val: 20.0,
+            nplc: 10.0,
+            cal_unlocked: false,
+            low_level_cal_unlocked: false,
+            errors: VecDeque::new(),
+            rng: SimRng::new(seed),
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn process_commands(&mut self, cmd: &str, source_val: Option<f64>, source_freq_hz: f64) {
+        for raw_sub in cmd.split(';') {
+            let sub = raw_sub.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            let up = sub.to_ascii_uppercase();
+            if up == "*IDN?" {
+                self.tx_queue.push_back(SimReply::Message(format!(
+                    "KEITHLEY INSTRUMENTS INC., MODEL 2002, SIM002002, {}/{}",
+                    self.firmware_main, self.firmware_disp
+                )));
+            } else if up == "*OPT?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.opt_string.clone()));
+            } else if up == "*TST?" {
+                self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*OPC?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
+            } else if up == "*CLS" {
+                self.errors.clear();
+            } else if up == ":SYST:ERR?" {
+                if let Some((code, msg)) = self.errors.pop_front() {
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
+                } else {
+                    self.tx_queue
+                        .push_back(SimReply::Message("0,\"No error\"".to_string()));
+                }
+            } else if up == ":SYST:FRSW?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
+            } else if up == ":SYST:LFR?" {
+                self.tx_queue.push_back(SimReply::Message("60".to_string()));
+            } else if up == ":SENS:FUNC?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.active_function)));
+            } else if up == ":CAL:PROT:SWIT?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    if self.cal_unlocked { "1" } else { "0" }.to_string(),
+                ));
+            } else if up == ":CAL:PROT:LLEV:SWIT?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    if self.low_level_cal_unlocked {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                    .to_string(),
+                ));
+            } else if up == ":CAL:PROT:DATE?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("2026,12,01".to_string()));
+            } else if up == ":CAL:PROT:NDUE?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("2027,12,01".to_string()));
+            } else if up == ":CAL:PROT:DATA?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    "1.00000000E+00,0.00000000E+00,1.00000000E+00".to_string(),
+                ));
+            } else if up == ":CAL:PROT:LOCK" {
+                self.cal_unlocked = false;
+            } else if up.starts_with(":SENS:FUNC ") {
+                if let Some(arg) = up.strip_prefix(":SENS:FUNC ") {
+                    self.active_function =
+                        arg.trim().trim_matches('\'').trim_matches('"').to_string();
+                }
+            } else if up == ":READ?" || up == ":SENS:DATA:LAT?" || up == ":SENS:DATA:FRES?" {
+                let base = source_val.unwrap_or(0.0);
+                let val = if self.active_function == "VOLT:AC" || self.active_function == "CURR:AC"
+                {
+                    let mag = if source_freq_hz > 0.0 {
+                        base.abs()
+                    } else {
+                        0.0
+                    };
+                    mag * (1.0 + self.rng.gauss(0.0, 1.5e-5))
+                } else {
+                    base + self.rng.gauss(0.0, (base.abs() * 3e-7).max(2e-8))
+                };
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(val, 9, true)));
             }
         }
     }

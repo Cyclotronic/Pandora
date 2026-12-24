@@ -135,6 +135,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Fluke8508a, false) => ReadbackSource::Fluke8508a,
         (crate::PrimaryReferenceDmm::Keithley2001, true) => ReadbackSource::SimulatedKeithley2001,
         (crate::PrimaryReferenceDmm::Keithley2001, false) => ReadbackSource::Keithley2001,
+        (crate::PrimaryReferenceDmm::Keithley2002, true) => ReadbackSource::SimulatedKeithley2002,
+        (crate::PrimaryReferenceDmm::Keithley2002, false) => ReadbackSource::Keithley2002,
         (crate::PrimaryReferenceDmm::Hp34420a, true) => ReadbackSource::SimulatedHp34420a,
         (crate::PrimaryReferenceDmm::Hp34420a, false) => ReadbackSource::Hp34420a,
         (crate::PrimaryReferenceDmm::Keithley182, true) => ReadbackSource::SimulatedKeithley182,
@@ -1825,6 +1827,63 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Keithley 2001 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley2002
+                {
+                    let k2002_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Keithley 2002", true);
+                    match self.hub.open_session_with_timeout(
+                        &k2002_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut k2002 = pandora_instruments::Keithley2002Driver::new(sess)
+                                .with_io_timeout(tmo);
+                            match k2002.identify() {
+                                Ok(st) => {
+                                    meter_desc = Some(format!(
+                                        "{} {} ({}, {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.firmware_display_str(),
+                                        st.options.memory.label()
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley2002State(st));
+                                }
+                                Err(e) => {
+                                    k2002.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley2002State(
+                                        k2002.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Keithley 2002 identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Keithley2002State(
+                                pandora_instruments::Keithley2002LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Keithley 2002 connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

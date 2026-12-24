@@ -810,3 +810,58 @@ fn keithley2002_specs_cover_all_functions_and_compute_uncertainty() {
         assert!(approx(hi_100k.term.ppm_range, 100.0));
     }
 }
+
+#[test]
+fn simulator_end_to_end_identify_configure_read_and_cal_status_through_write_gate() {
+    use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
+
+    let hub = TransportHub::new();
+    let ep = EndpointConfig::Simulated {
+        profile: "keithley2002".to_string(),
+        pad: KEITHLEY2002_DEFAULT_GPIB_PAD,
+    };
+    let sess = hub
+        .open_session_with_timeout(
+            "Keithley 2002",
+            ep,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            Duration::from_secs(5),
+        )
+        .expect("open simulated Keithley 2002 session");
+
+    let mut drv = Keithley2002Driver::new(sess);
+    let st = drv.identify().expect("identify simulated K2002");
+    assert_eq!(st.identity.model, "MODEL 2002");
+    assert_eq!(st.options.memory, Keithley2002MemoryOption::Mem2_128k);
+    assert_eq!(st.front_inputs, Some(true));
+    assert_eq!(st.line_freq_hz, Some(60.0));
+
+    let cfg = Keithley2002MeasureConfig {
+        function: Keithley2002Function::DcVolts,
+        range: Some(10.0),
+        nplc: 10.0,
+        digits: 9,
+        autozero_enabled: true,
+        autozero_type: Keithley2002AutozeroType::Synchronous,
+        line_sync: true,
+        ocomp: false,
+        filter_enabled: false,
+        filter_type: Keithley2002FilterType::Repeat,
+        filter_count: 10,
+    };
+    drv.configure_measurement(&cfg)
+        .expect("configure simulated K2002 DCV");
+    let reading = drv.read_single().expect("read simulated K2002");
+    assert!(reading.value.is_finite());
+
+    let cal = drv
+        .query_cal_status()
+        .expect("query simulated K2002 cal status");
+    assert!(!cal.comprehensive_unlocked);
+    assert!(!cal.low_level_unlocked);
+    assert_eq!(cal.cal_date, "2026,12,01");
+
+    drv.park_safe_1000v().expect("park simulated K2002 safely");
+}

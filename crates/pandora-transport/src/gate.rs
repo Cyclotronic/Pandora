@@ -974,6 +974,7 @@ fn is_safe_keithley_dmm_readonly(uc: &str) -> bool {
             | ":SENS:FUNC?"
             | ":SENS:VOLT:DC:PRE:STAT?"
             | ":CAL:PROT:SWIT?"
+            | ":CAL:PROT:LLEV:SWIT?"
             | ":CAL:PROT:DATE?"
             | ":CAL:PROT:NDUE?"
             | ":CAL:PROT:DATA?"
